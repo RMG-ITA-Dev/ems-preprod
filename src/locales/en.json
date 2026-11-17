@@ -535,7 +535,11 @@
     "createIndustry": "Create Industry",
     "deleteIndustry": "Delete Industry",
     "placeholder": "e.g., Banking, Mining",
-    "selectFiscalYear": "Select fiscal year-end"
+    "selectFiscalYear": "Select fiscal year-end",
+    "deleteBlockedTitle": "This industry can't be deleted",
+    "deleteBlockedActive": "\"{{name}}\" has associated clients. You can deactivate it: it will no longer be offered for new selections, and existing clients keep it.",
+    "deleteBlockedInactive": "\"{{name}}\" has associated clients. It's already inactive, so it isn't offered for new selections, and existing clients keep it.",
+    "inactivateAction": "Deactivate industry"
   },
   "category": {
     "name": "Category Name",

@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
-import { createMutationErrorHandler } from "@/lib/error-handler";
+import { createMutationErrorHandler, handleError } from "@/lib/error-handler";
 import i18n from "@/i18n";
 import type { Industry } from "@/hooks/useEmsData";
 
@@ -59,6 +59,14 @@ export function useDeleteIndustry() {
       queryClient.invalidateQueries({ queryKey: ["industries"] });
       toast.success(i18n.t("messages.deleteSuccess", { entity: i18n.t("entities.industry") }));
     },
-    onError: createMutationErrorHandler("deleting industry"),
+    onError: (error: Error) => {
+      // 1116-236: industria con clientes (clients_industry_id_fkey). El diálogo de IndustryForm
+      // explica el bloqueo y ofrece inactivarla, así que aquí solo se registra, sin toast.
+      if ((error as { code?: string })?.code === "23503") {
+        handleError(error, { showToast: false, context: { operation: "deleting industry" } });
+        return;
+      }
+      createMutationErrorHandler("deleting industry")(error);
+    },
   });
 }
