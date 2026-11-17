@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict XmbHCj2u5N6xbxZ85PEK6kSIAh7TkIA63opr08wR1EVUtVARxlM3ggeeKSBnkPc
+\restrict fsrFSIIkJQeaoBEQ0eo8NgHBK9KhuXEnl5dydfHCbc4avjhiHOhzyfduL8pu8NL
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.12 (Ubuntu 17.12-1.pgdg26.04+1)
@@ -4626,7 +4626,8 @@ BEGIN
 
       -- 1116-238 (review de Codex): con la exencion, la igualdad con la ficha ya no garantiza valores validos, y un
       -- INSERT REST directo no pasa por las validaciones de create_engagement_with_code (la tabla acepta practica/oficina
-      -- NULL y no hay FK a practicas). Se replican aca. La sociedad la cierra enforce_administrative_engagement_rules().
+      -- NULL y no hay FK a practicas). Se replican aca, incluida la sociedad activa: enforce_administrative_engagement_rules()
+      -- solo compara nombre/NIT y no mira society.is_active (segunda review de Codex).
       IF v_role IN ('hr_manager', 'hr_analyst') AND NEW.funcion IN (0, 2) THEN
         IF NEW.oficina IS NULL OR NEW.oficina NOT IN (0, 1, 2) THEN
           RAISE EXCEPTION 'FORBIDDEN: oficina invalida: %', NEW.oficina
@@ -4634,6 +4635,10 @@ BEGIN
         END IF;
         IF NOT EXISTS (SELECT 1 FROM public.practicas WHERE code = NEW.practica AND is_active) THEN
           RAISE EXCEPTION 'FORBIDDEN: practica invalida o inactiva: %', NEW.practica
+            USING ERRCODE = 'insufficient_privilege';
+        END IF;
+        IF NOT EXISTS (SELECT 1 FROM public.society WHERE society_id = NEW.society_id AND is_active) THEN
+          RAISE EXCEPTION 'FORBIDDEN: sociedad invalida o inactiva: %', NEW.society_id
             USING ERRCODE = 'insufficient_privilege';
         END IF;
       END IF;
@@ -4684,7 +4689,7 @@ $$;
 -- Name: FUNCTION enforce_engagement_profile_scope(); Type: COMMENT; Schema: public; Owner: -
 --
 
-COMMENT ON FUNCTION public.enforce_engagement_profile_scope() IS 'BUG 0817-180: en INSERT exige engagement.create, rechaza funcion Cliente (1 o NULL) para hr_analyst y (1110-220) hr_manager; (1110-220) rechaza funcion no-Cliente para todo rol distinto de admin/hr_manager/hr_analyst y funcion 3 (Control de Calidad) para Talento Humano; fuerza work_order_required/approval_required=true en lo que crea todo rol distinto de admin, salvo un no-Cliente de Talento Humano (elige ambos); valida manager_id (1110-220 plan_v5): en no-Cliente es el Aprobador de horas, obligatorio, de 14 roles y de la sociedad del encargo (se revalida también cuando cambia la sociedad); en Cliente, manager/ita_manager/tax_manager/director; siempre staff activo, no borrado, con cuenta y rol activo; y, para role_key distinto de admin/senior_partner, que society_id/practica/oficina coincidan con la ficha del creador (staff.society_id/practica_id->code/city->1|2), salvo (1116-238) hr_manager/hr_analyst en funcion 0/2, que eligen los tres con ficha completa, oficina 0/1/2 y practica activa del catalogo; perfil incompleto o practica inactiva rechaza (fail-closed). En UPDATE, asimetrico: society_id solo lo edita admin (0722-157); oficina/practica quedan inmutables para todos. Exento: auth.uid() IS NULL (seeds/migraciones/service_role).';
+COMMENT ON FUNCTION public.enforce_engagement_profile_scope() IS 'BUG 0817-180: en INSERT exige engagement.create, rechaza funcion Cliente (1 o NULL) para hr_analyst y (1110-220) hr_manager; (1110-220) rechaza funcion no-Cliente para todo rol distinto de admin/hr_manager/hr_analyst y funcion 3 (Control de Calidad) para Talento Humano; fuerza work_order_required/approval_required=true en lo que crea todo rol distinto de admin, salvo un no-Cliente de Talento Humano (elige ambos); valida manager_id (1110-220 plan_v5): en no-Cliente es el Aprobador de horas, obligatorio, de 14 roles y de la sociedad del encargo (se revalida también cuando cambia la sociedad); en Cliente, manager/ita_manager/tax_manager/director; siempre staff activo, no borrado, con cuenta y rol activo; y, para role_key distinto de admin/senior_partner, que society_id/practica/oficina coincidan con la ficha del creador (staff.society_id/practica_id->code/city->1|2), salvo (1116-238) hr_manager/hr_analyst en funcion 0/2, que eligen los tres con ficha completa, oficina 0/1/2, practica activa y sociedad activa; perfil incompleto o practica inactiva rechaza (fail-closed). En UPDATE, asimetrico: society_id solo lo edita admin (0722-157); oficina/practica quedan inmutables para todos. Exento: auth.uid() IS NULL (seeds/migraciones/service_role).';
 
 
 --
@@ -33496,5 +33501,5 @@ CREATE EVENT TRIGGER pgrst_drop_watch ON sql_drop
 -- PostgreSQL database dump complete
 --
 
-\unrestrict XmbHCj2u5N6xbxZ85PEK6kSIAh7TkIA63opr08wR1EVUtVARxlM3ggeeKSBnkPc
+\unrestrict fsrFSIIkJQeaoBEQ0eo8NgHBK9KhuXEnl5dydfHCbc4avjhiHOhzyfduL8pu8NL
 
