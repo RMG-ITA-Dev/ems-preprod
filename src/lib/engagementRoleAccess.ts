@@ -20,6 +20,21 @@ export function isAdministrativeOnlyCreator(roleKey: string | null | undefined):
 }
 
 /**
+ * 1116-238: ¿Talento Humano elige sociedad (vía cliente interno), práctica y oficina en ESTE alta?
+ * Solo al crear y solo en modo administrativo, donde Talento Humano crea Administrativa (0) y
+ * Capacitación (2); Control de Calidad es solo de admin. No incluye admin ni senior_partner, que
+ * eligen libremente por `canChooseProfileScopeFreely` (EngagementForm). La ficha completa se sigue
+ * exigiendo. Espejo del trigger `enforce_engagement_profile_scope` (exención
+ * `hr_manager/hr_analyst AND funcion IN (0, 2)`). Si se toca uno, tocar el otro.
+ */
+export function canOverrideProfileScopeOnCreate(
+  roleKey: string | null | undefined,
+  { isEdit, administrativeMode }: { isEdit: boolean; administrativeMode: boolean },
+): boolean {
+  return !isEdit && administrativeMode && isAdministrativeOnlyCreator(roleKey);
+}
+
+/**
  * 1110-220 plan_v3 (N1): `role_key` que crean encargos no-Cliente y sus OTs: Sistemas y Talento
  * Humano. Nadie más, aunque tenga `engagement.create` (Gerente normal, ITA/Tax). Espejo del trigger
  * `enforce_engagement_profile_scope`. Si se toca uno, tocar el otro.
