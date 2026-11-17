@@ -1711,7 +1711,7 @@ BEGIN
 END $$;
 
 -- TH-9 (review de Codex): un INSERT REST directo no pasa por las validaciones del RPC, y con la exención la igualdad con
--- la ficha ya no las garantiza. El trigger debe rechazar práctica NULL/inactiva y oficina NULL para TH.
+-- la ficha ya no las garantiza. El trigger debe rechazar práctica NULL/inactiva, oficina NULL y sociedad inactiva para TH.
 CREATE FUNCTION pg_temp.th_insert_direct(p_n integer, p_name text, p_oficina smallint, p_practica smallint)
 RETURNS text
 LANGUAGE plpgsql AS $$
@@ -1750,7 +1750,15 @@ BEGIN
   IF v_err IS NULL OR v_err NOT LIKE '%oficina invalida%' THEN
     RAISE EXCEPTION '1116-238 FAIL TH-9 — INSERT directo de TH con oficina NULL no se rechazó por su regla: %', v_err;
   END IF;
-  RAISE NOTICE 'CHECK TH-9 OK: un INSERT directo de TH no deja práctica NULL/inactiva ni oficina NULL';
+
+  -- Sociedad canónica desactivada: 0722-160 la acepta (compara nombre/NIT), el trigger debe rechazarla.
+  UPDATE public.society SET is_active = false WHERE name = 'Ruizmier Jauregui S.R.L.';
+  v_err := pg_temp.th_insert_direct(6, 'R1116 TH-9d', 2::smallint, 9::smallint);
+  UPDATE public.society SET is_active = true WHERE name = 'Ruizmier Jauregui S.R.L.';
+  IF v_err IS NULL OR v_err NOT LIKE '%sociedad invalida o inactiva%' THEN
+    RAISE EXCEPTION '1116-238 FAIL TH-9 — INSERT directo de TH con sociedad inactiva no se rechazó por su regla: %', v_err;
+  END IF;
+  RAISE NOTICE 'CHECK TH-9 OK: un INSERT directo de TH no deja práctica NULL/inactiva, oficina NULL ni sociedad inactiva';
 END $$;
 
 DO $$ BEGIN RAISE NOTICE '1110-220 ROLES: ALL CHECKS PASSED (rolled back)'; END $$;
