@@ -60,7 +60,7 @@ import {
   selfCandidateOption,
 } from "@/lib/engagementSelfAssignment";
 import { useCurrentStaff } from "@/hooks/useCurrentStaff";
-import { canCreateWorkOrderFor, canEditEngagement, canWriteAdministrativeWork, isAdministrativeOnlyCreator, isNonClientFuncion } from "@/lib/engagementRoleAccess";
+import { canCreateWorkOrderFor, canEditEngagement, canOverrideProfileScopeOnCreate, canWriteAdministrativeWork, isAdministrativeOnlyCreator, isNonClientFuncion } from "@/lib/engagementRoleAccess";
 import { useHoursApproverCandidates } from "@/hooks/useHoursApproverCandidates";
 import { isPartnerSigned, needsEngagementPartnerApproval } from "@/lib/engagementPartnerApproval";
 import { EngagementPartnerApprovalCard } from "@/components/engagements/EngagementPartnerApprovalCard";
@@ -364,11 +364,19 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
   // libres al crear; el resto queda clasificado por su ficha. Espejo exacto del trigger de BD
   // `enforce_engagement_profile_scope` — si se toca uno, tocar el otro.
   const canChooseProfileScopeFreely = roleKey === "admin" || roleKey === "senior_partner";
+  const isEdit = !!engagement;
+  // 1116-238: en el ALTA administrativa (Administrativa/Capacitación) Talento Humano también elige
+  // sociedad (vía cliente interno), práctica y oficina. A diferencia de admin, sigue necesitando la
+  // ficha completa (`canChooseProfileScopeFreely` sigue gobernando carga/error/ficha incompleta) y
+  // práctica/oficina se siguen precargando desde la ficha como valor inicial editable. En edición
+  // no aplica: la sociedad solo la cambia admin y oficina/práctica son inmutables. Espejo del
+  // trigger `enforce_engagement_profile_scope`.
+  const hrProfileOverride = canOverrideProfileScopeOnCreate(roleKey, { isEdit, administrativeMode });
+  const profileScopeEditable = canChooseProfileScopeFreely || hrProfileOverride;
   // Función: por default todo creador queda fijo en Cliente (no elige). Solo Admin y Talento
   // Humano (Gerente/Analista) eligen las 4 — TH crea encargos Administrativa/Capacitación para
   // el personal, así que necesita el mismo control total que Admin en este campo.
   const canChooseFuncionFreely = roleKey === "admin" || roleKey === "hr_manager" || roleKey === "hr_analyst";
-  const isEdit = !!engagement;
   // Al editar, el guardado exige poder editar ESTE encargo (`canEditThisEngagement`, más abajo,
   // tras resolver la ficha del usuario); al crear, la ruta ya gatea engagement.create.
   // BUG 0828-185 (plan_v2 §c.3): esta pantalla se llega vía la ruta /engagements/:id, gateada
@@ -597,8 +605,9 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
   );
 
   // BUG 0817-180: en creación, práctica queda libre solo para admin/senior_partner (espejo del
-  // guard de BD); en edición sigue inmutable para todos (sin cambios).
-  const serviceSelectDisabled = isEdit || !canChooseProfileScopeFreely;
+  // guard de BD) y, desde 1116-238, para Talento Humano en el alta administrativa; en edición
+  // sigue inmutable para todos (sin cambios).
+  const serviceSelectDisabled = isEdit || !profileScopeEditable;
 
   const activeTaxonomyOptions = useMemo(
     () =>
@@ -737,8 +746,11 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
       // el efecto de más abajo la siembra desde `derivedSocietyId`, pero en edición es la del
       // ENCARGO, que puede no coincidir con la del staff que lo edita (un Admin pudo moverla
       // con 0722-157, o la ficha del editor pudo cambiar de sociedad después).
+      //
+      // 1116-238: en el ALTA, Talento Humano elige también el cliente interno de la otra sociedad
+      // (`profileScopeEditable`); en edición `hrProfileOverride` es false y el filtro sigue igual.
       const scopedSocietyId = isEdit ? selectedSocietyId : derivedSocietyId;
-      const controlledClients = (!canChooseProfileScopeFreely && scopedSocietyId)
+      const controlledClients = (!profileScopeEditable && scopedSocietyId)
         ? allInternalClients.filter((client) => administrativeSocietyIdByNit[client.unique_tax_id] === scopedSocietyId)
         : allInternalClients;
       // Historical administrative engagements remain editable. Their existing client
@@ -751,7 +763,7 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
         ? [...controlledClients, historicalClient]
         : controlledClients;
     },
-    [administrativeInternalClients, administrativeSocietyIdByNit, canChooseProfileScopeFreely, clientOptions, derivedSocietyId, isEdit, selectedClientId, selectedSocietyId]
+    [administrativeInternalClients, administrativeSocietyIdByNit, profileScopeEditable, clientOptions, derivedSocietyId, isEdit, selectedClientId, selectedSocietyId]
   );
   const internalClientIds = useMemo(
     () => new Set((administrativeInternalClients ?? []).map((client) => client.client_id)),
@@ -853,6 +865,11 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
   // Destructure isDirty before effects that depend on it
   const { isDirty } = form.formState;
 
+  // 1116-238: campos de la tríada que Talento Humano eligió a mano en este alta. Un ref y no
+  // `getFieldState().isDirty`: la siembra usa `shouldDirty: false`, que no mueve la baseline de RHF
+  // (0922-195 H6), así que `isDirty` no distingue con fiabilidad "sembrado" de "elegido".
+  const profileOverriddenRef = useRef(new Set<"practica" | "oficina">());
+
   // BUG 0817-180 (reemplaza 0625-148): siembra sociedad/práctica/oficina desde la ficha del
   // creador restringido — nunca antes de que rol, ficha y catálogo de servicios resuelvan, para
   // no pisar una elección válida en plena carrera de carga. `shouldDirty: false`: es clasificación
@@ -866,16 +883,21 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
     // `shouldDirty: false` (ver EngagementForm.selfAssignment.test.tsx, "la siembra no marca el
     // formulario como sucio"). Mismo criterio que el efecto de año fiscal derivado (más abajo,
     // `shouldValidate: false`).
-    if (derivedSocietyId !== undefined && form.getValues("society_id") !== derivedSocietyId) {
+    //
+    // 1116-238: con `hrProfileOverride` (Talento Humano en el alta administrativa) la sociedad NO se
+    // siembra: la deriva el cliente interno elegido, y re-sembrarla desde la ficha en una recarga
+    // (profileLoading true -> false) rompería la pareja cliente <-> sociedad que exige 0722-160.
+    // Práctica/oficina sí se precargan, pero nunca pisan lo que el usuario ya eligió a mano.
+    if (!hrProfileOverride && derivedSocietyId !== undefined && form.getValues("society_id") !== derivedSocietyId) {
       form.setValue("society_id", derivedSocietyId, { shouldDirty: false, shouldValidate: false });
     }
-    if (derivedPractica !== undefined && form.getValues("practica") !== derivedPractica) {
+    if (derivedPractica !== undefined && !profileOverriddenRef.current.has("practica") && form.getValues("practica") !== derivedPractica) {
       form.setValue("practica", derivedPractica, { shouldDirty: false, shouldValidate: false });
     }
-    if (derivedOficina !== undefined && form.getValues("oficina") !== derivedOficina) {
+    if (derivedOficina !== undefined && !profileOverriddenRef.current.has("oficina") && form.getValues("oficina") !== derivedOficina) {
       form.setValue("oficina", derivedOficina, { shouldDirty: false, shouldValidate: false });
     }
-  }, [isEdit, canChooseProfileScopeFreely, profileLoading, derivedSocietyId, derivedPractica, derivedOficina, form]);
+  }, [isEdit, canChooseProfileScopeFreely, hrProfileOverride, profileLoading, derivedSocietyId, derivedPractica, derivedOficina, form]);
 
   // Función: el creador sin elección libre queda fijo en Cliente — nunca una elección, así que
   // no espera a ningún catálogo (a diferencia de la tríada de arriba). `shouldValidate: false`
@@ -1696,6 +1718,8 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
   // flags, and stay on the page. form.reset() clears isDirty, so no LeavePageDialog fires.
   const handleCreateAnother = () => {
     setCreatedInfo(null);
+    // 1116-238: el alta nueva vuelve a precargar práctica/oficina de la ficha.
+    profileOverriddenRef.current.clear();
     form.reset({
       engagement_name: "",
       anio_fiscal: suggestFiscalYear(),
@@ -1703,7 +1727,8 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
       practica: canChooseProfileScopeFreely ? undefined : derivedPractica,
       funcion: administrativeMode ? 0 : FUNCION_CLIENTE,
       taxonomy_id: undefined,
-      society_id: canChooseProfileScopeFreely ? undefined : derivedSocietyId,
+      // 1116-238: para Talento Humano la sociedad sale del cliente interno, que también se vacía.
+      society_id: canChooseProfileScopeFreely || hrProfileOverride ? undefined : derivedSocietyId,
       client_id: "",
       partner_id: "",
       manager_id: "",
@@ -2061,7 +2086,8 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
                       </SelectContent>
                     </Select>
                     {/* BUG 0817-180: el creador restringido ve estos tres campos pre-llenados
-                        y bloqueados — la elección libre es solo de admin/senior_partner.
+                        y bloqueados — la elección libre es solo de admin/senior_partner (y, desde
+                        1116-238, de Talento Humano en el alta administrativa, vía cliente interno).
                         0722-160: en el alta de una función administrativa la sociedad sale del
                         cliente interno para cualquier rol, así que el motivo del bloqueo es otro. */}
                     {!isEdit && isAdministrativeFunction ? (
@@ -2391,8 +2417,14 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
                   <FormItem>
                     <FormLabel>{t("engagement.oficina")} <span className="text-destructive">*</span></FormLabel>
                     <Select
-                      disabled={isEdit || !canChooseProfileScopeFreely}
-                      onValueChange={(v) => field.onChange(Number(v))}
+                      disabled={isEdit || !profileScopeEditable}
+                      // 1116-238: un "" espurio de Radix sería `Number("") = 0` ("Ambos") y además
+                      // marcaría la oficina como elegida a mano, así que se ignora como en Práctica.
+                      onValueChange={(v) => {
+                        if (v === "") return;
+                        profileOverriddenRef.current.add("oficina");
+                        field.onChange(Number(v));
+                      }}
                       value={field.value != null ? String(field.value) : ""}
                     >
                       <FormControl><SelectTrigger className="[&_svg]:text-info [&_svg]:opacity-100"><SelectValue placeholder={t("engagement.selectOficina")} /></SelectTrigger></FormControl>
@@ -2402,7 +2434,7 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
                         <SelectItem value="2">{t("engagement.oficina_santaCruz")}</SelectItem>
                       </SelectContent>
                     </Select>
-                    {!isEdit && !canChooseProfileScopeFreely && (
+                    {!isEdit && !profileScopeEditable && (
                       <p className="text-xs text-muted-foreground">{t("engagement.profileScopeHint")}</p>
                     )}
                     <FormMessage />
@@ -2416,7 +2448,11 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
                       disabled={serviceSelectDisabled}
                       // BUG 0922-195: mismo blindaje que Sociedad — un "" espurio de Radix aquí
                       // se convertía en `Number("") = 0`, un código de práctica potencialmente real.
-                      onValueChange={(v) => { if (v !== "") field.onChange(Number(v)); }}
+                      onValueChange={(v) => {
+                        if (v === "") return;
+                        profileOverriddenRef.current.add("practica");
+                        field.onChange(Number(v));
+                      }}
                       value={field.value != null ? String(field.value) : ""}
                     >
                       <FormControl><SelectTrigger className="[&_svg]:text-info [&_svg]:opacity-100"><SelectValue placeholder={t("engagement.selectPractica")} /></SelectTrigger></FormControl>
@@ -2428,7 +2464,7 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
                         ))}
                       </SelectContent>
                     </Select>
-                    {!isEdit && !canChooseProfileScopeFreely && (
+                    {!isEdit && !profileScopeEditable && (
                       <p className="text-xs text-muted-foreground">{t("engagement.profileScopeHint")}</p>
                     )}
                     <FormMessage />
