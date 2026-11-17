@@ -1710,6 +1710,49 @@ BEGIN
   RAISE NOTICE 'CHECK TH-8 OK: la exención no alcanza a otros roles';
 END $$;
 
+-- TH-9 (review de Codex): un INSERT REST directo no pasa por las validaciones del RPC, y con la exención la igualdad con
+-- la ficha ya no las garantiza. El trigger debe rechazar práctica NULL/inactiva y oficina NULL para TH.
+CREATE FUNCTION pg_temp.th_insert_direct(p_n integer, p_name text, p_oficina smallint, p_practica smallint)
+RETURNS text
+LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM pg_temp.impersonate(pg_temp.u(p_n));
+  EXECUTE 'SET LOCAL ROLE authenticated';
+  INSERT INTO public.engagements (client_id, engagement_name, engagement_code, funcion, oficina, practica, fecha_cierre,
+                                  start_date, end_date, work_order_required, approval_required, is_internal,
+                                  society_id, manager_id)
+  VALUES ('c1000000-0000-4000-8000-000000000161', p_name, p_name, 0, p_oficina, p_practica, '2026-03-31',
+          (now() AT TIME ZONE 'America/La_Paz')::date, '2099-12-31', true, true, true,
+          (SELECT society_id FROM public.society WHERE name = 'Ruizmier Jauregui S.R.L.'), pg_temp.s(4));
+  EXECUTE 'RESET ROLE';
+  RETURN NULL;
+EXCEPTION WHEN OTHERS THEN
+  EXECUTE 'RESET ROLE';
+  RETURN SQLERRM;
+END $$;
+
+DO $$
+DECLARE v_err text;
+BEGIN
+  v_err := pg_temp.th_insert_direct(6, 'R1116 TH-9a', 2::smallint, NULL);
+  IF v_err IS NULL OR v_err NOT LIKE '%practica invalida o inactiva%' THEN
+    RAISE EXCEPTION '1116-238 FAIL TH-9 — INSERT directo de TH con práctica NULL no se rechazó por su regla: %', v_err;
+  END IF;
+
+  UPDATE public.practicas SET is_active = false WHERE code = 9;
+  v_err := pg_temp.th_insert_direct(7, 'R1116 TH-9b', 2::smallint, 9::smallint);
+  UPDATE public.practicas SET is_active = true WHERE code = 9;
+  IF v_err IS NULL OR v_err NOT LIKE '%practica invalida o inactiva%' THEN
+    RAISE EXCEPTION '1116-238 FAIL TH-9 — INSERT directo de TH con práctica inactiva no se rechazó por su regla: %', v_err;
+  END IF;
+
+  v_err := pg_temp.th_insert_direct(6, 'R1116 TH-9c', NULL, 9::smallint);
+  IF v_err IS NULL OR v_err NOT LIKE '%oficina invalida%' THEN
+    RAISE EXCEPTION '1116-238 FAIL TH-9 — INSERT directo de TH con oficina NULL no se rechazó por su regla: %', v_err;
+  END IF;
+  RAISE NOTICE 'CHECK TH-9 OK: un INSERT directo de TH no deja práctica NULL/inactiva ni oficina NULL';
+END $$;
+
 DO $$ BEGIN RAISE NOTICE '1110-220 ROLES: ALL CHECKS PASSED (rolled back)'; END $$;
 
 ROLLBACK;
