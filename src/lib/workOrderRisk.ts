@@ -211,9 +211,18 @@ export function riskListGroups(row: RiskWorkOrderRow): Set<RiskListGroup> {
   return groups;
 }
 
-/** Filtro activo al abrir `/risks`: Emergencia si existe alguna OT de emergencia; si no, Pendiente. */
-export function defaultRiskFilter(rows: readonly RiskWorkOrderRow[]): "emergency" | "pending" {
-  return rows.some((r) => riskListGroups(r).has("emergency")) ? "emergency" : "pending";
+/**
+ * Filtro activo al abrir `/risks`: Emergencia si existe alguna OT de emergencia; si no, Pendiente si hay
+ * alguna; si no, Aprobado por Riesgos si hay alguna; y si tampoco, Todas (para no abrir en una lista vacía
+ * cuando solo hay rechazadas o finalizadas). Una lista sin filas abre en Pendiente.
+ */
+export function defaultRiskFilter(rows: readonly RiskWorkOrderRow[]): RiskListFilter {
+  if (rows.length === 0) return "pending";
+  const has = (group: RiskListGroup) => rows.some((r) => riskListGroups(r).has(group));
+  if (has("emergency")) return "emergency";
+  if (has("pending")) return "pending";
+  if (has("approved")) return "approved";
+  return "all";
 }
 
 /** Aplica el filtro de estado; "Todas" devuelve todo. El orden del servidor se conserva. */
