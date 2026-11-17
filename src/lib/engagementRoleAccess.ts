@@ -77,6 +77,19 @@ export function showsClientEngagementsMenu(roleKey: string | null | undefined): 
   return !roleKey || !(HIDDEN_CLIENT_ENGAGEMENTS_MENU_ROLE_KEYS as readonly string[]).includes(roleKey);
 }
 
+/**
+ * `role_key` a los que se oculta "Matriz de Trabajo" y "Órdenes de Trabajo" del menú: el Supervisor de
+ * Riesgos conserva `worksheet.read` / `work_order.read` con alcance assigned_engagements (migración
+ * 0817-180), pero no se le asigna a encargos de Cliente (decisión del operador, 2026-10-26) y revisa las
+ * OT desde /risks, así que ambas pantallas le salen siempre vacías. Solo oculta el menú: las rutas y los
+ * permisos no cambian.
+ */
+export const HIDDEN_WORK_MENUS_ROLE_KEYS = ["risk_supervisor"] as const;
+
+export function showsWorkMatrixAndOrdersMenus(roleKey: string | null | undefined): boolean {
+  return !roleKey || !(HIDDEN_WORK_MENUS_ROLE_KEYS as readonly string[]).includes(roleKey);
+}
+
 export interface EngagementEditTarget {
   manager_id: string | null;
   partner_id: string | null;

@@ -10,6 +10,7 @@ import {
   canWriteAdministrativeWork,
   isAdministrativeCreator,
   isAdministrativeOnlyCreator,
+  showsWorkMatrixAndOrdersMenus,
   type EngagementEditTarget,
 } from "@/lib/engagementRoleAccess";
 
@@ -222,5 +223,17 @@ describe("canEditEngagement — espejo de las políticas UPDATE de engagements",
 
   it("un created_by_staff_id ausente no coincide con nadie", () => {
     expect(access({ target: { manager_id: OTHER, partner_id: OTHER, funcion: 1 } })).toBe(false);
+  });
+});
+
+describe("showsWorkMatrixAndOrdersMenus", () => {
+  it("oculta Matriz y Órdenes de Trabajo solo al Supervisor de Riesgos", () => {
+    expect(showsWorkMatrixAndOrdersMenus("risk_supervisor")).toBe(false);
+  });
+
+  it("los demás roles, y el rol aún sin resolver, los siguen viendo", () => {
+    for (const role of ["admin", "risk_partner", "partner", "manager", "hr_manager", "accounting_manager", null, undefined]) {
+      expect(showsWorkMatrixAndOrdersMenus(role)).toBe(true);
+    }
   });
 });
