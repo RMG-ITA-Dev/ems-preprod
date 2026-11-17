@@ -535,7 +535,11 @@
     "createIndustry": "Crear Industria",
     "deleteIndustry": "Eliminar Industria",
     "placeholder": "ej., Banca, Minería",
-    "selectFiscalYear": "Seleccionar cierre fiscal"
+    "selectFiscalYear": "Seleccionar cierre fiscal",
+    "deleteBlockedTitle": "No se puede eliminar la industria",
+    "deleteBlockedActive": "\"{{name}}\" tiene clientes asociados. Puede inactivarla: dejará de ofrecerse en nuevas selecciones y los clientes existentes la conservan.",
+    "deleteBlockedInactive": "\"{{name}}\" tiene clientes asociados. Ya está inactiva, así que no se ofrece en nuevas selecciones y los clientes existentes la conservan.",
+    "inactivateAction": "Inactivar industria"
   },
   "category": {
     "name": "Nombre de Categoría",
