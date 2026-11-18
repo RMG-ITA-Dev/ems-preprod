@@ -78,10 +78,12 @@ export default {
         /* --- Ruizmier Brand Tokens --- */
         brand: {
           teal: "hsl(var(--brand-teal))",
+          "teal-text": "hsl(var(--brand-teal-text))",
           navy: "hsl(var(--brand-navy))",
           gray: "hsl(var(--brand-gray))",
           gold: "hsl(var(--brand-gold))",
           purple: "hsl(var(--brand-purple))",
+          "purple-text": "hsl(var(--brand-purple-text))",
           blue: "hsl(var(--brand-blue))",
           "blue-light": "hsl(var(--brand-blue-light))",
         },

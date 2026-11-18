@@ -94,10 +94,12 @@ export function AppHeader({ title = "Dashboard", focusMode }: AppHeaderProps) {
           )}
         />
         <span
-          className="hidden xl:inline font-bold text-primary text-xl leading-none whitespace-nowrap"
+          className="hidden xl:inline font-bold text-brand-teal-text text-xl leading-none whitespace-nowrap"
           style={{ fontFamily: '"IBM Plex Sans", system-ui, sans-serif' }}
         >
-          RuizmierGroup - EMS 2.0
+          {/* Dark mode: only "EMS 2.0" keeps the teal, so the brand does not compete with the page
+              title; in light mode the whole name stays teal. */}
+          <span className="dark:text-foreground">RuizmierGroup - </span>EMS 2.0
         </span>
       </div>
 
@@ -114,14 +116,15 @@ export function AppHeader({ title = "Dashboard", focusMode }: AppHeaderProps) {
         </div>
         {/* Name only from lg; below that it is in the avatar menu. */}
         <span
-          className="text-base font-bold text-brand-purple truncate max-w-48 hidden lg:inline"
+          className="text-base font-bold text-brand-purple-text truncate max-w-48 hidden lg:inline"
           title={displayName || t("common.user")}
         >
           {displayName || t("common.user")}
         </span>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <button className="h-9 w-9 rounded-full bg-accent flex items-center justify-center cursor-pointer hover:opacity-90 transition-opacity flex-shrink-0">
+            {/* En oscuro, bg-accent casi se funde con el header (2:1); el anillo marca el contorno. */}
+            <button className="h-9 w-9 rounded-full bg-accent dark:ring-1 dark:ring-foreground/40 flex items-center justify-center cursor-pointer hover:opacity-90 transition-opacity shrink-0">
               {profilePhoto ? (
                 <img src={profilePhoto} alt={displayName ?? ""} className="h-full w-full rounded-full object-cover" />
               ) : (

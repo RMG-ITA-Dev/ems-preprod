@@ -82,10 +82,15 @@
 
     /* --- Custom Tokens for Reference --- */
     --brand-teal: 186 100% 29%;
+    /* Teal para TEXTO de marca (no para fondos con texto blanco). En claro es igual a --primary;
+       en oscuro se aclara para que destaque sobre las superficies azul oscuro. */
+    --brand-teal-text: 186 100% 29%;
     --brand-navy: 213 77% 25%;
     --brand-gray: 215 12% 40%;
     --brand-gold: 41 76% 61%;
     --brand-purple: 255 82% 65%;
+    /* Púrpura para TEXTO; en claro igual a --brand-purple. */
+    --brand-purple-text: 255 82% 65%;
     --brand-blue: 217 58% 39%;
     --brand-blue-light: 226 33% 57%;
 
@@ -154,8 +159,15 @@
 
     /* BRAND COLORS (dark mode overrides) */
     --brand-teal: 186 100% 35%;
+    /* 5.9:1 sobre --card (con --primary, 4.5:1 y se veía apagado). Saturación moderada: con
+       186 70% 55% parecía neón y le ganaba al título. No reemplaza a --primary: ese es fondo
+       de botones con texto blanco y no puede aclararse. */
+    --brand-teal-text: 186 55% 50%;
     --brand-navy: 213 60% 70%;
     --brand-purple: 255 80% 72%;
+    /* Púrpura para TEXTO (nombre del usuario): 5.7:1 sobre --card. --brand-purple da 4.5:1 y
+       no puede aclararse porque es fondo de los botones Agregar/Guardar con texto blanco. */
+    --brand-purple-text: 255 70% 76%;
     --brand-gold: 41 80% 65%;
     --brand-gray: 210 15% 55%;
     --brand-blue: 217 58% 39%;
