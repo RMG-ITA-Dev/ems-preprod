@@ -350,7 +350,7 @@ export function assertTarget(config, env) {
 }
 const checkpoint = (ctx, patch) => { ctx.journal = { ...ctx.journal, ...patch, updatedAt: new Date().toISOString() }; writeJson(ctx.journalFile, ctx.journal); return ctx.journal; };
 const requireState = (ctx, state) => { if (STATES.indexOf(ctx.journal.state) > STATES.indexOf(state)) return; checkpoint(ctx, { state }); };
-const inputsFor = (config) => Object.fromEntries([...INPUT_NAMES, ...OPTIONAL_INPUT_NAMES.filter((name) => config.inputs[name])].map((name) => [name, readInput(config.inputs[name], name)]));
+const inputsFor = (config) => Object.fromEntries([...INPUT_NAMES, ...OPTIONAL_INPUT_NAMES.filter((name) => config.inputs[name])].map((name) => [name, readInput(config.inputs[name], name, { manifest: config.manifest })]));
 // Valida las entradas y, con el contrato D41, ancla el archivo lateral de aprobaciones al manifiesto (filas y SHA-256 del archivo).
 function validatedInputs(ctx) {
   const inputs = validateInputs(inputsFor(ctx.config), { enforceExpected: true, manifest: ctx.config.manifest, environment: ctx.config.environment });

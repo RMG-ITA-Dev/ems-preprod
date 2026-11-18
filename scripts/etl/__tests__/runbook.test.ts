@@ -41,25 +41,30 @@ describe("runbook ETL F1→F3: guardas estáticas", () => {
     expect(read("11-recover-reset.sh")).toContain('drop_phrase="DROP fund_request_number_seq ${PROJECT_REF}"');
     expect(read("run.sh")).toMatch(/\[\[ "\$ENV_NAME" != "local" && "\$n" != "00" \]\]/);
     expect(read("50-reconcile.sh")).toMatch(/\[\[ "\$ENV_NAME" != "local" \]\] && rb_die "L9 es requisito/);
-    expect(read("00-preflight.sh")).toContain("git diff --quiet origin/development -- supabase/migrations");
+    expect(read("00-preflight.sh")).toContain("git diff --quiet origin/${PROD_BASE} -- supabase/migrations");
   });
-  // Review de Codex (PR #428): el pre-vuelo de producción debe poder correr también desde la rama de integración (development, porque main está protegido); local y Test siguen exigiendo feat/ETL.
-  it("el pre-vuelo acepta feat/ETL en todos los destinos y development solo en producción; main nunca", () => {
+  // Reviews de Codex y Greptile (PR #428): producción debe poder correr desde la rama de referencia; por política (docs/operations.md) esa rama es main, y development
+  // solo vale como EXCEPCIÓN declarada de forma explícita (ETL_PRODUCTION_BASE_BRANCH=development) mientras main esté protegido. Local y Test siguen exigiendo feat/ETL.
+  it("el pre-vuelo acepta feat/ETL en todos los destinos y la rama de referencia solo en producción (main por defecto)", () => {
     const pre = read("00-preflight.sh");
-    expect(pre).toContain('if [[ "$branch" == "feat/ETL" || ( "$ENV_NAME" == "production" && "$branch" == "development" ) ]]');
+    expect(pre).toContain('PROD_BASE="${ETL_PRODUCTION_BASE_BRANCH:-main}"');
+    expect(pre).toContain('if [[ "$branch" == "feat/ETL" || ( "$ENV_NAME" == "production" && "$branch" == "$PROD_BASE" ) ]]');
+    expect(pre).toContain('[[ "$PROD_BASE" == "main" || "$PROD_BASE" == "development" ]]');
+    expect(pre).toContain("EXCEPCIÓN DECLARADA");
   });
-  it.skipIf(!hasBash)("la regla de rama del pre-vuelo: development solo vale en producción y main nunca", () => {
+  it.skipIf(!hasBash)("la regla de rama del pre-vuelo: main por defecto; development solo con la excepción declarada; nunca en Test ni en local", () => {
     const line = read("00-preflight.sh").split(/\r?\n/).find((l) => l.startsWith('if [[ "$branch" == "feat/ETL"')) ?? "";
     const cond = line.replace(/^if /, "").replace(/; then[\s\S]*$/, "");
     expect(cond).toMatch(/^\[\[ .* \]\]$/);
-    const accepts = (env: string, branch: string) => {
-      try { execFileSync("bash", ["-c", `ENV_NAME=${env}; branch=${branch}; ${cond}`], { stdio: "pipe" }); return true; } catch { return false; }
+    const accepts = (env: string, branch: string, base = "main") => {
+      try { execFileSync("bash", ["-c", `ENV_NAME=${env}; branch=${branch}; PROD_BASE=${base}; ${cond}`], { stdio: "pipe" }); return true; } catch { return false; }
     };
     for (const env of ["local", "test", "production"]) expect(accepts(env, "feat/ETL"), `${env} feat/ETL`).toBe(true);
-    expect(accepts("production", "development")).toBe(true);
-    expect(accepts("test", "development")).toBe(false);
-    expect(accepts("local", "development")).toBe(false);
-    expect(accepts("production", "main")).toBe(false);
+    expect(accepts("production", "main")).toBe(true);                              // por defecto la referencia es main (docs/operations.md: «main is production»)
+    expect(accepts("production", "development")).toBe(false);                      // sin excepción declarada, development NO vale
+    expect(accepts("production", "development", "development")).toBe(true);        // excepción declarada
+    expect(accepts("production", "main", "development")).toBe(false);
+    for (const env of ["test", "local"]) for (const other of ["main", "development"]) expect(accepts(env, other, other), `${env} ${other}`).toBe(false);
     expect(accepts("production", "test/k6-prod")).toBe(false);
   });
   const bashLib = (script: string, input = "", env: Record<string, string> = {}) => {
@@ -138,9 +143,9 @@ describe("runbook ETL F1→F3: guardas estáticas", () => {
     const tmp = mkdtempSync(path.join(os.tmpdir(), "etl-git-"));
     const sh = (cmd: string, cwd = tmp) => execFileSync("bash", ["-c", cmd], { cwd, stdio: "pipe" }).toString();
     const g = "git -c user.name=t -c user.email=t@t";
-    sh(`git init -q --bare remote.git && git clone -q remote.git a 2>/dev/null && cd a && git checkout -q -b feat/ETL && echo 1 > f && git add f && ${g} commit -qm 1 && git push -q origin feat/ETL && git push -q origin HEAD:main`);
+    sh(`git init -q --bare remote.git && git clone -q remote.git a 2>/dev/null && cd a && git checkout -q -b feat/ETL && echo 1 > f && git add f && ${g} commit -qm 1 && git push -q origin feat/ETL && git push -q origin HEAD:main && git push -q origin HEAD:development`);
     sh(`git clone -q remote.git b 2>/dev/null && cd b && git checkout -q feat/ETL && echo 2 >> f && ${g} commit -qam 2 && git push -q origin feat/ETL`);
-    const run = (env: string) => sh(`rb_pass() { echo "PASS $*"; }; rb_warn() { echo "WARN $*"; }; rb_info() { :; }; ENV_NAME=${env}; fail=0; ${section}\necho "FAIL=$fail"`, path.join(tmp, "a"));
+    const run = (env: string, extra = "") => sh(`rb_pass() { echo "PASS $*"; }; rb_warn() { echo "WARN $*"; }; rb_info() { :; }; ${extra ? `${extra}; ` : ""}ENV_NAME=${env}; fail=0; ${section}\necho "FAIL=$fail"`, path.join(tmp, "a"));
     // El remoto avanzó (commit 2) y el origin/feat/ETL de «a» sigue en el commit 1: sin fetch, HEAD == origin/feat/ETL pasaría.
     const stale = run("production");
     expect(stale).toContain("FAIL=1");
@@ -150,7 +155,34 @@ describe("runbook ETL F1→F3: guardas estáticas", () => {
     const fresh = run("production");
     expect(fresh).toContain("FAIL=0");
     expect(fresh).toContain("PASS origin/feat/ETL actualizado (git fetch)");
+    expect(fresh).not.toContain("EXCEPCIÓN DECLARADA");                          // por defecto la referencia es main: sin excepción
     expect(run("local")).toContain("FAIL=0");
+    // La excepción (development en lugar de main) solo existe si se declara, se avisa siempre y solo vale en producción; un valor distinto se rechaza.
+    const exception = run("production", "ETL_PRODUCTION_BASE_BRANCH=development");
+    expect(exception).toContain("FAIL=0");
+    expect(exception).toMatch(/WARN EXCEPCIÓN DECLARADA: producción se compara con development y no con main/);
+    const invalid = run("production", "ETL_PRODUCTION_BASE_BRANCH=staging");
+    expect(invalid).toContain("FAIL=1");
+    expect(invalid).toMatch(/WARN ETL_PRODUCTION_BASE_BRANCH debe ser main o development/);
+    expect(run("test", "ETL_PRODUCTION_BASE_BRANCH=development")).not.toContain("EXCEPCIÓN DECLARADA");
+  });
+  it.skipIf(!hasBash)("producción compara supabase/migrations con la rama de referencia: main por defecto, development solo como excepción declarada", () => {
+    const pre = read("00-preflight.sh");
+    const block = /if \[\[ "\$ENV_NAME" == "production" \]\]; then\r?\n\s+# Producción[\s\S]*?\r?\nfi(?=\r?\n\r?\nrb_info "2\. Coherencia)/.exec(pre)?.[0] ?? "";
+    expect(block).toContain('git fetch -q origin "$PROD_BASE"');
+    expect(block).toContain("git diff --quiet origin/${PROD_BASE} -- supabase/migrations");
+    const tmp = mkdtempSync(path.join(os.tmpdir(), "etl-mig-"));
+    const sh = (cmd: string, cwd = tmp) => execFileSync("bash", ["-c", cmd], { cwd, stdio: "pipe" }).toString();
+    const g = "git -c user.name=t -c user.email=t@t";
+    // main trae la migración 1; development trae las migraciones 1 y 2 (es lo que pasa con una rama integrada pero aún no promovida). El árbol de trabajo = development.
+    sh(`git init -q --bare remote.git && git clone -q remote.git a 2>/dev/null && cd a && git checkout -q -b feat/ETL && mkdir -p supabase/migrations && echo 1 > supabase/migrations/1.sql && git add . && ${g} commit -qm 1 && git push -q origin HEAD:main && echo 2 > supabase/migrations/2.sql && git add . && ${g} commit -qm 2 && git push -q origin HEAD:development`);
+    const run = (base: string) => sh(`rb_pass() { echo "PASS $*"; }; rb_warn() { echo "WARN $*"; }; ENV_NAME=production; fail=0; PROD_BASE=${base}; ${block}\necho "FAIL=$fail"`, path.join(tmp, "a"));
+    const vsMain = run("main");
+    expect(vsMain).toContain("FAIL=1");
+    expect(vsMain).toMatch(/WARN supabase\/migrations difiere de origin\/main/);
+    const vsDev = run("development");
+    expect(vsDev).toContain("FAIL=0");
+    expect(vsDev).toContain("PASS supabase/migrations idéntico a origin/development");
   });
   it("el runbook borra las claves heredadas antes de cargar el .env del destino y comprueba su claim ref", () => {
     const lib = read("lib.sh");

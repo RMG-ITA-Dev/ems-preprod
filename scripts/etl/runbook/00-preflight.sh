@@ -10,14 +10,21 @@ fail=0
 
 rb_info "1. Repositorio"
 branch="$(git rev-parse --abbrev-ref HEAD)"
-# Local y Test corren desde feat/ETL. Producción admite además development: main está protegido y no se alcanza, así que development es la rama de integración y de despliegue
-# (y entonces la comparación de migraciones con origin/development de más abajo es trivial). Cualquier otra rama, incluida main, se rechaza.
-if [[ "$branch" == "feat/ETL" || ( "$ENV_NAME" == "production" && "$branch" == "development" ) ]]; then rb_pass "rama ${branch}"; else rb_warn "rama actual: $branch (se esperaba feat/ETL$( [[ "$ENV_NAME" == "production" ]] && printf ' o development'))"; fail=1; fi
+# Rama de referencia de producción. La política del repositorio (docs/operations.md) dice «main is production; development reaching main is a separate, deliberate promotion step»,
+# así que por defecto es main. Mientras main esté protegido y no se pueda promover desde development, el operador declara la EXCEPCIÓN de forma explícita con
+# ETL_PRODUCTION_BASE_BRANCH=development (nunca implícita; se avisa en cada pre-vuelo y debe estar aprobada por el responsable del repositorio). Cualquier otro valor se rechaza.
+PROD_BASE="${ETL_PRODUCTION_BASE_BRANCH:-main}"
+if [[ "$ENV_NAME" == "production" ]]; then
+  [[ "$PROD_BASE" == "main" || "$PROD_BASE" == "development" ]] || { rb_warn "ETL_PRODUCTION_BASE_BRANCH debe ser main o development (valor actual: ${PROD_BASE})"; fail=1; }
+  [[ "$PROD_BASE" == "main" ]] || rb_warn "EXCEPCIÓN DECLARADA: producción se compara con ${PROD_BASE} y no con main (docs/operations.md: main es producción). Debe estar aprobada por el responsable del repositorio."
+fi
+# Local y Test corren desde feat/ETL. Producción admite además la rama de referencia (main por defecto). Cualquier otra rama se rechaza.
+if [[ "$branch" == "feat/ETL" || ( "$ENV_NAME" == "production" && "$branch" == "$PROD_BASE" ) ]]; then rb_pass "rama ${branch}"; else rb_warn "rama actual: $branch (se esperaba feat/ETL$( [[ "$ENV_NAME" == "production" ]] && printf ' o %s' "$PROD_BASE"))"; fail=1; fi
 # Las comparaciones con origin deben hacerse contra el estado ACTUAL del remoto: una referencia origin/<rama> vieja haría pasar el «HEAD == origin»
 # con código desactualizado (review de Codex, PR #428). Se actualiza antes de comparar; si no se puede, no se puede verificar y es un hallazgo.
 if [[ "$ENV_NAME" != "local" ]]; then
   if git fetch -q origin "$branch" 2>/dev/null; then rb_pass "origin/${branch} actualizado (git fetch)"; else rb_warn "no se pudo actualizar origin/${branch} (git fetch falló): no se puede verificar HEAD == origin"; fail=1; fi
-  if [[ "$ENV_NAME" == "production" && "$branch" != "development" ]]; then git fetch -q origin development 2>/dev/null || { rb_warn "no se pudo actualizar origin/development (git fetch falló)"; fail=1; }; fi
+  if [[ "$ENV_NAME" == "production" && "$branch" != "$PROD_BASE" ]]; then git fetch -q origin "$PROD_BASE" 2>/dev/null || { rb_warn "no se pudo actualizar origin/${PROD_BASE} (git fetch falló)"; fail=1; }; fi
 fi
 tracked_dirty="$(git status --porcelain --untracked-files=no | wc -l | tr -d ' ')"
 if [[ "$tracked_dirty" == "0" ]]; then rb_pass "sin cambios sin commit en archivos versionados"; else rb_warn "$tracked_dirty archivos versionados con cambios sin commit"; [[ "$ENV_NAME" != "local" ]] && fail=1; fi
@@ -28,10 +35,10 @@ if [[ "$migs" == "$EXPECTED_MIGRATIONS" ]]; then rb_pass "$migs migraciones en e
 untracked_mig="$(git ls-files --others --exclude-standard supabase/migrations | wc -l | tr -d ' ')"
 [[ "$untracked_mig" == "0" ]] && rb_pass "ninguna migración sin versionar" || { rb_warn "$untracked_mig migraciones sin versionar"; fail=1; }
 if [[ "$ENV_NAME" == "production" ]]; then
-  # Producción se despliega desde development (main está protegido y no se alcanza): las migraciones que se apliquen a xcdc deben ser las de development.
-  if git fetch -q origin development 2>/dev/null && git rev-parse --verify -q origin/development >/dev/null; then
-    if git diff --quiet origin/development -- supabase/migrations; then rb_pass "supabase/migrations idéntico a origin/development"; else rb_warn "supabase/migrations difiere de origin/development: producción debe cargarse con las migraciones de development (¿falta el merge del PR a development?)"; fail=1; fi
-  else rb_warn "no se pudo comparar supabase/migrations con origin/development (git fetch falló)"; fail=1; fi
+  # Producción se despliega desde la rama de referencia (main; development solo como excepción declarada): las migraciones que se apliquen a xcdc deben ser las de esa rama.
+  if git fetch -q origin "$PROD_BASE" 2>/dev/null && git rev-parse --verify -q "origin/${PROD_BASE}" >/dev/null; then
+    if git diff --quiet origin/${PROD_BASE} -- supabase/migrations; then rb_pass "supabase/migrations idéntico a origin/${PROD_BASE}"; else rb_warn "supabase/migrations difiere de origin/${PROD_BASE}: producción debe cargarse con las migraciones de ${PROD_BASE} (¿falta el merge del PR a ${PROD_BASE}?)"; fail=1; fi
+  else rb_warn "no se pudo comparar supabase/migrations con origin/${PROD_BASE} (git fetch falló)"; fail=1; fi
 fi
 
 rb_info "2. Coherencia del destino"

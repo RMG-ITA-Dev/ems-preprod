@@ -7,7 +7,11 @@ import { assertEndDateCounts, declared as declaredCount, resolveEndDate } from "
 
 export const EXPENSE_HEADERS = ["legacy_expense_budget_id", "legacy_cot", "legacy_currency_raw", "legacy_exchange_rate", "legacy_expense_type_id", "legacy_amount_usd", "disposition"];
 export const PAYMENT_HEADERS = ["legacy_plan_payment_id", "legacy_cot", "legacy_installment_number", "legacy_detail", "legacy_percentage", "legacy_invoice_date", "legacy_currency_raw", "legacy_exchange_rate", "legacy_fee_with_tax", "proposed_disposition"];
-export const ADMINISTRATIVE_HEADERS = ["legacy_cot", "legacy_fiscal_year", "legacy_sequence", "legacy_internal_client_id", "legacy_engagement_name", "legacy_partner_profile_id", "legacy_approver_profile_id", "legacy_created_date", "legacy_closing_date", "legacy_active_flag", "legacy_creator_profile_id", "legacy_comments", "legacy_evidence_rows", "legacy_evidence_hours", "selector_profile_count", "total_administrative_engagements", "ems_practice_code", "ems_function_code"];
+export const ADMINISTRATIVE_HEADERS_V1 = ["legacy_cot", "legacy_fiscal_year", "legacy_sequence", "legacy_internal_client_id", "legacy_engagement_name", "legacy_partner_profile_id", "legacy_approver_profile_id", "legacy_created_date", "legacy_closing_date", "legacy_active_flag", "legacy_creator_profile_id", "legacy_comments", "legacy_evidence_rows", "legacy_evidence_hours", "selector_profile_count", "total_administrative_engagements"];
+// Contrato vigente (18/11/2026): las 16 columnas anteriores + práctica y función EMS. Los manifiestos que NO declaran f3.administrativeByPracticeFunction conservan el CSV
+// de 16 columnas y la carga 0/0 de siempre (se pueden seguir reproduciendo los snapshots anteriores); el manifiesto v2 y los siguientes exigen las 18.
+export const ADMINISTRATIVE_HEADERS = [...ADMINISTRATIVE_HEADERS_V1, "ems_practice_code", "ems_function_code"];
+export const administrativeHeadersFor = (manifest) => (manifest && !manifest.f3?.administrativeByPracticeFunction ? ADMINISTRATIVE_HEADERS_V1 : ADMINISTRATIVE_HEADERS);
 // 18/11/2026: la práctica y la función EMS de cada administrativa vienen en el CSV (antes eran 0/0 fijos en el cargador).
 // Práctica = código de public.practicas (0 Firmwide, 1 AUD, 2 COM, 3 TAX, 4 PTR, 5 MYA, 6 LEG, 7 GYS). Función: 0 Administrativa, 2 Capacitación (Training), 3 Calidad; la 1 es Cliente y no aplica aquí.
 export const ADMINISTRATIVE_PRACTICE_CODES = Object.freeze([0, 1, 2, 3, 4, 5, 6, 7]);
@@ -58,8 +62,8 @@ export function fingerprint(rows) {
   return createHash("sha256").update(content, "utf8").digest("hex");
 }
 
-export function readInput(file, name) {
-  const headers = INPUT_HEADERS[name];
+export function readInput(file, name, { manifest = null } = {}) {
+  const headers = name === "administrativeEngagements" ? administrativeHeadersFor(manifest) : INPUT_HEADERS[name];
   if (!headers) throw new Fase3InputError(`entrada F3 desconocida: ${name}`, "CONFIG");
   return parseCsv(readFileSync(file, "utf8"), headers, name);
 }
@@ -97,21 +101,23 @@ export function validateClientEngagements(rows) {
 /** Conteo de administrativas por «práctica/función» (p. ej. {"0/0": 22, "1/2": 6}), ordenado por clave. Lo usan la validación contra el manifiesto y el control L1d. */
 export function administrativeClassificationCounts(rows) {
   const counts = {};
-  for (const row of rows) { const k = `${Number(row.ems_practice_code)}/${Number(row.ems_function_code)}`; counts[k] = (counts[k] ?? 0) + 1; }
+  for (const row of rows) { const k = `${Number(row.ems_practice_code ?? 0)}/${Number(row.ems_function_code ?? 0)}`; counts[k] = (counts[k] ?? 0) + 1; }
   return Object.fromEntries(Object.entries(counts).sort(([a], [b]) => a.localeCompare(b)));
 }
 export const formatClassificationCounts = (counts) => Object.entries(counts).map(([k, n]) => `${k}:${n}`).join(", ");
 
 export function validateAdministrativeEngagements(rows) {
   unique(rows, (row) => row.legacy_cot, "COT administrativo");
+  // Con el CSV de 16 columnas (manifiestos anteriores al 18/11/2026) no hay práctica ni función: se cargan 0/0 como siempre. La presencia de las columnas la fija parseCsv según el manifiesto.
+  const classified = rows.length > 0 && "ems_practice_code" in rows[0];
   for (const row of rows) {
     // D12/D22 (10/11/2026): todas las administrativas activas de gestión 2027, sin selector de personal; el total sale del manifiesto.
     if (text(row.legacy_fiscal_year) !== "2027" || !bool01(row.legacy_active_flag, "active_flag")) throw new Fase3InputError(`administrativo fuera de alcance: ${row.legacy_cot}`);
     // El equipo administrativo es socio + gerente (el aprobador del legacy): ambos son obligatorios.
     if (!text(row.legacy_internal_client_id) || !text(row.legacy_partner_profile_id) || !text(row.legacy_approver_profile_id) || !text(row.legacy_engagement_name)) throw new Fase3InputError(`administrativo incompleto: ${row.legacy_cot}`);
     // Práctica y función EMS: enteros del catálogo; sin valor por defecto (una celda vacía es un error, no un 0).
-    if (!/^\d$/.test(text(row.ems_practice_code)) || !ADMINISTRATIVE_PRACTICE_CODES.includes(Number(row.ems_practice_code))) throw new Fase3InputError(`administrativo con práctica EMS inválida: ${row.legacy_cot}`);
-    if (!/^\d$/.test(text(row.ems_function_code)) || !ADMINISTRATIVE_FUNCTION_CODES.includes(Number(row.ems_function_code))) throw new Fase3InputError(`administrativo con función EMS inválida: ${row.legacy_cot}`);
+    if (classified && (!/^\d$/.test(text(row.ems_practice_code)) || !ADMINISTRATIVE_PRACTICE_CODES.includes(Number(row.ems_practice_code)))) throw new Fase3InputError(`administrativo con práctica EMS inválida: ${row.legacy_cot}`);
+    if (classified && (!/^\d$/.test(text(row.ems_function_code)) || !ADMINISTRATIVE_FUNCTION_CODES.includes(Number(row.ems_function_code)))) throw new Fase3InputError(`administrativo con función EMS inválida: ${row.legacy_cot}`);
   }
   return rows;
 }

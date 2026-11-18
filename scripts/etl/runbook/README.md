@@ -38,7 +38,7 @@ Destinos: `--env local` (ensayo E1), `--env test` (ref fijo `slkqdcwwvmjtcbakaji
 (`fase1-db.mjs`, `productionEnableProblems`). Además, `10-reset.sh` pide `RESET PRODUCCION <ref>` y `11-recover-reset.sh` la
 frase `DROP fund_request_number_seq <ref>`. Las claves públicas salen de `ETL_PROD_ENV_FILE` (por defecto
 `.env.production.local`), que no puede contener el ref de Test; el preflight de producción exige además que
-`supabase/migrations` sea idéntico a `origin/development` (main está protegido: development es la rama de integración y de despliegue; producción corre desde `feat/ETL` o `development`). La protección es contra el uso accidental (otra terminal, otra corrida,
+`supabase/migrations` sea idéntico a la rama de referencia de producción: `origin/main` por defecto, porque `docs/operations.md` dice que «main is production» y que llevar development a main es una promoción deliberada. Mientras main esté protegido y no se pueda promover, el operador declara la EXCEPCIÓN de forma explícita con `ETL_PRODUCTION_BASE_BRANCH=development` (el pre-vuelo la avisa en cada corrida; debe estar aprobada por el responsable del repositorio); cualquier otro valor se rechaza. Producción corre desde `feat/ETL` o desde la rama de referencia. La protección es contra el uso accidental (otra terminal, otra corrida,
 otro día), no contra un operador que fabrique la variable a propósito. Lovable sigue vetado en todos los destinos.
 
 Se ejecutan en **Git Bash** (el `bash` de PowerShell puede ser el de WSL), en **una sola terminal** para toda la
