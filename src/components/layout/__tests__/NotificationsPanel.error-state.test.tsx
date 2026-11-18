@@ -107,3 +107,16 @@ describe("NotificationsPanel — error vs. todo al día", () => {
     expect(screen.queryByText("notifications.error")).not.toBeInTheDocument();
   });
 });
+
+// La campana hereda el color del botón: si el ícono trae su propio color, el hover del ghost
+// (hover:text-accent-foreground) no lo aclara y en modo claro queda gris sobre gris.
+describe("NotificationsPanel — color de la campana", () => {
+  it("el color va en el botón y el ícono lo hereda", () => {
+    setup({ bandejaFalla: false, legacyFalla: false });
+    const button = screen.getByRole("button");
+    expect(button.className).toContain("text-muted-foreground");
+    expect(button.className).toContain("hover:text-accent-foreground");
+    const bell = button.querySelector("svg")!;
+    expect(bell.getAttribute("class")).not.toContain("text-muted-foreground");
+  });
+});

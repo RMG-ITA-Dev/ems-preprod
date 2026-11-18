@@ -601,10 +601,13 @@ export function NotificationsPanel() {
         <Button
           variant="ghost"
           size="icon"
-          className="relative flex-shrink-0"
+          // El color va en el botón y el ícono lo hereda: así el hover del ghost
+          // (hover:text-accent-foreground) también lo aclara. Con el color fijo en el ícono,
+          // en modo claro quedaba gris sobre el fondo gris del hover.
+          className="relative shrink-0 text-muted-foreground"
           aria-label={t("notifications.count", { count: total })}
         >
-          <Bell className="h-5 w-5 text-muted-foreground" />
+          <Bell className="h-5 w-5" />
           {/* El total numerico reemplaza al punto de "no leido": el packet pide el numero. */}
           {total > 0 && (
             <span className="absolute -right-0.5 -top-0.5 flex h-[1.05rem] min-w-[1.05rem] items-center justify-center rounded-full bg-destructive px-1 text-[10px] font-semibold leading-none tabular-nums text-destructive-foreground">
