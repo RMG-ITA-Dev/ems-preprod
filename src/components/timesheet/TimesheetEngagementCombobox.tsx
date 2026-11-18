@@ -16,6 +16,7 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { cn } from "@/lib/utils";
+import { normalizeEngagementCode, selectEngagementOptions } from "@/lib/timesheetEngagementOptions";
 import type { ApprovedEngagement } from "@/hooks/useTimesheetWeek";
 
 interface TimesheetEngagementComboboxProps {
@@ -24,6 +25,12 @@ interface TimesheetEngagementComboboxProps {
   onValueChange: (id: string) => void;
   disabled?: boolean;
   placeholder?: string;
+  /**
+   * BUG 1113-230: encargos con asignación propia. Si viene, la lista inicial muestra solo
+   * esos + los administrativos; el resto aparece al escribir su código completo.
+   * undefined = sin filtro (comportamiento previo).
+   */
+  assignedEngagementIds?: Set<string>;
 }
 
 export function TimesheetEngagementCombobox({
@@ -32,14 +39,29 @@ export function TimesheetEngagementCombobox({
   onValueChange,
   disabled = false,
   placeholder,
+  assignedEngagementIds,
 }: TimesheetEngagementComboboxProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
 
+  // El label se resuelve contra la colección completa: una fila en un encargo no asignado
+  // conserva su nombre aunque no esté entre las opciones iniciales.
   const selected = engagements.find((e) => e.engagement_id === value);
+  const options = selectEngagementOptions(engagements, assignedEngagementIds, search);
+  const normalizedSearch = normalizeEngagementCode(search);
+  const isCodeMatch = (eng: ApprovedEngagement) =>
+    normalizedSearch !== "" &&
+    eng.engagement_code != null &&
+    normalizeEngagementCode(eng.engagement_code) === normalizedSearch;
+
+  const handleOpenChange = (next: boolean) => {
+    setOpen(next);
+    if (!next) setSearch("");
+  };
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <Button
           variant="ghost"
@@ -67,17 +89,30 @@ export function TimesheetEngagementCombobox({
         align="start"
       >
         <Command>
-          <CommandInput placeholder={t("timesheet.searchEngagement")} />
+          <CommandInput
+            placeholder={t("timesheet.searchEngagement")}
+            value={search}
+            onValueChange={setSearch}
+          />
+          {assignedEngagementIds && (
+            <p className="px-3 py-1.5 text-xs text-muted-foreground border-b border-border">
+              {t("timesheet.searchByFullCodeHint")}
+            </p>
+          )}
           <CommandList>
             <CommandEmpty>{t("timesheet.noMatchingEngagements")}</CommandEmpty>
             <CommandGroup>
-              {engagements.map((eng) => (
+              {options.map((eng) => (
                 <CommandItem
                   key={eng.engagement_id}
                   value={`${eng.engagement_code ?? ""} ${eng.engagement_name} ${eng.client?.client_legal_name ?? ""}`}
+                  // 1113-230: el filtro difuso de cmdk ocultaría "2026-231-068" contra
+                  // "2026.231.068"; el item que coincide por código completo lleva el texto
+                  // tecleado como keyword para que cmdk también lo deje pasar.
+                  keywords={isCodeMatch(eng) ? [search] : undefined}
                   onSelect={() => {
                     onValueChange(eng.engagement_id);
-                    setOpen(false);
+                    handleOpenChange(false);
                   }}
                 >
                   <Check

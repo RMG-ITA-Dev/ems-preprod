@@ -1768,6 +1768,7 @@
     "selectEngagement": "Seleccionar Encargo",
     "searchEngagement": "Buscar encargo...",
     "noMatchingEngagements": "No se encontraron encargos.",
+    "searchByFullCodeHint": "Para buscar un encargo que no tiene asignado, ingrese su código completo (ej. 2026.231.068).",
     "selectActivity": "Seleccionar actividad",
     "admActivityPlaceholder": "ADM - Administrativa",
     "weekDays": {

@@ -84,6 +84,9 @@ interface TimesheetGridProps {
   // undefined = datos no disponibles -> advisory OFF. Mapa presente (incluso vacío) =
   // autoritativo -> las celdas con horas positivas no cubiertas se marcan.
   assignmentWindows?: SegmentsByEngagement;
+  // BUG 1113-230: encargos con asignación propia; el selector los muestra primero.
+  // undefined = sin filtro (comportamiento previo).
+  assignedEngagementIds?: Set<string>;
 }
 
 export function TimesheetGrid({
@@ -111,6 +114,7 @@ export function TimesheetGrid({
   adminActivityId,
   isFullyApproved = false,
   assignmentWindows,
+  assignedEngagementIds,
 }: TimesheetGridProps) {
   const { t } = useTranslation();
   const upsertEntry = useUpsertTimeEntry();
@@ -863,6 +867,7 @@ export function TimesheetGrid({
                       onValueChange={(val) => handleEngagementChange(row.id, val)}
                       disabled={isRowLocked}
                       placeholder={t("timesheet.selectEngagement")}
+                      assignedEngagementIds={assignedEngagementIds}
                     />
                     {row.engagementId && row.activityId && renderApprovalBadge(row.engagementId, row.activityId)}
                   </div>

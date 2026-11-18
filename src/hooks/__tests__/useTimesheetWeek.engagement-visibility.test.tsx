@@ -40,7 +40,7 @@ function createWrapper() {
 // suite only asserts on engagementsQuery (the RPC), so the other 3 just need to resolve.
 function chainBuilder(data: any[] | Record<string, unknown> | null, error: any = null) {
   const obj: any = {};
-  const methods = ["select", "eq", "in", "or", "order", "not", "is", "gte", "lte", "insert"];
+  const methods = ["select", "eq", "neq", "in", "or", "order", "not", "is", "gte", "lte", "insert", "abortSignal"];
   for (const m of methods) obj[m] = vi.fn().mockReturnValue(obj);
   obj.maybeSingle = vi.fn().mockResolvedValue({ data, error });
   obj.single = vi.fn().mockResolvedValue({ data, error });
@@ -195,5 +195,85 @@ describe("useTimesheetWeek — engagement visibility (BUG 0828-186)", () => {
       "eng-newest",
       "eng-older",
     ]);
+  });
+});
+
+// BUG 1113-230: sugerencias del selector por asignación propia (±2 semanas de la semana mostrada).
+describe("useTimesheetWeek — assignedEngagementIds (BUG 1113-230)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function setupAssignments(result: { data: any[] | null; error: any }) {
+    setupMocks([makeRow({ engagement_id: "eng-1" })]);
+    const builder = chainBuilder(result.data, result.error);
+    const base = mockFrom.getMockImplementation()!;
+    mockFrom.mockImplementation((table: string) =>
+      table === "engagement_assignments" ? builder : base(table),
+    );
+    return builder;
+  }
+
+  it("queries the user's own non-cancelled, non-deleted assignments with a ±14 day margin", async () => {
+    const builder = setupAssignments({ data: [{ engagement_id: "eng-a" }], error: null });
+    // lun 10/11/2026, semana de 5 días -> vie 14/11; margen: 27/10 .. 28/11
+    const { result } = renderHook(() => useTimesheetWeek(new Date(2026, 10, 10), 5), {
+      wrapper: createWrapper(),
+    });
+    await waitFor(() => expect(result.current.assignedEngagementIds).toBeDefined());
+    expect(builder.select).toHaveBeenCalledWith("engagement_id");
+    expect(builder.eq).toHaveBeenCalledWith("staff_id", "staff-1");
+    expect(builder.is).toHaveBeenCalledWith("deleted_at", null);
+    expect(builder.neq).toHaveBeenCalledWith("status", "CANCELLED");
+    expect(builder.lte).toHaveBeenCalledWith("start_date", "2026-11-28");
+    expect(builder.gte).toHaveBeenCalledWith("end_date", "2026-10-27");
+  });
+
+  it("returns a deduplicated Set of engagement ids", async () => {
+    setupAssignments({
+      data: [{ engagement_id: "eng-a" }, { engagement_id: "eng-a" }, { engagement_id: "eng-b" }],
+      error: null,
+    });
+    const { result } = renderHook(() => useTimesheetWeek(new Date(2026, 10, 10)), {
+      wrapper: createWrapper(),
+    });
+    await waitFor(() => expect(result.current.assignedEngagementIds).toBeDefined());
+    expect([...result.current.assignedEngagementIds!].sort()).toEqual(["eng-a", "eng-b"]);
+  });
+
+  it("fails open: an error yields undefined without flagging the week as errored", async () => {
+    setupAssignments({ data: null, error: { message: "boom", code: "42501" } });
+    const { result } = renderHook(() => useTimesheetWeek(new Date(2026, 10, 10)), {
+      wrapper: createWrapper(),
+    });
+    await waitFor(() => expect(result.current.engagements).toHaveLength(1));
+    await waitFor(() =>
+      expect(mockFrom).toHaveBeenCalledWith("engagement_assignments"),
+    );
+    expect(result.current.assignedEngagementIds).toBeUndefined();
+    expect(result.current.isError).toBe(false);
+    expect(result.current.error).toBeNull();
+  });
+
+  it("queries regardless of the Scheduler flag", async () => {
+    vi.stubEnv("VITE_SCHEDULER_ENABLED", "");
+    setupAssignments({ data: [{ engagement_id: "eng-a" }], error: null });
+    const { result } = renderHook(() => useTimesheetWeek(new Date(2026, 10, 10)), {
+      wrapper: createWrapper(),
+    });
+    await waitFor(() => expect(result.current.assignedEngagementIds?.has("eng-a")).toBe(true));
+    vi.unstubAllEnvs();
+  });
+
+  it("re-queries with the new margin when the week changes", async () => {
+    const builder = setupAssignments({ data: [], error: null });
+    const { result, rerender } = renderHook(({ d }) => useTimesheetWeek(d, 5), {
+      wrapper: createWrapper(),
+      initialProps: { d: new Date(2026, 10, 10) },
+    });
+    await waitFor(() => expect(result.current.assignedEngagementIds).toBeDefined());
+    rerender({ d: new Date(2026, 10, 3) });
+    await waitFor(() => expect(builder.gte).toHaveBeenCalledWith("end_date", "2026-10-20"));
+    expect(builder.lte).toHaveBeenCalledWith("start_date", "2026-11-21");
   });
 });
