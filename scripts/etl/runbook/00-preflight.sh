@@ -34,6 +34,11 @@ migs="$(ls supabase/migrations/*.sql | wc -l | tr -d ' ')"
 if [[ "$migs" == "$EXPECTED_MIGRATIONS" ]]; then rb_pass "$migs migraciones en el árbol"; else rb_warn "$migs migraciones (se esperaban $EXPECTED_MIGRATIONS: la Fase 4 no crea archivos de migración nuevos; AVISE a Marcelo)"; fail=1; fi
 untracked_mig="$(git ls-files --others --exclude-standard supabase/migrations | wc -l | tr -d ' ')"
 [[ "$untracked_mig" == "0" ]] && rb_pass "ninguna migración sin versionar" || { rb_warn "$untracked_mig migraciones sin versionar"; fail=1; }
+# Producción: la guarda de código de cada paso (rb_production_code_gate) también rechaza cualquier archivo sin versionar en scripts/etl o supabase/; el pre-vuelo debe decirlo antes del paso 10.
+if [[ "$ENV_NAME" == "production" ]]; then
+  untracked_code="$(git ls-files --others --exclude-standard -- scripts/etl supabase | wc -l | tr -d ' ')"
+  [[ "$untracked_code" == "0" ]] && rb_pass "ningún archivo sin versionar en scripts/etl ni supabase/" || { rb_warn "$untracked_code archivos sin versionar en scripts/etl o supabase/: la guarda de producción los rechazaría"; fail=1; }
+fi
 if [[ "$ENV_NAME" == "production" ]]; then
   # Producción se despliega desde la rama de referencia (main; development solo como excepción declarada): las migraciones que se apliquen a xcdc deben ser las de esa rama.
   if git fetch -q origin "$PROD_BASE" 2>/dev/null && git rev-parse --verify -q "origin/${PROD_BASE}" >/dev/null; then

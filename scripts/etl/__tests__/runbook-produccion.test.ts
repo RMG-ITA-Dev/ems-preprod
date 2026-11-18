@@ -1,9 +1,10 @@
 // Revisión adversarial de Fable (18/11/2026) sobre el PR #428: guardas de producción que debían repetirse en cada paso, evidencia del respaldo,
 // vínculo de la CLI, variables heredadas de la terminal y comprobaciones de contrato. Todo con bash real y repositorios git de juguete; nada toca Supabase.
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import http from "node:http";
 import { describe, expect, it } from "vitest";
 import { KNOWN_REFS } from "../fase1-db.mjs";
 
@@ -36,7 +37,7 @@ describe("producción: la guarda de código se repite en cada paso (rb_productio
     const repo = makeRepo();
     expect(gate(repo).out).toContain("GATE_OK");
     expect(gate(repo, { ETL_PRODUCTION_BASE_BRANCH: "development" }).out).toContain("GATE_OK");
-    expect(gate(repo, { ETL_PRODUCTION_BASE_BRANCH: "staging" })).toMatchObject({ code: expect.not.stringMatching(/^0$/) });
+    expect(gate(repo, { ETL_PRODUCTION_BASE_BRANCH: "staging" }).code).not.toBe(0);
     expect(gate(repo, { ETL_PRODUCTION_BASE_BRANCH: "staging" }).out).toMatch(/debe ser main o development/);
 
     inRepo(repo, "echo 2 >> scripts/etl/x.mjs");
@@ -132,7 +133,7 @@ describe("producción: el vínculo de la CLI vuelve a su valor anterior (rb_rest
     chmodSync(path.join(bin, "supabase"), 0o755);
     const proj = path.join(t, "proj"); mkdirSync(path.join(proj, "supabase", ".temp"), { recursive: true });
     if (linked) writeFileSync(path.join(proj, "supabase", ".temp", "project-ref"), linked);
-    const run = (prev: string, env: Record<string, string> = {}) => withLib(`B="$(cygpath -u "${posix(bin)}")"; export PATH="$B:$PATH"; [ "$(command -v supabase)" = "$B/supabase" ] || { echo "FALTA_SUPABASE_FALSO"; exit 9; }; cd "${posix(proj)}"; rb_restore_link "${prev}"; echo "RC=$?"; if [ -e supabase/.temp/project-ref ]; then echo "VINCULO=$(cat supabase/.temp/project-ref)"; else echo "VINCULO=ninguno"; fi`, env);
+    const run = (prev: string, env: Record<string, string> = {}) => withLib(`B="$(command -v cygpath >/dev/null 2>&1 && cygpath -u "${posix(bin)}" || echo "${posix(bin)}")"; export PATH="$B:$PATH"; [ "$(command -v supabase)" = "$B/supabase" ] || { echo "FALTA_SUPABASE_FALSO"; exit 9; }; cd "${posix(proj)}"; rb_restore_link "${prev}"; echo "RC=$?"; if [ -e supabase/.temp/project-ref ]; then echo "VINCULO=$(cat supabase/.temp/project-ref)"; else echo "VINCULO=ninguno"; fi`, env);
     const calls = () => { const f = path.join(t, "llamadas.log"); return existsSync(f) ? readFileSync(f, "utf8").trim() : ""; };
     return { run, calls };
   };
@@ -206,10 +207,24 @@ describe("producción: comprobaciones de contrato antes de cargar", () => {
   it("40-f3 verifica que chk_engagements_legacy_approval admita las funciones 0, 2 y 3 antes de escribir cualquier configuración o bloque", () => {
     const f3 = read("40-f3.sh");
     expect(f3).toContain("ARRAY[0, 2, 3]");
+    expect(f3).toContain("rb_manifest_f3 f3.administrativeByPracticeFunction");   // del manifiesto de F3, no del de F2
+    expect(f3).not.toContain("rb_manifest f3.administrativeByPracticeFunction");
     expect(f3.indexOf("ARRAY[0, 2, 3]")).toBeLessThan(f3.indexOf("rb_write_config 3"));
     // El texto que compara es el que normaliza Postgres a partir de la migración (funcion IN → = ANY (ARRAY[...])).
     const migration = readFileSync(path.resolve(__dirname, "../../../supabase/migrations/20251204000002_cero_02_functions_tables_views.sql"), "utf8");
     expect(migration).toContain("COALESCE(funcion, -1) = ANY (ARRAY[0, 2, 3])");
+  });
+
+  it.skipIf(!hasBash)("rb_manifest_f3 lee el manifiesto de la configuración base de F3 y no el de F2 (en producción son distintos y solo el de F3 declara la clasificación)", () => {
+    const t = mkdtempSync(path.join(os.tmpdir(), "etl-man-"));
+    const cfg = (name: string, snapshot: string) => { const f = path.join(t, name); writeFileSync(f, JSON.stringify({ snapshot })); return posix(f); };
+    const f2 = cfg("f2.json", "TimeControlDB_20261106_1600_d41");
+    const f3v2 = cfg("f3v2.json", "TimeControlDB_20261106_1600_d41_legacy_total_v2");
+    const f3v1 = cfg("f3v1.json", "TimeControlDB_20261106_1600_d41_legacy_total_v1");
+    const read = (fn: string, f3: string) => withLib(`export BASE_F2_CONFIG="${f2}" BASE_F3_CONFIG="${f3}"; echo "[$(${fn} f3.administrativeByPracticeFunction)]"`).out.trim().split("\n").pop();
+    expect(read("rb_manifest", f3v2)).toBe("[]");                          // el defecto: leer el manifiesto de F2 devuelve vacío y la comprobación se salta
+    expect(read("rb_manifest_f3", f3v2)).toMatch(/^\[\{.*\}\]$/);          // el de F3 sí declara los 9 grupos
+    expect(read("rb_manifest_f3", f3v1)).toBe("[]");                       // un manifiesto anterior no la declara: no se exige la constraint nueva
   });
 
   it("el pre-vuelo no depende del código de salida de mapfile (siempre 0): captura la salida de node y falla si node falla", () => {
@@ -218,5 +233,92 @@ describe("producción: comprobaciones de contrato antes de cargar", () => {
     expect(pre).toMatch(/\)" \|\| rb_die "no se pudieron leer las configuraciones base locales/);
     expect(pre).toContain('mapfile -t files <<< "$pf_list"');
     expect(pre).not.toMatch(/mapfile -t files < <\(/);
+  });
+});
+
+// Reviews de Codex (PR #428, 18/11/2026): la guarda de código debe rechazar también lo que no está versionado, y una anon key opaca (sb_publishable_…) no se puede validar por claim.
+describe("producción: archivos sin versionar que el reset aplicaría", () => {
+  const g = "git -c user.name=t -c user.email=t@t";
+  const sh = (cmd: string, cwd: string) => execFileSync("bash", ["-c", cmd], { cwd, stdio: "pipe" }).toString();
+  const makeRepo = () => {
+    const t = mkdtempSync(path.join(os.tmpdir(), "etl-untracked-"));
+    sh(`git init -q --bare remote.git && git clone -q remote.git a 2>/dev/null && cd a && git checkout -q -b feat/ETL && mkdir -p scripts/etl supabase/tests/local supabase/migrations && echo 1 > scripts/etl/x.mjs && echo 1 > supabase/migrations/1.sql && git add . && ${g} commit -qm 1 && git push -q origin HEAD:main && git push -q origin HEAD:development && git push -q origin HEAD:feat/ETL`, t);
+    return posix(path.join(t, "a"));
+  };
+  const gate = (repo: string) => withLib(`cd "${repo}"; rb_production_code_gate; echo GATE_OK`);
+
+  it.skipIf(!hasBash)("una migración o un helper nuevos sin versionar bloquean (db reset --linked los aplicaría); un archivo ignorado por git, como las configuraciones privadas, no", () => {
+    const repo = makeRepo();
+    expect(gate(repo).out).toContain("GATE_OK");
+    sh("echo 2 > supabase/migrations/2.sql", repo);
+    const migration = gate(repo);
+    expect(migration.code).not.toBe(0);
+    expect(migration.out).toMatch(/archivos sin versionar en scripts\/etl o supabase\//);
+    sh("rm supabase/migrations/2.sql && echo 1 > supabase/tests/local/seed-extra.sql", repo);
+    expect(gate(repo).code).not.toBe(0);
+    sh("rm supabase/tests/local/seed-extra.sql && echo 1 > scripts/etl/nuevo.mjs", repo);
+    expect(gate(repo).code).not.toBe(0);
+    sh("rm scripts/etl/nuevo.mjs", repo);
+    // Las configuraciones privadas que genera el runbook (scripts/etl/*.config.json) están en .gitignore: no cuentan.
+    sh(`echo 'scripts/etl/*.config.json' > .gitignore && git add .gitignore && ${g} commit -qm ignore && git push -q origin HEAD:feat/ETL && echo '{}' > scripts/etl/fase2.production-p001.config.json`, repo);
+    expect(gate(repo).out).toContain("GATE_OK");
+  });
+
+  it("el pre-vuelo de producción avisa de lo mismo antes del paso 10", () => {
+    const pre = read("00-preflight.sh");
+    expect(pre).toContain("git ls-files --others --exclude-standard -- scripts/etl supabase");
+    expect(read("lib.sh")).toContain('git ls-files --others --exclude-standard -- scripts/etl supabase');
+  });
+});
+
+describe("producción: la anon key opaca se verifica contra el endpoint de Auth del proyecto (rb_verify_public_key)", () => {
+  // execFileSync bloquearía el bucle de eventos y el servidor de la prueba no podría responder: aquí bash corre en un proceso asíncrono.
+  const runAsync = (script: string) => new Promise<{ code: number; out: string }>((resolve) => {
+    execFile("bash", ["-c", `exec 2>&1; source "${lib}"; PROJECT_REF=${PROD}; ${script}`], { env: process.env }, (error, stdout) => {
+      const code = error ? (typeof (error as { code?: unknown }).code === "number" ? (error as { code: number }).code : 1) : 0;
+      resolve({ code, out: String(stdout) });
+    });
+  });
+  const serve = (status: number) => new Promise<{ url: string; seen: string[]; close: () => Promise<void> }>((resolve) => {
+    const seen: string[] = [];
+    const server = http.createServer((req, res) => { seen.push(`${req.url}|${String(req.headers.apikey ?? "")}`); res.statusCode = status; res.end("{}"); });
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address() as { port: number };
+      resolve({ url: `http://127.0.0.1:${port}`, seen, close: () => new Promise<void>((r) => { server.close(() => r()); }) });
+    });
+  });
+  const probe = async (status: number) => {
+    const srv = await serve(status);
+    try { const r = await runAsync(`rb_verify_public_key "${srv.url}" "sb_publishable_clave-de-prueba"`); return { ...r, seen: srv.seen }; } finally { await srv.close(); }
+  };
+
+  it.skipIf(!hasBash)("200 la acepta (y se consulta /auth/v1/settings con la cabecera apikey); 401/403 la rechazan como de otro proyecto; 5xx o sin respuesta no se dan por buenas; la clave nunca se imprime", async () => {
+    const ok = await probe(200);
+    expect(ok.code).toBe(0);
+    expect(ok.out).toMatch(/anon key pública aceptada/);
+    expect(ok.seen).toEqual(["/auth/v1/settings|sb_publishable_clave-de-prueba"]);
+    for (const status of [401, 403]) {
+      const bad = await probe(status);
+      expect(bad.code, String(status)).not.toBe(0);
+      expect(bad.out).toMatch(/NO es válida para xcdcxtduotwgwmhxvsiz/);
+    }
+    const down = await probe(503);
+    expect(down.code).not.toBe(0);
+    expect(down.out).toMatch(/no se pudo verificar la anon key/);
+    const srv = await serve(200); const url = srv.url; await srv.close();   // puerto cerrado: conexión rechazada
+    const refused = await runAsync(`rb_verify_public_key "${url}" "sb_publishable_clave-de-prueba"`);
+    expect(refused.code).not.toBe(0);
+    expect(refused.out).toMatch(/no se pudo verificar la anon key/);
+    for (const r of [ok, down, refused]) expect(r.out).not.toContain("sb_publishable_clave-de-prueba");
+  }, 60_000);
+
+  it("rb_setup_env la ejecuta en producción justo después de comprobar el claim, y la clave viaja por el entorno, no por argv", () => {
+    const lb = read("lib.sh");
+    const call = 'if [[ "$ENV_NAME" == "production" ]]; then rb_verify_public_key "$SUPABASE_URL" "$SUPABASE_ANON_KEY"; fi';
+    expect(lb).toContain(call);
+    expect(lb.indexOf(call)).toBeGreaterThan(lb.indexOf("    rb_check_anon_key_ref\n") === -1 ? lb.indexOf("    rb_check_anon_key_ref\r\n") : lb.indexOf("    rb_check_anon_key_ref\n"));
+    const fn = /rb_verify_public_key\(\) \{[\s\S]*?\r?\n\}/.exec(lb)?.[0] ?? "";
+    expect(fn).toContain('BASE_URL="$1" KEY="$2" node -e');
+    expect(fn).not.toMatch(/node -e '[\s\S]*\$2[\s\S]*' (\$|")/);
   });
 });

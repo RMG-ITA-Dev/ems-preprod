@@ -125,6 +125,25 @@ rb_check_key_ref() {
 }
 rb_check_anon_key_ref() { rb_check_key_ref "anon key pública" "$SUPABASE_ANON_KEY"; }
 
+# La anon key en formato nuevo (sb_publishable_…) no es un JWT: no trae el ref y rb_check_key_ref no puede comprobarla (review de Codex, PR #428). Una clave de OTRO proyecto en el archivo
+# de claves solo se descubriría en el login de F1, DESPUÉS de crear el staff y la cuenta de Auth. Por eso, en producción se prueba contra el endpoint público de Auth del propio proyecto
+# (GET /auth/v1/settings con la cabecera apikey): 200 = el proyecto la acepta; 401/403 = es de otro proyecto o no vale; cualquier otra cosa (sin red, 5xx) = no se pudo verificar y no se
+# continúa (falla cerrada). Solo lectura, sin datos, y la clave viaja por el entorno del proceso (nunca por argv ni en pantalla).
+rb_verify_public_key() {   # rb_verify_public_key <url del proyecto> <clave pública>
+  local rc=0
+  BASE_URL="$1" KEY="$2" node -e '
+    const base = String(process.env.BASE_URL).replace(/\/$/, "");
+    fetch(base + "/auth/v1/settings", { headers: { apikey: process.env.KEY }, signal: AbortSignal.timeout(15000) })
+      .then((r) => process.exit(r.status === 200 ? 0 : (r.status === 401 || r.status === 403) ? 3 : 4))
+      .catch(() => process.exit(4));
+  ' || rc=$?
+  case "$rc" in
+    0) rb_pass "anon key pública aceptada por el endpoint de Auth de ${PROJECT_REF}" ;;
+    3) rb_die "la anon key pública NO es válida para ${PROJECT_REF}: el endpoint de Auth del proyecto la rechazó (¿es la clave de otro proyecto en ${ETL_TARGET_ENV_FILE:-el archivo de claves}?)" ;;
+    *) rb_die "no se pudo verificar la anon key pública contra el endpoint de Auth de ${PROJECT_REF} (sin respuesta válida): no se continúa" ;;
+  esac
+}
+
 # La service_role es la credencial más peligrosa y NO se puede comprobar contra el destino cuando es del formato nuevo (sb_secret_…, no JWT).
 # Por eso una clave heredada de la terminal solo se reutiliza si quien la cargó la etiquetó para ESTE proyecto (ETL_SERVICE_KEY_TARGET=<ref>,
 # que escribe este runbook al aceptarla y el helper cargar_secretos al pedirla). Sin etiqueta o con la de otro proyecto:
@@ -192,6 +211,7 @@ rb_setup_env() {
     SUPABASE_ANON_KEY="$(rb_read_public_key "$envfile")"
     [[ -n "$SUPABASE_ANON_KEY" ]] || rb_die "no se encontró la anon key pública en $envfile"
     rb_check_anon_key_ref
+    if [[ "$ENV_NAME" == "production" ]]; then rb_verify_public_key "$SUPABASE_URL" "$SUPABASE_ANON_KEY"; fi
     export SUPABASE_ANON_KEY ETL_TARGET_ENV_FILE="$envfile"
     [[ "$ENV_NAME" == "test" ]] && export ETL_TEST_ENV_FILE="$envfile"
     # Credenciales fuertes: SOLO por prompt sin eco (o ya exportadas en esta misma sesión).
@@ -241,6 +261,8 @@ rb_production_code_gate() {
   [[ "$branch" == "feat/ETL" || "$branch" == "$base" ]] || rb_die "producción solo se ejecuta desde feat/ETL o ${base} (rama actual: ${branch})"
   git fetch -q origin "$branch" "$base" 2>/dev/null || rb_die "no se pudo actualizar origin/${branch} y origin/${base} (git fetch falló): no se puede verificar el código"
   [[ -z "$(git status --porcelain --untracked-files=no)" ]] || rb_die "hay archivos versionados con cambios sin commit: producción ejecuta un commit subido y con CI en verde"
+  # git status --untracked-files=no y git diff ignoran lo que no está versionado: una migración nueva en supabase/migrations/ la aplicaría db reset --linked aunque no esté en la rama de referencia (review de Codex, PR #428).
+  [[ -z "$(git ls-files --others --exclude-standard -- scripts/etl supabase)" ]] || rb_die "hay archivos sin versionar en scripts/etl o supabase/ (p. ej. una migración nueva): el reset los aplicaría y no están en la rama de referencia"
   head="$(git rev-parse HEAD)"; remote="$(git rev-parse --verify -q "origin/${branch}" || true)"
   [[ -n "$remote" && "$remote" == "$head" ]] || rb_die "HEAD ${head:0:8} no coincide con origin/${branch}: suba el commit y espere el CI"
   for dep in scripts/etl supabase; do
@@ -307,16 +329,19 @@ rb_config_path() { printf '%s/scripts/etl/fase%s.%s-%s.config.json' "$REPO_ROOT"
 # Las cifras y fechas que dependen del respaldo legacy (corte de bajas, activas/inactivas, conteos de F3, fecha límite) salen del manifiesto
 # del snapshot de la configuración base, no de constantes del runbook. rb_manifest <ruta.con.puntos> imprime el valor; null/ausente → vacío.
 # rb_manifest_required exige un valor fuera de local (un control sin declarar bloquea en Test y producción).
-rb_manifest() {
-  BASE="${BASE_F2_CONFIG:-scripts/etl/fase2.local.config.json}" KEYPATH="$1" node -e '
+rb_manifest_in() {   # rb_manifest_in <configuración base> <ruta.con.puntos>
+  BASE="$1" KEYPATH="$2" node -e '
     const fs = require("fs"); const e = process.env;
     const snapshot = JSON.parse(fs.readFileSync(e.BASE, "utf8")).snapshot;
     if (!/^[A-Za-z0-9_]+$/.test(snapshot ?? "")) { console.error("snapshot inválido en la configuración base"); process.exit(1); }
     let value = JSON.parse(fs.readFileSync("scripts/etl/snapshots/" + snapshot + ".json", "utf8"));
     for (const part of e.KEYPATH.split(".")) value = value?.[part];
     process.stdout.write(value === null || value === undefined ? "" : (typeof value === "object" ? JSON.stringify(value) : String(value)));
-  ' || rb_die "no se pudo leer $1 del manifiesto del snapshot (¿existe scripts/etl/snapshots/<base>.json?)"
+  ' || rb_die "no se pudo leer $2 del manifiesto del snapshot (¿existe scripts/etl/snapshots/<base>.json?)"
 }
+rb_manifest() { rb_manifest_in "${BASE_F2_CONFIG:-scripts/etl/fase2.local.config.json}" "$1"; }
+# Del snapshot de la configuración base de F3, que puede ser OTRO que el de F2 (en producción F2 usa …_d41 y F3 …_d41_legacy_total_v2): lo que declara solo el manifiesto de F3 se lee de aquí.
+rb_manifest_f3() { rb_manifest_in "${BASE_F3_CONFIG:-scripts/etl/fase3.local.config.json}" "$1"; }
 rb_manifest_required() { local v; v="$(rb_manifest "$1")"; [[ -n "$v" || "$ENV_NAME" == "local" ]] || rb_die "el manifiesto no declara $1 (obligatorio fuera de local)"; printf '%s' "$v"; }
 
 rb_write_config() {

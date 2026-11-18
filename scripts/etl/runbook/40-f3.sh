@@ -47,7 +47,8 @@ export TECH_ADMIN_ID
 rb_pass "F2 verificada, ${N_INACTIVE} bajas aplicadas y actor técnico resuelto"
 # cero_02 se editó en sitio (chk_engagements_legacy_approval admite funcion 0, 2 y 3): ningún pre-vuelo compara el cuerpo de la constraint, y una base reseteada con el cero_02 anterior fallaría a media carga
 # (CHECK violation en la primera administrativa de función 2, clasificada como RECONCILIACION_REQUERIDA). Se comprueba ANTES de escribir nada.
-if [[ -n "$(rb_manifest f3.administrativeByPracticeFunction)" ]]; then
+# Se lee del manifiesto de F3 (rb_manifest_f3), no del de F2: en producción el de F2 (…_d41) no declara la clasificación y la comprobación se saltaría siempre (review de Greptile, PR #428).
+if [[ -n "$(rb_manifest_f3 f3.administrativeByPracticeFunction)" ]]; then
   cdef="$(rb_scalar "select pg_get_constraintdef(oid) from pg_constraint where conname = 'chk_engagements_legacy_approval' and conrelid = 'public.engagements'::regclass")"
   [[ "$cdef" == *"ARRAY[0, 2, 3]"* ]] || rb_die "chk_engagements_legacy_approval no admite las funciones 0, 2 y 3 (el destino se reseteó con un cero_02 anterior): repita el reset desde este árbol"
   rb_pass "chk_engagements_legacy_approval admite las funciones 0, 2 y 3"
