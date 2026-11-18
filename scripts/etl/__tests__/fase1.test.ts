@@ -741,3 +741,15 @@ describe("psql: sin shell, credenciales por entorno y transacción única", () =
     expect(redact(`fallo con ${PASSWORD} y ${SERVICE_KEY} y postgres-pass-123`)).toBe("fallo con *** y *** y ***");
   });
 });
+
+// Revisión de Fable (18/11/2026): un ambiente desconocido no es «remoto sin reglas»; la guarda falla cerrada.
+describe("ETL fase 1: la guarda rechaza un ambiente desconocido", () => {
+  it("con environment fuera de local|test|production no deja pasar ni siquiera con el ref de producción y la conexión correcta", () => {
+    const ref = "xcdcxtduotwgwmhxvsiz";
+    const conn = { PGHOST: "aws-0-us-west-2.pooler.supabase.com", PGUSER: `postgres.${ref}` };
+    for (const environment of ["staging", "", undefined, "Production"]) {
+      const problems = connectionGuardProblems({ environment, expectedProjectRef: ref, supabaseUrl: `https://${ref}.supabase.co`, installationId: "f1-staging-p001" } as never, conn);
+      expect(problems.join(" "), String(environment)).toMatch(/environment debe ser local \| test \| production/);
+    }
+  });
+});

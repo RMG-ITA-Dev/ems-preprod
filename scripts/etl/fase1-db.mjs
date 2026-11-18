@@ -144,6 +144,8 @@ export function connectionGuardProblems(config, env, now = new Date()) {
   const user = env.PGUSER ?? "";
   const { environment, expectedProjectRef: ref, supabaseUrl } = config;
 
+  // Un ambiente desconocido no se trata como «remoto sin reglas»: la guarda falla cerrada (revisión de Fable, 18/11/2026).
+  if (!["local", "test", "production"].includes(environment)) { problems.push(`environment debe ser local | test | production, no '${environment}'`); return problems; }
   if (FORBIDDEN_REFS.includes(ref)) problems.push(`el ref ${ref} (Lovable) está fuera de uso`);
   if (environment === "production") problems.push(...productionEnableProblems(config, env, now));
 
@@ -174,6 +176,8 @@ function psqlEnv(env) {
   const out = { ...env };
   // psql no necesita (ni debe heredar) las credenciales de Auth.
   for (const name of SECRET_ENV_NAMES) delete out[name];
+  // libpq da prioridad al servicio y a PGHOSTADDR sobre PGHOST/PGUSER: una terminal con PGSERVICE de otro proyecto haría que psql conecte a otro lado aunque la guarda pase (revisión de Fable, 18/11/2026).
+  for (const name of ["PGSERVICE", "PGSERVICEFILE", "PGHOSTADDR"]) delete out[name];
   out.PGCLIENTENCODING = "UTF8";
   out.PGAPPNAME = "ems-etl-fase1";
   out.PGCONNECT_TIMEOUT = out.PGCONNECT_TIMEOUT ?? "10";

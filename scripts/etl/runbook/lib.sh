@@ -24,8 +24,12 @@ LOVABLE_REF="ugqxfnrxvksiltwxzist"                    # proyecto Lovable: fuera 
 VETOED_REFS=("$PROD_REF" "$LOVABLE_REF")              # vetados en --env test (producción y Lovable)
 PROD_VETOED_REFS=("$TEST_REF" "$LOVABLE_REF")         # vetados en --env production (Test y Lovable)
 EXPECTED_MIGRATIONS=61
-ENV_NAME="${ENV_NAME:-test}"
-RUN_ID="${RUN_ID:-0001}"
+# ENV_NAME y RUN_ID NO se heredan de la terminal (un valor exportado por otra corrida cambiaría el destino sin que nadie lo pida): salen de --env y --run-id.
+ENV_NAME="test"
+RUN_ID="0001"
+# Producción solo se carga con los snapshots aprobados (F2 y F3). La config base de F3 debe ser la del contrato vigente (18 columnas, práctica/función de las administrativas).
+PROD_SNAPSHOT_F2="TimeControlDB_20261106_1600_d41"
+PROD_SNAPSHOT_F3="TimeControlDB_20261106_1600_d41_legacy_total_v2"
 DRY_RUN="${DRY_RUN:-0}"
 ASSUME_LOCAL_YES="${ASSUME_LOCAL_YES:-0}"             # solo local: acepta bloques sin pausa (ensayo E1)
 RB_NEED_AUTH="${RB_NEED_AUTH:-1}"                     # 0 en pasos de solo lectura: no pide service_role ni la contraseña del admin
@@ -42,6 +46,7 @@ rb_parse_args() {
       --run-id) RUN_ID="$2"; shift 2 ;;
       --dry-run) DRY_RUN=1; shift ;;
       --yes-local) ASSUME_LOCAL_YES=1; shift ;;
+      --env=*|--run-id=*) rb_die "use «${1%%=*} <valor>» con espacio, no con signo igual: «$1» se ignoraría y la corrida iría a Test" ;;
       *) RB_EXTRA_ARGS+=("$1"); shift ;;
     esac
   done
@@ -134,9 +139,22 @@ rb_scope_service_key() {
   unset SUPABASE_SERVICE_ROLE_KEY
 }
 
+# La contraseña temporal del admin se hereda entre pasos de la misma terminal, pero no entre proyectos: producción la descarta si no está etiquetada para este destino
+# (ETL_ADMIN_PASSWORD_TARGET=<ref>, que escribe este runbook al aceptarla y el helper cargar_secretos al pedirla) y cualquier ambiente descarta la de otro proyecto.
+rb_scope_admin_password() {
+  [[ -n "${ADMIN_TEMP_PASSWORD:-}" ]] || return 0
+  local tag="${ETL_ADMIN_PASSWORD_TARGET:-}"
+  [[ "$tag" == "$PROJECT_REF" ]] && return 0
+  if [[ -z "$tag" && "$ENV_NAME" != "production" ]]; then return 0; fi
+  rb_warn "la ADMIN_TEMP_PASSWORD heredada de la terminal no está etiquetada para ${PROJECT_REF} (etiqueta: ${tag:-ninguna}): se descarta y se pide la de este destino"
+  unset ADMIN_TEMP_PASSWORD
+}
+
 # --- Entorno ----------------------------------------------------------------------------------
 rb_setup_env() {
   rb_require_tools
+  # libpq da prioridad al servicio (PGSERVICE) y a PGHOSTADDR sobre PGHOST/PGUSER: una terminal con ellos de otro proyecto haría que psql conecte a otro lado aunque la guarda pase.
+  unset PGSERVICE PGSERVICEFILE PGHOSTADDR
   STATE_BASE_POSIX="${ETL_STATE_BASE:-/c/ems-etl-state}/${ENV_NAME}-${RUN_ID}"
   mkdir -p "$STATE_BASE_POSIX"/{f1,f2,f3,logs}
   local resolved; resolved="$(cd "$STATE_BASE_POSIX" && pwd -P)"
@@ -189,8 +207,10 @@ rb_setup_env() {
     fi
   fi
   if [[ "$RB_NEED_AUTH" == "1" ]]; then
+    rb_scope_admin_password
     rb_prompt_secret ADMIN_TEMP_PASSWORD "Contraseña temporal del administrador (≥ 12 caracteres)"
     [[ "${#ADMIN_TEMP_PASSWORD}" -ge 12 ]] || rb_die "ADMIN_TEMP_PASSWORD debe tener al menos 12 caracteres"
+    export ETL_ADMIN_PASSWORD_TARGET="$PROJECT_REF"
   fi
   export SUPABASE_DB_URL="${SUPABASE_DB_URL:-}"
 }
@@ -209,6 +229,58 @@ rb_parse_db_url() {
   [[ "$PGPORT" == "5432" ]] || rb_die "use el Session pooler (puerto 5432): el modo transacción (6543) no sostiene los locks ni la sesión de las consolas"
 }
 
+# Guarda de CÓDIGO de producción (revisión de Fable, 18/11/2026). El pre-vuelo (00) comprueba rama, árbol y comparación con la referencia, pero 10–50 se pueden ejecutar sueltos
+# (run.sh --from 10, 10-reset.sh): sin esta guarda, el reset aplicaría las migraciones de cualquier rama o árbol sucio. Se ejecuta dentro de rb_confirm_window, es decir, en cada paso que
+# escribe, ANTES de pedir la frase. Mismas reglas que el pre-vuelo: rama feat/ETL o la de referencia, árbol limpio, HEAD == origin/<rama> (tras un fetch) y scripts/etl + supabase/
+# idénticos a origin/<referencia> (migraciones, reset-desde-cero.sh, verify-seed.sql, verify-auth-bootstrap.sh, seed y config).
+rb_production_code_gate() {
+  local base="${ETL_PRODUCTION_BASE_BRANCH:-main}" branch head remote dep
+  [[ "$base" == "main" || "$base" == "development" ]] || rb_die "ETL_PRODUCTION_BASE_BRANCH debe ser main o development (valor actual: ${base})"
+  git rev-parse --git-dir >/dev/null 2>&1 || rb_die "esto no es un repositorio git: no se puede verificar el código de producción"
+  branch="$(git rev-parse --abbrev-ref HEAD)"
+  [[ "$branch" == "feat/ETL" || "$branch" == "$base" ]] || rb_die "producción solo se ejecuta desde feat/ETL o ${base} (rama actual: ${branch})"
+  git fetch -q origin "$branch" "$base" 2>/dev/null || rb_die "no se pudo actualizar origin/${branch} y origin/${base} (git fetch falló): no se puede verificar el código"
+  [[ -z "$(git status --porcelain --untracked-files=no)" ]] || rb_die "hay archivos versionados con cambios sin commit: producción ejecuta un commit subido y con CI en verde"
+  head="$(git rev-parse HEAD)"; remote="$(git rev-parse --verify -q "origin/${branch}" || true)"
+  [[ -n "$remote" && "$remote" == "$head" ]] || rb_die "HEAD ${head:0:8} no coincide con origin/${branch}: suba el commit y espere el CI"
+  for dep in scripts/etl supabase; do
+    git diff --quiet "origin/${base}" -- "$dep" || rb_die "${dep} difiere de origin/${base}: producción debe ejecutarse con el código de ${base} (¿falta el merge del PR?)"
+  done
+}
+
+# Evidencia técnica del pg_dump antes del reset de producción (que es irreversible): la ruta sale de ETL_PROD_DUMP o se pregunta; debe existir, no estar vacío, ser de las últimas 48 h
+# y ser legible (pg_restore --list para formato custom/directory; cabecera de pg_dump para SQL plano). Se muestra el tamaño y el SHA-256 para el acta.
+rb_require_prod_dump() {
+  local dump="${ETL_PROD_DUMP:-}" size entries
+  if [[ -z "$dump" ]]; then printf 'Ruta del pg_dump de PRODUCCIÓN hecho para esta corrida (pg_dump -Fc): ' >&2; read -r dump; fi
+  [[ "$dump" == [A-Za-z]:* ]] && command -v cygpath >/dev/null 2>&1 && dump="$(cygpath -u "$dump")"
+  [[ -e "$dump" ]] || rb_die "no existe el respaldo de producción: ${dump:-(vacío)}"
+  if [[ -d "$dump" ]]; then size="$(du -sk "$dump" | cut -f1)"; size=$((size * 1024)); else size="$(wc -c < "$dump" | tr -d ' ')"; fi
+  [[ "$size" -gt 1048576 ]] || rb_die "el respaldo pesa ${size} bytes (menos de 1 MB): no es un pg_dump de producción"
+  [[ -n "$(find "$dump" -maxdepth 0 -mmin -2880 2>/dev/null)" ]] || rb_die "el respaldo tiene más de 48 horas: haga uno nuevo justo antes del reset"
+  if command -v pg_restore >/dev/null 2>&1 && entries="$(pg_restore --list "$dump" 2>/dev/null | grep -c '^[0-9]' || true)" && [[ "${entries:-0}" -ge 10 ]]; then :
+  elif [[ -f "$dump" ]] && head -c 4096 "$dump" | grep -q "PostgreSQL database dump"; then entries="SQL plano"
+  else rb_die "el respaldo no es legible (ni pg_restore --list ni cabecera de pg_dump): no se continúa"; fi
+  if [[ -f "$dump" ]]; then rb_pass "respaldo de producción: $(basename "$dump") · ${size} bytes · ${entries} entradas · sha256 $(sha256sum "$dump" | cut -c1-16)…"; else rb_pass "respaldo de producción (directorio): $(basename "$dump") · ${size} bytes · ${entries} entradas"; fi
+}
+
+# El reset y la recuperación vinculan la CLI al proyecto que tocan (supabase link) y nadie lo deshace: el siguiente «supabase db push --linked» desde este árbol iría a producción.
+rb_linked_ref() {
+  if [[ -f supabase/.temp/project-ref ]]; then tr -d '[:space:]' < supabase/.temp/project-ref
+  elif [[ -f supabase/.temp/linked-project.json ]]; then sed -n 's/.*"ref"[[:space:]]*:[[:space:]]*"\([a-z0-9]*\)".*/\1/p' supabase/.temp/linked-project.json; fi
+}
+rb_restore_link() {   # rb_restore_link <ref vinculado antes, o vacío>; se usa en un trap EXIT: nunca debe cambiar el código de salida
+  [[ "$DRY_RUN" == "1" ]] && return 0
+  local prev="$1" now; now="$(rb_linked_ref || true)"
+  [[ "$now" != "$prev" ]] || return 0
+  if [[ -n "$prev" ]]; then
+    if supabase link --project-ref "$prev" >/dev/null 2>&1; then rb_pass "vínculo de la CLI restaurado a ${prev}"; else rb_warn "no se pudo restaurar el vínculo de la CLI a ${prev}: ejecute «supabase link --project-ref ${prev}» (o «supabase unlink») antes de cualquier otro comando --linked"; fi
+  else
+    if supabase unlink >/dev/null 2>&1; then rb_pass "vínculo de la CLI retirado (no había uno antes)"; else rb_warn "no se pudo retirar el vínculo de la CLI: ejecute «supabase unlink» antes de cualquier otro comando --linked"; fi
+  fi
+  return 0
+}
+
 # Declaraciones de ventana: fuera de local las hace Marcelo, escribiendo la frase. Lo que no sea local NUNCA retorna sin pedirla
 # (se pregunta `local`, no `test`: un destino nuevo falla cerrado, no abierto).
 #   test        VENTANA <ref>
@@ -216,6 +288,7 @@ rb_parse_db_url() {
 rb_confirm_window() {
   [[ "$ENV_NAME" == "local" ]] && return 0
   if [[ "$ENV_NAME" == "production" ]]; then
+    rb_production_code_gate
     local today; today="$(date +%F)"
     rb_confirm "PRODUCCION ${PROJECT_REF} ${today} ${RUN_ID}" "PRODUCCIÓN (${PROJECT_REF}): ventana exclusiva (nadie más escribe), registro público cerrado, MAIL_ENABLED=false, crones notif-% pausados y pg_dump del destino hecho y verificado."
     export ETL_PRODUCTION_ENABLE="${PROJECT_REF}|${RUN_ID}|${today}"
@@ -248,6 +321,12 @@ rb_manifest_required() { local v; v="$(rb_manifest "$1")"; [[ -n "$v" || "$ENV_N
 
 rb_write_config() {
   local phase="$1" out; out="$(rb_config_path "$phase")"
+  if [[ "$ENV_NAME" == "production" && ( "$phase" == "2" || "$phase" == "3" ) ]]; then
+    local want base_file got
+    if [[ "$phase" == "2" ]]; then want="$PROD_SNAPSHOT_F2"; base_file="${BASE_F2_CONFIG:-scripts/etl/fase2.local.config.json}"; else want="$PROD_SNAPSHOT_F3"; base_file="${BASE_F3_CONFIG:-scripts/etl/fase3.local.config.json}"; fi
+    got="$(CFG="$base_file" node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.env.CFG, "utf8")).snapshot ?? ""))' 2>/dev/null || true)"
+    [[ "$got" == "$want" ]] || rb_die "producción solo se carga con el snapshot ${want} en F${phase} (la configuración base declara «${got:-ninguno}»): revise BASE_F${phase}_CONFIG"
+  fi
   BASE_F1="${BASE_F1_CONFIG:-scripts/etl/fase1.local.config.json}" BASE_F2="${BASE_F2_CONFIG:-scripts/etl/fase2.local.config.json}" BASE_F3="${BASE_F3_CONFIG:-scripts/etl/fase3.local.config.json}" \
   PHASE="$phase" OUT="$out" ENVN="$ENV_NAME" REF="$PROJECT_REF" URL="$SUPABASE_URL" RID="$RUN_ID" F2STATE="$ETL_F2_STATE_DIR" TECH_ADMIN="${TECH_ADMIN_ID:-}" node -e '
     const fs = require("fs"); const e = process.env;

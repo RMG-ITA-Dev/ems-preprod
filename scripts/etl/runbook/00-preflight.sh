@@ -76,12 +76,13 @@ echo "ledger de migraciones: ${ledger} (tras el reset debe ser ${EXPECTED_MIGRAT
 if counts_out="$(rb_counts 2>&1)"; then printf '%s\n' "$counts_out" >&2; else rb_warn "el esquema actual de ${ENV_NAME} no es el de development (faltan tablas): conteos tabla por tabla, solo lectura"; rb_counts_each; fi
 
 rb_info "4. Entradas privadas (huellas SHA-256)"
-mapfile -t files < <(PF_F2="${BASE_F2_CONFIG:-scripts/etl/fase2.local.config.json}" PF_F3="${BASE_F3_CONFIG:-scripts/etl/fase3.local.config.json}" node -e '
+pf_list="$(PF_F2="${BASE_F2_CONFIG:-scripts/etl/fase2.local.config.json}" PF_F3="${BASE_F3_CONFIG:-scripts/etl/fase3.local.config.json}" node -e '
   const fs = require("fs");
   const out = [];
   for (const f of [process.env.PF_F2, process.env.PF_F3]) { try { const c = JSON.parse(fs.readFileSync(f, "utf8")); out.push(...Object.values(c.inputs)); if (c.f2ServicesFile) out.push(c.f2ServicesFile); if (c.f2ClientsFile) out.push(c.f2ClientsFile); } catch (e) { console.error("falta " + f); process.exit(1); } }
   console.log([...new Set(out)].sort().join("\n"));
-') || rb_die "no se pudieron leer las configuraciones base locales (rutas de los CSV)"
+')" || rb_die "no se pudieron leer las configuraciones base locales (rutas de los CSV)"
+mapfile -t files <<< "$pf_list"
 current="$(mktemp)"; : > "$current"
 for f in "${files[@]}"; do [[ -f "$f" ]] || { rb_warn "no existe $f"; fail=1; continue; }; printf '%s  %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "$(basename "$f")" >> "$current"; done
 sort -o "$current" "$current"

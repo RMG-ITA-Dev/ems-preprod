@@ -41,6 +41,20 @@ frase `DROP fund_request_number_seq <ref>`. Las claves públicas salen de `ETL_P
 `supabase/migrations` sea idéntico a la rama de referencia de producción: `origin/main` por defecto, porque `docs/operations.md` dice que «main is production» y que llevar development a main es una promoción deliberada. Mientras main esté protegido y no se pueda promover, el operador declara la EXCEPCIÓN de forma explícita con `ETL_PRODUCTION_BASE_BRANCH=development` (el pre-vuelo la avisa en cada corrida; debe estar aprobada por el responsable del repositorio); cualquier otro valor se rechaza. Producción corre desde `feat/ETL` o desde la rama de referencia. La protección es contra el uso accidental (otra terminal, otra corrida,
 otro día), no contra un operador que fabrique la variable a propósito. Lovable sigue vetado en todos los destinos.
 
+Además, en producción (revisión adversarial del 18/11/2026):
+
+- **El código se vuelve a comprobar en cada paso que escribe**, no solo en el 00: la frase de ventana (`rb_confirm_window`) ejecuta antes
+  `rb_production_code_gate` (rama `feat/ETL` o la de referencia, árbol limpio, `HEAD == origin/<rama>` tras un fetch, y `scripts/etl` y `supabase/`
+  idénticos a `origin/<referencia>`). Así `run.sh --from 10` o `10-reset.sh` suelto no pueden aplicar otro esquema.
+- **El reset exige evidencia del respaldo**: `ETL_PROD_DUMP=<ruta del pg_dump>` (si no, la pregunta). Debe existir, pesar más de 1 MB, ser de las últimas
+  48 h y ser legible (`pg_restore --list` o cabecera de pg_dump); se registra su tamaño y SHA-256. También rechaza un `.env` de producción que defina
+  `SUPABASE_DB_URL`/`DB_URL`.
+- **El vínculo de la CLI se restaura al salir** de `10-reset.sh` y `11-recover-reset.sh` (el reset vincula `supabase` a xcdc); si no se puede, avisa con la orden manual.
+- `ENV_NAME` y `RUN_ID` no se leen del entorno; `--env=production` (con signo igual) se rechaza; `PGSERVICE`, `PGSERVICEFILE` y `PGHOSTADDR` heredados se borran.
+- La contraseña temporal del admin sigue la misma regla que la service_role: producción la descarta si no está etiquetada (`ETL_ADMIN_PASSWORD_TARGET=<ref>`).
+- Producción solo carga con los snapshots aprobados (`PROD_SNAPSHOT_F2` y `PROD_SNAPSHOT_F3` en `lib.sh`), y el paso 40 comprueba que
+  `chk_engagements_legacy_approval` admita las funciones 0, 2 y 3 antes de escribir nada.
+
 Se ejecutan en **Git Bash** (el `bash` de PowerShell puede ser el de WSL), en **una sola terminal** para toda la
 corrida.
 

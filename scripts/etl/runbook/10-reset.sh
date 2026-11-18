@@ -21,6 +21,13 @@ fi
 rb_confirm_window
 [[ -z "$(ls -A "$ETL_F1_STATE_DIR" 2>/dev/null)" ]] || rb_warn "el directorio de estado F1 ya tiene journals de esta corrida ($RUN_ID); use otro --run-id si es una instalación nueva"
 if [[ "$ENV_NAME" == "production" ]]; then
+  # reset-desde-cero.sh vuelve a cargar el .env del destino con `source` y no borra SUPABASE_DB_URL antes: si el archivo la define, pisaría la que este runbook validó (usuario, pooler, puerto).
+  if grep -Eq '^[[:space:]]*(export[[:space:]]+)?(SUPABASE_DB_URL|DB_URL)=' "$ETL_TARGET_ENV_FILE"; then rb_die "el archivo de claves de producción define SUPABASE_DB_URL/DB_URL: quítelas (la connection string solo entra por el prompt sin eco)"; fi
+  # El reset es irreversible: se exige evidencia técnica del pg_dump (existe, no vacío, de las últimas 48 h, legible) y se registra su SHA-256.
+  rb_require_prod_dump
+  # El reset vincula la CLI a producción y nadie lo deshace: se restaura el vínculo anterior al salir, termine bien o mal.
+  prev_link="$(rb_linked_ref || true)"
+  trap 'rb_restore_link "$prev_link"' EXIT
   # El reset borra TODO en producción (también auth.users): una segunda frase, aparte de la de habilitación y de la que pide reset-desde-cero.sh.
   rb_confirm "RESET PRODUCCION ${PROJECT_REF}" "Se borrará TODO el contenido de PRODUCCIÓN (${PROJECT_REF}), incluidas las cuentas de Auth. El pg_dump de producción debe estar hecho y verificado ANTES."
 fi

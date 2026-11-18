@@ -246,7 +246,7 @@ describe("runbook ETL F1→F3: guardas estáticas", () => {
   });
   it.skipIf(!hasBash)("rb_confirm_window: producción solo se habilita con la frase exacta (ref, fecha de hoy y run-id) y no retorna sin pedirla", () => {
     const ref = KNOWN_REFS.production;
-    const ask = (answer: string, env = "production") => bashLib(`ENV_NAME=${env}; PROJECT_REF=${ref}; RUN_ID=p001; rb_confirm_window; echo "ENABLE=$ETL_PRODUCTION_ENABLE"`, `${answer}\n`);
+    const ask = (answer: string, env = "production") => bashLib(`rb_production_code_gate() { :; }; ENV_NAME=${env}; PROJECT_REF=${ref}; RUN_ID=p001; rb_confirm_window; echo "ENABLE=$ETL_PRODUCTION_ENABLE"`, `${answer}\n`);
     const ok = ask(`PRODUCCION ${ref} ${localIsoDate()} p001`);
     expect(ok.code).toBe(0);
     expect(ok.out).toContain(`ENABLE=${ref}|p001|${localIsoDate()}`);

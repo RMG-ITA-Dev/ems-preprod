@@ -38,6 +38,8 @@ fi
 
 rb_info "2. Aplicar las migraciones al destino explícito"
 linked="$( [[ -f supabase/.temp/project-ref ]] && tr -d '[:space:]' < supabase/.temp/project-ref || sed -n 's/.*"ref"[[:space:]]*:[[:space:]]*"\([a-z0-9]*\)".*/\1/p' supabase/.temp/linked-project.json 2>/dev/null )"
+# Producción: al salir (bien o mal) se restaura el vínculo que había antes de este paso, para que un «--linked» posterior no vaya a producción.
+if [[ "$ENV_NAME" == "production" ]]; then prev_link="$linked"; trap 'rb_restore_link "$prev_link"' EXIT; fi
 [[ "$linked" == "$PROJECT_REF" ]] || { rb_warn "el vínculo actual es '$linked': se vincula a ${ENV_NAME} (${PROJECT_REF})"; rb_mut supabase link --project-ref "$PROJECT_REF"; }
 if [[ "$DRY_RUN" != "1" ]]; then
   linked="$( [[ -f supabase/.temp/project-ref ]] && tr -d '[:space:]' < supabase/.temp/project-ref || sed -n 's/.*"ref"[[:space:]]*:[[:space:]]*"\([a-z0-9]*\)".*/\1/p' supabase/.temp/linked-project.json )"
