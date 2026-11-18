@@ -78,9 +78,13 @@ export function MobileBottomNav({ onMoreClick }: MobileBottomNavProps) {
     { path: "/tracker", icon: Timer, labelKey: "nav.tracker", show: can("time_entry.read") },
   ].filter((i) => i.show);
 
+  // Coincidencia por ruta, no por prefijo de texto: /timesheet/assignments y /timesheet/approvals
+  // se abren desde "Más" y no deben marcar la pestaña Hoja de Tiempo. /tracker/new y
+  // /tracker/:id sí son subpantallas de Registros de Tiempo.
   const isActive = (path: string) => {
-    if (path === "/") return location.pathname === "/";
-    return location.pathname.startsWith(path);
+    const { pathname } = location;
+    if (path === "/tracker") return pathname === path || pathname.startsWith(`${path}/`);
+    return pathname === path;
   };
 
   // Rutas que no son una pestaña (Clientes, Encargos, ...) se abren desde "Más": se marca
