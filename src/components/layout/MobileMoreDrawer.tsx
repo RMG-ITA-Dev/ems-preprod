@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import {
   Users,
   Briefcase,
-  FileSpreadsheet,
+  TableProperties,
   ClipboardList,
   CheckSquare,
   ListChecks,
@@ -93,7 +93,7 @@ export function MobileMoreDrawer({ open, onOpenChange }: MobileMoreDrawerProps) 
     { path: "/clients", icon: Users, labelKey: "nav.clients", show: can("client.read") },
     { path: "/engagements", icon: Briefcase, labelKey: "nav.engagements", show: can("engagement.read") && showsClientEngagementsMenu(roleKey) },
     { path: "/administrative-engagements", icon: Briefcase, labelKey: "nav.administrativeEngagements", show: true },
-    { path: "/worksheets", icon: FileSpreadsheet, labelKey: "nav.worksheets", show: can("worksheet.read") && showsWorkMatrixAndOrdersMenus(roleKey) },
+    { path: "/worksheets", icon: TableProperties, labelKey: "nav.workMatrix", show: can("worksheet.read") && showsWorkMatrixAndOrdersMenus(roleKey) },
     { path: "/work-orders", icon: ClipboardList, labelKey: "nav.workOrders", show: can("work_order.read") && showsWorkMatrixAndOrdersMenus(roleKey) },
   ].filter((i) => i.show);
 
