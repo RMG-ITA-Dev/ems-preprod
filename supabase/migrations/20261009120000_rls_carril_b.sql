@@ -358,10 +358,13 @@ DECLARE
     v_wo RECORD;
     v_ws_engagement uuid;
 BEGIN
-    -- Get work order details for rate calculation
-    SELECT wo_id, engagement_id, currency, season_mode INTO v_wo
+    -- Get work order details for rate calculation.
+    -- 1113-233: FOR UPDATE serializa contra un envío/aprobación concurrente, así el guard de
+    -- estado de más abajo lee el estado confirmado y no uno que cambia antes del DELETE.
+    SELECT wo_id, engagement_id, currency, season_mode, approval_status INTO v_wo
     FROM work_orders
-    WHERE wo_id = p_wo_id;
+    WHERE wo_id = p_wo_id
+    FOR UPDATE;
 
     IF v_wo IS NULL THEN
         RAISE EXCEPTION 'Work order not found: %', p_wo_id;
@@ -409,6 +412,16 @@ BEGIN
         END IF;
     ELSIF COALESCE(auth.jwt() ->> 'role', '') = 'anon' THEN
         RAISE EXCEPTION 'NOT_AUTHORIZED';
+    END IF;
+
+    -- 1113-233: el presupuesto solo se reemplaza con la OT en Draft, para todo llamador (admin,
+    -- gerente, sin sesión). Espejo de isLocked en WorkOrderEdit, que deshabilita Resincronizar en
+    -- Pending_Approval/Approved/Rejected; sin esto una llamada directa a la RPC lo rodeaba. La
+    -- sincronización inicial no cambia: useCreateWorkOrderFromWorksheet inserta la OT en Draft.
+    -- Va después de la autorización para no revelarle el estado a quien no puede sincronizar.
+    IF v_wo.approval_status IS DISTINCT FROM 'Draft' THEN
+        RAISE EXCEPTION 'WORK_ORDER_NOT_DRAFT'
+          USING DETAIL = format('wo_id=%s status=%s', p_wo_id, v_wo.approval_status);
     END IF;
 
     -- Link worksheet to work order
