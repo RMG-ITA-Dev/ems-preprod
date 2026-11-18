@@ -245,6 +245,29 @@ describe("TimesheetEngagementCombobox — assigned engagements (BUG 1113-230)", 
     expect(screen.getByText("2026.231.068 - Precios de Transferencia")).toBeTruthy();
   });
 
+  // Nombres largos: el trigger se limita a 2 líneas sin scroll horizontal y deja el nombre
+  // completo en el title (JSDOM no calcula layout; se fijan las clases y el title).
+  it("clamps a long selected label to 2 lines and exposes the full name in the title", () => {
+    const long = eng(
+      "long",
+      "2026.211.046",
+      "AGROPECUARIA FRANCESCA S.A. - Other Assurance Engagements - 2026.21.153",
+      "AGROPECUARIA FRANCESCA S.A.",
+    );
+    render(<TimesheetEngagementCombobox engagements={[long]} value="long" onValueChange={vi.fn()} />);
+    const trigger = screen.getByRole("combobox");
+    const fullLabel = "2026.211.046 - AGROPECUARIA FRANCESCA S.A. - Other Assurance Engagements - 2026.21.153";
+    expect(trigger).toHaveAttribute("title", fullLabel);
+    expect(trigger.className).toContain("whitespace-normal");
+    expect(trigger.className).toContain("max-w-[22rem]");
+    expect(screen.getByText(fullLabel).className).toContain("line-clamp-2");
+  });
+
+  it("has no title while nothing is selected", () => {
+    renderCombobox();
+    expect(screen.getByRole("combobox")).not.toHaveAttribute("title");
+  });
+
   it("without assignedEngagementIds shows everything and no hint (previous behavior)", async () => {
     const user = userEvent.setup();
     renderCombobox({ assignedEngagementIds: undefined });

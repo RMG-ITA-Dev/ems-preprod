@@ -48,6 +48,11 @@ export function TimesheetEngagementCombobox({
   // El label se resuelve contra la colección completa: una fila en un encargo no asignado
   // conserva su nombre aunque no esté entre las opciones iniciales.
   const selected = engagements.find((e) => e.engagement_id === value);
+  const selectedLabel = selected
+    ? selected.engagement_code
+      ? `${selected.engagement_code} - ${selected.engagement_name}`
+      : selected.engagement_name
+    : undefined;
   const options = selectEngagementOptions(engagements, assignedEngagementIds, search);
   const normalizedSearch = normalizeEngagementCode(search);
   const isCodeMatch = (eng: ApprovedEngagement) =>
@@ -68,14 +73,14 @@ export function TimesheetEngagementCombobox({
           role="combobox"
           aria-expanded={open}
           disabled={disabled}
-          className="w-full justify-between border-0 bg-transparent focus:ring-1 h-auto min-h-[2rem] font-normal px-2"
+          // Nombres largos: hasta 2 líneas y "…", con ancho tope, para que la columna Encargo no
+          // estire la tabla y aparezca scroll horizontal (el botón hereda whitespace-nowrap de
+          // buttonVariants). El nombre completo queda en el title.
+          title={selectedLabel}
+          className="w-full max-w-[22rem] min-w-0 justify-between whitespace-normal border-0 bg-transparent focus:ring-1 h-auto min-h-[2rem] font-normal px-2"
         >
-          <span className="truncate text-left">
-            {selected ? (
-              selected.engagement_code
-                ? `${selected.engagement_code} - ${selected.engagement_name}`
-                : selected.engagement_name
-            ) : (
+          <span className="line-clamp-2 min-w-0 break-words text-left">
+            {selectedLabel ?? (
               <span className="text-muted-foreground">
                 {placeholder || t("timesheet.selectEngagement")}
               </span>
