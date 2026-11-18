@@ -476,6 +476,88 @@ BEGIN
   END IF;
   RAISE NOTICE 'PASS — W6: anon da NOT_AUTHORIZED; sin sesión sigue permitido';
 
+  -- 1113-233: el presupuesto solo se reemplaza con la OT en Draft. Preparación como dueño, con los
+  -- triggers de work_orders apagados (tr_wo_guard_risk_approval, tr_sync_worksheet_status_from_wo):
+  -- WS1 pasa a 25 h para que un reemplazo indebido se note, y se desvincula para probar que una OT
+  -- bloqueada tampoco la vincula. WO1 queda con 1 línea de 10 h (W6).
+  PERFORM set_config('session_replication_role', 'replica', true);
+  UPDATE public.activity_worksheet_cells SET budget_hours = 25
+   WHERE worksheet_id = '30b10000-0000-4000-8000-000000000001';
+  UPDATE public.activity_worksheets SET wo_id = NULL WHERE id = '30b10000-0000-4000-8000-000000000001';
+  PERFORM set_config('session_replication_role', 'origin', true);
+
+  -- W7: Pending_Approval, Approved y Rejected → WORK_ORDER_NOT_DRAFT para el admin, el gerente del
+  -- encargo y sin sesión (el bloqueo de la UI ya no se rodea llamando directo a la RPC).
+  FOREACH v_status IN ARRAY ARRAY['Pending_Approval', 'Approved', 'Rejected'] LOOP
+    PERFORM set_config('session_replication_role', 'replica', true);
+    UPDATE public.work_orders SET approval_status = v_status WHERE wo_id = '40b10000-0000-4000-8000-000000000001';
+    PERFORM set_config('session_replication_role', 'origin', true);
+    PERFORM pg_temp.impersonate('a0b10000-0000-4000-8000-000000000001');
+    err := pg_temp.try($q$SELECT public.sync_worksheet_to_wo_budget('30b10000-0000-4000-8000-000000000001', '40b10000-0000-4000-8000-000000000001')$q$);
+    IF err IS DISTINCT FROM 'WORK_ORDER_NOT_DRAFT' THEN
+      RAISE EXCEPTION 'B1 CALLERS FAIL — W7: el admin sincronizó una OT en % (err=%)', v_status, err;
+    END IF;
+    PERFORM pg_temp.impersonate('a0b10000-0000-4000-8000-000000000003');
+    err := pg_temp.try($q$SELECT public.sync_worksheet_to_wo_budget('30b10000-0000-4000-8000-000000000001', '40b10000-0000-4000-8000-000000000001')$q$);
+    IF err IS DISTINCT FROM 'WORK_ORDER_NOT_DRAFT' THEN
+      RAISE EXCEPTION 'B1 CALLERS FAIL — W7: el gerente del encargo sincronizó una OT en % (err=%)', v_status, err;
+    END IF;
+    PERFORM pg_temp.no_session();
+    err := pg_temp.try($q$SELECT public.sync_worksheet_to_wo_budget('30b10000-0000-4000-8000-000000000001', '40b10000-0000-4000-8000-000000000001')$q$);
+    IF err IS DISTINCT FROM 'WORK_ORDER_NOT_DRAFT' THEN
+      RAISE EXCEPTION 'B1 CALLERS FAIL — W7: sin sesión sincronizó una OT en % (err=%)', v_status, err;
+    END IF;
+  END LOOP;
+  -- Precedencia: con la OT en Approved, quien no está autorizado sigue recibiendo NOT_AUTHORIZED
+  -- (el guard de estado no le revela el estado a quien no puede sincronizar).
+  PERFORM set_config('session_replication_role', 'replica', true);
+  UPDATE public.work_orders SET approval_status = 'Approved' WHERE wo_id = '40b10000-0000-4000-8000-000000000001';
+  PERFORM set_config('session_replication_role', 'origin', true);
+  PERFORM pg_temp.impersonate('a0b10000-0000-4000-8000-000000000004');
+  err := pg_temp.try($q$SELECT public.sync_worksheet_to_wo_budget('30b10000-0000-4000-8000-000000000001', '40b10000-0000-4000-8000-000000000001')$q$);
+  IF err IS DISTINCT FROM 'NOT_AUTHORIZED' THEN
+    RAISE EXCEPTION 'B1 CALLERS FAIL — W7: el otro manager sobre una OT Approved no recibió NOT_AUTHORIZED (err=%)', err;
+  END IF;
+  RAISE NOTICE 'PASS — W7: Pending_Approval/Approved/Rejected dan WORK_ORDER_NOT_DRAFT a admin, gerente y sin sesión; el no autorizado sigue con NOT_AUTHORIZED';
+
+  -- W8: approval_status NULL (la columna lo admite) también se rechaza.
+  PERFORM set_config('session_replication_role', 'replica', true);
+  UPDATE public.work_orders SET approval_status = NULL WHERE wo_id = '40b10000-0000-4000-8000-000000000001';
+  PERFORM set_config('session_replication_role', 'origin', true);
+  PERFORM pg_temp.impersonate('a0b10000-0000-4000-8000-000000000001');
+  err := pg_temp.try($q$SELECT public.sync_worksheet_to_wo_budget('30b10000-0000-4000-8000-000000000001', '40b10000-0000-4000-8000-000000000001')$q$);
+  IF err IS DISTINCT FROM 'WORK_ORDER_NOT_DRAFT' THEN
+    RAISE EXCEPTION 'B1 CALLERS FAIL — W8: el admin sincronizó una OT con approval_status NULL (err=%)', err;
+  END IF;
+  RAISE NOTICE 'PASS — W8: approval_status NULL da WORK_ORDER_NOT_DRAFT';
+
+  -- W9: ninguna llamada rechazada tocó el presupuesto ni vinculó la hoja.
+  SELECT count(*), COALESCE(sum(budgeted_hours), 0), COALESCE(max(standard_rate), 0) INTO n, v_hours, v_rate
+    FROM public.wo_budget_lines WHERE wo_id = '40b10000-0000-4000-8000-000000000001';
+  SELECT wo_id INTO v_wo FROM public.activity_worksheets WHERE id = '30b10000-0000-4000-8000-000000000001';
+  IF n <> 1 OR v_hours <> 10 OR v_rate <> 100 OR v_wo IS NOT NULL THEN
+    RAISE EXCEPTION 'B1 CALLERS FAIL — W9: una sincronización rechazada cambió WO1 o la hoja (filas=%, horas=%, tarifa=%, wo_id=%)', n, v_hours, v_rate, v_wo;
+  END IF;
+  RAISE NOTICE 'PASS — W9: las sincronizaciones rechazadas dejan WO1 en 1 línea de 10 h y la hoja sin vincular';
+
+  -- W10: contraparte — de vuelta en Draft, el gerente sincroniza la hoja sin vincular (como el alta
+  -- desde la matriz): 1 línea de 25 h a tarifa 100 y la hoja queda vinculada a WO1.
+  PERFORM set_config('session_replication_role', 'replica', true);
+  UPDATE public.work_orders SET approval_status = 'Draft' WHERE wo_id = '40b10000-0000-4000-8000-000000000001';
+  PERFORM set_config('session_replication_role', 'origin', true);
+  PERFORM pg_temp.impersonate('a0b10000-0000-4000-8000-000000000003');
+  err := pg_temp.try($q$SELECT public.sync_worksheet_to_wo_budget('30b10000-0000-4000-8000-000000000001', '40b10000-0000-4000-8000-000000000001')$q$);
+  IF err IS NOT NULL THEN
+    RAISE EXCEPTION 'B1 CALLERS FAIL — W10: el gerente no pudo sincronizar la OT en Draft (err=%)', err;
+  END IF;
+  SELECT count(*), COALESCE(sum(budgeted_hours), 0), COALESCE(max(standard_rate), 0) INTO n, v_hours, v_rate
+    FROM public.wo_budget_lines WHERE wo_id = '40b10000-0000-4000-8000-000000000001';
+  SELECT wo_id INTO v_wo FROM public.activity_worksheets WHERE id = '30b10000-0000-4000-8000-000000000001';
+  IF n <> 1 OR v_hours <> 25 OR v_rate <> 100 OR v_wo IS DISTINCT FROM '40b10000-0000-4000-8000-000000000001'::uuid THEN
+    RAISE EXCEPTION 'B1 CALLERS FAIL — W10: la sincronización en Draft no reemplazó bien (filas=%, horas=%, tarifa=%, wo_id=%)', n, v_hours, v_rate, v_wo;
+  END IF;
+  RAISE NOTICE 'PASS — W10: en Draft el gerente sincroniza (1 línea, 25 h, tarifa 100) y la hoja queda vinculada';
+
   -- ════════════════════════════════════════════════════════════════════════════════════════════
   -- update_timesheet_minmax_settings (BAR-014)
   -- ════════════════════════════════════════════════════════════════════════════════════════════
