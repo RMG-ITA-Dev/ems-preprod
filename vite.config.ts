@@ -22,7 +22,7 @@ export default defineConfig({
     port: 8080,
   },
   preview: {
-    allowedHosts: ["ems-test.up.railway.app"],
+    allowedHosts: ["ems20-production.up.railway.app","ems.ruizmier.dev"],
   },
   plugins: [react(), tailwindcss()],
   resolve: {
