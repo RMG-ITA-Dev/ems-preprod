@@ -7,6 +7,9 @@ interface ImportMetaEnv {
    *  value other than the exact literal "true" leaves the Scheduler disabled.
    *  See src/lib/schedulerFeature.ts. */
   readonly VITE_SCHEDULER_ENABLED?: string;
+  /** Región fija de las Edge Functions (p. ej. "us-west-2"). Ausente o "any": sin región
+   *  forzada. Ver src/lib/edgeRegion.ts. */
+  readonly VITE_EDGE_REGION?: string;
 }
 
 interface ImportMeta {

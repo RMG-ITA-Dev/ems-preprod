@@ -16,6 +16,7 @@
 // ASSIGNMENT (no se reutiliza para el engagement).
 
 import { supabase } from "@/integrations/supabase/client";
+import { edgeRegionOption } from "@/lib/edgeRegion";
 
 export class SchedulerDataError extends Error {
   readonly code: string;
@@ -209,6 +210,7 @@ export async function invokeSchedulerData<T>(
   try {
     ({ data, error } = await supabase.functions.invoke("scheduler-data", {
       body,
+      ...edgeRegionOption(),
     }));
   } catch {
     throw new SchedulerUnavailableError();

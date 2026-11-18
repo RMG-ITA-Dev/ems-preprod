@@ -2,17 +2,14 @@ import { createContext, useContext, useEffect, useRef, useState, ReactNode } fro
 import { User, Session, AuthChangeEvent } from '@supabase/supabase-js';
 import { supabase } from '@/integrations/supabase/client';
 import { rearmSessionRecovery } from '@/lib/sessionRecovery';
+import { edgeRegionOption } from '@/lib/edgeRegion';
+import type { RoleAssignmentResult } from '@/lib/assignUserRole';
 import { cacheMicrosoftPhoto, clearProfilePhotos } from '@/lib/profilePhoto';
 
 // Fase 7 (plan v2 §A.3): events that carry a genuinely authenticated session.
 // A 401-triggered recovery cycle stays disarmed until one of these fires
 // with a session — this is what stops it from re-triggering in a loop.
 const REARM_EVENTS = new Set<AuthChangeEvent>(['SIGNED_IN', 'TOKEN_REFRESHED', 'INITIAL_SESSION']);
-
-interface RoleAssignmentResult {
-  role: string;
-  isFirstUser: boolean;
-}
 
 interface AuthContextType {
   user: User | null;
@@ -27,28 +24,6 @@ interface AuthContextType {
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
-
-/**
- * Assigns a role to the user via the edge function.
- * First user in zero-state becomes admin, subsequent users become staff.
- */
-async function assignUserRole(session: Session): Promise<RoleAssignmentResult | null> {
-  try {
-    const { data, error } = await supabase.functions.invoke('assign-user-role', {
-      headers: { Authorization: `Bearer ${session.access_token}` }
-    });
-    
-    if (error) {
-      console.error('Failed to assign role:', error);
-      return null;
-    }
-    
-    return data as RoleAssignmentResult;
-  } catch (err) {
-    console.error('Error calling assign-user-role:', err);
-    return null;
-  }
-}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
@@ -104,7 +79,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // only moves when GoTrue itself confirms a credential failure.
     const { data: invokeData, error: invokeError } = await supabase.functions.invoke(
       'secure-signin',
-      { body: { email, password } },
+      { body: { email, password }, ...edgeRegionOption() },
     );
 
     if (invokeError) {
@@ -172,9 +147,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Admin without staff record: allow login, ProtectedRoute sends to /bootstrap
     }
 
-    // Ensure user has a role (handles users who signed up before this fix)
-    await assignUserRole(setData.session);
-
+    // El rol ya NO se asigna aquí: lo crea el trigger `on_auth_user_created` al crear la cuenta, y
+    // `useUserRole` llama a `assign-user-role` solo si la fila falta (ver src/lib/assignUserRole.ts).
+    // Esperar la función en cada login costaba ≈ 0,9–1,5 s.
     return { error: null };
   };
 
@@ -186,8 +161,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // el token sin mandar nada— y despacha el correo por Microsoft Graph.
   //
   // Nunca devuelve sesión: la cuenta nace sin confirmar y el usuario entra después de confirmar,
-  // por la pantalla de ingreso. Por eso tampoco se asigna el rol acá — lo hace `signIn`, que ya
-  // lo hacía para las cuentas creadas antes de este cambio.
+  // por la pantalla de ingreso. Por eso tampoco se asigna el rol acá — lo crea el trigger
+  // `on_auth_user_created` al crearse la cuenta (y `useUserRole` pide `assign-user-role` si faltara).
   //
   // Un correo que ya tiene cuenta devuelve `{ ok: true, emailConfirmationRequired: true }`, igual
   // que un alta nueva: responder distinto convertiría el registro en un detector de usuarios. El

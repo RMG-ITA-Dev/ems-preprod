@@ -208,7 +208,7 @@ describe("useAuth", () => {
     expect(result.current.user?.id).toBe("user-123");
   });
 
-  it("signIn invokes secure-signin, installs the session, and assigns role", async () => {
+  it("signIn invokes secure-signin and installs the session (no longer awaits assign-user-role)", async () => {
     mockInvoke({
       "secure-signin": async () => defaultSecureSigninSuccess(),
       "assign-user-role": async () => ({
@@ -239,10 +239,11 @@ describe("useAuth", () => {
       refresh_token: "refresh",
     });
 
-    // Role assignment still runs after a successful sign in.
-    expect(supabase.functions.invoke).toHaveBeenCalledWith(
+    // assign-user-role ya NO va en el camino del login (costaba ~0,9-1,5 s): el trigger on_auth_user_created
+    // asigna el rol al crear la cuenta y useUserRole llama a la funcion solo si la fila falta.
+    expect(supabase.functions.invoke).not.toHaveBeenCalledWith(
       "assign-user-role",
-      expect.any(Object),
+      expect.anything(),
     );
 
     // The client must NOT call signInWithPassword directly anymore — the
