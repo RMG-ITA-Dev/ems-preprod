@@ -43,7 +43,6 @@ src/
 | `src/hooks/useTimesheetApprovals.ts` | Approval workflow logic |
 | `src/components/timesheet/TimesheetGrid.tsx` | Main timesheet UI |
 | `src/components/dashboard/tabs/` | Dashboard tab components |
-| `supabase/functions/dashboard-data/index.ts` | 8 analytics actions (938 lines) |
 | `docs/database-schema.sql` | Full database schema reference |
 
 ---

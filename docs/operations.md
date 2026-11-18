@@ -45,8 +45,7 @@
 
 `supabase/config.toml`: no longer Lovable-managed (the team moved off Lovable as the
 backend administrator, 2026-09). The top-level project settings are hand-maintained
-directly in the repo; the per-function `[functions.<name>]` blocks (`dashboard-data`,
-`manage-auth-user`, `secure-signin`, `exchange-rate-sync`, ...) have always been added by
+directly in the repo; the per-function `[functions.<name>]` blocks (`manage-auth-user`, `secure-signin`, `exchange-rate-sync`, ...) have always been added by
 hand alongside each function's own migration/commit — that was already the practice
 before this note existed, it just wasn't documented here. Note that `project_id` still points
 at the Lovable Cloud project, so every CLI command against a different environment needs an
@@ -90,7 +89,6 @@ Activation order: migrate the target Supabase → verify schema/RLS contract →
 | Function | Purpose |
 |----------|---------|
 | `assign-user-role` | Atomic first-user-admin role assignment during bootstrap |
-| `dashboard-data` | Aggregates dashboard analytics (utilization, hours, budget vs actual) |
 | `exchange-rate-sync` | Fetches the TC Ruizmier microservice (USD/BOB oficial BCB) and upserts `exchange_rate_history`; sync mode is unauthenticated by design (future Railway cron), test mode is admin-gated in-handler (BUG 0722-156, Fase 1) |
 | `manage-auth-user` | Auth user management (create, update, delete) |
 | `secure-signin` | Sole legitimate caller of the account-lockout RPCs (`check_login_allowed`, `record_failed_login`); fronts sign-in so `anon` can no longer trip lockout directly (BUG 0514-115) |
@@ -222,7 +220,7 @@ check that cannot lie: `pending` rows older than ten minutes mean the drain is n
 
 ### Origins the frontend is served from
 
-Three functions keep a hardcoded allowlist and reject anything else: `dashboard-data`,
+Two functions keep a hardcoded allowlist and reject anything else:
 `scheduler-data`, `scheduler-gaps` (plus `FRONTEND_URL` from the environment). A new frontend
 domain has to be added there as well as to the Auth redirect list, or those endpoints answer with
 the wrong `Access-Control-Allow-Origin` and the browser blocks the call.
@@ -238,6 +236,18 @@ caller picks. Without the secret set they refuse to run rather than fall back to
 Vite inlines `VITE_*` at build time, so these must exist **when Railway builds**, not just at
 runtime: `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, `VITE_SUPABASE_PROJECT_ID`,
 `VITE_SCHEDULER_ENABLED`.
+
+**`VITE_EDGE_REGION` (optional, build-time): pins the Edge Function region.** Without it Supabase
+serves each function from whichever region answers first, which can be far from the database
+(measured in Test, 18/11/2026: functions served from `sa-east-1`, database in `us-west-1`; every
+call the function makes to Auth/PostgREST crossed the continent, ≈ 0.46 s each; login → panel 5.3 s
+→ 4.0 s once pinned). Set it to the **database's** region: `us-west-2` for production
+(`xcdcxtduotwgwmhxvsiz`), `us-west-1` for Test. Empty or `any` keeps today's behaviour. Valid
+values are the `FunctionRegion` ones of `@supabase/supabase-js`; an invalid value is ignored.
+The functions called from the browser must list `x-region` in `Access-Control-Allow-Headers`
+(`secure-signin`, `assign-user-role`, `scheduler-data`, `scheduler-gaps`), otherwise the browser
+blocks the call at the preflight and **login breaks** — deploy the functions *before* the frontend
+build that sets the variable. See `src/lib/edgeRegion.ts`.
 
 ### Regenerating `types.ts`
 
