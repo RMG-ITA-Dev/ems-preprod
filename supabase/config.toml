@@ -1,5 +1,8 @@
 project_id = "ugqxfnrxvksiltwxzist"
 
+[functions.dashboard-data]
+verify_jwt = false
+
 [functions.manage-auth-user]
 verify_jwt = true
 

@@ -45,7 +45,8 @@
 
 `supabase/config.toml`: no longer Lovable-managed (the team moved off Lovable as the
 backend administrator, 2026-09). The top-level project settings are hand-maintained
-directly in the repo; the per-function `[functions.<name>]` blocks (`manage-auth-user`, `secure-signin`, `exchange-rate-sync`, ...) have always been added by
+directly in the repo; the per-function `[functions.<name>]` blocks (`dashboard-data`,
+`manage-auth-user`, `secure-signin`, `exchange-rate-sync`, ...) have always been added by
 hand alongside each function's own migration/commit — that was already the practice
 before this note existed, it just wasn't documented here. Note that `project_id` still points
 at the Lovable Cloud project, so every CLI command against a different environment needs an
@@ -90,6 +91,7 @@ Activation order: migrate the target Supabase → verify schema/RLS contract →
 |----------|---------|
 | `assign-user-role` | Atomic first-user-admin role assignment during bootstrap |
 | `exchange-rate-sync` | Fetches the TC Ruizmier microservice (USD/BOB oficial BCB) and upserts `exchange_rate_history`; sync mode is unauthenticated by design (future Railway cron), test mode is admin-gated in-handler (BUG 0722-156, Fase 1) |
+| `dashboard-data` | Aggregates dashboard analytics (utilization, hours, budget vs actual). **No frontend caller today; NOT deployed to production (xcdc).** Kept in the repo until the caller audit of `docs/plans/LATE_STAGE_S-09_AND_S-11_PLAN.md` §2 is documented (S-11) |
 | `manage-auth-user` | Auth user management (create, update, delete) |
 | `secure-signin` | Sole legitimate caller of the account-lockout RPCs (`check_login_allowed`, `record_failed_login`); fronts sign-in so `anon` can no longer trip lockout directly (BUG 0514-115) |
 | `scheduler-data` | Scheduler L1/staff-load/staff-timeline read-only queries, scoped by role visibility and effective engagement state (Fase 3) |
@@ -220,7 +222,7 @@ check that cannot lie: `pending` rows older than ten minutes mean the drain is n
 
 ### Origins the frontend is served from
 
-Two functions keep a hardcoded allowlist and reject anything else:
+Three functions keep a hardcoded allowlist and reject anything else: `dashboard-data`,
 `scheduler-data`, `scheduler-gaps` (plus `FRONTEND_URL` from the environment). A new frontend
 domain has to be added there as well as to the Auth redirect list, or those endpoints answer with
 the wrong `Access-Control-Allow-Origin` and the browser blocks the call.
