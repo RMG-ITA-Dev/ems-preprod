@@ -14,6 +14,17 @@ dist-ssr
 *.local
 .claude/settings.local.json
 
+# Variables de entorno: nunca se versionan (el ejemplo sin valores sí: .env.example).
+# supabase/functions/.env y supabase/.env pueden llevar secretos reales (service_role,
+# MS_GRAPH_*, CRON_SECRET, AUTH_EMAIL_HOOK_SECRET); hasta ahora ninguna regla los cubría.
+.env
+.env.*
+!.env.example
+supabase/.env
+supabase/.env.*
+supabase/functions/.env
+supabase/functions/.env.*
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
