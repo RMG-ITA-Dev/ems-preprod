@@ -1254,9 +1254,11 @@ CREATE TABLE public.engagements (
     partner_approval_decided_at timestamp with time zone,
     partner_approval_reason text,
     -- Aprobación ya existente en legacy, importada por el propietario del ETL. No es una firma en EMS.
+    -- 18/11/2026: vale para toda función NO Cliente (0 Administrativa, 2 Capacitación, 3 Calidad), no solo la 0: las
+    -- administrativas de Training (función 2) también llegan aprobadas del legacy. La 1 (Cliente) nunca la importa.
     partner_approval_legacy_source text,
     CONSTRAINT chk_engagements_legacy_approval CHECK (partner_approval_legacy_source IS NULL OR
-      (partner_approval_status IS NOT DISTINCT FROM 'approved' AND funcion IS NOT DISTINCT FROM 0 AND work_order_required IS FALSE
+      (partner_approval_status IS NOT DISTINCT FROM 'approved' AND COALESCE(funcion, -1) = ANY (ARRAY[0, 2, 3]) AND work_order_required IS FALSE
        AND partner_approval_decided_by IS NULL AND partner_approval_decided_at IS NULL
        AND partner_approval_reason IS NULL AND partner_approval_legacy_source ~ '^legacy:[A-Za-z0-9_]+:[0-9]{4}\.[0-9]+\.[0-9]+$')),
     CONSTRAINT chk_engagements_partner_approval_status CHECK (((partner_approval_status IS NULL) OR (partner_approval_status = ANY (ARRAY['pending'::text, 'approved'::text, 'rejected'::text])))),

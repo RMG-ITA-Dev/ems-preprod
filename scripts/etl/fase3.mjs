@@ -26,15 +26,16 @@ const bad = (message) => { throw new Fase1Error("CONFIG", message); };
 export function parseConfig(raw) {
   const allowed = new Set(["schemaVersion", "environment", "expectedProjectRef", "supabaseUrl", "installationId", "snapshot", "inputs", "technicalAdminId", "acceptances", "f2StateDir", "f2ServicesFile", "f2ClientsFile"]);
   if (!raw || typeof raw !== "object" || Array.isArray(raw) || Object.keys(raw).some((key) => !allowed.has(key))) bad("configuración F3 inválida o con claves desconocidas");
-  if (raw.schemaVersion !== 1 || !["local", "test"].includes(raw.environment)) bad("F3 sólo admite schemaVersion=1 y environment=local|test (producción requiere su propia habilitación)");
+  if (raw.schemaVersion !== 1 || !["local", "test", "production"].includes(raw.environment)) bad("F3 sólo admite schemaVersion=1 y environment=local|test|production (producción además exige la habilitación explícita del runbook al conectar)");
   let url; try { url = new URL(raw.supabaseUrl); } catch { bad("supabaseUrl inválida"); }
   if (raw.environment === "local") {
     if (raw.expectedProjectRef !== "local") bad("environment=local exige expectedProjectRef=local");
     if (!LOOPBACK_HOSTS.has(url.hostname.replace(/^\[|\]$/g, ""))) bad("environment=local exige endpoint loopback");
   } else {
-    // Test: el ref queda fijo en el código; ni la configuración ni una bandera pueden apuntar a otro proyecto.
-    if (raw.expectedProjectRef !== KNOWN_REFS.test) bad(`environment=test exige el ref ${KNOWN_REFS.test}`);
-    if (url.origin !== `https://${KNOWN_REFS.test}.supabase.co`) bad(`environment=test exige supabaseUrl https://${KNOWN_REFS.test}.supabase.co`);
+    // Test y producción: el ref queda fijo en el código; ni la configuración ni una bandera pueden apuntar a otro proyecto.
+    const known = KNOWN_REFS[raw.environment];
+    if (raw.expectedProjectRef !== known) bad(`environment=${raw.environment} exige el ref ${known}`);
+    if (url.origin !== `https://${known}.supabase.co`) bad(`environment=${raw.environment} exige supabaseUrl https://${known}.supabase.co`);
   }
   if (!/^f3-[A-Za-z0-9._-]{5,61}$/.test(raw.installationId ?? "")) bad("installationId no aprobado");
   // Cada snapshot aprobado tiene su manifiesto (scripts/etl/snapshots/<base>.json) con las cifras de control; sin él no hay carga.
@@ -349,7 +350,7 @@ export function assertTarget(config, env) {
 }
 const checkpoint = (ctx, patch) => { ctx.journal = { ...ctx.journal, ...patch, updatedAt: new Date().toISOString() }; writeJson(ctx.journalFile, ctx.journal); return ctx.journal; };
 const requireState = (ctx, state) => { if (STATES.indexOf(ctx.journal.state) > STATES.indexOf(state)) return; checkpoint(ctx, { state }); };
-const inputsFor = (config) => Object.fromEntries([...INPUT_NAMES, ...OPTIONAL_INPUT_NAMES.filter((name) => config.inputs[name])].map((name) => [name, readInput(config.inputs[name], name)]));
+const inputsFor = (config) => Object.fromEntries([...INPUT_NAMES, ...OPTIONAL_INPUT_NAMES.filter((name) => config.inputs[name])].map((name) => [name, readInput(config.inputs[name], name, { manifest: config.manifest })]));
 // Valida las entradas y, con el contrato D41, ancla el archivo lateral de aprobaciones al manifiesto (filas y SHA-256 del archivo).
 function validatedInputs(ctx) {
   const inputs = validateInputs(inputsFor(ctx.config), { enforceExpected: true, manifest: ctx.config.manifest, environment: ctx.config.environment });

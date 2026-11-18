@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Biblioteca común del runbook ETL F1 → F3 (bugs/ETL/carga/fase4/plan_v1.md §6). Se carga con `source`.
 #
-# Un mismo juego de pasos sirve para dos destinos y ninguno más:
-#   --env local   ensayo E1 en el stack local de Supabase (Docker); credenciales de `supabase status`.
-#   --env test    Supabase Test (ref fijo en este archivo); credenciales SOLO por prompt sin eco.
-# Producción no existe aquí: su ref está vetado y la consola F3 la rechaza.
+# Un mismo juego de pasos sirve para tres destinos y ninguno más:
+#   --env local        ensayo E1 en el stack local de Supabase (Docker); credenciales de `supabase status`.
+#   --env test         Supabase Test (ref fijo en este archivo); credenciales SOLO por prompt sin eco.
+#   --env production   Supabase de producción (ref fijo en este archivo). Mismos pasos y mismos comandos que Test; la diferencia es la
+#                      habilitación: cada paso que escribe pide la frase «PRODUCCION <ref> <AAAA-MM-DD> <run-id>» y solo entonces exporta
+#                      ETL_PRODUCTION_ENABLE, sin la cual las consolas F1/F2/F3 se niegan a conectar (fase1-db.mjs, productionEnableProblems).
+#                      Sin esa frase, el ref de producción sigue vetado.
 #
 # Reglas (lecciones de la sesión de deploy del 28/10): usar Git Bash (el `bash` de PowerShell puede ser el de
 # WSL), una sola terminal para toda la sesión, ninguna credencial en argv, en archivos ni en el chat, y
@@ -16,10 +19,17 @@ REPO_ROOT="$(cd "$RB_DIR/../../.." && pwd)"
 cd "$REPO_ROOT"
 
 TEST_REF="slkqdcwwvmjtcbakajib"                       # = KNOWN_REFS.test en scripts/etl/fase1-db.mjs
-VETOED_REFS=("xcdcxtduotwgwmhxvsiz" "ugqxfnrxvksiltwxzist")   # producción y Lovable
+PROD_REF="xcdcxtduotwgwmhxvsiz"                       # = KNOWN_REFS.production en scripts/etl/fase1-db.mjs
+LOVABLE_REF="ugqxfnrxvksiltwxzist"                    # proyecto Lovable: fuera de uso en cualquier destino
+VETOED_REFS=("$PROD_REF" "$LOVABLE_REF")              # vetados en --env test (producción y Lovable)
+PROD_VETOED_REFS=("$TEST_REF" "$LOVABLE_REF")         # vetados en --env production (Test y Lovable)
 EXPECTED_MIGRATIONS=61
-ENV_NAME="${ENV_NAME:-test}"
-RUN_ID="${RUN_ID:-0001}"
+# ENV_NAME y RUN_ID NO se heredan de la terminal (un valor exportado por otra corrida cambiaría el destino sin que nadie lo pida): salen de --env y --run-id.
+ENV_NAME="test"
+RUN_ID="0001"
+# Producción solo se carga con los snapshots aprobados (F2 y F3). La config base de F3 debe ser la del contrato vigente (18 columnas, práctica/función de las administrativas).
+PROD_SNAPSHOT_F2="TimeControlDB_20261106_1600_d41"
+PROD_SNAPSHOT_F3="TimeControlDB_20261106_1600_d41_legacy_total_v2"
 DRY_RUN="${DRY_RUN:-0}"
 ASSUME_LOCAL_YES="${ASSUME_LOCAL_YES:-0}"             # solo local: acepta bloques sin pausa (ensayo E1)
 RB_NEED_AUTH="${RB_NEED_AUTH:-1}"                     # 0 en pasos de solo lectura: no pide service_role ni la contraseña del admin
@@ -36,12 +46,13 @@ rb_parse_args() {
       --run-id) RUN_ID="$2"; shift 2 ;;
       --dry-run) DRY_RUN=1; shift ;;
       --yes-local) ASSUME_LOCAL_YES=1; shift ;;
+      --env=*|--run-id=*) rb_die "use «${1%%=*} <valor>» con espacio, no con signo igual: «$1» se ignoraría y la corrida iría a Test" ;;
       *) RB_EXTRA_ARGS+=("$1"); shift ;;
     esac
   done
-  [[ "$ENV_NAME" == "local" || "$ENV_NAME" == "test" ]] || rb_die "--env debe ser local o test (no hay destino de producción en este runbook)"
+  [[ "$ENV_NAME" == "local" || "$ENV_NAME" == "test" || "$ENV_NAME" == "production" ]] || rb_die "--env debe ser local, test o production"
   [[ "$RUN_ID" =~ ^[A-Za-z0-9]{2,12}$ ]] || rb_die "--run-id inválido (2 a 12 caracteres alfanuméricos)"
-  [[ "$ASSUME_LOCAL_YES" == "0" || "$ENV_NAME" == "local" ]] || rb_die "--yes-local solo existe para el ensayo local: en Test cada bloque lo acepta Marcelo"
+  [[ "$ASSUME_LOCAL_YES" == "0" || "$ENV_NAME" == "local" ]] || rb_die "--yes-local solo existe para el ensayo local: en Test y producción cada bloque lo acepta Marcelo"
 }
 RB_EXTRA_ARGS=()
 
@@ -85,9 +96,104 @@ rb_prompt_secret() {
   fi
 }
 
+# --- Claves públicas del destino ---------------------------------------------------------------
+# Lee la anon key del archivo .env del destino SIN dejar que un valor heredado de esta terminal (p. ej. el SUPABASE_ANON_KEY de una corrida
+# anterior contra Test) tape el del archivo: antes de cargarlo se borran los nombres canónicos y sus alias, como hace reset-desde-cero.sh.
+# Va en un subshell sin `set -e` y no imprime nada más que la clave en la salida estándar (se captura con $(…), nunca se muestra).
+rb_read_public_key() {
+  (
+    set +e
+    unset SUPABASE_ANON_KEY ANON_KEY SUPABASE_PUBLISHABLE_KEY VITE_SUPABASE_PUBLISHABLE_KEY
+    set -a
+    # shellcheck disable=SC1090
+    . "$1" >/dev/null 2>&1
+    printf '%s' "${SUPABASE_ANON_KEY:-${ANON_KEY:-${SUPABASE_PUBLISHABLE_KEY:-${VITE_SUPABASE_PUBLISHABLE_KEY:-}}}}"
+  )
+}
+
+# Defensa adicional: una anon key en formato JWT trae el ref del proyecto en su claim «ref». Si no coincide con el destino, la clave es de otro
+# proyecto (típicamente un valor heredado de otra terminal) y se aborta ANTES de cualquier escritura. Las claves que no son JWT (formato
+# sb_publishable_…) o sin claim «ref» no se pueden comprobar así y se aceptan. La clave viaja por el entorno del proceso, nunca por argv.
+rb_check_key_ref() {
+  local label="$1" rc=0
+  KEY="$2" REF="$PROJECT_REF" node -e '
+    const parts = String(process.env.KEY).split("."); if (parts.length !== 3) process.exit(0);
+    let payload; try { payload = JSON.parse(Buffer.from(parts[1].replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8")); } catch { process.exit(0); }
+    if (payload && typeof payload.ref === "string" && payload.ref !== process.env.REF) process.exit(3);
+  ' || rc=$?
+  [[ "$rc" != "3" ]] || rb_die "la ${label} no pertenece al proyecto ${PROJECT_REF} (su claim ref es de otro proyecto): ¿valor heredado de otra terminal o archivo de claves equivocado?"
+}
+rb_check_anon_key_ref() { rb_check_key_ref "anon key pública" "$SUPABASE_ANON_KEY"; }
+
+# La anon key en formato nuevo (sb_publishable_…) no es un JWT: no trae el ref y rb_check_key_ref no puede comprobarla (review de Codex, PR #428). Una clave de OTRO proyecto en el archivo
+# de claves solo se descubriría en el login de F1, DESPUÉS de crear el staff y la cuenta de Auth. Por eso, en producción se prueba contra el endpoint público de Auth del propio proyecto
+# (GET /auth/v1/settings con la cabecera apikey): 200 = el proyecto la acepta; 401/403 = es de otro proyecto o no vale; cualquier otra cosa (sin red, 5xx) = no se pudo verificar y no se
+# continúa (falla cerrada). Solo lectura, sin datos, y la clave viaja por el entorno del proceso (nunca por argv ni en pantalla).
+rb_verify_public_key() {   # rb_verify_public_key <url del proyecto> <clave pública>
+  local rc=0
+  BASE_URL="$1" KEY="$2" node -e '
+    const base = String(process.env.BASE_URL).replace(/\/$/, "");
+    fetch(base + "/auth/v1/settings", { headers: { apikey: process.env.KEY }, signal: AbortSignal.timeout(15000) })
+      .then((r) => process.exit(r.status === 200 ? 0 : (r.status === 401 || r.status === 403) ? 3 : 4))
+      .catch(() => process.exit(4));
+  ' || rc=$?
+  case "$rc" in
+    0) rb_pass "anon key pública aceptada por el endpoint de Auth de ${PROJECT_REF}" ;;
+    3) rb_die "la anon key pública NO es válida para ${PROJECT_REF}: el endpoint de Auth del proyecto la rechazó (¿es la clave de otro proyecto en ${ETL_TARGET_ENV_FILE:-el archivo de claves}?)" ;;
+    *) rb_die "no se pudo verificar la anon key pública contra el endpoint de Auth de ${PROJECT_REF} (sin respuesta válida): no se continúa" ;;
+  esac
+}
+
+# La service_role en formato nuevo (sb_secret_…) tampoco es un JWT: rb_check_key_ref no la puede asociar a un proyecto y la etiqueta ETL_SERVICE_KEY_TARGET solo dice qué ref escribió quien la cargó
+# (review de Codex, PR #428). Una clave secreta de Test pegada en el prompt de producción se aceptaría y se etiquetaría sin haberse usado; F1 crearía la ficha antes de que ensureAuth la ejerza.
+# Se prueba contra la Admin API del propio proyecto con las mismas cabeceras que usa supabase-js (apikey y Authorization): GET /auth/v1/admin/users/<uuid inexistente>. 404 (o 200) = la acepta como
+# service_role; 401/403 = es de otro proyecto, no es service_role o no vale; cualquier otra cosa (sin red, 5xx) = no se pudo verificar y no se continúa. Es solo lectura, NO devuelve datos de nadie
+# (el uuid no existe) y el cuerpo de la respuesta ni siquiera se lee. La clave viaja por el entorno del proceso, nunca por argv ni en pantalla.
+rb_verify_service_key() {   # rb_verify_service_key <url del proyecto> <service_role key>
+  local rc=0
+  BASE_URL="$1" KEY="$2" node -e '
+    const base = String(process.env.BASE_URL).replace(/\/$/, "");
+    fetch(base + "/auth/v1/admin/users/00000000-0000-0000-0000-000000000000", { headers: { apikey: process.env.KEY, Authorization: "Bearer " + process.env.KEY }, signal: AbortSignal.timeout(15000) })
+      .then((r) => process.exit((r.status === 404 || r.status === 200) ? 0 : (r.status === 401 || r.status === 403) ? 3 : 4))
+      .catch(() => process.exit(4));
+  ' || rc=$?
+  case "$rc" in
+    0) rb_pass "service_role key aceptada por la Admin API de ${PROJECT_REF}" ;;
+    3) rb_die "la service_role key NO es válida para ${PROJECT_REF}: la Admin API del proyecto la rechazó (¿es la clave secreta de otro proyecto, o no es la service_role?)" ;;
+    *) rb_die "no se pudo verificar la service_role key contra la Admin API de ${PROJECT_REF} (sin respuesta válida): no se continúa" ;;
+  esac
+}
+
+# La service_role es la credencial más peligrosa y NO se puede comprobar contra el destino cuando es del formato nuevo (sb_secret_…, no JWT).
+# Por eso una clave heredada de la terminal solo se reutiliza si quien la cargó la etiquetó para ESTE proyecto (ETL_SERVICE_KEY_TARGET=<ref>,
+# que escribe este runbook al aceptarla y el helper cargar_secretos al pedirla). Sin etiqueta o con la de otro proyecto:
+#   · producción la descarta y pide la de producción (falla cerrado);
+#   · Test conserva el comportamiento de siempre solo si NO hay etiqueta (clave exportada a mano); con la etiqueta de otro proyecto también la descarta.
+rb_scope_service_key() {
+  [[ -n "${SUPABASE_SERVICE_ROLE_KEY:-}" ]] || return 0
+  local tag="${ETL_SERVICE_KEY_TARGET:-}"
+  [[ "$tag" == "$PROJECT_REF" ]] && return 0
+  if [[ -z "$tag" && "$ENV_NAME" != "production" ]]; then return 0; fi
+  rb_warn "la SUPABASE_SERVICE_ROLE_KEY heredada de la terminal no está etiquetada para ${PROJECT_REF} (etiqueta: ${tag:-ninguna}): se descarta y se pide la de este destino"
+  unset SUPABASE_SERVICE_ROLE_KEY
+}
+
+# La contraseña temporal del admin se hereda entre pasos de la misma terminal, pero no entre proyectos: producción la descarta si no está etiquetada para este destino
+# (ETL_ADMIN_PASSWORD_TARGET=<ref>, que escribe este runbook al aceptarla y el helper cargar_secretos al pedirla) y cualquier ambiente descarta la de otro proyecto.
+rb_scope_admin_password() {
+  [[ -n "${ADMIN_TEMP_PASSWORD:-}" ]] || return 0
+  local tag="${ETL_ADMIN_PASSWORD_TARGET:-}"
+  [[ "$tag" == "$PROJECT_REF" ]] && return 0
+  if [[ -z "$tag" && "$ENV_NAME" != "production" ]]; then return 0; fi
+  rb_warn "la ADMIN_TEMP_PASSWORD heredada de la terminal no está etiquetada para ${PROJECT_REF} (etiqueta: ${tag:-ninguna}): se descarta y se pide la de este destino"
+  unset ADMIN_TEMP_PASSWORD
+}
+
 # --- Entorno ----------------------------------------------------------------------------------
 rb_setup_env() {
   rb_require_tools
+  # libpq da prioridad al servicio (PGSERVICE) y a PGHOSTADDR sobre PGHOST/PGUSER: una terminal con ellos de otro proyecto haría que psql conecte a otro lado aunque la guarda pase.
+  unset PGSERVICE PGSERVICEFILE PGHOSTADDR
   STATE_BASE_POSIX="${ETL_STATE_BASE:-/c/ems-etl-state}/${ENV_NAME}-${RUN_ID}"
   mkdir -p "$STATE_BASE_POSIX"/{f1,f2,f3,logs}
   local resolved; resolved="$(cd "$STATE_BASE_POSIX" && pwd -P)"
@@ -108,25 +214,44 @@ rb_setup_env() {
     export PGHOST=127.0.0.1 PGPORT=54322 PGUSER=postgres PGPASSWORD=postgres PGDATABASE=postgres
     export ETL_F1_SIGNUP_CLOSED=1 ETL_F1_WINDOW_CONFIRMED=local ETL_F2_WINDOW_CONFIRMED=local ETL_F3_WINDOW_CONFIRMED=local
   else
-    PROJECT_REF="$TEST_REF"
-    for vetoed in "${VETOED_REFS[@]}"; do [[ "$PROJECT_REF" != "$vetoed" ]] || rb_die "ref vetado: $vetoed"; done
+    local envfile other_ref label vetoed_list
+    if [[ "$ENV_NAME" == "production" ]]; then
+      PROJECT_REF="$PROD_REF"; label="PRODUCCIÓN"; other_ref="$TEST_REF"; vetoed_list=("${PROD_VETOED_REFS[@]}")
+      envfile="${ETL_PROD_ENV_FILE:-$REPO_ROOT/.env.production.local}"
+    else
+      PROJECT_REF="$TEST_REF"; label="Test"; other_ref="$PROD_REF"; vetoed_list=("${VETOED_REFS[@]}")
+      envfile="${ETL_TEST_ENV_FILE:-$REPO_ROOT/.env.test.local}"
+    fi
+    for vetoed in "${vetoed_list[@]}"; do [[ "$PROJECT_REF" != "$vetoed" ]] || rb_die "ref vetado: $vetoed"; done
     export SUPABASE_URL="https://${PROJECT_REF}.supabase.co"
-    # Claves PÚBLICAS (las que el front ya expone): se leen del .env de Test sin imprimirlas.
-    local envfile="${ETL_TEST_ENV_FILE:-$REPO_ROOT/.env.test.local}"
-    [[ -f "$envfile" ]] || rb_die "falta $envfile (URL y anon key públicas de Test)"
-    SUPABASE_ANON_KEY="$(set -a; . "$envfile" >/dev/null 2>&1; printf '%s' "${SUPABASE_ANON_KEY:-${ANON_KEY:-${SUPABASE_PUBLISHABLE_KEY:-${VITE_SUPABASE_PUBLISHABLE_KEY:-}}}}")"
+    # Claves PÚBLICAS (las que el front ya expone): se leen del .env del destino sin imprimirlas.
+    [[ -f "$envfile" ]] || rb_die "falta $envfile (URL y anon key públicas de ${label})"
+    # Un archivo de claves que nombra el ref del OTRO ambiente apunta a otro proyecto: en producción no se admite (en Test se conserva el comportamiento de siempre).
+    if [[ "$ENV_NAME" == "production" ]] && grep -q "$other_ref" "$envfile"; then rb_die "el archivo de claves de producción contiene el ref de Test (${other_ref}): ¿es el .env de otro proyecto?"; fi
+    SUPABASE_ANON_KEY="$(rb_read_public_key "$envfile")"
     [[ -n "$SUPABASE_ANON_KEY" ]] || rb_die "no se encontró la anon key pública en $envfile"
-    export SUPABASE_ANON_KEY ETL_TEST_ENV_FILE="$envfile"
+    rb_check_anon_key_ref
+    if [[ "$ENV_NAME" == "production" ]]; then rb_verify_public_key "$SUPABASE_URL" "$SUPABASE_ANON_KEY"; fi
+    export SUPABASE_ANON_KEY ETL_TARGET_ENV_FILE="$envfile"
+    [[ "$ENV_NAME" == "test" ]] && export ETL_TEST_ENV_FILE="$envfile"
     # Credenciales fuertes: SOLO por prompt sin eco (o ya exportadas en esta misma sesión).
-    echo "Credenciales de Test: se piden sin eco y no se guardan en ningún archivo." >&2
+    echo "Credenciales de ${label}: se piden sin eco y no se guardan en ningún archivo." >&2
     rb_prompt_secret SUPABASE_DB_URL "Connection string de Postgres (Session pooler, puerto 5432)"
     rb_parse_db_url
     export DB_URL="$SUPABASE_DB_URL"
-    [[ "$RB_NEED_AUTH" == "1" ]] && rb_prompt_secret SUPABASE_SERVICE_ROLE_KEY "service_role key de Test"
+    if [[ "$RB_NEED_AUTH" == "1" ]]; then
+      rb_scope_service_key
+      rb_prompt_secret SUPABASE_SERVICE_ROLE_KEY "service_role key de ${label}"
+      rb_check_key_ref "service_role key" "$SUPABASE_SERVICE_ROLE_KEY"
+      if [[ "$ENV_NAME" == "production" ]]; then rb_verify_service_key "$SUPABASE_URL" "$SUPABASE_SERVICE_ROLE_KEY"; fi
+      export ETL_SERVICE_KEY_TARGET="$PROJECT_REF"
+    fi
   fi
   if [[ "$RB_NEED_AUTH" == "1" ]]; then
+    rb_scope_admin_password
     rb_prompt_secret ADMIN_TEMP_PASSWORD "Contraseña temporal del administrador (≥ 12 caracteres)"
     [[ "${#ADMIN_TEMP_PASSWORD}" -ge 12 ]] || rb_die "ADMIN_TEMP_PASSWORD debe tener al menos 12 caracteres"
+    export ETL_ADMIN_PASSWORD_TARGET="$PROJECT_REF"
   fi
   export SUPABASE_DB_URL="${SUPABASE_DB_URL:-}"
 }
@@ -139,16 +264,87 @@ rb_parse_db_url() {
     process.stdout.write(`export PGHOST=${q(u.hostname)} PGPORT=${q(u.port || 5432)} PGUSER=${q(decodeURIComponent(u.username))} PGPASSWORD=${q(decodeURIComponent(u.password))} PGDATABASE=${q(u.pathname.replace(/^\//, "") || "postgres")}`);
   ' 2>/dev/null)" || rb_die "SUPABASE_DB_URL no es una URL de conexión válida"
   eval "$exports"
-  [[ "$SUPABASE_DB_URL" == *"$PROJECT_REF"* ]] || rb_die "la connection string no contiene el ref de Test ($PROJECT_REF): ¿otro proyecto?"
+  [[ "$SUPABASE_DB_URL" == *"$PROJECT_REF"* ]] || rb_die "la connection string no contiene el ref de ${ENV_NAME} ($PROJECT_REF): ¿otro proyecto?"
   [[ "$PGUSER" == "postgres.${PROJECT_REF}" ]] || rb_die "PGUSER debe ser postgres.${PROJECT_REF}"
   [[ "$PGHOST" =~ ^[a-z0-9-]+\.pooler\.supabase\.com$ ]] || rb_die "PGHOST debe ser el pooler (*.pooler.supabase.com)"
   [[ "$PGPORT" == "5432" ]] || rb_die "use el Session pooler (puerto 5432): el modo transacción (6543) no sostiene los locks ni la sesión de las consolas"
 }
 
-# Declaraciones de ventana: en Test las hace Marcelo, escribiendo el ref.
+# Guarda de CÓDIGO de producción (revisión de Fable, 18/11/2026). El pre-vuelo (00) comprueba rama, árbol y comparación con la referencia, pero 10–50 se pueden ejecutar sueltos
+# (run.sh --from 10, 10-reset.sh): sin esta guarda, el reset aplicaría las migraciones de cualquier rama o árbol sucio. Se ejecuta dentro de rb_confirm_window, es decir, en cada paso que
+# escribe, ANTES de pedir la frase. Mismas reglas que el pre-vuelo: rama feat/ETL o la de referencia, árbol limpio, HEAD == origin/<rama> (tras un fetch) y scripts/etl + supabase/
+# idénticos a origin/<referencia> (migraciones, reset-desde-cero.sh, verify-seed.sql, verify-auth-bootstrap.sh, seed y config).
+rb_production_code_gate() {
+  local base="${ETL_PRODUCTION_BASE_BRANCH:-main}" branch head remote dep
+  [[ "$base" == "main" || "$base" == "development" ]] || rb_die "ETL_PRODUCTION_BASE_BRANCH debe ser main o development (valor actual: ${base})"
+  git rev-parse --git-dir >/dev/null 2>&1 || rb_die "esto no es un repositorio git: no se puede verificar el código de producción"
+  branch="$(git rev-parse --abbrev-ref HEAD)"
+  [[ "$branch" == "feat/ETL" || "$branch" == "$base" ]] || rb_die "producción solo se ejecuta desde feat/ETL o ${base} (rama actual: ${branch})"
+  git fetch -q origin "$branch" "$base" 2>/dev/null || rb_die "no se pudo actualizar origin/${branch} y origin/${base} (git fetch falló): no se puede verificar el código"
+  [[ -z "$(git status --porcelain --untracked-files=no)" ]] || rb_die "hay archivos versionados con cambios sin commit: producción ejecuta un commit subido y con CI en verde"
+  # git status --untracked-files=no y git diff ignoran lo que no está versionado: una migración nueva en supabase/migrations/ la aplicaría db reset --linked aunque no esté en la rama de referencia (review de Codex, PR #428).
+  [[ -z "$(git ls-files --others --exclude-standard -- scripts/etl supabase)" ]] || rb_die "hay archivos sin versionar en scripts/etl o supabase/ (p. ej. una migración nueva): el reset los aplicaría y no están en la rama de referencia"
+  head="$(git rev-parse HEAD)"; remote="$(git rev-parse --verify -q "origin/${branch}" || true)"
+  [[ -n "$remote" && "$remote" == "$head" ]] || rb_die "HEAD ${head:0:8} no coincide con origin/${branch}: suba el commit y espere el CI"
+  # Además del código, las dependencias con las que corre (fase1.mjs importa @supabase/supabase-js): package.json y package-lock.json (review de Codex, PR #428).
+  for dep in scripts/etl supabase package.json package-lock.json; do
+    git diff --quiet "origin/${base}" -- "$dep" || rb_die "${dep} difiere de origin/${base}: producción debe ejecutarse con el código de ${base} (¿falta el merge del PR?)"
+  done
+}
+
+# Evidencia técnica del pg_dump antes del reset de producción (que es irreversible): la ruta sale de ETL_PROD_DUMP o se pregunta; debe existir, no estar vacío, ser de las últimas 48 h
+# y ser legible (pg_restore --list para formato custom/directory; cabecera de pg_dump para SQL plano). Se muestra el tamaño y el SHA-256 para el acta.
+rb_require_prod_dump() {
+  local dump="${ETL_PROD_DUMP:-}" size entries detail
+  if [[ -z "$dump" ]]; then printf 'Ruta del pg_dump de PRODUCCIÓN hecho para esta corrida (pg_dump -Fc): ' >&2; read -r dump; fi
+  [[ "$dump" == [A-Za-z]:* ]] && command -v cygpath >/dev/null 2>&1 && dump="$(cygpath -u "$dump")"
+  [[ -e "$dump" ]] || rb_die "no existe el respaldo de producción: ${dump:-(vacío)}"
+  if [[ -d "$dump" ]]; then size="$(du -sk "$dump" | cut -f1)"; size=$((size * 1024)); else size="$(wc -c < "$dump" | tr -d ' ')"; fi
+  [[ "$size" -gt 1048576 ]] || rb_die "el respaldo pesa ${size} bytes (menos de 1 MB): no es un pg_dump de producción"
+  [[ -n "$(find "$dump" -maxdepth 0 -mmin -2880 2>/dev/null)" ]] || rb_die "el respaldo tiene más de 48 horas: haga uno nuevo justo antes del reset"
+  # pg_restore --list solo lee el índice del archivo (en un respaldo custom está al principio): un archivo truncado en los datos lo pasaría. Por eso, además, pg_restore LEE EL ARCHIVO ENTERO (-f -
+  # hacia la nada): si falta una parte, termina con error. Un SQL plano no tiene índice: se acepta solo con la cabecera Y la marca final que pg_dump escribe al terminar (un volcado cortado no la tiene).
+  if command -v pg_restore >/dev/null 2>&1 && entries="$(pg_restore --list "$dump" 2>/dev/null | grep -c '^[0-9]' || true)" && [[ "${entries:-0}" -ge 10 ]]; then
+    pg_restore -f - "$dump" >/dev/null 2>&1 || rb_die "pg_restore no pudo leer el respaldo completo (¿truncado o dañado?): no se continúa"
+    detail="${entries} entradas, archivo leído completo"
+  elif [[ -f "$dump" ]] && head -c 4096 "$dump" | grep -q "PostgreSQL database dump"; then
+    tail -c 8192 "$dump" | grep -q "PostgreSQL database dump complete" || rb_die "el SQL plano no termina con «PostgreSQL database dump complete»: el respaldo parece truncado, no se continúa"
+    detail="SQL plano completo (cabecera y marca final)"
+  else rb_die "el respaldo no es legible (ni pg_restore ni cabecera de pg_dump): no se continúa"; fi
+  if [[ -f "$dump" ]]; then rb_pass "respaldo de producción: $(basename "$dump") · ${size} bytes · ${detail} · sha256 $(sha256sum "$dump" | cut -c1-16)…"; else rb_pass "respaldo de producción (directorio): $(basename "$dump") · ${size} bytes · ${detail}"; fi
+}
+
+# El reset y la recuperación vinculan la CLI al proyecto que tocan (supabase link) y nadie lo deshace: el siguiente «supabase db push --linked» desde este árbol iría a producción.
+rb_linked_ref() {
+  if [[ -f supabase/.temp/project-ref ]]; then tr -d '[:space:]' < supabase/.temp/project-ref
+  elif [[ -f supabase/.temp/linked-project.json ]]; then sed -n 's/.*"ref"[[:space:]]*:[[:space:]]*"\([a-z0-9]*\)".*/\1/p' supabase/.temp/linked-project.json; fi
+}
+rb_restore_link() {   # rb_restore_link <ref vinculado antes, o vacío>; se usa en un trap EXIT: nunca debe cambiar el código de salida
+  [[ "$DRY_RUN" == "1" ]] && return 0
+  local prev="$1" now; now="$(rb_linked_ref || true)"
+  [[ "$now" != "$prev" ]] || return 0
+  if [[ -n "$prev" ]]; then
+    if supabase link --project-ref "$prev" >/dev/null 2>&1; then rb_pass "vínculo de la CLI restaurado a ${prev}"; else rb_warn "no se pudo restaurar el vínculo de la CLI a ${prev}: ejecute «supabase link --project-ref ${prev}» (o «supabase unlink») antes de cualquier otro comando --linked"; fi
+  else
+    if supabase unlink >/dev/null 2>&1; then rb_pass "vínculo de la CLI retirado (no había uno antes)"; else rb_warn "no se pudo retirar el vínculo de la CLI: ejecute «supabase unlink» antes de cualquier otro comando --linked"; fi
+  fi
+  return 0
+}
+
+# Declaraciones de ventana: fuera de local las hace Marcelo, escribiendo la frase. Lo que no sea local NUNCA retorna sin pedirla
+# (se pregunta `local`, no `test`: un destino nuevo falla cerrado, no abierto).
+#   test        VENTANA <ref>
+#   production  PRODUCCION <ref> <AAAA-MM-DD> <run-id>   (el ref completo, la fecha de hoy y la corrida: no se puede copiar de otro día ni de otra corrida)
 rb_confirm_window() {
-  [[ "$ENV_NAME" == "test" ]] || return 0
-  rb_confirm "VENTANA ${PROJECT_REF}" "Ventana exclusiva en Test (nadie más escribe), registro público cerrado, MAIL_ENABLED=false y respaldo de Test restaurable confirmados."
+  [[ "$ENV_NAME" == "local" ]] && return 0
+  if [[ "$ENV_NAME" == "production" ]]; then
+    rb_production_code_gate
+    local today; today="$(date +%F)"
+    rb_confirm "PRODUCCION ${PROJECT_REF} ${today} ${RUN_ID}" "PRODUCCIÓN (${PROJECT_REF}): ventana exclusiva (nadie más escribe), registro público cerrado, MAIL_ENABLED=false, crones notif-% pausados y pg_dump del destino hecho y verificado."
+    export ETL_PRODUCTION_ENABLE="${PROJECT_REF}|${RUN_ID}|${today}"
+  else
+    rb_confirm "VENTANA ${PROJECT_REF}" "Ventana exclusiva en Test (nadie más escribe), registro público cerrado, MAIL_ENABLED=false y respaldo de Test restaurable confirmados."
+  fi
   export ETL_F1_SIGNUP_CLOSED=1 ETL_F1_WINDOW_CONFIRMED="$PROJECT_REF" ETL_F2_WINDOW_CONFIRMED="$PROJECT_REF" ETL_F3_WINDOW_CONFIRMED="$PROJECT_REF"
 }
 
@@ -161,20 +357,29 @@ rb_config_path() { printf '%s/scripts/etl/fase%s.%s-%s.config.json' "$REPO_ROOT"
 # Las cifras y fechas que dependen del respaldo legacy (corte de bajas, activas/inactivas, conteos de F3, fecha límite) salen del manifiesto
 # del snapshot de la configuración base, no de constantes del runbook. rb_manifest <ruta.con.puntos> imprime el valor; null/ausente → vacío.
 # rb_manifest_required exige un valor fuera de local (un control sin declarar bloquea en Test y producción).
-rb_manifest() {
-  BASE="${BASE_F2_CONFIG:-scripts/etl/fase2.local.config.json}" KEYPATH="$1" node -e '
+rb_manifest_in() {   # rb_manifest_in <configuración base> <ruta.con.puntos>
+  BASE="$1" KEYPATH="$2" node -e '
     const fs = require("fs"); const e = process.env;
     const snapshot = JSON.parse(fs.readFileSync(e.BASE, "utf8")).snapshot;
     if (!/^[A-Za-z0-9_]+$/.test(snapshot ?? "")) { console.error("snapshot inválido en la configuración base"); process.exit(1); }
     let value = JSON.parse(fs.readFileSync("scripts/etl/snapshots/" + snapshot + ".json", "utf8"));
     for (const part of e.KEYPATH.split(".")) value = value?.[part];
     process.stdout.write(value === null || value === undefined ? "" : (typeof value === "object" ? JSON.stringify(value) : String(value)));
-  ' || rb_die "no se pudo leer $1 del manifiesto del snapshot (¿existe scripts/etl/snapshots/<base>.json?)"
+  ' || rb_die "no se pudo leer $2 del manifiesto del snapshot (¿existe scripts/etl/snapshots/<base>.json?)"
 }
+rb_manifest() { rb_manifest_in "${BASE_F2_CONFIG:-scripts/etl/fase2.local.config.json}" "$1"; }
+# Del snapshot de la configuración base de F3, que puede ser OTRO que el de F2 (en producción F2 usa …_d41 y F3 …_d41_legacy_total_v2): lo que declara solo el manifiesto de F3 se lee de aquí.
+rb_manifest_f3() { rb_manifest_in "${BASE_F3_CONFIG:-scripts/etl/fase3.local.config.json}" "$1"; }
 rb_manifest_required() { local v; v="$(rb_manifest "$1")"; [[ -n "$v" || "$ENV_NAME" == "local" ]] || rb_die "el manifiesto no declara $1 (obligatorio fuera de local)"; printf '%s' "$v"; }
 
 rb_write_config() {
   local phase="$1" out; out="$(rb_config_path "$phase")"
+  if [[ "$ENV_NAME" == "production" && ( "$phase" == "2" || "$phase" == "3" ) ]]; then
+    local want base_file got
+    if [[ "$phase" == "2" ]]; then want="$PROD_SNAPSHOT_F2"; base_file="${BASE_F2_CONFIG:-scripts/etl/fase2.local.config.json}"; else want="$PROD_SNAPSHOT_F3"; base_file="${BASE_F3_CONFIG:-scripts/etl/fase3.local.config.json}"; fi
+    got="$(CFG="$base_file" node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.env.CFG, "utf8")).snapshot ?? ""))' 2>/dev/null || true)"
+    [[ "$got" == "$want" ]] || rb_die "producción solo se carga con el snapshot ${want} en F${phase} (la configuración base declara «${got:-ninguno}»): revise BASE_F${phase}_CONFIG"
+  fi
   BASE_F1="${BASE_F1_CONFIG:-scripts/etl/fase1.local.config.json}" BASE_F2="${BASE_F2_CONFIG:-scripts/etl/fase2.local.config.json}" BASE_F3="${BASE_F3_CONFIG:-scripts/etl/fase3.local.config.json}" \
   PHASE="$phase" OUT="$out" ENVN="$ENV_NAME" REF="$PROJECT_REF" URL="$SUPABASE_URL" RID="$RUN_ID" F2STATE="$ETL_F2_STATE_DIR" TECH_ADMIN="${TECH_ADMIN_ID:-}" node -e '
     const fs = require("fs"); const e = process.env;
@@ -228,6 +433,18 @@ rb_require_crons_paused() {
   fi
   [[ "$active" -eq 0 ]] || rb_die "quedan ${active} crones notif-% activos: ejecute el paso 15 (15-crones.sh) antes de cargar F2/F3"
   rb_pass "los ${total} crones notif-% están pausados en ${ENV_NAME}"
+}
+
+# Conteos tabla por tabla (solo lectura) para un destino cuyo esquema todavía NO es el de development: antes del reset de producción faltan tablas
+# (p. ej. public.client_contacts) y la consulta única de rb_counts aborta. Aquí cada tabla se comprueba con to_regclass y, si no existe, se informa.
+rb_counts_each() {
+  local spec label tbl exists n
+  for spec in clientes:public.clients contactos:public.client_contacts staff:public.staff auth.users:auth.users encargos:public.engagements matrices:public.activity_worksheets ordenes_trabajo:public.work_orders planes_pago:public.wo_payment_plan cuotas:public.wo_payment_installments gastos_presupuestados:public.wo_expense_budget time_entries:public.time_entries periodos:public.timesheet_periods aprobaciones_linea:public.timesheet_line_approvals correos_en_cola:public.notification_emails; do
+    label="${spec%%:*}"; tbl="${spec#*:}"
+    exists="$(rb_scalar "select to_regclass('${tbl}') is not null")"
+    if [[ "$exists" == "t" ]]; then n="$(rb_scalar "select count(*) from ${tbl}")"; else n="(la tabla no existe)"; fi
+    printf '%s | %s\n' "$label" "$n" >&2
+  done
 }
 
 # Resumen de conteos sin datos personales.

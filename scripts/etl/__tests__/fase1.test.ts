@@ -28,6 +28,7 @@ import {
   connectionGuardProblems,
   loadMigrationInventory,
   makeRedactor,
+  productionEnableProblems,
   runPsql,
 } from "../fase1-db.mjs";
 
@@ -266,6 +267,33 @@ describe("configuración y guarda de conexión", () => {
     expect(connectionGuardProblems(crossed, { PGHOST: okEnv.PGHOST, PGUSER: "postgres.xcdcxtduotwgwmhxvsiz" }).join(" ")).toMatch(/otro ambiente|esperaba el ref/);
     const lovable = parseConfig({ ...baseConfig(), environment: "production", expectedProjectRef: "ugqxfnrxvksiltwxzist", supabaseUrl: "https://ugqxfnrxvksiltwxzist.supabase.co" });
     expect(connectionGuardProblems(lovable, { PGHOST: okEnv.PGHOST, PGUSER: "postgres.ugqxfnrxvksiltwxzist" }).join(" ")).toMatch(/Lovable/);
+  });
+
+  // 18/11/2026: producción solo se toca con la habilitación explícita que escribe el runbook tras la frase de la persona.
+  // Es la guarda común de F1, F2 y F3: valores sueltos de ETL_F*_WINDOW_CONFIRMED (de otra terminal o de otra corrida) ya no bastan.
+  it("producción exige la habilitación explícita: sin ella, de otra corrida, de otro día o de otro ref, ninguna consola conecta", () => {
+    const ref = "xcdcxtduotwgwmhxvsiz";
+    const prod = parseConfig({ ...baseConfig(), environment: "production", expectedProjectRef: ref, supabaseUrl: `https://${ref}.supabase.co`, installationId: "f1-production-p001" });
+    const conn = { PGHOST: "aws-0-us-west-2.pooler.supabase.com", PGUSER: `postgres.${ref}` };
+    const now = new Date(2026, 10, 19, 10, 0, 0); // 19/11/2026, hora local
+    const enable = (runId = "p001", date = "2026-11-19", target = ref) => `${target}|${runId}|${date}`;
+    expect(connectionGuardProblems(prod, conn, now).join(" ")).toMatch(/habilitación explícita/);
+    expect(connectionGuardProblems(prod, { ...conn, ETL_F1_WINDOW_CONFIRMED: ref, ETL_F2_WINDOW_CONFIRMED: ref, ETL_F3_WINDOW_CONFIRMED: ref, ETL_F1_SIGNUP_CLOSED: "1" }, now).join(" ")).toMatch(/habilitación explícita/);
+    expect(connectionGuardProblems(prod, { ...conn, ETL_PRODUCTION_ENABLE: enable() }, now)).toEqual([]);
+    expect(connectionGuardProblems(prod, { ...conn, ETL_PRODUCTION_ENABLE: enable("p001", "2026-11-18") }, now)).toEqual([]); // ventana que cruza la medianoche
+    expect(connectionGuardProblems(prod, { ...conn, ETL_PRODUCTION_ENABLE: enable("p001", "2026-11-17") }, now).join(" ")).toMatch(/no es de hoy/);
+    expect(connectionGuardProblems(prod, { ...conn, ETL_PRODUCTION_ENABLE: enable("p002") }, now).join(" ")).toMatch(/otra corrida/);
+    expect(connectionGuardProblems(prod, { ...conn, ETL_PRODUCTION_ENABLE: enable("p001", "2026-11-19", "slkqdcwwvmjtcbakajib") }, now).join(" ")).toMatch(/no nombra el ref/);
+    expect(productionEnableProblems(prod, { ETL_PRODUCTION_ENABLE: `${ref}|p001|2026-11-19|sobrante` }, now).join(" ")).toMatch(/habilitación explícita/);
+    expect(productionEnableProblems(prod, { ETL_PRODUCTION_ENABLE: "" }, now).join(" ")).toMatch(/habilitación explícita/);
+  });
+
+  it("la habilitación de producción no afecta a local ni a Test", () => {
+    const test = parseConfig({ ...baseConfig(), environment: "test", expectedProjectRef: "slkqdcwwvmjtcbakajib", supabaseUrl: "https://slkqdcwwvmjtcbakajib.supabase.co" });
+    const okEnv = { PGHOST: "aws-0-us-west-2.pooler.supabase.com", PGUSER: "postgres.slkqdcwwvmjtcbakajib" };
+    expect(connectionGuardProblems(test, okEnv)).toEqual([]);
+    expect(connectionGuardProblems(test, { ...okEnv, ETL_PRODUCTION_ENABLE: "xcdcxtduotwgwmhxvsiz|p001|2026-11-19" })).toEqual([]);
+    expect(connectionGuardProblems(parseConfig(baseConfig()), { PGHOST: "127.0.0.1" })).toEqual([]);
   });
 
   it("el directorio de estado debe ser absoluto y estar fuera del repositorio", () => {
@@ -711,5 +739,17 @@ describe("psql: sin shell, credenciales por entorno y transacción única", () =
   it("el redactor enmascara contraseñas y claves", () => {
     const redact = makeRedactor({ PGPASSWORD: "postgres-pass-123", ADMIN_TEMP_PASSWORD: PASSWORD, SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY });
     expect(redact(`fallo con ${PASSWORD} y ${SERVICE_KEY} y postgres-pass-123`)).toBe("fallo con *** y *** y ***");
+  });
+});
+
+// Revisión de Fable (18/11/2026): un ambiente desconocido no es «remoto sin reglas»; la guarda falla cerrada.
+describe("ETL fase 1: la guarda rechaza un ambiente desconocido", () => {
+  it("con environment fuera de local|test|production no deja pasar ni siquiera con el ref de producción y la conexión correcta", () => {
+    const ref = "xcdcxtduotwgwmhxvsiz";
+    const conn = { PGHOST: "aws-0-us-west-2.pooler.supabase.com", PGUSER: `postgres.${ref}` };
+    for (const environment of ["staging", "", undefined, "Production"]) {
+      const problems = connectionGuardProblems({ environment, expectedProjectRef: ref, supabaseUrl: `https://${ref}.supabase.co`, installationId: "f1-staging-p001" } as never, conn);
+      expect(problems.join(" "), String(environment)).toMatch(/environment debe ser local \| test \| production/);
+    }
   });
 });

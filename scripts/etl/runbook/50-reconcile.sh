@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Paso 50 — Conciliación contra el legacy y segunda pasada sin cambios (SOLO LECTURA + relecturas idempotentes).
-#   bash scripts/etl/runbook/50-reconcile.sh --env test|local [--run-id 0001] [--skip-second-pass] [--dry-run]
+#   bash scripts/etl/runbook/50-reconcile.sh --env test|local|production [--run-id 0001] [--skip-second-pass] [--dry-run]
 #  1. `fase3 reconcile-legacy` (L1–L8): lo cargado frente a los seis CSV legacy; BLOQUEADO ante cualquier diferencia.
 #  2. Segunda pasada de F3: se repite cada `load` y no debe cambiar NINGUNA fila (huella md5 de las tablas del lote
 #     antes y después, incluida la cola de correo). La segunda pasada de F2 ya corrió en el paso 30 (antes de las
@@ -80,7 +80,7 @@ elif [[ -f "$FP_BASE" ]]; then
     *) rb_die "L9: la huella de ${ENV_NAME} difiere del baseline: cada diferencia se explica o se corrige, no se acepta por defecto" ;;
   esac
 else
-  [[ "$ENV_NAME" == "test" ]] && rb_die "L9 es requisito de E7: falta el baseline del ensayo local ($(basename "$FP_BASE"))"
+  [[ "$ENV_NAME" != "local" ]] && rb_die "L9 es requisito de E7: falta el baseline del ensayo local ($(basename "$FP_BASE"))"
   rb_warn "L9 NO SE COMPARÓ: no existe el baseline ${FP_BASE}. Se registra más tarde con --record-fingerprint-baseline y ETL_BASELINE_FINGERPRINT=<ruta nueva> (solo local y con orden de Marcelo); hasta entonces L9 queda pendiente, no aprobada"
 fi
 

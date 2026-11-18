@@ -73,7 +73,7 @@ const partner = "5e410000-0000-4000-8000-000000000004";
 const manager = "5e410000-0000-4000-8000-000000000003";
 const technicalAdminId = "ae410000-0000-4000-8000-000000000005";
 const adminCot = "2027.10.998";
-const [admin] = buildAdministrativeEngagementPayloads([{ legacy_cot: adminCot, legacy_engagement_name: "Administrative adapter test", legacy_partner_profile_id: "4", legacy_approver_profile_id: "3", legacy_created_date: "2026-09-28" }], {
+const [admin] = buildAdministrativeEngagementPayloads([{ legacy_cot: adminCot, legacy_engagement_name: "Administrative adapter test", legacy_partner_profile_id: "4", legacy_approver_profile_id: "3", legacy_created_date: "2026-09-28", ems_practice_code: "0", ems_function_code: "0" }], {
   staff: { "legacy:4": partner, "legacy:3": manager }, societyKeyByStaffId: { [partner]: "Pelaez" }, officeByStaffId: { [partner]: 1 },
   societies: { Pelaez: society.id }, internalClients: { Pelaez: "c1000000-0000-4000-8000-000000000160" },
 }, { approvalOrigin: "TimeControlDB_20261106_1600" });

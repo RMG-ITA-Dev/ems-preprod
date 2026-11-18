@@ -3045,7 +3045,7 @@ CREATE TABLE public.engagements (
     partner_approval_reason text,
     partner_approval_legacy_source text,
     CONSTRAINT chk_engagements_funcion CHECK ((funcion = ANY (ARRAY[0, 1, 2, 3]))),
-    CONSTRAINT chk_engagements_legacy_approval CHECK (((partner_approval_legacy_source IS NULL) OR ((NOT (partner_approval_status IS DISTINCT FROM 'approved'::text)) AND (NOT (funcion IS DISTINCT FROM 0)) AND (work_order_required IS FALSE) AND (partner_approval_decided_by IS NULL) AND (partner_approval_decided_at IS NULL) AND (partner_approval_reason IS NULL) AND (partner_approval_legacy_source ~ '^legacy:[A-Za-z0-9_]+:[0-9]{4}\.[0-9]+\.[0-9]+$'::text)))),
+    CONSTRAINT chk_engagements_legacy_approval CHECK (((partner_approval_legacy_source IS NULL) OR ((NOT (partner_approval_status IS DISTINCT FROM 'approved'::text)) AND (COALESCE((funcion)::integer, '-1'::integer) = ANY (ARRAY[0, 2, 3])) AND (work_order_required IS FALSE) AND (partner_approval_decided_by IS NULL) AND (partner_approval_decided_at IS NULL) AND (partner_approval_reason IS NULL) AND (partner_approval_legacy_source ~ '^legacy:[A-Za-z0-9_]+:[0-9]{4}\.[0-9]+\.[0-9]+$'::text)))),
     CONSTRAINT chk_engagements_manager_not_specialist CHECK (((manager_id IS NULL) OR ((manager_id IS DISTINCT FROM specialist_it_id) AND (manager_id IS DISTINCT FROM specialist_tax_id)))),
     CONSTRAINT chk_engagements_oficina CHECK ((oficina = ANY (ARRAY[0, 1, 2]))),
     CONSTRAINT chk_engagements_partner_approval_status CHECK (((partner_approval_status IS NULL) OR (partner_approval_status = ANY (ARRAY['pending'::text, 'approved'::text, 'rejected'::text])))),

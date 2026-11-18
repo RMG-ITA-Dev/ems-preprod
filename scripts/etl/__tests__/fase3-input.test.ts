@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { ADMINISTRATIVE_HEADERS, EXECUTION_HEADERS, EXPENSE_HEADERS, PAYMENT_HEADERS, assertRiskLevelCounts, isInvoicedInstallment, isPlanNote, riskLevelFromLegacy, validateExecutions, validateExpenses, validateInputs, validatePayments, validateExecutionStarts } from "../fase3-input.mjs";
+import { ADMINISTRATIVE_HEADERS, administrativeClassificationCounts, EXECUTION_HEADERS, EXPENSE_HEADERS, PAYMENT_HEADERS, assertRiskLevelCounts, isInvoicedInstallment, isPlanNote, riskLevelFromLegacy, validateExecutions, validateExpenses, validateInputs, validatePayments, validateExecutionStarts } from "../fase3-input.mjs";
 import { ENGAGEMENT_HEADERS, PLAN_HEADERS } from "../fase3-matrix.mjs";
 
 const row = (headers: string[], values: Record<string, string>) => Object.fromEntries(headers.map((header) => [header, values[header] ?? ""]));
 const client = (cot = "2026.11.001", risk = "1") => row(ENGAGEMENT_HEADERS, { legacy_cot: cot, gestion: "2026", legacy_client_id: "62", legacy_approval_status: "1", legacy_risk_code: risk });
-const admin = () => row(ADMINISTRATIVE_HEADERS, { legacy_cot: "ADM-1", legacy_fiscal_year: "2027", legacy_active_flag: "1", legacy_internal_client_id: "62", legacy_partner_profile_id: "68", legacy_approver_profile_id: "94", legacy_engagement_name: "Administrativo" });
+const admin = () => row(ADMINISTRATIVE_HEADERS, { legacy_cot: "ADM-1", legacy_fiscal_year: "2027", legacy_active_flag: "1", legacy_internal_client_id: "62", legacy_partner_profile_id: "68", legacy_approver_profile_id: "94", legacy_engagement_name: "Administrativo", ems_practice_code: "0", ems_function_code: "0" });
 const plan = () => row(PLAN_HEADERS, { legacy_plan_hours_id: "p1", legacy_cot: "2026.11.001", legacy_budget_hours: "1", legacy_category_id: "1", legacy_specialty_id: "2" });
 
 describe("ETL fase 3: contratos de entrada", () => {
@@ -43,6 +43,15 @@ describe("ETL fase 3: contratos de entrada", () => {
     expect(() => assertRiskLevelCounts(levels, null)).not.toThrow();
     expect(() => assertRiskLevelCounts(["Crítico"], { Bajo: 1 })).toThrow(/desconocido/);
   });
+  it("administrativas: práctica y función EMS obligatorias y del catálogo (función 1 Cliente no aplica)", () => {
+    const run = (extra: Record<string, string>) => validateInputs({ clientEngagements: [client()], administrativeEngagements: [{ ...admin(), ...extra }], planHours: [], expenses: [], payments: [], executions: [] });
+    expect(() => run({ ems_practice_code: "6", ems_function_code: "2" })).not.toThrow();
+    expect(() => run({ ems_practice_code: "" })).toThrow(/práctica EMS inválida/);
+    expect(() => run({ ems_practice_code: "8" })).toThrow(/práctica EMS inválida/);
+    expect(() => run({ ems_function_code: "" })).toThrow(/función EMS inválida/);
+    expect(() => run({ ems_function_code: "1" })).toThrow(/función EMS inválida/);
+    expect(() => run({ ems_function_code: "4" })).toThrow(/función EMS inválida/);
+  });
   it("administrativas: sin selector, con año 2027 y con socio y aprobador obligatorios; clientes de gestión 2024 a 2027", () => {
     expect(() => validateInputs({ clientEngagements: [client()], administrativeEngagements: [admin()], planHours: [], expenses: [], payments: [], executions: [] })).not.toThrow();
     expect(() => validateInputs({ clientEngagements: [client()], administrativeEngagements: [{ ...admin(), legacy_approver_profile_id: "" }], planHours: [], expenses: [], payments: [], executions: [] })).toThrow(/incompleto/);
@@ -77,6 +86,14 @@ describe("ETL fase 3: contratos de entrada", () => {
     expect(() => validateInputs(inputs, { enforceExpected: true, manifest: manifest(null, 1), environment: "local" })).not.toThrow();
     expect(() => validateInputs(inputs, { enforceExpected: true, manifest: manifest(null, 1), environment: "test" })).toThrow(/sin declarar/);
     expect(() => validateInputs(inputs, { enforceExpected: true })).toThrow(/exige el manifiesto/);
+  });
+  it("la cantidad de administrativas por práctica/función se comprueba contra el manifiesto cuando éste la declara", () => {
+    const inputs = { clientEngagements: [client()], administrativeEngagements: [{ ...admin(), ems_practice_code: "6", ems_function_code: "2" }, { ...admin(), legacy_cot: "ADM-2" }], planHours: [], expenses: [], payments: [], executions: [] };
+    const manifest = (byClass: Record<string, number> | undefined) => ({ snapshot: "m", planNotes: [], invoicedInstallments: [], f3: { clientEngagements: 1, administrativeEngagements: 2, ...(byClass ? { administrativeByPracticeFunction: byClass } : {}) } });
+    expect(() => validateInputs(inputs, { enforceExpected: true, manifest: manifest({ "6/2": 1, "0/0": 1 }), environment: "test" })).not.toThrow();
+    expect(() => validateInputs(inputs, { enforceExpected: true, manifest: manifest(undefined), environment: "test" })).not.toThrow(); // manifiestos anteriores: no lo traen
+    expect(() => validateInputs(inputs, { enforceExpected: true, manifest: manifest({ "6/0": 1, "0/0": 1 }), environment: "test" })).toThrow("práctica/función fuera del manifiesto (6/0: 0 de 1; 6/2: 1 de 0)");
+    expect(administrativeClassificationCounts(inputs.administrativeEngagements)).toEqual({ "0/0": 1, "6/2": 1 });
   });
   it("incluye aprobadas no enviadas y excluye evidencia no aprobada", () => {
     const approved = row(EXECUTION_HEADERS, { legacy_execution_id: "e1", legacy_cot: "2026.11.001", legacy_worked_at: "2026-01-03", legacy_registered_at: "2026-01-05 10:00:00", legacy_hours: "4", approval_evidence_count: "1", approved_evidence_count: "1", legacy_pending_approval: "0", legacy_sent: "0", disposition: "migrable_aprobada" });

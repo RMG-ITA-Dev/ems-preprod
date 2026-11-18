@@ -112,14 +112,42 @@ export function isLoopbackUrl(value) {
   }
 }
 
+const pad2 = (n) => String(n).padStart(2, "0");
+/** Fecha local AAAA-MM-DD (la misma que escribe el runbook con `date +%F`). */
+export function localIsoDate(now = new Date()) {
+  return `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+}
+
+/**
+ * Producción solo se toca con una habilitación explícita: la variable ETL_PRODUCTION_ENABLE=<ref>|<run-id>|<AAAA-MM-DD>, que escribe
+ * únicamente `rb_confirm_window` (runbook/lib.sh) después de que la persona teclea la frase «PRODUCCION <ref> <fecha> <run-id>».
+ * Las consolas la comprueban antes de cualquier orden que toque la base. Con ETL_F*_WINDOW_CONFIRMED sueltos (valores de otra terminal o
+ * de otra corrida) F1/F2/F3 ya no escriben en xcdc. Protege del uso accidental, no de un operador que la fabrique a propósito.
+ * La fecha puede ser la de hoy o la de ayer: una ventana larga que cruza la medianoche no se corta a mitad de un paso.
+ */
+export function productionEnableProblems(config, env, now = new Date()) {
+  const [ref, runId, date, ...rest] = String(env.ETL_PRODUCTION_ENABLE ?? "").split("|");
+  if (!ref || rest.length) return ["producción exige la habilitación explícita del runbook (ETL_PRODUCTION_ENABLE): use los pasos del runbook con --env production y escriba la frase de producción"];
+  const expectedRunId = String(config.installationId ?? "").replace(/^f[123]-production-/, "");
+  const yesterday = new Date(now.getTime() - 86_400_000);
+  const problems = [];
+  if (ref !== KNOWN_REFS.production || ref !== config.expectedProjectRef) problems.push("la habilitación de producción no nombra el ref de este destino");
+  if (!runId || runId !== expectedRunId) problems.push("la habilitación de producción es de otra corrida (run-id distinto del de la instalación)");
+  if (date !== localIsoDate(now) && date !== localIsoDate(yesterday)) problems.push("la habilitación de producción no es de hoy");
+  return problems;
+}
+
 /** Devuelve la lista de problemas (vacía = combinación coherente). No toca la red. */
-export function connectionGuardProblems(config, env) {
+export function connectionGuardProblems(config, env, now = new Date()) {
   const problems = [];
   const host = env.PGHOST ?? "";
   const user = env.PGUSER ?? "";
   const { environment, expectedProjectRef: ref, supabaseUrl } = config;
 
+  // Un ambiente desconocido no se trata como «remoto sin reglas»: la guarda falla cerrada (revisión de Fable, 18/11/2026).
+  if (!["local", "test", "production"].includes(environment)) { problems.push(`environment debe ser local | test | production, no '${environment}'`); return problems; }
   if (FORBIDDEN_REFS.includes(ref)) problems.push(`el ref ${ref} (Lovable) está fuera de uso`);
+  if (environment === "production") problems.push(...productionEnableProblems(config, env, now));
 
   if (environment === "local") {
     if (!LOOPBACK_HOSTS.has(host)) problems.push(`environment=local exige PGHOST loopback (127.0.0.1/localhost/::1), no '${host || "(vacío)"}'`);
@@ -148,6 +176,8 @@ function psqlEnv(env) {
   const out = { ...env };
   // psql no necesita (ni debe heredar) las credenciales de Auth.
   for (const name of SECRET_ENV_NAMES) delete out[name];
+  // libpq da prioridad al servicio y a PGHOSTADDR sobre PGHOST/PGUSER: una terminal con PGSERVICE de otro proyecto haría que psql conecte a otro lado aunque la guarda pase (revisión de Fable, 18/11/2026).
+  for (const name of ["PGSERVICE", "PGSERVICEFILE", "PGHOSTADDR"]) delete out[name];
   out.PGCLIENTENCODING = "UTF8";
   out.PGAPPNAME = "ems-etl-fase1";
   out.PGCONNECT_TIMEOUT = out.PGCONNECT_TIMEOUT ?? "10";
