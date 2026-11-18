@@ -303,7 +303,7 @@ rb_require_crons_paused() {
   rb_pass "los ${total} crones notif-% están pausados en ${ENV_NAME}"
 }
 
-# Conteos tabla por tabla (solo lectura) para un destino cuyo esquema todavía NO es el de main: antes del reset de producción faltan tablas
+# Conteos tabla por tabla (solo lectura) para un destino cuyo esquema todavía NO es el de development: antes del reset de producción faltan tablas
 # (p. ej. public.client_contacts) y la consulta única de rb_counts aborta. Aquí cada tabla se comprueba con to_regclass y, si no existe, se informa.
 rb_counts_each() {
   local spec label tbl exists n

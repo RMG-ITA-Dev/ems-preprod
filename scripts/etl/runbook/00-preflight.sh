@@ -10,14 +10,14 @@ fail=0
 
 rb_info "1. Repositorio"
 branch="$(git rev-parse --abbrev-ref HEAD)"
-# Local y Test corren desde feat/ETL. Producción admite además main: cuando main se reconstruye desde development, ejecutar el ETL desde el código ya desplegado es válido
-# (y entonces la comparación de migraciones con origin/main de más abajo es trivial). Cualquier otra rama se rechaza.
-if [[ "$branch" == "feat/ETL" || ( "$ENV_NAME" == "production" && "$branch" == "main" ) ]]; then rb_pass "rama ${branch}"; else rb_warn "rama actual: $branch (se esperaba feat/ETL$( [[ "$ENV_NAME" == "production" ]] && printf ' o main'))"; fail=1; fi
+# Local y Test corren desde feat/ETL. Producción admite además development: main está protegido y no se alcanza, así que development es la rama de integración y de despliegue
+# (y entonces la comparación de migraciones con origin/development de más abajo es trivial). Cualquier otra rama, incluida main, se rechaza.
+if [[ "$branch" == "feat/ETL" || ( "$ENV_NAME" == "production" && "$branch" == "development" ) ]]; then rb_pass "rama ${branch}"; else rb_warn "rama actual: $branch (se esperaba feat/ETL$( [[ "$ENV_NAME" == "production" ]] && printf ' o development'))"; fail=1; fi
 # Las comparaciones con origin deben hacerse contra el estado ACTUAL del remoto: una referencia origin/<rama> vieja haría pasar el «HEAD == origin»
 # con código desactualizado (review de Codex, PR #428). Se actualiza antes de comparar; si no se puede, no se puede verificar y es un hallazgo.
 if [[ "$ENV_NAME" != "local" ]]; then
   if git fetch -q origin "$branch" 2>/dev/null; then rb_pass "origin/${branch} actualizado (git fetch)"; else rb_warn "no se pudo actualizar origin/${branch} (git fetch falló): no se puede verificar HEAD == origin"; fail=1; fi
-  if [[ "$ENV_NAME" == "production" && "$branch" != "main" ]]; then git fetch -q origin main 2>/dev/null || { rb_warn "no se pudo actualizar origin/main (git fetch falló)"; fail=1; }; fi
+  if [[ "$ENV_NAME" == "production" && "$branch" != "development" ]]; then git fetch -q origin development 2>/dev/null || { rb_warn "no se pudo actualizar origin/development (git fetch falló)"; fail=1; }; fi
 fi
 tracked_dirty="$(git status --porcelain --untracked-files=no | wc -l | tr -d ' ')"
 if [[ "$tracked_dirty" == "0" ]]; then rb_pass "sin cambios sin commit en archivos versionados"; else rb_warn "$tracked_dirty archivos versionados con cambios sin commit"; [[ "$ENV_NAME" != "local" ]] && fail=1; fi
@@ -28,10 +28,10 @@ if [[ "$migs" == "$EXPECTED_MIGRATIONS" ]]; then rb_pass "$migs migraciones en e
 untracked_mig="$(git ls-files --others --exclude-standard supabase/migrations | wc -l | tr -d ' ')"
 [[ "$untracked_mig" == "0" ]] && rb_pass "ninguna migración sin versionar" || { rb_warn "$untracked_mig migraciones sin versionar"; fail=1; }
 if [[ "$ENV_NAME" == "production" ]]; then
-  # Producción se despliega desde main: las migraciones que se apliquen a xcdc deben ser las de main (main se reconstruye desde development).
-  if git fetch -q origin main 2>/dev/null && git rev-parse --verify -q origin/main >/dev/null; then
-    if git diff --quiet origin/main -- supabase/migrations; then rb_pass "supabase/migrations idéntico a origin/main"; else rb_warn "supabase/migrations difiere de origin/main: producción debe cargarse con las migraciones de main (¿falta el merge a development y el reset de main?)"; fail=1; fi
-  else rb_warn "no se pudo comparar supabase/migrations con origin/main (git fetch falló)"; fail=1; fi
+  # Producción se despliega desde development (main está protegido y no se alcanza): las migraciones que se apliquen a xcdc deben ser las de development.
+  if git fetch -q origin development 2>/dev/null && git rev-parse --verify -q origin/development >/dev/null; then
+    if git diff --quiet origin/development -- supabase/migrations; then rb_pass "supabase/migrations idéntico a origin/development"; else rb_warn "supabase/migrations difiere de origin/development: producción debe cargarse con las migraciones de development (¿falta el merge del PR a development?)"; fail=1; fi
+  else rb_warn "no se pudo comparar supabase/migrations con origin/development (git fetch falló)"; fail=1; fi
 fi
 
 rb_info "2. Coherencia del destino"
@@ -61,7 +61,7 @@ rb_info "3. Estado actual del destino (solo lectura)"
 ledger="$(rb_scalar "select count(*) from supabase_migrations.schema_migrations" 2>/dev/null || echo "n/d")"
 echo "ledger de migraciones: ${ledger} (tras el reset debe ser ${EXPECTED_MIGRATIONS})" >&2
 # Antes del reset de producción el esquema es el anterior y le faltan tablas: si la consulta única falla, se informa tabla por tabla (no es un hallazgo).
-if counts_out="$(rb_counts 2>&1)"; then printf '%s\n' "$counts_out" >&2; else rb_warn "el esquema actual de ${ENV_NAME} no es el de main (faltan tablas): conteos tabla por tabla, solo lectura"; rb_counts_each; fi
+if counts_out="$(rb_counts 2>&1)"; then printf '%s\n' "$counts_out" >&2; else rb_warn "el esquema actual de ${ENV_NAME} no es el de development (faltan tablas): conteos tabla por tabla, solo lectura"; rb_counts_each; fi
 
 rb_info "4. Entradas privadas (huellas SHA-256)"
 mapfile -t files < <(PF_F2="${BASE_F2_CONFIG:-scripts/etl/fase2.local.config.json}" PF_F3="${BASE_F3_CONFIG:-scripts/etl/fase3.local.config.json}" node -e '
