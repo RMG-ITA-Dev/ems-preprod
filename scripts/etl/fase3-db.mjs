@@ -189,7 +189,7 @@ export function createFase3DbAdapter({ env = process.env, execFileImpl } = {}) {
     async createEngagements({ technicalAdminId, engagements }) {
       if (!technicalAdminId || !Array.isArray(engagements) || !engagements.length) throw new Fase1Error("BLOQUEADO", "lote de encargos F3 inválido");
       for (const e of engagements) if (e.legacyApprovalSource !== undefined &&
-        (e.function !== 0 || e.workOrderRequired !== false || e.internal !== true || e.approvalRequired !== true ||
+        (![0, 2, 3].includes(e.function) || e.workOrderRequired !== false || e.internal !== true || e.approvalRequired !== true ||
          !/^legacy:[A-Za-z0-9_]+:[0-9]{4}\.[0-9]+\.[0-9]+$/.test(e.legacyApprovalSource) || !e.legacyApprovalSource.endsWith(`:${e.sourceKey}`))) {
         throw new Fase1Error("BLOQUEADO", "aprobación legacy solo para administrativos sin OT con procedencia por COT");
       }
