@@ -9,7 +9,10 @@ BASELINE="${INPUTS_BASELINE:-$REPO_ROOT/bugs/ETL/carga/fase4/inputs.sha256}"    
 fail=0
 
 rb_info "1. Repositorio"
-branch="$(git rev-parse --abbrev-ref HEAD)"; [[ "$branch" == "feat/ETL" ]] && rb_pass "rama feat/ETL" || { rb_warn "rama actual: $branch (se esperaba feat/ETL)"; fail=1; }
+branch="$(git rev-parse --abbrev-ref HEAD)"
+# Local y Test corren desde feat/ETL. Producción admite además main: cuando main se reconstruye desde development, ejecutar el ETL desde el código ya desplegado es válido
+# (y entonces la comparación de migraciones con origin/main de más abajo es trivial). Cualquier otra rama se rechaza.
+if [[ "$branch" == "feat/ETL" || ( "$ENV_NAME" == "production" && "$branch" == "main" ) ]]; then rb_pass "rama ${branch}"; else rb_warn "rama actual: $branch (se esperaba feat/ETL$( [[ "$ENV_NAME" == "production" ]] && printf ' o main'))"; fail=1; fi
 tracked_dirty="$(git status --porcelain --untracked-files=no | wc -l | tr -d ' ')"
 if [[ "$tracked_dirty" == "0" ]]; then rb_pass "sin cambios sin commit en archivos versionados"; else rb_warn "$tracked_dirty archivos versionados con cambios sin commit"; [[ "$ENV_NAME" != "local" ]] && fail=1; fi
 head="$(git rev-parse HEAD)"; remote="$(git rev-parse --verify -q "origin/${branch}" || true)"

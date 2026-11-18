@@ -42,6 +42,24 @@ describe("runbook ETL F1→F3: guardas estáticas", () => {
     expect(read("50-reconcile.sh")).toMatch(/\[\[ "\$ENV_NAME" != "local" \]\] && rb_die "L9 es requisito/);
     expect(read("00-preflight.sh")).toContain("git diff --quiet origin/main -- supabase/migrations");
   });
+  // Review de Codex (PR #428): el pre-vuelo de producción debe poder correr también desde main; local y Test siguen exigiendo feat/ETL.
+  it("el pre-vuelo acepta feat/ETL en todos los destinos y main solo en producción", () => {
+    const pre = read("00-preflight.sh");
+    expect(pre).toContain('if [[ "$branch" == "feat/ETL" || ( "$ENV_NAME" == "production" && "$branch" == "main" ) ]]');
+  });
+  it.skipIf(!hasBash)("la regla de rama del pre-vuelo: main solo vale en producción", () => {
+    const line = read("00-preflight.sh").split(/\r?\n/).find((l) => l.startsWith('if [[ "$branch" == "feat/ETL"')) ?? "";
+    const cond = line.replace(/^if /, "").replace(/; then[\s\S]*$/, "");
+    expect(cond).toMatch(/^\[\[ .* \]\]$/);
+    const accepts = (env: string, branch: string) => {
+      try { execFileSync("bash", ["-c", `ENV_NAME=${env}; branch=${branch}; ${cond}`], { stdio: "pipe" }); return true; } catch { return false; }
+    };
+    for (const env of ["local", "test", "production"]) expect(accepts(env, "feat/ETL"), `${env} feat/ETL`).toBe(true);
+    expect(accepts("production", "main")).toBe(true);
+    expect(accepts("test", "main")).toBe(false);
+    expect(accepts("local", "main")).toBe(false);
+    expect(accepts("production", "test/k6-prod")).toBe(false);
+  });
   const bashLib = (script: string, input = "") => {
     try { return { code: 0, out: execFileSync("bash", ["-c", `source ./lib.sh; ${script}`], { cwd: dir, input, stdio: ["pipe", "pipe", "pipe"] }).toString() }; }
     catch (error) { const e = error as { status?: number; stdout?: Buffer }; return { code: e.status ?? 1, out: String(e.stdout ?? "") }; }
