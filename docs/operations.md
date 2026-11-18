@@ -90,8 +90,8 @@ Activation order: migrate the target Supabase → verify schema/RLS contract →
 | Function | Purpose |
 |----------|---------|
 | `assign-user-role` | Atomic first-user-admin role assignment during bootstrap |
-| `dashboard-data` | Aggregates dashboard analytics (utilization, hours, budget vs actual) |
 | `exchange-rate-sync` | Fetches the TC Ruizmier microservice (USD/BOB oficial BCB) and upserts `exchange_rate_history`; sync mode is unauthenticated by design (future Railway cron), test mode is admin-gated in-handler (BUG 0722-156, Fase 1) |
+| `dashboard-data` | Aggregates dashboard analytics (utilization, hours, budget vs actual). **No frontend caller today; NOT deployed to production (xcdc).** Kept in the repo until the caller audit of `docs/plans/LATE_STAGE_S-09_AND_S-11_PLAN.md` §2 is documented (S-11) |
 | `manage-auth-user` | Auth user management (create, update, delete) |
 | `secure-signin` | Sole legitimate caller of the account-lockout RPCs (`check_login_allowed`, `record_failed_login`); fronts sign-in so `anon` can no longer trip lockout directly (BUG 0514-115) |
 | `scheduler-data` | Scheduler L1/staff-load/staff-timeline read-only queries, scoped by role visibility and effective engagement state (Fase 3) |
@@ -238,6 +238,18 @@ caller picks. Without the secret set they refuse to run rather than fall back to
 Vite inlines `VITE_*` at build time, so these must exist **when Railway builds**, not just at
 runtime: `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, `VITE_SUPABASE_PROJECT_ID`,
 `VITE_SCHEDULER_ENABLED`.
+
+**`VITE_EDGE_REGION` (optional, build-time): pins the Edge Function region.** Without it Supabase
+serves each function from whichever region answers first, which can be far from the database
+(measured in Test, 18/11/2026: functions served from `sa-east-1`, database in `us-west-1`; every
+call the function makes to Auth/PostgREST crossed the continent, ≈ 0.46 s each; login → panel 5.3 s
+→ 4.0 s once pinned). Set it to the **database's** region: `us-west-2` for production
+(`xcdcxtduotwgwmhxvsiz`), `us-west-1` for Test. Empty or `any` keeps today's behaviour. Valid
+values are the `FunctionRegion` ones of `@supabase/supabase-js`; an invalid value is ignored.
+The functions called from the browser must list `x-region` in `Access-Control-Allow-Headers`
+(`secure-signin`, `assign-user-role`, `scheduler-data`, `scheduler-gaps`), otherwise the browser
+blocks the call at the preflight and **login breaks** — deploy the functions *before* the frontend
+build that sets the variable. See `src/lib/edgeRegion.ts`.
 
 ### Regenerating `types.ts`
 

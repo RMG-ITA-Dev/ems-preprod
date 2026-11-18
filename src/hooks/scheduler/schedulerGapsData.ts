@@ -19,6 +19,7 @@
 // servicios distintos nunca se mezclen en la UI.
 
 import { supabase } from "@/integrations/supabase/client";
+import { edgeRegionOption } from "@/lib/edgeRegion";
 import {
   mapInvokeFailure,
   SchedulerDataError,
@@ -398,6 +399,7 @@ export async function invokeSchedulerGaps(
   try {
     ({ data, error } = await supabase.functions.invoke("scheduler-gaps", {
       body,
+      ...edgeRegionOption(),
     }));
   } catch {
     throw new SchedulerUnavailableError();

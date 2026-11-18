@@ -17,6 +17,11 @@ vi.mock("@/integrations/supabase/client", () => ({
   },
 }));
 
+// Mock de la red de seguridad (assign-user-role)
+vi.mock("@/lib/assignUserRole", () => ({
+  assignUserRole: vi.fn(),
+}));
+
 // Mock logger
 vi.mock("@/lib/logger", () => ({
   logger: {
@@ -28,6 +33,7 @@ vi.mock("@/lib/logger", () => ({
 }));
 
 import { useAuth } from "@/hooks/useAuth";
+import { assignUserRole } from "@/lib/assignUserRole";
 
 function createWrapper() {
   const queryClient = new QueryClient({
@@ -190,6 +196,85 @@ describe("useUserRole", () => {
     expect(result.current.role).toBe("staff");
     expect(result.current.isRoleMissing).toBe(true);
     expect(result.current.hasError).toBe(false);
+  });
+
+  describe("red de seguridad assign-user-role", () => {
+    const sesion = { access_token: "tok-abc" } as any;
+    const authCon = () =>
+      vi.mocked(useAuth).mockReturnValue({
+        user: { id: "user-123" } as any,
+        session: sesion,
+        loading: false,
+        signIn: vi.fn(),
+        signUp: vi.fn(),
+        signOut: vi.fn(),
+        updatePassword: vi.fn(),
+        resetPasswordForEmail: vi.fn(),
+      });
+    const fromCon = (lecturas: Array<{ data: any; error: any }>) => {
+      const mockMaybeSingle = vi.fn();
+      for (const l of lecturas) mockMaybeSingle.mockResolvedValueOnce(l);
+      const mockEq = vi.fn().mockReturnValue({ maybeSingle: mockMaybeSingle });
+      const mockSelect = vi.fn().mockReturnValue({ eq: mockEq });
+      vi.mocked(supabase.from).mockReturnValue({ select: mockSelect } as any);
+      return mockMaybeSingle;
+    };
+
+    it("NO llama a assign-user-role cuando la cuenta ya tiene rol (caso normal)", async () => {
+      authCon();
+      const lecturas = fromCon([{ data: { id: "r1", user_id: "user-123", role: "manager" }, error: null }]);
+
+      const { result } = renderHook(() => useUserRole(), { wrapper: createWrapper() });
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+      expect(result.current.role).toBe("manager");
+      expect(assignUserRole).not.toHaveBeenCalled();
+      expect(lecturas).toHaveBeenCalledTimes(1);
+    });
+
+    it("sin fila: llama a assign-user-role UNA vez con el token y relee el rol", async () => {
+      authCon();
+      vi.mocked(assignUserRole).mockResolvedValue({ role: "staff", isFirstUser: false });
+      const lecturas = fromCon([
+        { data: null, error: null },
+        { data: { id: "r1", user_id: "user-123", role: "staff" }, error: null },
+      ]);
+
+      const { result } = renderHook(() => useUserRole(), { wrapper: createWrapper() });
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+      expect(assignUserRole).toHaveBeenCalledTimes(1);
+      expect(assignUserRole).toHaveBeenCalledWith("tok-abc");
+      expect(lecturas).toHaveBeenCalledTimes(2);
+      expect(result.current.isRoleMissing).toBe(false);
+      expect(result.current.role).toBe("staff");
+    });
+
+    it("sin fila y la función falla: cae a staff sin error y sin releer", async () => {
+      authCon();
+      vi.mocked(assignUserRole).mockResolvedValue(null);
+      const lecturas = fromCon([{ data: null, error: null }]);
+
+      const { result } = renderHook(() => useUserRole(), { wrapper: createWrapper() });
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+      expect(assignUserRole).toHaveBeenCalledTimes(1);
+      expect(lecturas).toHaveBeenCalledTimes(1);
+      expect(result.current.role).toBe("staff");
+      expect(result.current.isRoleMissing).toBe(true);
+      expect(result.current.hasError).toBe(false);
+    });
+
+    it("un error de lectura NO dispara la asignación", async () => {
+      authCon();
+      const lecturas = fromCon([{ data: null, error: { message: "boom" } }]);
+
+      renderHook(() => useUserRole(), { wrapper: createWrapper() });
+      // El hook reintenta los errores de lectura (retry < 2): basta con ver la primera lectura.
+      await waitFor(() => expect(lecturas).toHaveBeenCalled());
+
+      expect(assignUserRole).not.toHaveBeenCalled();
+    });
   });
 
   it("does not fetch when no user", () => {
