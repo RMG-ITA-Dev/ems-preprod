@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { KNOWN_REFS, localIsoDate } from "../fase1-db.mjs";
@@ -60,10 +61,42 @@ describe("runbook ETL F1→F3: guardas estáticas", () => {
     expect(accepts("local", "main")).toBe(false);
     expect(accepts("production", "test/k6-prod")).toBe(false);
   });
-  const bashLib = (script: string, input = "") => {
-    try { return { code: 0, out: execFileSync("bash", ["-c", `source ./lib.sh; ${script}`], { cwd: dir, input, stdio: ["pipe", "pipe", "pipe"] }).toString() }; }
-    catch (error) { const e = error as { status?: number; stdout?: Buffer }; return { code: e.status ?? 1, out: String(e.stdout ?? "") }; }
+  const bashLib = (script: string, input = "", env: Record<string, string> = {}) => {
+    try { return { code: 0, out: execFileSync("bash", ["-c", `source ./lib.sh; ${script}`], { cwd: dir, input, env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "pipe"] }).toString() }; }
+    catch (error) { const e = error as { status?: number; stdout?: Buffer; stderr?: Buffer }; return { code: e.status ?? 1, out: String(e.stdout ?? "") + String(e.stderr ?? "") }; }
   };
+  // Review de Codex (PR #428): una clave heredada de otra terminal (la anon key de Test) no puede tapar la del archivo de producción.
+  it.skipIf(!hasBash)("la anon key sale del archivo del destino aunque la terminal tenga exportada la de otro proyecto", () => {
+    const file = path.join(mkdtempSync(path.join(os.tmpdir(), "etl-env-")), ".env.production.local");
+    writeFileSync(file, "VITE_SUPABASE_URL=https://xcdcxtduotwgwmhxvsiz.supabase.co\nVITE_SUPABASE_PUBLISHABLE_KEY=clave-de-produccion\n");
+    const stale = { SUPABASE_ANON_KEY: "clave-vieja-de-test", ANON_KEY: "otra-vieja", SUPABASE_PUBLISHABLE_KEY: "otra-mas", VITE_SUPABASE_PUBLISHABLE_KEY: "y-otra" };
+    const read = bashLib(`printf 'KEY=[%s]' "$(rb_read_public_key '${file.replace(/\\/g, "/")}')"`, "", stale);
+    expect(read.code).toBe(0);
+    expect(read.out).toContain("KEY=[clave-de-produccion]");
+    expect(read.out).not.toContain("vieja");
+    // Si el archivo no define ninguna clave, NO se cae a la heredada: queda vacía y el runbook aborta.
+    const empty = path.join(mkdtempSync(path.join(os.tmpdir(), "etl-env-")), ".env.vacio");
+    writeFileSync(empty, "VITE_SUPABASE_URL=https://xcdcxtduotwgwmhxvsiz.supabase.co\n");
+    expect(bashLib(`printf 'KEY=[%s]' "$(rb_read_public_key '${empty.replace(/\\/g, "/")}')"`, "", stale).out).toContain("KEY=[]");
+  });
+  it.skipIf(!hasBash)("una anon key JWT de otro proyecto (claim ref) se rechaza antes de escribir; las que no son JWT o coinciden pasan", () => {
+    const jwt = (ref?: string) => ["eyJhbGciOiJIUzI1NiJ9", Buffer.from(JSON.stringify(ref ? { ref, role: "anon" } : { role: "anon" })).toString("base64url"), "firma"].join(".");
+    const check = (key: string, ref: string) => bashLib(`PROJECT_REF=${ref}; SUPABASE_ANON_KEY='${key}'; rb_check_anon_key_ref; echo LISTO`);
+    const prod = KNOWN_REFS.production;
+    expect(check(jwt(prod), prod).out).toContain("LISTO");
+    const crossed = check(jwt(KNOWN_REFS.test), prod);
+    expect(crossed.code).not.toBe(0);
+    expect(crossed.out).not.toContain("LISTO");
+    expect(crossed.out).toMatch(/no pertenece al proyecto/);
+    expect(check(jwt(), prod).out).toContain("LISTO");                       // JWT sin claim ref: no se puede comprobar
+    expect(check("sb_publishable_abc123", prod).out).toContain("LISTO");    // formato nuevo, no es JWT
+  });
+  it("el runbook borra las claves heredadas antes de cargar el .env del destino y comprueba su claim ref", () => {
+    const lib = read("lib.sh");
+    expect(lib).toContain("unset SUPABASE_ANON_KEY ANON_KEY SUPABASE_PUBLISHABLE_KEY VITE_SUPABASE_PUBLISHABLE_KEY");
+    expect(lib).toContain('SUPABASE_ANON_KEY="$(rb_read_public_key "$envfile")"');
+    expect(lib).toMatch(/rb_read_public_key "\$envfile"\)"\r?\n.*\r?\n {4}rb_check_anon_key_ref/);
+  });
   it.skipIf(!hasBash)("--env admite local, test y production; cualquier otro destino se rechaza", () => {
     for (const env of ["local", "test", "production"]) expect(bashLib(`rb_parse_args --env ${env} --run-id p001; echo "ENV=$ENV_NAME"`).out).toContain(`ENV=${env}`);
     expect(bashLib("rb_parse_args --env staging --run-id p001").code).not.toBe(0);

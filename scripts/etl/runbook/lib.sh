@@ -91,6 +91,34 @@ rb_prompt_secret() {
   fi
 }
 
+# --- Claves públicas del destino ---------------------------------------------------------------
+# Lee la anon key del archivo .env del destino SIN dejar que un valor heredado de esta terminal (p. ej. el SUPABASE_ANON_KEY de una corrida
+# anterior contra Test) tape el del archivo: antes de cargarlo se borran los nombres canónicos y sus alias, como hace reset-desde-cero.sh.
+# Va en un subshell sin `set -e` y no imprime nada más que la clave en la salida estándar (se captura con $(…), nunca se muestra).
+rb_read_public_key() {
+  (
+    set +e
+    unset SUPABASE_ANON_KEY ANON_KEY SUPABASE_PUBLISHABLE_KEY VITE_SUPABASE_PUBLISHABLE_KEY
+    set -a
+    # shellcheck disable=SC1090
+    . "$1" >/dev/null 2>&1
+    printf '%s' "${SUPABASE_ANON_KEY:-${ANON_KEY:-${SUPABASE_PUBLISHABLE_KEY:-${VITE_SUPABASE_PUBLISHABLE_KEY:-}}}}"
+  )
+}
+
+# Defensa adicional: una anon key en formato JWT trae el ref del proyecto en su claim «ref». Si no coincide con el destino, la clave es de otro
+# proyecto (típicamente un valor heredado de otra terminal) y se aborta ANTES de cualquier escritura. Las claves que no son JWT (formato
+# sb_publishable_…) o sin claim «ref» no se pueden comprobar así y se aceptan. La clave viaja por el entorno del proceso, nunca por argv.
+rb_check_anon_key_ref() {
+  local rc=0
+  KEY="$SUPABASE_ANON_KEY" REF="$PROJECT_REF" node -e '
+    const parts = String(process.env.KEY).split("."); if (parts.length !== 3) process.exit(0);
+    let payload; try { payload = JSON.parse(Buffer.from(parts[1].replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8")); } catch { process.exit(0); }
+    if (payload && typeof payload.ref === "string" && payload.ref !== process.env.REF) process.exit(3);
+  ' || rc=$?
+  [[ "$rc" != "3" ]] || rb_die "la anon key pública no pertenece al proyecto ${PROJECT_REF} (su claim ref es de otro proyecto): ¿valor heredado de otra terminal o archivo de claves equivocado?"
+}
+
 # --- Entorno ----------------------------------------------------------------------------------
 rb_setup_env() {
   rb_require_tools
@@ -128,8 +156,9 @@ rb_setup_env() {
     [[ -f "$envfile" ]] || rb_die "falta $envfile (URL y anon key públicas de ${label})"
     # Un archivo de claves que nombra el ref del OTRO ambiente apunta a otro proyecto: en producción no se admite (en Test se conserva el comportamiento de siempre).
     if [[ "$ENV_NAME" == "production" ]] && grep -q "$other_ref" "$envfile"; then rb_die "el archivo de claves de producción contiene el ref de Test (${other_ref}): ¿es el .env de otro proyecto?"; fi
-    SUPABASE_ANON_KEY="$(set -a; . "$envfile" >/dev/null 2>&1; printf '%s' "${SUPABASE_ANON_KEY:-${ANON_KEY:-${SUPABASE_PUBLISHABLE_KEY:-${VITE_SUPABASE_PUBLISHABLE_KEY:-}}}}")"
+    SUPABASE_ANON_KEY="$(rb_read_public_key "$envfile")"
     [[ -n "$SUPABASE_ANON_KEY" ]] || rb_die "no se encontró la anon key pública en $envfile"
+    rb_check_anon_key_ref
     export SUPABASE_ANON_KEY ETL_TARGET_ENV_FILE="$envfile"
     [[ "$ENV_NAME" == "test" ]] && export ETL_TEST_ENV_FILE="$envfile"
     # Credenciales fuertes: SOLO por prompt sin eco (o ya exportadas en esta misma sesión).
