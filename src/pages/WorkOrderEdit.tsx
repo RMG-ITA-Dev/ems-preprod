@@ -52,8 +52,10 @@ import {
   useSaveWorkOrderStaffing,
 } from "@/hooks/mutations";
 import {
+  budgetStaffingCategoryIds,
   hydrateFromPersisted,
   isStaffingDirty,
+  mergeBudgetCategoriesIntoStaffing,
   validateStaffing,
   STAFFING_VALIDATION_ERROR_I18N_KEY,
   type StaffingRequirementInput,
@@ -67,6 +69,8 @@ import { normalizeTaxRate } from "@/lib/taxRate";
 import { useWorksheetByEngagementId } from "@/hooks/useWorksheetData";
 import { useResyncWorksheetToWorkOrder } from "@/hooks/useWorksheetMutations";
 import { toast } from "sonner";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { isFinalizedEngagement } from "@/lib/engagementStatus";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -339,11 +343,26 @@ const WorkOrderEdit = () => {
   // clobber them; the ref is reset to false only after a successful staffing save,
   // so the invalidated refetch below re-hydrates both `staffing` and `originalStaffing`
   // from the freshly persisted state.
+  // 0923-204: al cambiar de OT sin desmontar la página, olvidar el estado de la OT
+  // anterior: la sincronización con el presupuesto marca staffingEditedRef sin que el
+  // usuario edite, y si quedara en true la hidratación de la OT nueva se saltaría.
+  // Declarado ANTES de la hidratación para que corra primero en el mismo commit.
+  const budgetStaffingSyncSignatureRef = useRef<string | null>(null);
+  const staffingWoIdRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (staffingWoIdRef.current === workOrder?.wo_id) return;
+    staffingWoIdRef.current = workOrder?.wo_id;
+    staffingEditedRef.current = false;
+    budgetStaffingSyncSignatureRef.current = null;
+  }, [workOrder?.wo_id]);
+
   useEffect(() => {
     if (staffingRows && !staffingEditedRef.current) {
       const hydrated = hydrateFromPersisted(staffingRows);
       setStaffing(hydrated);
       setOriginalStaffing(cloneStaffingRequirements(hydrated));
+      // 0923-204: la hidratación reemplaza `staffing`; volver a sumar las sugerencias.
+      budgetStaffingSyncSignatureRef.current = null;
     }
   }, [staffingRows]);
 
@@ -373,15 +392,193 @@ const WorkOrderEdit = () => {
     [practica, staffingCategories],
   );
 
-  const staffingDirty = useMemo(
-    () => isStaffingDirty(originalStaffing, staffing),
-    [originalStaffing, staffing],
-  );
-
   const handleStaffingRequirementsChange = (reqs: StaffingRequirementInput[]) => {
     staffingEditedRef.current = true;
     setStaffing(reqs);
   };
+
+  // Check if user can approve — FASE 3b: por permiso (matriz "Enviar Aprobación OT"),
+  // ya no por categoría (can_approve_wo).
+  const { can, roleKey } = useAuthorization();
+  const isAdmin = roleKey === "admin";
+  // Escribir la OT (incluida la aprobación, que es un UPDATE más) exige ser Socio o
+  // Gerente DEL encargo, o admin: es el predicado real de la policy "wo_team_update"
+  // (Ola F) -> is_engagement_team_member(), que mira solo partner_id y manager_id, más
+  // "Admins can manage work orders". Se calcula ANTES de canApprove para poder acotarlo.
+  //
+  // Hace falta distinguirlo desde 20260730010000: esa migración dio lectura de la OT
+  // a SQR y Encargado (decisión de negocio: solo lectura). Sin este gate veían los
+  // campos de presupuesto editables y el guardado fallaba por RLS.
+  //
+  // La aprobación de RIESGOS (admin y roles de Riesgos) va por `canApproveRisk`,
+  // que WorkOrderForm recibe como prop independiente de `isLocked`.
+  // 1110-220 plan_v5: espejo de is_engagement_team_member() (que suma al Talento Humano creador de un
+  // encargo no-Cliente) y de la RESTRICTIVE de escritura: en no-Cliente solo escriben admin, el TH que lo
+  // creó y el Socio; el Aprobador de horas (manager_id) abre la OT en solo lectura.
+  const isEngagementTeamMember =
+    !!staffRecord &&
+    (workOrder?.engagement?.partner_id === staffRecord.staff_id ||
+      workOrder?.engagement?.manager_id === staffRecord.staff_id ||
+      ((roleKey === "hr_analyst" || roleKey === "hr_manager") &&
+        isNonClientFuncion(workOrder?.engagement?.funcion) &&
+        workOrder?.engagement?.created_by_staff_id === staffRecord.staff_id));
+  // BUG 0817-178: con el encargo 7 Finalizado la OT es de solo lectura para todos menos el admin
+  // (espejo del trigger block_writes_on_finalized_engagement). Plegado en canWriteWorkOrder, arrastra
+  // isLocked (campos, Guardar, Enviar, staffing, resync, estructura del plan) y canApprove. NO toca
+  // la cobranza: isStatusEditable, canBillExpenses, canWriteNotes ni canEditPaymentPlan (que también
+  // gobierna confirmar/reprogramar cuotas). Fail-closed: roleKey undefined => isAdmin false.
+  const lockedByFinalized =
+    !isAdmin && !!workOrder?.engagement && isFinalizedEngagement(workOrder.engagement, workOrder);
+  const canWriteWorkOrder =
+    isAdmin ||
+    (!lockedByFinalized &&
+    (isEngagementTeamMember &&
+      !!workOrder?.engagement &&
+      canWriteAdministrativeWork({ roleKey, myStaffId: staffRecord?.staff_id, engagement: workOrder.engagement })));
+  // Decision del operador 2026-09-10: a diferencia de canWriteWorkOrder (socio O
+  // gerente), el TC inicial del plan de pagos y el toggle Fijo/Variable quedan
+  // reservados solo al gerente DEL encargo (o admin) -- "esta parte de TC" no debe
+  // quedar abierta al socio igual que el resto del plan. Mismo trigger de base de
+  // datos que ya rechaza esto (wo_payment_plan_guard_exchange_rate, migracion
+  // 20260908150000) -- este flag solo evita mostrarlo habilitado en pantalla para
+  // quien igual lo tendria rechazado al guardar.
+  //
+  // Decision del operador 2026-09-10 (ampliada el mismo dia): ya no es solo el TC --
+  // el mismo gerente-o-admin es el unico que puede editar CUALQUIER parte del plan de
+  // pagos (dias, cuotas, fechas, porcentajes), reflejado tambien en la policy RLS
+  // "Manager can manage payment plans/installments".
+  const isEngagementManager =
+    !!staffRecord && workOrder?.engagement?.manager_id === staffRecord.staff_id;
+  const canEditPaymentPlan = isAdmin || isEngagementManager;
+  // (Las OTs no-Cliente no tienen plan de pagos, así que la RESTRICTIVE de 1110-220 no cambia esto.)
+  // Cobranzas Fase 2 (decisión del operador Q17): el Gerente de Contabilidad y el Analista de
+  // Cobranzas abren la OT solo para cobrar, así que ven únicamente Plan de pagos y
+  // Presupuesto. El merge del Carril B (etapa B3p) ya les dio `work_order.read`, así que la
+  // ruta se abre sola; lo que faltaba era acotar QUÉ ven. Admin queda fuera: ve la OT entera.
+  const isCollectionsRole = isCollectionsRoleKey(roleKey);
+  const collectionsOnlyView = !isAdmin && isCollectionsRole;
+  // Cobranzas Fase 4 (decisión Q16): el hilo de notas lo escriben los cinco que participan de
+  // él. Es un conjunto más amplio que `canEditPaymentPlan`: incluye al SOCIO del encargo, que
+  // sigue sin poder tocar el plan de pagos y para quien ésta es justamente la vía de dejar
+  // constancia. El servidor aplica el mismo corte en wo_notes_participant().
+  const isEngagementPartner =
+    !!staffRecord && workOrder?.engagement?.partner_id === staffRecord.staff_id;
+  const canWriteNotes = isAdmin || isCollectionsRole || isEngagementManager || isEngagementPartner;
+  // work_order.submit da scope 'firm' a senior_partner pero 'assigned_engagements' a
+  // partner/director (authz_fase2_seed.sql:431-434) — sin acotar, un senior_partner veía
+  // el botón habilitado en cualquier OT (y la RLS lo rechazaba salvo que además fuera
+  // manager/partner del encargo), y un director lo veía siempre sin poder completarlo
+  // nunca (is_engagement_team_member() no lo contempla). Se acota al mismo predicado
+  // real de escritura (`canWriteWorkOrder`) — igual que `canApproveRisk` ya hace con su
+  // propio scope — en vez de solo chequear el permiso (iteración 6, review.md).
+  const canApprove = can("work_order.submit") && canWriteWorkOrder;
+  // Aprobación de la sección de Riesgos: espeja el guard backend can_approve_wo_risk.
+  // 1028-213 (D-23): solo admin y los roles de Riesgos (risk_partner / risk_supervisor, que
+  // tienen 'work_order.risk.approve') aprueban o rechazan; el SQR del encargo ya no.
+  // Necesita staff record porque risk_approved_by referencia staff(staff_id).
+  const canApproveRisk = !!staffRecord && !lockedByFinalized && (isAdmin || can("work_order.risk.approve"));
+  // D-38 / H-6: el paso 2 de emergencia (firma del Socio de Riesgos) es solo de risk_partner y admin.
+  const canSignEmergency = !lockedByFinalized && (isAdmin || can("work_order.risk.emergency_sign"));
+
+  const approvalStatus = workOrder?.approval_status as "Draft" | "Pending_Approval" | "Approved" | "Rejected" || "Draft";
+
+  const isLocked =
+    approvalStatus === "Approved" ||
+    approvalStatus === "Pending_Approval" ||
+    approvalStatus === "Rejected" ||
+    // Fail-closed mientras carga el staff: mejor un instante sin editar que
+    // ofrecer un guardado que RLS va a rechazar.
+    !canWriteWorkOrder;
+
+  // 0923-204: horas por categoría leídas de la OT misma (no del estado `budgetLines`, que
+  // se copia en un efecto y va un render atrasado al cambiar de OT), en orden de categoría.
+  const budgetHoursLines = useMemo(
+    () =>
+      [...(workOrder?.budget_lines ?? [])]
+        .sort((a, b) => (a.category?.display_order ?? 999) - (b.category?.display_order ?? 999))
+        .map((bl) => ({ category_id: bl.category_id, budgeted_hours: Number(bl.budgeted_hours) })),
+    [workOrder?.budget_lines],
+  );
+
+  // 0923-204: toda categoría con horas en Líneas de Presupuesto aparece en Requisitos de
+  // Staffing con cantidad 1 (sugerida, para revisar). Solo en una OT de Cliente en Draft
+  // editable y con el staffing ya cargado: fuera de Draft save_wo_staffing la rechaza
+  // (WOS_WO_LOCKED), y en las administrativas el Staffing es opcional (1110-220).
+  const canAutoSyncStaffing =
+    isSchedulerEnabled() &&
+    !!workOrder &&
+    !isAdministrativeEngagement &&
+    approvalStatus === "Draft" &&
+    !workOrder.approved_at &&
+    !isLocked &&
+    !staffingLoading &&
+    !staffingIsError &&
+    staffingServiceResolved &&
+    staffingRows !== undefined;
+
+  // Categorías que el presupuesto exige en Staffing: su fila no se puede quitar ni cambiar
+  // de categoría (si no, la sincronización la volvería a agregar al reabrir). Para sacarla,
+  // se quitan sus horas en la matriz y se resincroniza.
+  const budgetLockedCategoryIds = useMemo<ReadonlySet<string>>(
+    () =>
+      canAutoSyncStaffing
+        ? new Set(budgetStaffingCategoryIds(budgetHoursLines, staffingServiceCategoryIds))
+        : new Set(),
+    [canAutoSyncStaffing, budgetHoursLines, staffingServiceCategoryIds],
+  );
+
+  // Base de "no cambió nada" para el usuario: lo persistido + las sugerencias vigentes.
+  // Derivada (no estado): sigue sola al presupuesto y a lo persistido.
+  const staffingBaseline = useMemo(
+    () =>
+      canAutoSyncStaffing
+        ? mergeBudgetCategoriesIntoStaffing(originalStaffing, budgetHoursLines, {
+            serviceCategoryIds: staffingServiceCategoryIds,
+            categories: staffingCategories,
+          }).requirements
+        : originalStaffing,
+    [canAutoSyncStaffing, originalStaffing, budgetHoursLines, staffingServiceCategoryIds, staffingCategories],
+  );
+
+  // "El usuario cambió algo": alimenta isDirty (aviso al salir, marca "sin guardar").
+  // Abrir la OT y ver las sugerencias no cuenta como cambio.
+  const staffingDirty = useMemo(
+    () => isStaffingDirty(staffingBaseline, staffing),
+    [staffingBaseline, staffing],
+  );
+
+  // "Hay que escribir el staffing": lo persistido difiere de la pantalla, sugerencias
+  // incluidas. Alimenta hasNonRiskDirty y los guards de persistNonRiskChanges, así
+  // Guardar/Enviar/Retirar escriben las sugerencias aunque el usuario no tocara nada.
+  const staffingNeedsPersist = useMemo(
+    () => isStaffingDirty(originalStaffing, staffing),
+    [originalStaffing, staffing],
+  );
+
+  // Re-sincroniza solo cuando cambia el conjunto de categorías del presupuesto (p. ej.
+  // tras Resincronizar), no en cada render; la firma se reinicia al cambiar de OT (arriba).
+  const budgetStaffingSignature = useMemo(
+    () => [...budgetLockedCategoryIds].sort().join("|"),
+    [budgetLockedCategoryIds],
+  );
+
+  useEffect(() => {
+    if (!canAutoSyncStaffing) return;
+    if (budgetStaffingSyncSignatureRef.current === budgetStaffingSignature) return;
+    budgetStaffingSyncSignatureRef.current = budgetStaffingSignature;
+    // Updater funcional: el resultado no depende del orden en que llegan las queries.
+    // NO marca staffingEditedRef: las sugerencias no son una edición del usuario. Si una
+    // recarga trae filas persistidas más nuevas (otra sesión, caché viejo), la hidratación
+    // debe reemplazarlas; reinicia la firma y este efecto vuelve a sumar las sugerencias
+    // encima de las filas frescas, en el mismo commit.
+    setStaffing((prev) =>
+      mergeBudgetCategoriesIntoStaffing(prev, budgetHoursLines, {
+        serviceCategoryIds: staffingServiceCategoryIds,
+        categories: staffingCategories,
+      }).requirements,
+    );
+    // staffingRows: tras cada hidratación (que reinicia la firma) se vuelve a sumar.
+  }, [canAutoSyncStaffing, budgetStaffingSignature, budgetHoursLines, staffingServiceCategoryIds, staffingCategories, staffingRows]);
 
   // Compute dirty state - only for expenses and adjustment (budget lines are read-only)
   const isDirty = useMemo(() => {
@@ -442,96 +639,12 @@ const WorkOrderEdit = () => {
     if (JSON.stringify(paymentPlan) !== JSON.stringify(originalPaymentPlan)) return true;
     if (JSON.stringify(paymentInstallments) !== JSON.stringify(originalInstallments)) return true;
     // Staffing Requirements (Fase 4) — persisted by handleSubmit, like expenses/payment plan.
-    if (staffingDirty) return true;
+    // 0923-204: incluye las sugerencias del presupuesto aún no escritas.
+    if (staffingNeedsPersist) return true;
     return false;
-  }, [workOrder, adjustmentAmount, originalAdjustment, expenseBudget, originalExpenseData, paymentPlan, originalPaymentPlan, paymentInstallments, originalInstallments, staffingDirty]);
+  }, [workOrder, adjustmentAmount, originalAdjustment, expenseBudget, originalExpenseData, paymentPlan, originalPaymentPlan, paymentInstallments, originalInstallments, staffingNeedsPersist]);
 
   const { blocker, allowNextNavigation } = usePageLeaveLock({ locked: true, isDirty });
-
-  // Check if user can approve — FASE 3b: por permiso (matriz "Enviar Aprobación OT"),
-  // ya no por categoría (can_approve_wo).
-  const { can, roleKey } = useAuthorization();
-  const isAdmin = roleKey === "admin";
-  // Escribir la OT (incluida la aprobación, que es un UPDATE más) exige ser Socio o
-  // Gerente DEL encargo, o admin: es el predicado real de la policy "wo_team_update"
-  // (Ola F) -> is_engagement_team_member(), que mira solo partner_id y manager_id, más
-  // "Admins can manage work orders". Se calcula ANTES de canApprove para poder acotarlo.
-  //
-  // Hace falta distinguirlo desde 20260730010000: esa migración dio lectura de la OT
-  // a SQR y Encargado (decisión de negocio: solo lectura). Sin este gate veían los
-  // campos de presupuesto editables y el guardado fallaba por RLS.
-  //
-  // La aprobación de RIESGOS (admin y roles de Riesgos) va por `canApproveRisk`,
-  // que WorkOrderForm recibe como prop independiente de `isLocked`.
-  // 1110-220 plan_v5: espejo de is_engagement_team_member() (que suma al Talento Humano creador de un
-  // encargo no-Cliente) y de la RESTRICTIVE de escritura: en no-Cliente solo escriben admin, el TH que lo
-  // creó y el Socio; el Aprobador de horas (manager_id) abre la OT en solo lectura.
-  const isEngagementTeamMember =
-    !!staffRecord &&
-    (workOrder?.engagement?.partner_id === staffRecord.staff_id ||
-      workOrder?.engagement?.manager_id === staffRecord.staff_id ||
-      ((roleKey === "hr_analyst" || roleKey === "hr_manager") &&
-        isNonClientFuncion(workOrder?.engagement?.funcion) &&
-        workOrder?.engagement?.created_by_staff_id === staffRecord.staff_id));
-  const canWriteWorkOrder =
-    isAdmin ||
-    (isEngagementTeamMember &&
-      !!workOrder?.engagement &&
-      canWriteAdministrativeWork({ roleKey, myStaffId: staffRecord?.staff_id, engagement: workOrder.engagement }));
-  // Decision del operador 2026-09-10: a diferencia de canWriteWorkOrder (socio O
-  // gerente), el TC inicial del plan de pagos y el toggle Fijo/Variable quedan
-  // reservados solo al gerente DEL encargo (o admin) -- "esta parte de TC" no debe
-  // quedar abierta al socio igual que el resto del plan. Mismo trigger de base de
-  // datos que ya rechaza esto (wo_payment_plan_guard_exchange_rate, migracion
-  // 20260908150000) -- este flag solo evita mostrarlo habilitado en pantalla para
-  // quien igual lo tendria rechazado al guardar.
-  //
-  // Decision del operador 2026-09-10 (ampliada el mismo dia): ya no es solo el TC --
-  // el mismo gerente-o-admin es el unico que puede editar CUALQUIER parte del plan de
-  // pagos (dias, cuotas, fechas, porcentajes), reflejado tambien en la policy RLS
-  // "Manager can manage payment plans/installments".
-  const isEngagementManager =
-    !!staffRecord && workOrder?.engagement?.manager_id === staffRecord.staff_id;
-  const canEditPaymentPlan = isAdmin || isEngagementManager;
-  // (Las OTs no-Cliente no tienen plan de pagos, así que la RESTRICTIVE de 1110-220 no cambia esto.)
-  // Cobranzas Fase 2 (decisión del operador Q17): el Gerente de Contabilidad y el Analista de
-  // Cobranzas abren la OT solo para cobrar, así que ven únicamente Plan de pagos y
-  // Presupuesto. El merge del Carril B (etapa B3p) ya les dio `work_order.read`, así que la
-  // ruta se abre sola; lo que faltaba era acotar QUÉ ven. Admin queda fuera: ve la OT entera.
-  const isCollectionsRole = isCollectionsRoleKey(roleKey);
-  const collectionsOnlyView = !isAdmin && isCollectionsRole;
-  // Cobranzas Fase 4 (decisión Q16): el hilo de notas lo escriben los cinco que participan de
-  // él. Es un conjunto más amplio que `canEditPaymentPlan`: incluye al SOCIO del encargo, que
-  // sigue sin poder tocar el plan de pagos y para quien ésta es justamente la vía de dejar
-  // constancia. El servidor aplica el mismo corte en wo_notes_participant().
-  const isEngagementPartner =
-    !!staffRecord && workOrder?.engagement?.partner_id === staffRecord.staff_id;
-  const canWriteNotes = isAdmin || isCollectionsRole || isEngagementManager || isEngagementPartner;
-  // work_order.submit da scope 'firm' a senior_partner pero 'assigned_engagements' a
-  // partner/director (authz_fase2_seed.sql:431-434) — sin acotar, un senior_partner veía
-  // el botón habilitado en cualquier OT (y la RLS lo rechazaba salvo que además fuera
-  // manager/partner del encargo), y un director lo veía siempre sin poder completarlo
-  // nunca (is_engagement_team_member() no lo contempla). Se acota al mismo predicado
-  // real de escritura (`canWriteWorkOrder`) — igual que `canApproveRisk` ya hace con su
-  // propio scope — en vez de solo chequear el permiso (iteración 6, review.md).
-  const canApprove = can("work_order.submit") && canWriteWorkOrder;
-  // Aprobación de la sección de Riesgos: espeja el guard backend can_approve_wo_risk.
-  // 1028-213 (D-23): solo admin y los roles de Riesgos (risk_partner / risk_supervisor, que
-  // tienen 'work_order.risk.approve') aprueban o rechazan; el SQR del encargo ya no.
-  // Necesita staff record porque risk_approved_by referencia staff(staff_id).
-  const canApproveRisk = !!staffRecord && (isAdmin || can("work_order.risk.approve"));
-  // D-38 / H-6: el paso 2 de emergencia (firma del Socio de Riesgos) es solo de risk_partner y admin.
-  const canSignEmergency = isAdmin || can("work_order.risk.emergency_sign");
-
-  const approvalStatus = workOrder?.approval_status as "Draft" | "Pending_Approval" | "Approved" | "Rejected" || "Draft";
-
-  const isLocked =
-    approvalStatus === "Approved" ||
-    approvalStatus === "Pending_Approval" ||
-    approvalStatus === "Rejected" ||
-    // Fail-closed mientras carga el staff: mejor un instante sin editar que
-    // ofrecer un guardado que RLS va a rechazar.
-    !canWriteWorkOrder;
 
   // 0819-181: extraído para reutilizarlo también en WorkOrderTrackStatus, fusionada
   // ahora en la tarjeta "Encargo" (antes solo se pasaba inline a WorkOrderForm).
@@ -558,6 +671,11 @@ const WorkOrderEdit = () => {
   // the caller aborts without marking anything as submitted.
   const persistNonRiskChanges = async (): Promise<boolean> => {
     if (!workOrder) return false;
+    // BUG 0817-178: re-chequeo en el handler (render viejo o encargo finalizado con la pantalla abierta).
+    if (lockedByFinalized) {
+      toast.error(t("messages.engagementFinalizedRejected"));
+      return false;
+    }
 
     // Validate before any mutations to avoid partial saves
     if (!isAdministrativeEngagement && paymentInstallments.length > 0) {
@@ -597,7 +715,7 @@ const WorkOrderEdit = () => {
     // Fase 7 (plan v2 §B.4#6): con el flag apagado, la sección de staffing está
     // oculta (WorkOrderForm.tsx §B.4#5) — validar filas persistidas que el usuario
     // no puede ver bloquearía el guardado de la OT con un toast sin dónde apuntar.
-    if (isSchedulerEnabled() && staffingDirty) {
+    if (isSchedulerEnabled() && staffingNeedsPersist) {
       if (staffingLoading || staffingIsError) {
         toast.error(t("workOrders.staffingRequirements.errorLoading"));
         return false;
@@ -710,12 +828,16 @@ const WorkOrderEdit = () => {
     // form open so the user can retry (the RPC is transactional — retrying never
     // creates duplicates).
     // Fase 7 (plan v2 §B.4#6): mismo gate que la validación de arriba.
-    if (isSchedulerEnabled() && staffingDirty) {
+    if (isSchedulerEnabled() && staffingNeedsPersist) {
       await saveWorkOrderStaffing.mutateAsync({ woId: workOrder.wo_id, requirements: staffing });
       // The submission was validated before the RPC and the RPC confirmed it. Set the
       // baseline immediately instead of depending on an asynchronous cache refetch;
       // the invalidation still refreshes DB IDs/catalog metadata in the background.
       setOriginalStaffing(cloneStaffingRequirements(staffing));
+      // 0923-204: guardadas, las cantidades sugeridas ya no están "por revisar".
+      setStaffing((prev) =>
+        prev.some((r) => r.needsReview) ? prev.map((r) => ({ ...r, needsReview: false })) : prev,
+      );
       staffingEditedRef.current = false;
     }
 
@@ -932,7 +1054,7 @@ const WorkOrderEdit = () => {
   };
 
   const handleResync = async () => {
-    if (!workOrder || !linkedWorksheet) return;
+    if (!workOrder || !linkedWorksheet || lockedByFinalized) return;
     await resyncWorksheet.mutateAsync({
       worksheetId: linkedWorksheet.id,
       woId: workOrder.wo_id,
@@ -1054,6 +1176,13 @@ const WorkOrderEdit = () => {
           </CardContent>
         </Card>
 
+        {/* BUG 0817-178: aviso de solo lectura por encargo Finalizado. */}
+        {lockedByFinalized && (
+          <Alert>
+            <AlertDescription>{t("engagement.finalizedNotice")}</AlertDescription>
+          </Alert>
+        )}
+
         {/* Work Order Form */}
         <WorkOrderForm
           currency={currency}
@@ -1089,6 +1218,7 @@ const WorkOrderEdit = () => {
           }}
           rejectionNote={workOrder?.notes ?? null}
           isLocked={isLocked}
+          engagementFinalizedLock={lockedByFinalized}
           canApprove={canApprove}
           canApproveRisk={canApproveRisk}
           canSignEmergency={canSignEmergency}
@@ -1158,6 +1288,7 @@ const WorkOrderEdit = () => {
           onPaymentPlanChange={isAdministrativeEngagement ? undefined : setPaymentPlan}
           onPaymentInstallmentsChange={isAdministrativeEngagement ? undefined : setPaymentInstallments}
           staffingRequirements={staffing}
+          budgetLockedCategoryIds={budgetLockedCategoryIds}
           onStaffingRequirementsChange={handleStaffingRequirementsChange}
           staffingCategories={staffingCategories}
           activeSkills={activeSkills ?? []}

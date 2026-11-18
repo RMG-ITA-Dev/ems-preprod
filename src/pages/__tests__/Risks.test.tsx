@@ -178,6 +178,20 @@ describe("Risks — filtro por defecto (D-11, AC-09)", () => {
     expect(shownCodes()).toEqual(["2027.100.001"]);
   });
 
+  it("abre en Aprobado por Riesgos si no hay emergencia ni pendiente", () => {
+    hookState = loaded([wo({ wo_id: "w1", engagement_code: "2027.100.004", risk_status: "Approved" })]);
+    render(<Risks />);
+    expect(filterSelect().value).toBe("approved");
+    expect(shownCodes()).toEqual(["2027.100.004"]);
+  });
+
+  it("abre en Todas si solo hay rechazadas (ni emergencia, ni pendiente, ni aprobada)", () => {
+    hookState = loaded([wo({ wo_id: "w1", engagement_code: "2027.100.005", risk_status: "Rejected" })]);
+    render(<Risks />);
+    expect(filterSelect().value).toBe("all");
+    expect(shownCodes()).toEqual(["2027.100.005"]);
+  });
+
   it("el filtro inicial sale de los datos DESPUÉS de la carga asíncrona, no del estado vacío", () => {
     hookState = { data: undefined, isLoading: true, isError: false, refetch: vi.fn() };
     const { rerender } = render(<Risks />);

@@ -149,5 +149,45 @@ describe("useIndustryMutations", () => {
       expect(mockEq).toHaveBeenCalledWith("industry_id", "1");
       expect(toast.success).toHaveBeenCalled();
     });
+
+    it("1116-236: FK violation (23503) rejects without any toast (IndustryForm shows the dialog)", async () => {
+      const mockEq = vi.fn().mockResolvedValue({
+        error: {
+          code: "23503",
+          message:
+            'update or delete on table "industries" violates foreign key constraint "clients_industry_id_fkey" on table "clients"',
+        },
+      });
+      const mockDelete = vi.fn().mockReturnValue({ eq: mockEq });
+      vi.mocked(supabase.from).mockReturnValue({ delete: mockDelete } as any);
+
+      const { result } = renderHook(() => useDeleteIndustry(), {
+        wrapper: createWrapper(),
+      });
+
+      result.current.mutate("1");
+
+      await waitFor(() => expect(result.current.isError).toBe(true));
+      expect((result.current.error as { code?: string } | null)?.code).toBe("23503");
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(toast.success).not.toHaveBeenCalled();
+    });
+
+    it("1116-236: other delete errors keep the generic handler", async () => {
+      const mockEq = vi.fn().mockResolvedValue({ error: { code: "42501", message: "permission denied" } });
+      const mockDelete = vi.fn().mockReturnValue({ eq: mockEq });
+      vi.mocked(supabase.from).mockReturnValue({ delete: mockDelete } as any);
+
+      const { result } = renderHook(() => useDeleteIndustry(), {
+        wrapper: createWrapper(),
+      });
+
+      result.current.mutate("1");
+
+      await waitFor(() => expect(result.current.isError).toBe(true));
+      expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(toast.error).toHaveBeenCalledWith("Error deleting industry", expect.anything());
+      expect(toast.success).not.toHaveBeenCalled();
+    });
   });
 });

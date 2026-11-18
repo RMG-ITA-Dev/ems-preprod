@@ -21,7 +21,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { NavLink } from "@/components/NavLink";
 import { useAuthorization } from "@/hooks/useAuthorization";
-import { showsClientEngagementsMenu } from "@/lib/engagementRoleAccess";
+import { showsClientEngagementsMenu, showsWorkMatrixAndOrdersMenus } from "@/lib/engagementRoleAccess";
 import { useCurrentStaff } from "@/hooks/useCurrentStaff";
 import { useManagesAnyOt } from "@/hooks/useFundRequests";
 import { canSeeGaps, canSeePlanning } from "@/lib/schedulerAccess";
@@ -88,13 +88,13 @@ export function AppSidebar() {
       title: t("nav.workMatrix"),
       url: "/worksheets",
       icon: TableProperties,
-      show: can("worksheet.read"),
+      show: can("worksheet.read") && showsWorkMatrixAndOrdersMenus(roleKey),
     },
     {
       title: t("nav.workOrders"),
       url: "/work-orders",
       icon: FileText,
-      show: can("work_order.read"),
+      show: can("work_order.read") && showsWorkMatrixAndOrdersMenus(roleKey),
     },
   ].filter((i) => i.show);
 

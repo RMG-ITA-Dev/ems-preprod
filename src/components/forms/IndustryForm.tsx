@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
@@ -105,10 +105,42 @@ export function IndustryForm({ open, onOpenChange, industry }: IndustryFormProps
     form.reset();
   };
 
+  // 1116-236: el diálogo de eliminación es controlado para que, si la industria tiene clientes
+  // (FK 23503), no se cierre y cambie a la vista "bloqueado" con la opción de inactivarla.
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [deleteBlocked, setDeleteBlocked] = useState(false);
+  const isInactive = industry?.status === "inactive";
+
+  const handleDeleteDialogOpenChange = (nextOpen: boolean) => {
+    setDeleteDialogOpen(nextOpen);
+    if (!nextOpen) setDeleteBlocked(false);
+  };
+
   const handleDelete = async () => {
-    if (industry) {
+    if (!industry) return;
+    try {
       await deleteMutation.mutateAsync(industry.industry_id);
+      handleDeleteDialogOpenChange(false);
       onOpenChange(false);
+    } catch (error) {
+      if ((error as { code?: string })?.code === "23503") {
+        setDeleteBlocked(true);
+      } else {
+        // El hook ya mostró el toast genérico; el Sheet queda abierto.
+        handleDeleteDialogOpenChange(false);
+      }
+    }
+  };
+
+  // Solo cambia el estado: no envía cambios del formulario que no se hayan guardado.
+  const handleInactivate = async () => {
+    if (!industry) return;
+    try {
+      await updateMutation.mutateAsync({ id: industry.industry_id, data: { status: "inactive" } });
+      handleDeleteDialogOpenChange(false);
+      onOpenChange(false);
+    } catch {
+      // El hook muestra el toast genérico; el diálogo queda abierto.
     }
   };
 
@@ -200,7 +232,7 @@ export function IndustryForm({ open, onOpenChange, industry }: IndustryFormProps
                 {t("common.cancel")}
               </Button>
               {isEdit && (
-                <AlertDialog>
+                <AlertDialog open={deleteDialogOpen} onOpenChange={handleDeleteDialogOpenChange}>
                   <AlertDialogTrigger asChild>
                     <Button type="button" variant="destructive" className="w-full sm:w-auto min-h-[44px] sm:min-h-0">
                       <Trash2 className="h-4 w-4" />
@@ -208,18 +240,54 @@ export function IndustryForm({ open, onOpenChange, industry }: IndustryFormProps
                     </Button>
                   </AlertDialogTrigger>
                   <AlertDialogContent>
-                    <AlertDialogHeader>
-                      <AlertDialogTitle>{t("industry.deleteIndustry")}</AlertDialogTitle>
-                      <AlertDialogDescription>
-                        {t("common.confirmDelete", { name: industry?.industry_name })} {t("common.deleteWarning")}
-                      </AlertDialogDescription>
-                    </AlertDialogHeader>
-                    <AlertDialogFooter>
-                      <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
-                      <AlertDialogAction onClick={handleDelete} className="bg-destructive/70 text-destructive-foreground hover:bg-destructive">
-                        {t("common.delete")}
-                      </AlertDialogAction>
-                    </AlertDialogFooter>
+                    {deleteBlocked ? (
+                      <>
+                        <AlertDialogHeader>
+                          <AlertDialogTitle>{t("industry.deleteBlockedTitle")}</AlertDialogTitle>
+                          <AlertDialogDescription>
+                            {t(isInactive ? "industry.deleteBlockedInactive" : "industry.deleteBlockedActive", {
+                              name: industry?.industry_name,
+                            })}
+                          </AlertDialogDescription>
+                        </AlertDialogHeader>
+                        <AlertDialogFooter>
+                          <AlertDialogCancel>{t("common.close")}</AlertDialogCancel>
+                          {!isInactive && (
+                            <AlertDialogAction
+                              onClick={(e) => {
+                                e.preventDefault();
+                                handleInactivate();
+                              }}
+                              disabled={updateMutation.isPending}
+                            >
+                              {t("industry.inactivateAction")}
+                            </AlertDialogAction>
+                          )}
+                        </AlertDialogFooter>
+                      </>
+                    ) : (
+                      <>
+                        <AlertDialogHeader>
+                          <AlertDialogTitle>{t("industry.deleteIndustry")}</AlertDialogTitle>
+                          <AlertDialogDescription>
+                            {t("common.confirmDelete", { name: industry?.industry_name })} {t("common.deleteWarning")}
+                          </AlertDialogDescription>
+                        </AlertDialogHeader>
+                        <AlertDialogFooter>
+                          <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+                          <AlertDialogAction
+                            onClick={(e) => {
+                              e.preventDefault();
+                              handleDelete();
+                            }}
+                            disabled={deleteMutation.isPending}
+                            className="bg-destructive/70 text-destructive-foreground hover:bg-destructive"
+                          >
+                            {t("common.delete")}
+                          </AlertDialogAction>
+                        </AlertDialogFooter>
+                      </>
+                    )}
                   </AlertDialogContent>
                 </AlertDialog>
               )}

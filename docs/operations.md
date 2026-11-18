@@ -59,8 +59,8 @@ explicit `--project-ref`.
 | Environment | How it's set |
 |---|---|
 | Operator-managed environments (local dev, integration Supabase) | `.env.local` (gitignored, Vite gives it precedence) |
-| Lovable-built environment | Lovable's own environment-variable mechanism, never the tracked `.env` |
-| Fallback (only if Lovable offers no env-var mechanism) | One line in the tracked `.env`, accepted as fragile: a Lovable-triggered `.env` regeneration would silently drop it back to disabled — fail-closed, never fail-open |
+| Railway build | Railway's build-time variables (see "Build-time variables on Railway") |
+| Lovable-built environment | Lovable's own environment-variable mechanism. The root `.env` is **no longer tracked** (it is gitignored; `.env.example` documents the names), so a Lovable-triggered `.env` regeneration is not something this repo can rely on — a missing flag stays disabled (fail-closed, never fail-open) |
 
 Activation order: migrate the target Supabase → verify schema/RLS contract → deploy `scheduler-data` and `scheduler-gaps` there → smoke test → only then set the flag. Functional rollback is removing the variable — migrations are forward-only and are never rolled back to disable the feature. Full detail: `docs/scheduler/fase_7/scheduler-fase-7-habilitacion-y-rollback.md`.
 

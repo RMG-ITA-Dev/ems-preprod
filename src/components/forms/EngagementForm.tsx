@@ -60,7 +60,7 @@ import {
   selfCandidateOption,
 } from "@/lib/engagementSelfAssignment";
 import { useCurrentStaff } from "@/hooks/useCurrentStaff";
-import { canEditEngagement, canWriteAdministrativeWork, isAdministrativeOnlyCreator, isNonClientFuncion } from "@/lib/engagementRoleAccess";
+import { canCreateWorkOrderFor, canEditEngagement, canOverrideProfileScopeOnCreate, canWriteAdministrativeWork, isAdministrativeOnlyCreator, isNonClientFuncion } from "@/lib/engagementRoleAccess";
 import { useHoursApproverCandidates } from "@/hooks/useHoursApproverCandidates";
 import { isPartnerSigned, needsEngagementPartnerApproval } from "@/lib/engagementPartnerApproval";
 import { EngagementPartnerApprovalCard } from "@/components/engagements/EngagementPartnerApprovalCard";
@@ -267,6 +267,8 @@ interface EngagementFormProps {
   onCancel?: () => void;
   onSaveSuccess?: () => void;
   onGoToWorkMatrix?: (engagementId?: string) => void;
+  // 1112-228: "Crear orden de trabajo" del modal de confirmación de un encargo administrativo.
+  onCreateWorkOrder?: (engagementId?: string) => void;
 }
 
 /**
@@ -306,7 +308,45 @@ export const ADMINISTRATIVE_POLICY_DEFAULTS = {
   approvalRequired: true,
 } as const;
 
-export function EngagementForm({ engagement, administrativeMode = false, initialClientId, onDirtyChange, onCancel, onSaveSuccess, onGoToWorkMatrix }: EngagementFormProps) {
+export type CreatedWorkOrderAction = "create" | "blocked" | "none";
+
+/**
+ * 1112-228 — qué ofrece el modal de confirmación respecto de la OT de un encargo recién creado.
+ * Espejo del filtro de elegibilidad de WorkOrderNew (activo, `canCreateWorkOrderFor`, "Requiere OT"
+ * encendido en un no-Cliente): el botón solo aparece cuando `?engagement=` va a preseleccionar.
+ * - "none": Cliente (sigue la Matriz de Trabajo) o no-Cliente con "Requiere OT" apagado (no lleva OT).
+ * - "create": quien creó el encargo puede crear su OT.
+ * - "blocked": la OT es obligatoria pero este usuario no puede crearla (p. ej. TH en Control de Calidad).
+ * El encargo aún no tiene OT y `created_by_staff_id` lo fija el trigger con get_my_staff_id(), así
+ * que el creador es el usuario actual.
+ */
+export function resolveCreatedWorkOrderAction(input: {
+  funcion: number | null | undefined;
+  workOrderRequired: boolean;
+  status: string | null | undefined;
+  canCreateWorkOrder: boolean;
+  roleKey: string | null | undefined;
+  myStaffId: string | null | undefined;
+  managerId: string | null | undefined;
+}): CreatedWorkOrderAction {
+  if (!isNonClientFuncion(input.funcion)) return "none";
+  if (!input.workOrderRequired) return "none";
+  const eligible =
+    input.status === "active" &&
+    input.canCreateWorkOrder &&
+    canCreateWorkOrderFor({
+      roleKey: input.roleKey,
+      myStaffId: input.myStaffId,
+      engagement: {
+        funcion: input.funcion ?? null,
+        manager_id: input.managerId ?? null,
+        created_by_staff_id: input.myStaffId ?? null,
+      },
+    });
+  return eligible ? "create" : "blocked";
+}
+
+export function EngagementForm({ engagement, administrativeMode = false, initialClientId, onDirtyChange, onCancel, onSaveSuccess, onGoToWorkMatrix, onCreateWorkOrder }: EngagementFormProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   // `isAdmin` ya NO sale del enum legacy: se deriva de `role_key`, que es la
@@ -324,11 +364,19 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
   // libres al crear; el resto queda clasificado por su ficha. Espejo exacto del trigger de BD
   // `enforce_engagement_profile_scope` — si se toca uno, tocar el otro.
   const canChooseProfileScopeFreely = roleKey === "admin" || roleKey === "senior_partner";
+  const isEdit = !!engagement;
+  // 1116-238: en el ALTA administrativa (Administrativa/Capacitación) Talento Humano también elige
+  // sociedad (vía cliente interno), práctica y oficina. A diferencia de admin, sigue necesitando la
+  // ficha completa (`canChooseProfileScopeFreely` sigue gobernando carga/error/ficha incompleta) y
+  // práctica/oficina se siguen precargando desde la ficha como valor inicial editable. En edición
+  // no aplica: la sociedad solo la cambia admin y oficina/práctica son inmutables. Espejo del
+  // trigger `enforce_engagement_profile_scope`.
+  const hrProfileOverride = canOverrideProfileScopeOnCreate(roleKey, { isEdit, administrativeMode });
+  const profileScopeEditable = canChooseProfileScopeFreely || hrProfileOverride;
   // Función: por default todo creador queda fijo en Cliente (no elige). Solo Admin y Talento
   // Humano (Gerente/Analista) eligen las 4 — TH crea encargos Administrativa/Capacitación para
   // el personal, así que necesita el mismo control total que Admin en este campo.
   const canChooseFuncionFreely = roleKey === "admin" || roleKey === "hr_manager" || roleKey === "hr_analyst";
-  const isEdit = !!engagement;
   // Al editar, el guardado exige poder editar ESTE encargo (`canEditThisEngagement`, más abajo,
   // tras resolver la ficha del usuario); al crear, la ruta ya gatea engagement.create.
   // BUG 0828-185 (plan_v2 §c.3): esta pantalla se llega vía la ruta /engagements/:id, gateada
@@ -402,7 +450,12 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
   // no se modifica; solo admin, con un aviso. Espejo del trigger enforce_engagement_partner_approval.
   const signedByPartner = !!engagement && isPartnerSigned(engagement, engagement.work_order);
   const lockedBySignature = signedByPartner && !isAdmin;
-  const canEditThisEngagement = !!engagement && !lockedBySignature && canEditEngagement({
+  // BUG 0817-178: un encargo 7 Finalizado es de solo lectura para todos menos el admin (que puede
+  // reabrirlo extendiendo la fecha fin). Espejo del trigger block_finalized_engagement_edit.
+  // Fail-closed mientras carga el rol: roleKey undefined => isAdmin false => bloqueado.
+  const isFinalized = savedEffectiveState === EngagementState.Finalizado;
+  const lockedByFinalized = isEdit && isFinalized && !isAdmin;
+  const canEditThisEngagement = !!engagement && !lockedBySignature && !lockedByFinalized && canEditEngagement({
     can,
     scope,
     roleKey,
@@ -552,8 +605,9 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
   );
 
   // BUG 0817-180: en creación, práctica queda libre solo para admin/senior_partner (espejo del
-  // guard de BD); en edición sigue inmutable para todos (sin cambios).
-  const serviceSelectDisabled = isEdit || !canChooseProfileScopeFreely;
+  // guard de BD) y, desde 1116-238, para Talento Humano en el alta administrativa; en edición
+  // sigue inmutable para todos (sin cambios).
+  const serviceSelectDisabled = isEdit || !profileScopeEditable;
 
   const activeTaxonomyOptions = useMemo(
     () =>
@@ -692,8 +746,11 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
       // el efecto de más abajo la siembra desde `derivedSocietyId`, pero en edición es la del
       // ENCARGO, que puede no coincidir con la del staff que lo edita (un Admin pudo moverla
       // con 0722-157, o la ficha del editor pudo cambiar de sociedad después).
+      //
+      // 1116-238: en el ALTA, Talento Humano elige también el cliente interno de la otra sociedad
+      // (`profileScopeEditable`); en edición `hrProfileOverride` es false y el filtro sigue igual.
       const scopedSocietyId = isEdit ? selectedSocietyId : derivedSocietyId;
-      const controlledClients = (!canChooseProfileScopeFreely && scopedSocietyId)
+      const controlledClients = (!profileScopeEditable && scopedSocietyId)
         ? allInternalClients.filter((client) => administrativeSocietyIdByNit[client.unique_tax_id] === scopedSocietyId)
         : allInternalClients;
       // Historical administrative engagements remain editable. Their existing client
@@ -706,7 +763,7 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
         ? [...controlledClients, historicalClient]
         : controlledClients;
     },
-    [administrativeInternalClients, administrativeSocietyIdByNit, canChooseProfileScopeFreely, clientOptions, derivedSocietyId, isEdit, selectedClientId, selectedSocietyId]
+    [administrativeInternalClients, administrativeSocietyIdByNit, profileScopeEditable, clientOptions, derivedSocietyId, isEdit, selectedClientId, selectedSocietyId]
   );
   const internalClientIds = useMemo(
     () => new Set((administrativeInternalClients ?? []).map((client) => client.client_id)),
@@ -750,6 +807,8 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
     // 0722-157 (feedback): "Ir a Matriz de Trabajo" solo tiene sentido para encargos de
     // Cliente — Administrativa/Capacitación/Control de Calidad no presupuestan horas ahí.
     isCliente: boolean;
+    // 1112-228: acción de OT para encargos no-Cliente (ver resolveCreatedWorkOrderAction).
+    workOrderAction: CreatedWorkOrderAction;
   } | null>(null);
 
   // Policy flags state (outside react-hook-form since they're admin-only)
@@ -806,6 +865,11 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
   // Destructure isDirty before effects that depend on it
   const { isDirty } = form.formState;
 
+  // 1116-238: campos de la tríada que Talento Humano eligió a mano en este alta. Un ref y no
+  // `getFieldState().isDirty`: la siembra usa `shouldDirty: false`, que no mueve la baseline de RHF
+  // (0922-195 H6), así que `isDirty` no distingue con fiabilidad "sembrado" de "elegido".
+  const profileOverriddenRef = useRef(new Set<"practica" | "oficina">());
+
   // BUG 0817-180 (reemplaza 0625-148): siembra sociedad/práctica/oficina desde la ficha del
   // creador restringido — nunca antes de que rol, ficha y catálogo de servicios resuelvan, para
   // no pisar una elección válida en plena carrera de carga. `shouldDirty: false`: es clasificación
@@ -819,16 +883,21 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
     // `shouldDirty: false` (ver EngagementForm.selfAssignment.test.tsx, "la siembra no marca el
     // formulario como sucio"). Mismo criterio que el efecto de año fiscal derivado (más abajo,
     // `shouldValidate: false`).
-    if (derivedSocietyId !== undefined && form.getValues("society_id") !== derivedSocietyId) {
+    //
+    // 1116-238: con `hrProfileOverride` (Talento Humano en el alta administrativa) la sociedad NO se
+    // siembra: la deriva el cliente interno elegido, y re-sembrarla desde la ficha en una recarga
+    // (profileLoading true -> false) rompería la pareja cliente <-> sociedad que exige 0722-160.
+    // Práctica/oficina sí se precargan, pero nunca pisan lo que el usuario ya eligió a mano.
+    if (!hrProfileOverride && derivedSocietyId !== undefined && form.getValues("society_id") !== derivedSocietyId) {
       form.setValue("society_id", derivedSocietyId, { shouldDirty: false, shouldValidate: false });
     }
-    if (derivedPractica !== undefined && form.getValues("practica") !== derivedPractica) {
+    if (derivedPractica !== undefined && !profileOverriddenRef.current.has("practica") && form.getValues("practica") !== derivedPractica) {
       form.setValue("practica", derivedPractica, { shouldDirty: false, shouldValidate: false });
     }
-    if (derivedOficina !== undefined && form.getValues("oficina") !== derivedOficina) {
+    if (derivedOficina !== undefined && !profileOverriddenRef.current.has("oficina") && form.getValues("oficina") !== derivedOficina) {
       form.setValue("oficina", derivedOficina, { shouldDirty: false, shouldValidate: false });
     }
-  }, [isEdit, canChooseProfileScopeFreely, profileLoading, derivedSocietyId, derivedPractica, derivedOficina, form]);
+  }, [isEdit, canChooseProfileScopeFreely, hrProfileOverride, profileLoading, derivedSocietyId, derivedPractica, derivedOficina, form]);
 
   // Función: el creador sin elección libre queda fijo en Cliente — nunca una elección, así que
   // no espera a ningún catálogo (a diferencia de la tríada de arriba). `shouldValidate: false`
@@ -1162,6 +1231,12 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
   };
 
   const onSubmit = async (data: FormData) => {
+    // BUG 0817-178: re-chequeo en el handler — protege contra un render viejo (Enter en un campo,
+    // o el encargo se finalizó con la pantalla abierta). La base rechaza igual.
+    if (lockedByFinalized) {
+      toast.error(t("messages.engagementFinalizedRejected"));
+      return;
+    }
     if (selectedClientInactive) {
       form.setError("client_id", { message: t("engagement.clientPendingActivation") });
       return;
@@ -1387,6 +1462,15 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
         society: societyOptions.find((s) => s.society_id === data.society_id)?.name ?? "",
         engagementId: created.engagement_id,
         isCliente: data.funcion === FUNCION_CLIENTE,
+        workOrderAction: resolveCreatedWorkOrderAction({
+          funcion: data.funcion,
+          workOrderRequired,
+          status: data.status,
+          canCreateWorkOrder: can("work_order.create"),
+          roleKey,
+          myStaffId: staffRecord?.staff_id ?? null,
+          managerId: data.manager_id ?? null,
+        }),
       });
       return;
     }
@@ -1398,6 +1482,7 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
   };
 
   const handleDelete = async () => {
+    if (lockedByFinalized) return; // BUG 0817-178
     if (engagement) {
       await deleteMutation.mutateAsync(engagement.engagement_id);
       if (onSaveSuccess) {
@@ -1633,6 +1718,8 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
   // flags, and stay on the page. form.reset() clears isDirty, so no LeavePageDialog fires.
   const handleCreateAnother = () => {
     setCreatedInfo(null);
+    // 1116-238: el alta nueva vuelve a precargar práctica/oficina de la ficha.
+    profileOverriddenRef.current.clear();
     form.reset({
       engagement_name: "",
       anio_fiscal: suggestFiscalYear(),
@@ -1640,7 +1727,8 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
       practica: canChooseProfileScopeFreely ? undefined : derivedPractica,
       funcion: administrativeMode ? 0 : FUNCION_CLIENTE,
       taxonomy_id: undefined,
-      society_id: canChooseProfileScopeFreely ? undefined : derivedSocietyId,
+      // 1116-238: para Talento Humano la sociedad sale del cliente interno, que también se vacía.
+      society_id: canChooseProfileScopeFreely || hrProfileOverride ? undefined : derivedSocietyId,
       client_id: "",
       partner_id: "",
       manager_id: "",
@@ -1676,6 +1764,17 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
       onGoToWorkMatrix(engagementId);
     } else {
       navigate(engagementId ? `/worksheets/new?engagement=${encodeURIComponent(engagementId)}` : "/worksheets/new");
+    }
+  };
+
+  // 1112-228: mismo patrón que handleGoToWorkMatrix; WorkOrderNew valida la preselección.
+  const handleCreateWorkOrder = () => {
+    const engagementId = createdInfo?.engagementId;
+    setCreatedInfo(null);
+    if (onCreateWorkOrder) {
+      onCreateWorkOrder(engagementId);
+    } else {
+      navigate(engagementId ? `/work-orders/new?engagement=${encodeURIComponent(engagementId)}` : "/work-orders/new");
     }
   };
 
@@ -1768,7 +1867,13 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
         <Alert>
           <AlertCircle className="h-4 w-4" />
           <AlertDescription>
-            {t(lockedBySignature ? "engagement.lockedBySignatureNotice" : "engagement.readOnlyNotice")}
+            {t(
+              lockedByFinalized
+                ? "engagement.finalizedNotice"
+                : lockedBySignature
+                  ? "engagement.lockedBySignatureNotice"
+                  : "engagement.readOnlyNotice",
+            )}
           </AlertDescription>
         </Alert>
       )}
@@ -1781,6 +1886,14 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
         </Alert>
       )}
 
+      {/* BUG 0817-178: admin puede editar o reabrir un encargo Finalizado, con advertencia. */}
+      {isEdit && isAdmin && isFinalized && (
+        <Alert className="border-warning/50 bg-warning/10 [&>svg]:text-warning">
+          <AlertCircle className="h-4 w-4" />
+          <AlertDescription>{t("engagement.adminEditFinalizedWarning")}</AlertDescription>
+        </Alert>
+      )}
+
       {/* 1110-220 plan_v5 (§6.5): firma del Socio de un no-Cliente sin OT. */}
       {isEdit && engagement && needsEngagementPartnerApproval(engagement) && (
         <EngagementPartnerApprovalCard
@@ -1788,6 +1901,7 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
           myStaffId={staffRecord?.staff_id ?? null}
           roleKey={roleKey}
           hasUnsavedChanges={hasUnsavedChanges}
+          actionsLocked={lockedByFinalized}
         />
       )}
 
@@ -1972,7 +2086,8 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
                       </SelectContent>
                     </Select>
                     {/* BUG 0817-180: el creador restringido ve estos tres campos pre-llenados
-                        y bloqueados — la elección libre es solo de admin/senior_partner.
+                        y bloqueados — la elección libre es solo de admin/senior_partner (y, desde
+                        1116-238, de Talento Humano en el alta administrativa, vía cliente interno).
                         0722-160: en el alta de una función administrativa la sociedad sale del
                         cliente interno para cualquier rol, así que el motivo del bloqueo es otro. */}
                     {!isEdit && isAdministrativeFunction ? (
@@ -2302,8 +2417,14 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
                   <FormItem>
                     <FormLabel>{t("engagement.oficina")} <span className="text-destructive">*</span></FormLabel>
                     <Select
-                      disabled={isEdit || !canChooseProfileScopeFreely}
-                      onValueChange={(v) => field.onChange(Number(v))}
+                      disabled={isEdit || !profileScopeEditable}
+                      // 1116-238: un "" espurio de Radix sería `Number("") = 0` ("Ambos") y además
+                      // marcaría la oficina como elegida a mano, así que se ignora como en Práctica.
+                      onValueChange={(v) => {
+                        if (v === "") return;
+                        profileOverriddenRef.current.add("oficina");
+                        field.onChange(Number(v));
+                      }}
                       value={field.value != null ? String(field.value) : ""}
                     >
                       <FormControl><SelectTrigger className="[&_svg]:text-info [&_svg]:opacity-100"><SelectValue placeholder={t("engagement.selectOficina")} /></SelectTrigger></FormControl>
@@ -2313,7 +2434,7 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
                         <SelectItem value="2">{t("engagement.oficina_santaCruz")}</SelectItem>
                       </SelectContent>
                     </Select>
-                    {!isEdit && !canChooseProfileScopeFreely && (
+                    {!isEdit && !profileScopeEditable && (
                       <p className="text-xs text-muted-foreground">{t("engagement.profileScopeHint")}</p>
                     )}
                     <FormMessage />
@@ -2327,7 +2448,11 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
                       disabled={serviceSelectDisabled}
                       // BUG 0922-195: mismo blindaje que Sociedad — un "" espurio de Radix aquí
                       // se convertía en `Number("") = 0`, un código de práctica potencialmente real.
-                      onValueChange={(v) => { if (v !== "") field.onChange(Number(v)); }}
+                      onValueChange={(v) => {
+                        if (v === "") return;
+                        profileOverriddenRef.current.add("practica");
+                        field.onChange(Number(v));
+                      }}
                       value={field.value != null ? String(field.value) : ""}
                     >
                       <FormControl><SelectTrigger className="[&_svg]:text-info [&_svg]:opacity-100"><SelectValue placeholder={t("engagement.selectPractica")} /></SelectTrigger></FormControl>
@@ -2339,7 +2464,7 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
                         ))}
                       </SelectContent>
                     </Select>
-                    {!isEdit && !canChooseProfileScopeFreely && (
+                    {!isEdit && !profileScopeEditable && (
                       <p className="text-xs text-muted-foreground">{t("engagement.profileScopeHint")}</p>
                     )}
                     <FormMessage />
@@ -2722,6 +2847,8 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
         onClose={handleSuccessDialogClose}
         onCreateAnother={handleCreateAnother}
         onGoToWorkMatrix={handleGoToWorkMatrix}
+        workOrderAction={createdInfo?.workOrderAction ?? "none"}
+        onCreateWorkOrder={handleCreateWorkOrder}
       />
     </div>
   );

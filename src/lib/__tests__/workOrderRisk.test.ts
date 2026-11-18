@@ -219,8 +219,31 @@ describe("workOrderRisk — filtro por defecto (D-11, AC-09)", () => {
     expect(defaultRiskFilter([])).toBe("pending");
   });
 
-  it("una emergencia de un encargo finalizado no cuenta", () => {
-    expect(defaultRiskFilter([emergencyRow({ engagement_state_override: 7 })])).toBe("pending");
+  it("una emergencia de un encargo finalizado no cuenta: solo hay finalizadas, abre en Todas", () => {
+    expect(defaultRiskFilter([emergencyRow({ engagement_state_override: 7 })])).toBe("all");
+    expect(
+      defaultRiskFilter([emergencyRow({ engagement_state_override: 7 }), row({ wo_id: "wo-2", risk_status: "Approved" })]),
+    ).toBe("approved");
+  });
+
+  it("sin emergencia ni pendiente abre en Aprobado por Riesgos", () => {
+    expect(defaultRiskFilter([row({ risk_status: "Approved" })])).toBe("approved");
+    expect(
+      defaultRiskFilter([
+        row({ wo_id: "wo-1", risk_status: "Approved" }),
+        row({ wo_id: "wo-2", risk_status: "Rejected" }),
+      ]),
+    ).toBe("approved");
+  });
+
+  it("sin emergencia, pendiente ni aprobada abre en Todas (no en una lista vacía)", () => {
+    expect(defaultRiskFilter([row({ risk_status: "Rejected" })])).toBe("all");
+  });
+
+  it("la prioridad es Emergencia > Pendiente > Aprobado", () => {
+    expect(
+      defaultRiskFilter([row({ wo_id: "wo-1", risk_status: "Approved" }), row({ wo_id: "wo-2", risk_status: "Pending" })]),
+    ).toBe("pending");
   });
 });
 

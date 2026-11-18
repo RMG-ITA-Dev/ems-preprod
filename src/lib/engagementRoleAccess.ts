@@ -20,6 +20,21 @@ export function isAdministrativeOnlyCreator(roleKey: string | null | undefined):
 }
 
 /**
+ * 1116-238: ¿Talento Humano elige sociedad (vía cliente interno), práctica y oficina en ESTE alta?
+ * Solo al crear y solo en modo administrativo, donde Talento Humano crea Administrativa (0) y
+ * Capacitación (2); Control de Calidad es solo de admin. No incluye admin ni senior_partner, que
+ * eligen libremente por `canChooseProfileScopeFreely` (EngagementForm). La ficha completa se sigue
+ * exigiendo. Espejo del trigger `enforce_engagement_profile_scope` (exención
+ * `hr_manager/hr_analyst AND funcion IN (0, 2)`). Si se toca uno, tocar el otro.
+ */
+export function canOverrideProfileScopeOnCreate(
+  roleKey: string | null | undefined,
+  { isEdit, administrativeMode }: { isEdit: boolean; administrativeMode: boolean },
+): boolean {
+  return !isEdit && administrativeMode && isAdministrativeOnlyCreator(roleKey);
+}
+
+/**
  * 1110-220 plan_v3 (N1): `role_key` que crean encargos no-Cliente y sus OTs: Sistemas y Talento
  * Humano. Nadie más, aunque tenga `engagement.create` (Gerente normal, ITA/Tax). Espejo del trigger
  * `enforce_engagement_profile_scope`. Si se toca uno, tocar el otro.
@@ -75,6 +90,19 @@ export const HIDDEN_CLIENT_ENGAGEMENTS_MENU_ROLE_KEYS = [
 
 export function showsClientEngagementsMenu(roleKey: string | null | undefined): boolean {
   return !roleKey || !(HIDDEN_CLIENT_ENGAGEMENTS_MENU_ROLE_KEYS as readonly string[]).includes(roleKey);
+}
+
+/**
+ * `role_key` a los que se oculta "Matriz de Trabajo" y "Órdenes de Trabajo" del menú: el Supervisor de
+ * Riesgos conserva `worksheet.read` / `work_order.read` con alcance assigned_engagements (migración
+ * 0817-180), pero no se le asigna a encargos de Cliente (decisión del operador, 2026-10-26) y revisa las
+ * OT desde /risks, así que ambas pantallas le salen siempre vacías. Solo oculta el menú: las rutas y los
+ * permisos no cambian.
+ */
+export const HIDDEN_WORK_MENUS_ROLE_KEYS = ["risk_supervisor"] as const;
+
+export function showsWorkMatrixAndOrdersMenus(roleKey: string | null | undefined): boolean {
+  return !roleKey || !(HIDDEN_WORK_MENUS_ROLE_KEYS as readonly string[]).includes(roleKey);
 }
 
 export interface EngagementEditTarget {

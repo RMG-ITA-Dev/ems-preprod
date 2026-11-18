@@ -1589,6 +1589,178 @@ BEGIN
   RAISE NOTICE 'PASS — horas y Tracker sin OT tras aprobación; pendiente/rechazado, overrides, fechas, procedencia y fondos protegidos';
 END $$;
 
+-- ── 1116-238: Talento Humano elige sociedad/práctica/oficina al crear Administrativa (0) o Capacitación (2) ─────────
+-- H (hr_manager) e Y (hr_analyst) tienen ficha Pelaez / práctica code 1 / La Paz (oficina 1). Crean en Jauregui con su
+-- cliente interno (c1000000-...-161), otra práctica y otra oficina; Aprobador = M (manager, sin alcance por sociedad).
+-- Control de Calidad (3) sigue siendo solo de admin y Cliente (1/NULL) sigue prohibido para TH. La ficha completa se
+-- sigue exigiendo, la pareja cliente interno <-> sociedad la cierra 0722-160 y el UPDATE no cambia.
+-- Segunda práctica activa (code 9; el CHECK la limita a 0..9). Si el catálogo ya la trae, se reutiliza activa.
+INSERT INTO public.practicas (practica_id, name, code, abbreviation)
+VALUES ('5e116238-0000-4000-8000-000000000001', 'R1116 Practica 2', 9, 'RNUEV')
+ON CONFLICT (code) DO NOTHING;
+UPDATE public.practicas SET is_active = true WHERE code = 9;
+
+-- Alta por el RPC real como el usuario n. Devuelve NULL si se creó, o el SQLERRM del rechazo.
+CREATE FUNCTION pg_temp.th_create(p_n integer, p_name text, p_funcion smallint, p_client uuid, p_society_name text,
+                                  p_oficina smallint, p_practica smallint)
+RETURNS text
+LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM pg_temp.impersonate(pg_temp.u(p_n));
+  EXECUTE 'SET LOCAL ROLE authenticated';
+  PERFORM public.create_engagement_with_code(
+    p_engagement_name      := p_name,
+    p_client_id            := p_client,
+    p_partner_id           := NULL,
+    p_manager_id           := pg_temp.s(4),
+    p_start_date           := (now() AT TIME ZONE 'America/La_Paz')::date,
+    p_end_date             := '2099-12-31'::date,
+    p_status               := 'active',
+    p_oficina              := p_oficina,
+    p_practica             := p_practica,
+    p_funcion              := p_funcion,
+    p_anio_fiscal          := 2026,
+    p_work_order_required  := false,
+    p_activity_required    := false,
+    p_is_internal          := false,
+    p_approval_required    := true,
+    p_fecha_cierre         := '2026-03-31'::date,
+    p_anio_fiscal_override := false,
+    p_society_id           := (SELECT society_id FROM public.society WHERE name = p_society_name)
+  );
+  EXECUTE 'RESET ROLE';
+  RETURN NULL;
+EXCEPTION WHEN OTHERS THEN
+  EXECUTE 'RESET ROLE';
+  RETURN SQLERRM;
+END $$;
+
+DO $$
+DECLARE
+  c_pel constant uuid := 'c1000000-0000-4000-8000-000000000160';
+  c_jau constant uuid := 'c1000000-0000-4000-8000-000000000161';
+  c_ext constant uuid := 'c1102000-0000-4000-8000-000000000001';
+  v_err text;
+  v_row public.engagements;
+BEGIN
+  -- TH-1: hr_manager crea Administrativa en Jauregui, práctica 9, oficina 2 (nada coincide con su ficha).
+  v_err := pg_temp.th_create(6, 'R1116 TH-1', 0::smallint, c_jau, 'Ruizmier Jauregui S.R.L.', 2::smallint, 9::smallint);
+  IF v_err IS NOT NULL THEN RAISE EXCEPTION '1116-238 FAIL TH-1 — hr_manager no pudo crear en otra sociedad: %', v_err; END IF;
+  SELECT * INTO v_row FROM public.engagements WHERE engagement_name = 'R1116 TH-1';
+  IF v_row.society_id IS DISTINCT FROM (SELECT society_id FROM public.society WHERE name = 'Ruizmier Jauregui S.R.L.')
+     OR v_row.practica IS DISTINCT FROM 9 OR v_row.oficina IS DISTINCT FROM 2 THEN
+    RAISE EXCEPTION '1116-238 FAIL TH-1 — no persistió sociedad/práctica/oficina elegidas: % / % / %',
+      v_row.society_id, v_row.practica, v_row.oficina;
+  END IF;
+  RAISE NOTICE 'CHECK TH-1 OK: hr_manager crea Administrativa con otra sociedad, práctica y oficina';
+
+  -- TH-2: hr_analyst igual, en Capacitación, con oficina 0 "Ambos".
+  v_err := pg_temp.th_create(7, 'R1116 TH-2', 2::smallint, c_jau, 'Ruizmier Jauregui S.R.L.', 0::smallint, 9::smallint);
+  IF v_err IS NOT NULL THEN RAISE EXCEPTION '1116-238 FAIL TH-2 — hr_analyst no pudo crear Capacitación en otra sociedad: %', v_err; END IF;
+  RAISE NOTICE 'CHECK TH-2 OK: hr_analyst crea Capacitación con otra sociedad y oficina Ambos';
+
+  -- TH-3: Control de Calidad sigue siendo solo de admin.
+  v_err := pg_temp.th_create(6, 'R1116 TH-3', 3::smallint, c_jau, 'Ruizmier Jauregui S.R.L.', 2::smallint, 9::smallint);
+  IF v_err IS NULL OR v_err NOT LIKE '%no crea encargos de Control de Calidad%' THEN
+    RAISE EXCEPTION '1116-238 FAIL TH-3 — Control de Calidad de TH no se rechazó por su regla: %', v_err;
+  END IF;
+  RAISE NOTICE 'CHECK TH-3 OK: TH sigue sin crear Control de Calidad';
+
+  -- TH-4: Cliente sigue prohibido para ambos (con otra sociedad, que es lo que la exención NO cubre).
+  v_err := pg_temp.th_create(6, 'R1116 TH-4a', 1::smallint, c_ext, 'Ruizmier Jauregui S.R.L.', 2::smallint, 9::smallint);
+  IF v_err IS NULL OR v_err NOT LIKE '%Gerente de Talento Humano solo puede crear%' THEN
+    RAISE EXCEPTION '1116-238 FAIL TH-4 — Cliente de hr_manager no se rechazó por su regla: %', v_err;
+  END IF;
+  v_err := pg_temp.th_create(7, 'R1116 TH-4b', 1::smallint, c_ext, 'Ruizmier Jauregui S.R.L.', 2::smallint, 9::smallint);
+  IF v_err IS NULL OR v_err NOT LIKE '%Analista de Talento Humano solo puede crear%' THEN
+    RAISE EXCEPTION '1116-238 FAIL TH-4 — Cliente de hr_analyst no se rechazó por su regla: %', v_err;
+  END IF;
+  RAISE NOTICE 'CHECK TH-4 OK: TH sigue sin crear encargos de Cliente';
+
+  -- TH-5: pareja cliente interno <-> sociedad inválida (Jauregui con el cliente de Pelaez).
+  v_err := pg_temp.th_create(6, 'R1116 TH-5', 0::smallint, c_pel, 'Ruizmier Jauregui S.R.L.', 1::smallint, 1::smallint);
+  IF v_err IS NULL OR v_err NOT LIKE '%cliente interno debe corresponder a la sociedad%' THEN
+    RAISE EXCEPTION '1116-238 FAIL TH-5 — pareja cliente/sociedad inválida no se rechazó por 0722-160: %', v_err;
+  END IF;
+  RAISE NOTICE 'CHECK TH-5 OK: la pareja cliente interno <-> sociedad se sigue exigiendo';
+
+  -- TH-6: la ficha completa se sigue exigiendo (sin ciudad).
+  UPDATE public.staff SET city = NULL WHERE staff_id = pg_temp.s(6);
+  v_err := pg_temp.th_create(6, 'R1116 TH-6', 0::smallint, c_jau, 'Ruizmier Jauregui S.R.L.', 2::smallint, 9::smallint);
+  UPDATE public.staff SET city = 'La Paz' WHERE staff_id = pg_temp.s(6);
+  IF v_err IS NULL OR v_err NOT LIKE '%ficha de personal no tiene sociedad, practica u oficina%' THEN
+    RAISE EXCEPTION '1116-238 FAIL TH-6 — TH sin ciudad en la ficha no se rechazó por la regla de ficha completa: %', v_err;
+  END IF;
+  RAISE NOTICE 'CHECK TH-6 OK: TH sigue necesitando la ficha completa';
+
+  -- TH-7: el UPDATE no cambia — TH no mueve sociedad, oficina ni práctica de lo que creó.
+  IF pg_temp.rows_as(pg_temp.u(6), format('UPDATE public.engagements SET society_id = %L, client_id = %L WHERE engagement_id = %L',
+       (SELECT society_id FROM public.society WHERE name = 'Ruizmier Pelaez S.R.L.'), c_pel, v_row.engagement_id)) <> -1
+     OR pg_temp.rows_as(pg_temp.u(6), format('UPDATE public.engagements SET oficina = 1 WHERE engagement_id = %L', v_row.engagement_id)) <> -1
+     OR pg_temp.rows_as(pg_temp.u(6), format('UPDATE public.engagements SET practica = 1 WHERE engagement_id = %L', v_row.engagement_id)) <> -1 THEN
+    RAISE EXCEPTION '1116-238 FAIL TH-7 — TH pudo cambiar sociedad/oficina/práctica de un encargo ya creado';
+  END IF;
+  RAISE NOTICE 'CHECK TH-7 OK: después del alta, sociedad/oficina/práctica siguen bloqueadas para TH';
+
+  -- TH-8: la exención es solo de TH — un Gerente normal sigue atado a su ficha (Cliente con otra oficina).
+  v_err := pg_temp.th_create(4, 'R1116 TH-8', 1::smallint, c_ext, 'Ruizmier Pelaez S.R.L.', 2::smallint, 1::smallint);
+  IF v_err IS NULL OR v_err NOT LIKE '%deben coincidir exactamente con tu ficha%' THEN
+    RAISE EXCEPTION '1116-238 FAIL TH-8 — el Gerente normal no quedó atado a su ficha: %', v_err;
+  END IF;
+  RAISE NOTICE 'CHECK TH-8 OK: la exención no alcanza a otros roles';
+END $$;
+
+-- TH-9 (review de Codex): un INSERT REST directo no pasa por las validaciones del RPC, y con la exención la igualdad con
+-- la ficha ya no las garantiza. El trigger debe rechazar práctica NULL/inactiva, oficina NULL y sociedad inactiva para TH.
+CREATE FUNCTION pg_temp.th_insert_direct(p_n integer, p_name text, p_oficina smallint, p_practica smallint)
+RETURNS text
+LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM pg_temp.impersonate(pg_temp.u(p_n));
+  EXECUTE 'SET LOCAL ROLE authenticated';
+  INSERT INTO public.engagements (client_id, engagement_name, engagement_code, funcion, oficina, practica, fecha_cierre,
+                                  start_date, end_date, work_order_required, approval_required, is_internal,
+                                  society_id, manager_id)
+  VALUES ('c1000000-0000-4000-8000-000000000161', p_name, p_name, 0, p_oficina, p_practica, '2026-03-31',
+          (now() AT TIME ZONE 'America/La_Paz')::date, '2099-12-31', true, true, true,
+          (SELECT society_id FROM public.society WHERE name = 'Ruizmier Jauregui S.R.L.'), pg_temp.s(4));
+  EXECUTE 'RESET ROLE';
+  RETURN NULL;
+EXCEPTION WHEN OTHERS THEN
+  EXECUTE 'RESET ROLE';
+  RETURN SQLERRM;
+END $$;
+
+DO $$
+DECLARE v_err text;
+BEGIN
+  v_err := pg_temp.th_insert_direct(6, 'R1116 TH-9a', 2::smallint, NULL);
+  IF v_err IS NULL OR v_err NOT LIKE '%practica invalida o inactiva%' THEN
+    RAISE EXCEPTION '1116-238 FAIL TH-9 — INSERT directo de TH con práctica NULL no se rechazó por su regla: %', v_err;
+  END IF;
+
+  UPDATE public.practicas SET is_active = false WHERE code = 9;
+  v_err := pg_temp.th_insert_direct(7, 'R1116 TH-9b', 2::smallint, 9::smallint);
+  UPDATE public.practicas SET is_active = true WHERE code = 9;
+  IF v_err IS NULL OR v_err NOT LIKE '%practica invalida o inactiva%' THEN
+    RAISE EXCEPTION '1116-238 FAIL TH-9 — INSERT directo de TH con práctica inactiva no se rechazó por su regla: %', v_err;
+  END IF;
+
+  v_err := pg_temp.th_insert_direct(6, 'R1116 TH-9c', NULL, 9::smallint);
+  IF v_err IS NULL OR v_err NOT LIKE '%oficina invalida%' THEN
+    RAISE EXCEPTION '1116-238 FAIL TH-9 — INSERT directo de TH con oficina NULL no se rechazó por su regla: %', v_err;
+  END IF;
+
+  -- Sociedad canónica desactivada: 0722-160 la acepta (compara nombre/NIT), el trigger debe rechazarla.
+  UPDATE public.society SET is_active = false WHERE name = 'Ruizmier Jauregui S.R.L.';
+  v_err := pg_temp.th_insert_direct(6, 'R1116 TH-9d', 2::smallint, 9::smallint);
+  UPDATE public.society SET is_active = true WHERE name = 'Ruizmier Jauregui S.R.L.';
+  IF v_err IS NULL OR v_err NOT LIKE '%sociedad invalida o inactiva%' THEN
+    RAISE EXCEPTION '1116-238 FAIL TH-9 — INSERT directo de TH con sociedad inactiva no se rechazó por su regla: %', v_err;
+  END IF;
+  RAISE NOTICE 'CHECK TH-9 OK: un INSERT directo de TH no deja práctica NULL/inactiva, oficina NULL ni sociedad inactiva';
+END $$;
+
 DO $$ BEGIN RAISE NOTICE '1110-220 ROLES: ALL CHECKS PASSED (rolled back)'; END $$;
 
 ROLLBACK;

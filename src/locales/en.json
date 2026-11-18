@@ -535,7 +535,11 @@
     "createIndustry": "Create Industry",
     "deleteIndustry": "Delete Industry",
     "placeholder": "e.g., Banking, Mining",
-    "selectFiscalYear": "Select fiscal year-end"
+    "selectFiscalYear": "Select fiscal year-end",
+    "deleteBlockedTitle": "This industry can't be deleted",
+    "deleteBlockedActive": "\"{{name}}\" has associated clients. You can deactivate it: it will no longer be offered for new selections, and existing clients keep it.",
+    "deleteBlockedInactive": "\"{{name}}\" has associated clients. It's already inactive, so it isn't offered for new selections, and existing clients keep it.",
+    "inactivateAction": "Deactivate industry"
   },
   "category": {
     "name": "Category Name",
@@ -850,6 +854,9 @@
     "summaryTitle": "Engagement summary",
     "createAnother": "Create another",
     "goToWorkMatrix": "Go to Work Matrix",
+    "createWorkOrder": "Create work order",
+    "createWorkOrderHint": "To set the expense budget and request the engagement Partner's approval, you need to create the work order. Once it is saved, submit it for approval.",
+    "createWorkOrderBlockedHint": "This engagement requires a work order to set the expense budget and request the Partner's approval, but your user does not have permission to create it. Share the engagement code with Systems so they can create it from Work Orders.",
     "copyCode": "Copy code",
     "codeCopied": "Code copied to clipboard",
     "codeCopyError": "Could not copy the code",
@@ -873,6 +880,8 @@
     "datesLockedByState": "Dates can't be edited in this state (Cancelled or Finalized).",
     "selectPartner": "Select Partner/Director",
     "selectManager": "Select Manager/Supervisor",
+    "finalizedNotice": "This engagement is Finalized: you can view it and its records, but you can no longer change them.",
+    "adminEditFinalizedWarning": "This engagement is Finalized. As an administrator you can change it or reopen it by extending the end date. Review carefully before saving.",
     "lockedBySignatureNotice": "This engagement is already approved and can no longer be changed.",
     "adminEditSignedWarning": "This engagement is already approved. As an administrator you can change it, but changes affect hours, approvals and fund requests in progress. Review carefully before saving.",
     "partnerApproval": {
@@ -1046,6 +1055,7 @@
     }
   },
   "messages": {
+    "engagementFinalizedRejected": "The engagement is Finalized and is read-only. The change was not saved.",
     "createSuccess": "{{entity}} created successfully",
     "updateSuccess": "{{entity}} updated successfully",
     "deleteSuccess": "{{entity}} deleted successfully",
@@ -2183,6 +2193,8 @@
       "errorCurrencyNoRate": "Cannot convert: the plan exchange rate is missing."
     },
     "staffingRequirements": {
+      "reviewAutoCount": "Suggested from the budget. Review and adjust if needed.",
+      "budgetLockedCategory": "This category has hours in the budget. To remove it, delete its hours in the matrix and resync.",
       "title": "Staffing Requirements",
       "description": "Define required categories, headcount and skills for this work order.",
       "empty": "No staffing requirements yet.",
@@ -2782,6 +2794,7 @@
     "searchApprover": "Search manager...",
     "otsBlockedNoManager": "{{count}} approved WO(s) can't be used: their engagement has no manager assigned.",
     "otApproval": {
+      "finalizedApproveBlocked": "The engagement is Finalized: this work order can no longer be approved. You can still observe or reject it.",
       "title": "Approval by WO",
       "status": {
         "pendiente": "Pending",

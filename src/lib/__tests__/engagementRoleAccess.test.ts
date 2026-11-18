@@ -7,9 +7,11 @@ import {
   ADMINISTRATIVE_ONLY_CREATOR_ROLE_KEYS,
   canCreateWorkOrderFor,
   canEditEngagement,
+  canOverrideProfileScopeOnCreate,
   canWriteAdministrativeWork,
   isAdministrativeCreator,
   isAdministrativeOnlyCreator,
+  showsWorkMatrixAndOrdersMenus,
   type EngagementEditTarget,
 } from "@/lib/engagementRoleAccess";
 
@@ -60,6 +62,25 @@ describe("isAdministrativeOnlyCreator — espejo de enforce_engagement_profile_s
   it("la lista es Talento Humano (Analista y Gerente)", () => {
     expect([...ADMINISTRATIVE_ONLY_CREATOR_ROLE_KEYS].sort()).toEqual(["hr_analyst", "hr_manager"]);
   });
+});
+
+describe("canOverrideProfileScopeOnCreate — 1116-238, espejo de enforce_engagement_profile_scope", () => {
+  it.each(["hr_manager", "hr_analyst"])("%s elige sociedad/práctica/oficina en el alta administrativa", (roleKey) => {
+    expect(canOverrideProfileScopeOnCreate(roleKey, { isEdit: false, administrativeMode: true })).toBe(true);
+  });
+
+  it.each(["hr_manager", "hr_analyst"])("%s no las elige al editar ni fuera del modo administrativo", (roleKey) => {
+    expect(canOverrideProfileScopeOnCreate(roleKey, { isEdit: true, administrativeMode: true })).toBe(false);
+    expect(canOverrideProfileScopeOnCreate(roleKey, { isEdit: false, administrativeMode: false })).toBe(false);
+  });
+
+  // admin y senior_partner eligen por canChooseProfileScopeFreely, no por esta regla.
+  it.each(["admin", "senior_partner", "manager", "director", "partner", "ita_manager", "accounting_manager", null, undefined])(
+    "%s no entra por esta regla",
+    (roleKey) => {
+      expect(canOverrideProfileScopeOnCreate(roleKey, { isEdit: false, administrativeMode: true })).toBe(false);
+    },
+  );
 });
 
 describe("isAdministrativeCreator — quién crea encargos no-Cliente (plan_v3, N1)", () => {
@@ -222,5 +243,17 @@ describe("canEditEngagement — espejo de las políticas UPDATE de engagements",
 
   it("un created_by_staff_id ausente no coincide con nadie", () => {
     expect(access({ target: { manager_id: OTHER, partner_id: OTHER, funcion: 1 } })).toBe(false);
+  });
+});
+
+describe("showsWorkMatrixAndOrdersMenus", () => {
+  it("oculta Matriz y Órdenes de Trabajo solo al Supervisor de Riesgos", () => {
+    expect(showsWorkMatrixAndOrdersMenus("risk_supervisor")).toBe(false);
+  });
+
+  it("los demás roles, y el rol aún sin resolver, los siguen viendo", () => {
+    for (const role of ["admin", "risk_partner", "partner", "manager", "hr_manager", "accounting_manager", null, undefined]) {
+      expect(showsWorkMatrixAndOrdersMenus(role)).toBe(true);
+    }
   });
 });

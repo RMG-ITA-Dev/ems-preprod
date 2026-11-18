@@ -535,7 +535,11 @@
     "createIndustry": "Crear Industria",
     "deleteIndustry": "Eliminar Industria",
     "placeholder": "ej., Banca, Minería",
-    "selectFiscalYear": "Seleccionar cierre fiscal"
+    "selectFiscalYear": "Seleccionar cierre fiscal",
+    "deleteBlockedTitle": "No se puede eliminar la industria",
+    "deleteBlockedActive": "\"{{name}}\" tiene clientes asociados. Puede inactivarla: dejará de ofrecerse en nuevas selecciones y los clientes existentes la conservan.",
+    "deleteBlockedInactive": "\"{{name}}\" tiene clientes asociados. Ya está inactiva, así que no se ofrece en nuevas selecciones y los clientes existentes la conservan.",
+    "inactivateAction": "Inactivar industria"
   },
   "category": {
     "name": "Nombre de Categoría",
@@ -850,6 +854,9 @@
     "summaryTitle": "Resumen del encargo",
     "createAnother": "Crear otro",
     "goToWorkMatrix": "Ir a Matriz de Trabajo",
+    "createWorkOrder": "Crear orden de trabajo",
+    "createWorkOrderHint": "Para establecer el presupuesto de gastos y solicitar la aprobación del Socio del encargo, es necesario crear la orden de trabajo. Una vez guardada, envíela a aprobación.",
+    "createWorkOrderBlockedHint": "Este encargo requiere una orden de trabajo para establecer el presupuesto de gastos y solicitar la aprobación del Socio, pero su usuario no tiene permiso para crearla. Comparta el código del encargo con Sistemas para que la cree desde Órdenes de Trabajo.",
     "copyCode": "Copiar código",
     "codeCopied": "Código copiado al portapapeles",
     "codeCopyError": "No se pudo copiar el código",
@@ -873,6 +880,8 @@
     "datesLockedByState": "Las fechas no se pueden editar en este estado (Cancelado o Finalizado).",
     "selectPartner": "Seleccionar Socio/Director",
     "selectManager": "Seleccionar Gerente/Supervisor",
+    "finalizedNotice": "Este encargo está Finalizado: puede consultarlo junto con sus registros, pero ya no puede modificarlos.",
+    "adminEditFinalizedWarning": "Este encargo está Finalizado. Como administrador puede modificarlo o reabrirlo extendiendo la fecha de fin. Revise con cuidado antes de guardar.",
     "lockedBySignatureNotice": "Este encargo ya está aprobado: ya no se puede modificar.",
     "adminEditSignedWarning": "Este encargo ya está aprobado. Como administrador puede modificarlo, pero los cambios afectan las horas, las aprobaciones y las solicitudes de fondos en curso. Revise con cuidado antes de guardar.",
     "partnerApproval": {
@@ -1046,6 +1055,7 @@
     }
   },
   "messages": {
+    "engagementFinalizedRejected": "El encargo está Finalizado y es de solo lectura. El cambio no se guardó.",
     "createSuccess": "{{entity}} creado/a exitosamente",
     "updateSuccess": "{{entity}} actualizado/a exitosamente",
     "deleteSuccess": "{{entity}} eliminado/a exitosamente",
@@ -2183,6 +2193,8 @@
       "errorCurrencyNoRate": "No se puede convertir: falta el tipo de cambio del plan."
     },
     "staffingRequirements": {
+      "reviewAutoCount": "Cantidad sugerida desde el presupuesto. Revísala y ajústala si corresponde.",
+      "budgetLockedCategory": "Esta categoría tiene horas en el presupuesto. Para quitarla, elimina sus horas en la matriz y resincroniza.",
       "title": "Requisitos de Staffing",
       "description": "Define las categorías, la cantidad de personal y las skills requeridas para esta orden de trabajo.",
       "empty": "Aún no hay requisitos de staffing.",
@@ -2782,6 +2794,7 @@
     "searchApprover": "Buscar gerente...",
     "otsBlockedNoManager": "{{count}} OT(s) aprobada(s) no se pueden usar: su engagement no tiene gerente asignado.",
     "otApproval": {
+      "finalizedApproveBlocked": "El encargo está Finalizado: esta OT ya no se puede aprobar. Todavía puede observarla o rechazarla.",
       "title": "Aprobación por OT",
       "status": {
         "pendiente": "Pendiente",

@@ -30,7 +30,7 @@ import { Badge } from "@/components/ui/badge";
 import { useAuth } from "@/hooks/useAuth";
 import { useCurrentStaff } from "@/hooks/useCurrentStaff";
 import { useAuthorization } from "@/hooks/useAuthorization";
-import { showsClientEngagementsMenu } from "@/lib/engagementRoleAccess";
+import { showsClientEngagementsMenu, showsWorkMatrixAndOrdersMenus } from "@/lib/engagementRoleAccess";
 import { canDoCollections } from "@/lib/collectionsAccess";
 import { useManagesAnyOt } from "@/hooks/useFundRequests";
 import { canSeeGaps, canSeePlanning } from "@/lib/schedulerAccess";
@@ -93,8 +93,8 @@ export function MobileMoreDrawer({ open, onOpenChange }: MobileMoreDrawerProps) 
     { path: "/clients", icon: Users, labelKey: "nav.clients", show: can("client.read") },
     { path: "/engagements", icon: Briefcase, labelKey: "nav.engagements", show: can("engagement.read") && showsClientEngagementsMenu(roleKey) },
     { path: "/administrative-engagements", icon: Briefcase, labelKey: "nav.administrativeEngagements", show: true },
-    { path: "/worksheets", icon: FileSpreadsheet, labelKey: "nav.worksheets", show: can("worksheet.read") },
-    { path: "/work-orders", icon: ClipboardList, labelKey: "nav.workOrders", show: can("work_order.read") },
+    { path: "/worksheets", icon: FileSpreadsheet, labelKey: "nav.worksheets", show: can("worksheet.read") && showsWorkMatrixAndOrdersMenus(roleKey) },
+    { path: "/work-orders", icon: ClipboardList, labelKey: "nav.workOrders", show: can("work_order.read") && showsWorkMatrixAndOrdersMenus(roleKey) },
   ].filter((i) => i.show);
 
   const operationsItems: DrawerNavItem[] = [
