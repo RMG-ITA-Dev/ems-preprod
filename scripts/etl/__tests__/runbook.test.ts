@@ -118,6 +118,16 @@ describe("runbook ETL F1→F3: guardas estáticas", () => {
     expect(lib).toMatch(/rb_scope_service_key\r?\n\s+rb_prompt_secret SUPABASE_SERVICE_ROLE_KEY/);
     expect(lib).toContain('export ETL_SERVICE_KEY_TARGET="$PROJECT_REF"');
   });
+  // Hallazgo del primer pre-vuelo en producción (18/11): antes del reset el esquema es el de octubre y falta public.client_contacts;
+  // la consulta única de conteos abortaba el pre-vuelo. Ahora cae a conteos tabla por tabla (solo lectura).
+  it("el pre-vuelo no aborta por tablas ausentes antes del reset: cae a conteos tabla por tabla con to_regclass", () => {
+    const pre = read("00-preflight.sh");
+    expect(pre).toContain('if counts_out="$(rb_counts 2>&1)"; then printf \'%s\\n\' "$counts_out" >&2; else');
+    expect(pre).toContain("rb_counts_each");
+    const lib = read("lib.sh");
+    expect(lib).toContain("to_regclass('${tbl}') is not null");
+    expect(lib).not.toMatch(/rb_counts_each\(\)[\s\S]*?(INSERT|UPDATE|DELETE|DROP|TRUNCATE)/i);
+  });
   it("el runbook borra las claves heredadas antes de cargar el .env del destino y comprueba su claim ref", () => {
     const lib = read("lib.sh");
     expect(lib).toContain("unset SUPABASE_ANON_KEY ANON_KEY SUPABASE_PUBLISHABLE_KEY VITE_SUPABASE_PUBLISHABLE_KEY");

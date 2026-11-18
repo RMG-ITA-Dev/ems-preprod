@@ -303,6 +303,18 @@ rb_require_crons_paused() {
   rb_pass "los ${total} crones notif-% están pausados en ${ENV_NAME}"
 }
 
+# Conteos tabla por tabla (solo lectura) para un destino cuyo esquema todavía NO es el de main: antes del reset de producción faltan tablas
+# (p. ej. public.client_contacts) y la consulta única de rb_counts aborta. Aquí cada tabla se comprueba con to_regclass y, si no existe, se informa.
+rb_counts_each() {
+  local spec label tbl exists n
+  for spec in clientes:public.clients contactos:public.client_contacts staff:public.staff auth.users:auth.users encargos:public.engagements matrices:public.activity_worksheets ordenes_trabajo:public.work_orders planes_pago:public.wo_payment_plan cuotas:public.wo_payment_installments gastos_presupuestados:public.wo_expense_budget time_entries:public.time_entries periodos:public.timesheet_periods aprobaciones_linea:public.timesheet_line_approvals correos_en_cola:public.notification_emails; do
+    label="${spec%%:*}"; tbl="${spec#*:}"
+    exists="$(rb_scalar "select to_regclass('${tbl}') is not null")"
+    if [[ "$exists" == "t" ]]; then n="$(rb_scalar "select count(*) from ${tbl}")"; else n="(la tabla no existe)"; fi
+    printf '%s | %s\n' "$label" "$n" >&2
+  done
+}
+
 # Resumen de conteos sin datos personales.
 rb_counts() {
   rb_psql -F ' | ' -c "select 'clientes', count(*) from public.clients union all select 'contactos', count(*) from public.client_contacts union all select 'staff', count(*) from public.staff union all select 'auth.users', count(*) from auth.users union all select 'encargos', count(*) from public.engagements union all select 'matrices', count(*) from public.activity_worksheets union all select 'ordenes_trabajo', count(*) from public.work_orders union all select 'planes_pago', count(*) from public.wo_payment_plan union all select 'cuotas', count(*) from public.wo_payment_installments union all select 'gastos_presupuestados', count(*) from public.wo_expense_budget union all select 'time_entries', count(*) from public.time_entries union all select 'periodos', count(*) from public.timesheet_periods union all select 'aprobaciones_linea', count(*) from public.timesheet_line_approvals union all select 'correos_pendientes', count(*) from public.notification_emails where status in ('pending','sending') union all select 'correos_enviados', count(*) from public.notification_emails where status='sent'" >&2

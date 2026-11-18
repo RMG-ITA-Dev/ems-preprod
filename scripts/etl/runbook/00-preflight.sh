@@ -54,7 +54,8 @@ fi
 rb_info "3. Estado actual del destino (solo lectura)"
 ledger="$(rb_scalar "select count(*) from supabase_migrations.schema_migrations" 2>/dev/null || echo "n/d")"
 echo "ledger de migraciones: ${ledger} (tras el reset debe ser ${EXPECTED_MIGRATIONS})" >&2
-rb_counts
+# Antes del reset de producción el esquema es el anterior y le faltan tablas: si la consulta única falla, se informa tabla por tabla (no es un hallazgo).
+if counts_out="$(rb_counts 2>&1)"; then printf '%s\n' "$counts_out" >&2; else rb_warn "el esquema actual de ${ENV_NAME} no es el de main (faltan tablas): conteos tabla por tabla, solo lectura"; rb_counts_each; fi
 
 rb_info "4. Entradas privadas (huellas SHA-256)"
 mapfile -t files < <(PF_F2="${BASE_F2_CONFIG:-scripts/etl/fase2.local.config.json}" PF_F3="${BASE_F3_CONFIG:-scripts/etl/fase3.local.config.json}" node -e '
