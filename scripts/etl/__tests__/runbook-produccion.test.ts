@@ -1,7 +1,7 @@
 // Revisión adversarial de Fable (18/11/2026) sobre el PR #428: guardas de producción que debían repetirse en cada paso, evidencia del respaldo,
 // vínculo de la CLI, variables heredadas de la terminal y comprobaciones de contrato. Todo con bash real y repositorios git de juguete; nada toca Supabase.
 import { execFile, execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import http from "node:http";
@@ -404,5 +404,26 @@ describe("producción: el respaldo se lee entero y las dependencias entran en la
     const lock = gate();
     expect(lock.code).not.toBe(0);
     expect(lock.out).toMatch(/package-lock\.json difiere de origin\/main/);
+  });
+});
+
+// Review de Codex (PR #428, 18/11/2026, tanda 4): ningún paso que borra en producción puede ejecutarse sin la evidencia del respaldo.
+describe("producción: los pasos que borran exigen la evidencia del respaldo", () => {
+  const code = (step: string) => read(step).split(/\r?\n/).filter((line) => !/^\s*#/.test(line)).join("\n");
+
+  it("la recuperación §6.1 exige el respaldo en producción, después de la frase de ventana y antes de cualquier escritura", () => {
+    const recover = code("11-recover-reset.sh");
+    const call = 'if [[ "$ENV_NAME" == "production" ]]; then rb_require_prod_dump; fi';
+    expect(recover).toContain(call);
+    expect(recover.indexOf(call)).toBeGreaterThan(recover.search(/^rb_confirm_window\s*$/m));
+    for (const write of ["DROP SEQUENCE", "supabase db push", "DELETE FROM auth.users", "supabase link"]) {
+      expect(recover.indexOf(call), write).toBeLessThan(recover.indexOf(write));
+    }
+  });
+
+  it("contrato: todo paso del runbook que borra datos o cuentas en producción llama a rb_require_prod_dump", () => {
+    const destructive = readdirSync(dir).filter((name) => /^\d\d-.*\.sh$/.test(name)).filter((name) => /DROP SEQUENCE|DELETE FROM auth\.users|db reset|reset-desde-cero\.sh/.test(code(name)));
+    expect(destructive.sort()).toEqual(["10-reset.sh", "11-recover-reset.sh"]);
+    for (const step of destructive) expect(code(step), step).toContain("rb_require_prod_dump");
   });
 });

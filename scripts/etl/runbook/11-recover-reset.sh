@@ -15,6 +15,9 @@ RB_NEED_AUTH=0
 rb_init "$@"
 [[ "$ENV_NAME" == "test" || "$ENV_NAME" == "production" ]] || rb_die "la recuperación §6.1 solo aplica a Test o producción (no a local)"
 rb_confirm_window
+# Esta recuperación borra las cuentas de Auth y aplica las migraciones, y se puede ejecutar suelta (sin haber pasado por 10-reset.sh): en producción exige la misma evidencia del respaldo que el reset,
+# antes de cualquier escritura (review de Codex, PR #428). Con ETL_PROD_DUMP exportado en la terminal no vuelve a preguntar la ruta.
+if [[ "$ENV_NAME" == "production" ]]; then rb_require_prod_dump; fi
 
 rb_info "1. Diagnóstico (solo lectura)"
 ledger_table="$(rb_scalar "select coalesce(to_regclass('supabase_migrations.schema_migrations')::text,'')")"
