@@ -38,6 +38,8 @@ if [[ "$ENV_NAME" == "production" ]]; then
   # Producción se despliega desde la rama de referencia (main; development solo como excepción declarada): las migraciones que se apliquen a xcdc deben ser las de esa rama.
   if git fetch -q origin "$PROD_BASE" 2>/dev/null && git rev-parse --verify -q "origin/${PROD_BASE}" >/dev/null; then
     if git diff --quiet origin/${PROD_BASE} -- supabase/migrations; then rb_pass "supabase/migrations idéntico a origin/${PROD_BASE}"; else rb_warn "supabase/migrations difiere de origin/${PROD_BASE}: producción debe cargarse con las migraciones de ${PROD_BASE} (¿falta el merge del PR a ${PROD_BASE}?)"; fail=1; fi
+    # Review de Codex (PR #428): correr producción desde feat/ETL solo es seguro si el código del ETL es el de la referencia (ni de más ni de menos).
+    if git diff --quiet origin/${PROD_BASE} -- scripts/etl; then rb_pass "scripts/etl idéntico a origin/${PROD_BASE}"; else rb_warn "scripts/etl difiere de origin/${PROD_BASE}: producción debe ejecutarse con el código del ETL de ${PROD_BASE} (¿falta el merge del PR, o ${PROD_BASE} tiene cambios que esta rama no trae?)"; fail=1; fi
   else rb_warn "no se pudo comparar supabase/migrations con origin/${PROD_BASE} (git fetch falló)"; fail=1; fi
 fi
 

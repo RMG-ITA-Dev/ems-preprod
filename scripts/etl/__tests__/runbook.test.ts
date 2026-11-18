@@ -183,6 +183,18 @@ describe("runbook ETL F1→F3: guardas estáticas", () => {
     const vsDev = run("development");
     expect(vsDev).toContain("FAIL=0");
     expect(vsDev).toContain("PASS supabase/migrations idéntico a origin/development");
+    expect(vsDev).toContain("PASS scripts/etl idéntico a origin/development");
+    // Review de Codex: el código del ETL también debe ser el de la referencia. (a) La referencia trae un script que esta rama no tiene.
+    expect(block).toContain("git diff --quiet origin/${PROD_BASE} -- scripts/etl");
+    sh(`git clone -q remote.git b 2>/dev/null && cd b && git checkout -q development && mkdir -p scripts/etl && echo 1 > scripts/etl/nuevo.mjs && git add . && ${g} commit -qm 3 && git push -q origin HEAD:development`);
+    const behind = run("development");
+    expect(behind).toContain("FAIL=1");
+    expect(behind).toMatch(/WARN scripts\/etl difiere de origin\/development/);
+    // (b) Esta rama trae un cambio en scripts/etl que la referencia no tiene (feat/ETL sin promover).
+    sh(`cd a && git pull -q origin development 2>/dev/null; mkdir -p scripts/etl && echo 2 > scripts/etl/extra.mjs && git add . && ${g} commit -qm 4`);
+    const ahead = run("development");
+    expect(ahead).toContain("FAIL=1");
+    expect(ahead).toMatch(/WARN scripts\/etl difiere de origin\/development/);
   });
   it("el runbook borra las claves heredadas antes de cargar el .env del destino y comprueba su claim ref", () => {
     const lib = read("lib.sh");
