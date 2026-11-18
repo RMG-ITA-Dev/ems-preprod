@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Orquestador del runbook ETL F1 → F3: encadena los pasos, con una pausa escrita entre cada uno.
-#   bash scripts/etl/runbook/run.sh --env test|local [--run-id 0001] [--from 00] [--to 50] [--dry-run] [--yes-local]
+#   bash scripts/etl/runbook/run.sh --env test|local|production [--run-id 0001] [--from 00] [--to 50] [--dry-run] [--yes-local]
 #
 #   00 pre-vuelo (solo lectura)     10 reset desde cero (DESTRUCTIVO)     11 recuperación §6.1 (solo si el 10 cayó)
 #   20 fase 1                       30 fase 2                              35 paso manual de las 8 bajas
@@ -21,13 +21,13 @@ while [[ $# -gt 0 ]]; do
     *) PASS_ARGS+=("$1"); shift ;;
   esac
 done
-[[ "$ENV_NAME" == "test" || "$ENV_NAME" == "local" ]] || { echo "FATAL: --env debe ser local o test" >&2; exit 1; }
+[[ "$ENV_NAME" == "test" || "$ENV_NAME" == "local" || "$ENV_NAME" == "production" ]] || { echo "FATAL: --env debe ser local, test o production" >&2; exit 1; }
 steps=(00-preflight 10-reset 15-crones 20-f1 30-f2 35-bajas 40-f3 50-reconcile)
 for step in "${steps[@]}"; do
   n="${step%%-*}"
   [[ "$n" < "$FROM" || "$n" > "$TO" ]] && continue
   echo "" >&2; echo "════════ PASO ${step} (${ENV_NAME}) ════════" >&2
-  if [[ "$ENV_NAME" == "test" && "$n" != "00" ]]; then
+  if [[ "$ENV_NAME" != "local" && "$n" != "00" ]]; then
     printf 'Escriba SIGUE para ejecutar el paso %s (cualquier otra cosa detiene la corrida)\n> ' "$step" >&2
     read -r ok; [[ "$ok" == "SIGUE" ]] || { echo "Corrida detenida antes del paso ${step}." >&2; exit 1; }
   fi

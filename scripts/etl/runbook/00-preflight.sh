@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Paso 00 — Pre-vuelo (SOLO LECTURA): no escribe en ninguna base. Es la compuerta E3 del plan de Fase 4.
-#   bash scripts/etl/runbook/00-preflight.sh --env test|local [--run-id 0001] [--record-baseline]
+#   bash scripts/etl/runbook/00-preflight.sh --env test|local|production [--run-id 0001] [--record-baseline]
 # --record-baseline guarda los SHA-256 de los CSV (ensayo local); en Test se comparan contra ese baseline.
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 RB_NEED_AUTH=0          # solo lectura: no hacen falta service_role ni la contraseña del administrador
@@ -11,27 +11,39 @@ fail=0
 rb_info "1. Repositorio"
 branch="$(git rev-parse --abbrev-ref HEAD)"; [[ "$branch" == "feat/ETL" ]] && rb_pass "rama feat/ETL" || { rb_warn "rama actual: $branch (se esperaba feat/ETL)"; fail=1; }
 tracked_dirty="$(git status --porcelain --untracked-files=no | wc -l | tr -d ' ')"
-if [[ "$tracked_dirty" == "0" ]]; then rb_pass "sin cambios sin commit en archivos versionados"; else rb_warn "$tracked_dirty archivos versionados con cambios sin commit"; [[ "$ENV_NAME" == "test" ]] && fail=1; fi
+if [[ "$tracked_dirty" == "0" ]]; then rb_pass "sin cambios sin commit en archivos versionados"; else rb_warn "$tracked_dirty archivos versionados con cambios sin commit"; [[ "$ENV_NAME" != "local" ]] && fail=1; fi
 head="$(git rev-parse HEAD)"; remote="$(git rev-parse --verify -q "origin/${branch}" || true)"
-if [[ -n "$remote" && "$remote" == "$head" ]]; then rb_pass "HEAD ${head:0:8} == origin/${branch}"; else rb_warn "HEAD ${head:0:8} no coincide con origin/${branch} (Test ejecuta un commit subido y con CI en verde)"; [[ "$ENV_NAME" == "test" ]] && fail=1; fi
+if [[ -n "$remote" && "$remote" == "$head" ]]; then rb_pass "HEAD ${head:0:8} == origin/${branch}"; else rb_warn "HEAD ${head:0:8} no coincide con origin/${branch} (${ENV_NAME} ejecuta un commit subido y con CI en verde)"; [[ "$ENV_NAME" != "local" ]] && fail=1; fi
 migs="$(ls supabase/migrations/*.sql | wc -l | tr -d ' ')"
 if [[ "$migs" == "$EXPECTED_MIGRATIONS" ]]; then rb_pass "$migs migraciones en el árbol"; else rb_warn "$migs migraciones (se esperaban $EXPECTED_MIGRATIONS: la Fase 4 no crea archivos de migración nuevos; AVISE a Marcelo)"; fail=1; fi
 untracked_mig="$(git ls-files --others --exclude-standard supabase/migrations | wc -l | tr -d ' ')"
 [[ "$untracked_mig" == "0" ]] && rb_pass "ninguna migración sin versionar" || { rb_warn "$untracked_mig migraciones sin versionar"; fail=1; }
+if [[ "$ENV_NAME" == "production" ]]; then
+  # Producción se despliega desde main: las migraciones que se apliquen a xcdc deben ser las de main (main se reconstruye desde development).
+  if git fetch -q origin main 2>/dev/null && git rev-parse --verify -q origin/main >/dev/null; then
+    if git diff --quiet origin/main -- supabase/migrations; then rb_pass "supabase/migrations idéntico a origin/main"; else rb_warn "supabase/migrations difiere de origin/main: producción debe cargarse con las migraciones de main (¿falta el merge a development y el reset de main?)"; fail=1; fi
+  else rb_warn "no se pudo comparar supabase/migrations con origin/main (git fetch falló)"; fail=1; fi
+fi
 
 rb_info "2. Coherencia del destino"
-if [[ "$ENV_NAME" == "test" ]]; then
+if [[ "$ENV_NAME" != "local" ]]; then
   refs=()
-  if [[ -f supabase/.temp/project-ref ]]; then refs+=("$(tr -d '[:space:]' < supabase/.temp/project-ref)")
-  elif [[ -f supabase/.temp/linked-project.json ]]; then refs+=("$(sed -n 's/.*"ref"[[:space:]]*:[[:space:]]*"\([a-z0-9]*\)".*/\1/p' supabase/.temp/linked-project.json)"); fi
-  refs+=("$(sed -n 's/.*test:[[:space:]]*"\([a-z0-9]*\)".*/\1/p' scripts/etl/fase1-db.mjs | head -1)")
-  grep -q "$TEST_REF" "$ETL_TEST_ENV_FILE" && refs+=("$TEST_REF")
-  [[ -f scripts/etl/test.config.json ]] && refs+=("$(node -e 'console.log(JSON.parse(require("fs").readFileSync("scripts/etl/test.config.json","utf8")).expectedProjectRef)')")
-  for r in "${refs[@]}"; do [[ "$r" == "$TEST_REF" ]] || { rb_warn "ref distinto de Test en un archivo de configuración: $r"; fail=1; }; done
-  [[ "$fail" == "0" ]] && rb_pass "el ref de Test coincide en ${#refs[@]} sitios"
+  if [[ "$ENV_NAME" == "test" ]]; then
+    # El vínculo de la CLI y test.config.json solo son del ambiente Test. En producción el vínculo se informa (reset-desde-cero lo apunta a xcdc), no se exige.
+    if [[ -f supabase/.temp/project-ref ]]; then refs+=("$(tr -d '[:space:]' < supabase/.temp/project-ref)")
+    elif [[ -f supabase/.temp/linked-project.json ]]; then refs+=("$(sed -n 's/.*"ref"[[:space:]]*:[[:space:]]*"\([a-z0-9]*\)".*/\1/p' supabase/.temp/linked-project.json)"); fi
+    [[ -f scripts/etl/test.config.json ]] && refs+=("$(node -e 'console.log(JSON.parse(require("fs").readFileSync("scripts/etl/test.config.json","utf8")).expectedProjectRef)')")
+  else
+    linked_ref="$( [[ -f supabase/.temp/project-ref ]] && tr -d '[:space:]' < supabase/.temp/project-ref || echo "(sin vínculo)" )"
+    rb_info "vínculo actual de la CLI en este árbol: ${linked_ref} (informativo; el reset de producción lo vincula a ${PROJECT_REF}: al terminar, vuelva a vincular Test o quite el vínculo)"
+  fi
+  refs+=("$(sed -n "s/.*${ENV_NAME}:[[:space:]]*\"\([a-z0-9]*\)\".*/\1/p" scripts/etl/fase1-db.mjs | head -1)")
+  grep -q "$PROJECT_REF" "$ETL_TARGET_ENV_FILE" && refs+=("$PROJECT_REF")
+  for r in "${refs[@]}"; do [[ "$r" == "$PROJECT_REF" ]] || { rb_warn "ref distinto del de ${ENV_NAME} en un archivo de configuración: $r"; fail=1; }; done
+  [[ "$fail" == "0" ]] && rb_pass "el ref de ${ENV_NAME} coincide en ${#refs[@]} sitios"
   # El Session pooler autentica a `postgres.<ref>` (PGUSER) pero dentro de la base el rol efectivo es `postgres`.
   who="$(rb_scalar "select current_user")"
-  if [[ "${PGUSER:-}" == "postgres.${TEST_REF}" && "$who" == "postgres" ]]; then rb_pass "conexión por el pooler como ${PGUSER} (rol efectivo ${who})"; else rb_warn "PGUSER=${PGUSER:-} current_user=${who} (se esperaba postgres.${TEST_REF} / postgres)"; fail=1; fi
+  if [[ "${PGUSER:-}" == "postgres.${PROJECT_REF}" && "$who" == "postgres" ]]; then rb_pass "conexión por el pooler como ${PGUSER} (rol efectivo ${who})"; else rb_warn "PGUSER=${PGUSER:-} current_user=${who} (se esperaba postgres.${PROJECT_REF} / postgres)"; fail=1; fi
 else
   rb_pass "destino local (Docker): $(rb_scalar "select current_setting('server_version')")"
 fi
@@ -53,7 +65,7 @@ for f in "${files[@]}"; do [[ -f "$f" ]] || { rb_warn "no existe $f"; fail=1; co
 sort -o "$current" "$current"
 if [[ " ${RB_EXTRA_ARGS[*]:-} " == *" --record-baseline "* ]]; then mkdir -p "$(dirname "$BASELINE")"; cp "$current" "$BASELINE"; rb_pass "baseline de ${#files[@]} huellas guardado en $(basename "$BASELINE")"
 elif [[ -f "$BASELINE" ]]; then if diff -q <(sort "$BASELINE") "$current" >/dev/null; then rb_pass "las ${#files[@]} huellas coinciden con el baseline del ensayo"; else rb_warn "las huellas difieren del baseline (cambió algún CSV)"; diff <(sort "$BASELINE") "$current" >&2 || true; fail=1; fi
-else rb_warn "no hay baseline: ejecute primero el ensayo local con --record-baseline"; [[ "$ENV_NAME" == "test" ]] && fail=1; fi
+else rb_warn "no hay baseline: ejecute primero el ensayo local con --record-baseline"; [[ "$ENV_NAME" != "local" ]] && fail=1; fi
 rm -f "$current"
 
 rb_info "5. Validación offline de F2 y F3 (sin base de datos)"
@@ -77,11 +89,23 @@ else
 fi
 
 rb_info "6. Confirmaciones humanas pendientes (no verificables desde el repositorio)"
-cat >&2 <<EOF
+if [[ "$ENV_NAME" == "production" ]]; then
+  cat >&2 <<EOF
+   [ ] pg_dump de producción hecho y verificado (pg_restore --list), y el del cierre de k6 en dos ubicaciones.
+   [ ] MAIL_ENABLED=false en producción.         [ ] Registro público cerrado.
+   [ ] Ventana exclusiva de altas (nadie usa producción).
+   [ ] Fecha de ejecución <= ${DEADLINE_TXT} (manifiesto del snapshot; fin de vigencia de las OT terminadas).
+   [ ] El front que se despliegue en producción trae tax_id.
+   [ ] Crones de notificaciones pausados (paso 15) y correos por Railway solo DESPUÉS de la migración (D24).
+   [ ] Línea base de pg_policies de producción anotada (consulta de solo lectura) para comparar con Test tras el reset.
+EOF
+else
+  cat >&2 <<EOF
    [ ] Respaldo de Test restaurable.            [ ] MAIL_ENABLED=false en Test.
    [ ] Registro público cerrado.                [ ] Ventana exclusiva de altas.
    [ ] Fecha de ejecución <= ${DEADLINE_TXT} (manifiesto del snapshot; fin de vigencia de las OT terminadas).
    [ ] El front que se despliegue en Test trae tax_id.
    [ ] Crones de notificaciones pausados (paso 15) y correos por Railway solo DESPUÉS de la migración (D24).
 EOF
+fi
 [[ "$fail" == "0" ]] && { rb_pass "PRE-VUELO COMPLETO: sin hallazgos"; exit 0; } || rb_die "PRE-VUELO CON HALLAZGOS: corríjalos antes de escribir en ${ENV_NAME}"

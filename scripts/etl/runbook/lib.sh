@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Biblioteca común del runbook ETL F1 → F3 (bugs/ETL/carga/fase4/plan_v1.md §6). Se carga con `source`.
 #
-# Un mismo juego de pasos sirve para dos destinos y ninguno más:
-#   --env local   ensayo E1 en el stack local de Supabase (Docker); credenciales de `supabase status`.
-#   --env test    Supabase Test (ref fijo en este archivo); credenciales SOLO por prompt sin eco.
-# Producción no existe aquí: su ref está vetado y la consola F3 la rechaza.
+# Un mismo juego de pasos sirve para tres destinos y ninguno más:
+#   --env local        ensayo E1 en el stack local de Supabase (Docker); credenciales de `supabase status`.
+#   --env test         Supabase Test (ref fijo en este archivo); credenciales SOLO por prompt sin eco.
+#   --env production   Supabase de producción (ref fijo en este archivo). Mismos pasos y mismos comandos que Test; la diferencia es la
+#                      habilitación: cada paso que escribe pide la frase «PRODUCCION <ref> <AAAA-MM-DD> <run-id>» y solo entonces exporta
+#                      ETL_PRODUCTION_ENABLE, sin la cual las consolas F1/F2/F3 se niegan a conectar (fase1-db.mjs, productionEnableProblems).
+#                      Sin esa frase, el ref de producción sigue vetado.
 #
 # Reglas (lecciones de la sesión de deploy del 28/10): usar Git Bash (el `bash` de PowerShell puede ser el de
 # WSL), una sola terminal para toda la sesión, ninguna credencial en argv, en archivos ni en el chat, y
@@ -16,7 +19,10 @@ REPO_ROOT="$(cd "$RB_DIR/../../.." && pwd)"
 cd "$REPO_ROOT"
 
 TEST_REF="slkqdcwwvmjtcbakajib"                       # = KNOWN_REFS.test en scripts/etl/fase1-db.mjs
-VETOED_REFS=("xcdcxtduotwgwmhxvsiz" "ugqxfnrxvksiltwxzist")   # producción y Lovable
+PROD_REF="xcdcxtduotwgwmhxvsiz"                       # = KNOWN_REFS.production en scripts/etl/fase1-db.mjs
+LOVABLE_REF="ugqxfnrxvksiltwxzist"                    # proyecto Lovable: fuera de uso en cualquier destino
+VETOED_REFS=("$PROD_REF" "$LOVABLE_REF")              # vetados en --env test (producción y Lovable)
+PROD_VETOED_REFS=("$TEST_REF" "$LOVABLE_REF")         # vetados en --env production (Test y Lovable)
 EXPECTED_MIGRATIONS=61
 ENV_NAME="${ENV_NAME:-test}"
 RUN_ID="${RUN_ID:-0001}"
@@ -39,9 +45,9 @@ rb_parse_args() {
       *) RB_EXTRA_ARGS+=("$1"); shift ;;
     esac
   done
-  [[ "$ENV_NAME" == "local" || "$ENV_NAME" == "test" ]] || rb_die "--env debe ser local o test (no hay destino de producción en este runbook)"
+  [[ "$ENV_NAME" == "local" || "$ENV_NAME" == "test" || "$ENV_NAME" == "production" ]] || rb_die "--env debe ser local, test o production"
   [[ "$RUN_ID" =~ ^[A-Za-z0-9]{2,12}$ ]] || rb_die "--run-id inválido (2 a 12 caracteres alfanuméricos)"
-  [[ "$ASSUME_LOCAL_YES" == "0" || "$ENV_NAME" == "local" ]] || rb_die "--yes-local solo existe para el ensayo local: en Test cada bloque lo acepta Marcelo"
+  [[ "$ASSUME_LOCAL_YES" == "0" || "$ENV_NAME" == "local" ]] || rb_die "--yes-local solo existe para el ensayo local: en Test y producción cada bloque lo acepta Marcelo"
 }
 RB_EXTRA_ARGS=()
 
@@ -108,21 +114,30 @@ rb_setup_env() {
     export PGHOST=127.0.0.1 PGPORT=54322 PGUSER=postgres PGPASSWORD=postgres PGDATABASE=postgres
     export ETL_F1_SIGNUP_CLOSED=1 ETL_F1_WINDOW_CONFIRMED=local ETL_F2_WINDOW_CONFIRMED=local ETL_F3_WINDOW_CONFIRMED=local
   else
-    PROJECT_REF="$TEST_REF"
-    for vetoed in "${VETOED_REFS[@]}"; do [[ "$PROJECT_REF" != "$vetoed" ]] || rb_die "ref vetado: $vetoed"; done
+    local envfile other_ref label vetoed_list
+    if [[ "$ENV_NAME" == "production" ]]; then
+      PROJECT_REF="$PROD_REF"; label="PRODUCCIÓN"; other_ref="$TEST_REF"; vetoed_list=("${PROD_VETOED_REFS[@]}")
+      envfile="${ETL_PROD_ENV_FILE:-$REPO_ROOT/.env.production.local}"
+    else
+      PROJECT_REF="$TEST_REF"; label="Test"; other_ref="$PROD_REF"; vetoed_list=("${VETOED_REFS[@]}")
+      envfile="${ETL_TEST_ENV_FILE:-$REPO_ROOT/.env.test.local}"
+    fi
+    for vetoed in "${vetoed_list[@]}"; do [[ "$PROJECT_REF" != "$vetoed" ]] || rb_die "ref vetado: $vetoed"; done
     export SUPABASE_URL="https://${PROJECT_REF}.supabase.co"
-    # Claves PÚBLICAS (las que el front ya expone): se leen del .env de Test sin imprimirlas.
-    local envfile="${ETL_TEST_ENV_FILE:-$REPO_ROOT/.env.test.local}"
-    [[ -f "$envfile" ]] || rb_die "falta $envfile (URL y anon key públicas de Test)"
+    # Claves PÚBLICAS (las que el front ya expone): se leen del .env del destino sin imprimirlas.
+    [[ -f "$envfile" ]] || rb_die "falta $envfile (URL y anon key públicas de ${label})"
+    # Un archivo de claves que nombra el ref del OTRO ambiente apunta a otro proyecto: en producción no se admite (en Test se conserva el comportamiento de siempre).
+    if [[ "$ENV_NAME" == "production" ]] && grep -q "$other_ref" "$envfile"; then rb_die "el archivo de claves de producción contiene el ref de Test (${other_ref}): ¿es el .env de otro proyecto?"; fi
     SUPABASE_ANON_KEY="$(set -a; . "$envfile" >/dev/null 2>&1; printf '%s' "${SUPABASE_ANON_KEY:-${ANON_KEY:-${SUPABASE_PUBLISHABLE_KEY:-${VITE_SUPABASE_PUBLISHABLE_KEY:-}}}}")"
     [[ -n "$SUPABASE_ANON_KEY" ]] || rb_die "no se encontró la anon key pública en $envfile"
-    export SUPABASE_ANON_KEY ETL_TEST_ENV_FILE="$envfile"
+    export SUPABASE_ANON_KEY ETL_TARGET_ENV_FILE="$envfile"
+    [[ "$ENV_NAME" == "test" ]] && export ETL_TEST_ENV_FILE="$envfile"
     # Credenciales fuertes: SOLO por prompt sin eco (o ya exportadas en esta misma sesión).
-    echo "Credenciales de Test: se piden sin eco y no se guardan en ningún archivo." >&2
+    echo "Credenciales de ${label}: se piden sin eco y no se guardan en ningún archivo." >&2
     rb_prompt_secret SUPABASE_DB_URL "Connection string de Postgres (Session pooler, puerto 5432)"
     rb_parse_db_url
     export DB_URL="$SUPABASE_DB_URL"
-    [[ "$RB_NEED_AUTH" == "1" ]] && rb_prompt_secret SUPABASE_SERVICE_ROLE_KEY "service_role key de Test"
+    [[ "$RB_NEED_AUTH" == "1" ]] && rb_prompt_secret SUPABASE_SERVICE_ROLE_KEY "service_role key de ${label}"
   fi
   if [[ "$RB_NEED_AUTH" == "1" ]]; then
     rb_prompt_secret ADMIN_TEMP_PASSWORD "Contraseña temporal del administrador (≥ 12 caracteres)"
@@ -139,16 +154,25 @@ rb_parse_db_url() {
     process.stdout.write(`export PGHOST=${q(u.hostname)} PGPORT=${q(u.port || 5432)} PGUSER=${q(decodeURIComponent(u.username))} PGPASSWORD=${q(decodeURIComponent(u.password))} PGDATABASE=${q(u.pathname.replace(/^\//, "") || "postgres")}`);
   ' 2>/dev/null)" || rb_die "SUPABASE_DB_URL no es una URL de conexión válida"
   eval "$exports"
-  [[ "$SUPABASE_DB_URL" == *"$PROJECT_REF"* ]] || rb_die "la connection string no contiene el ref de Test ($PROJECT_REF): ¿otro proyecto?"
+  [[ "$SUPABASE_DB_URL" == *"$PROJECT_REF"* ]] || rb_die "la connection string no contiene el ref de ${ENV_NAME} ($PROJECT_REF): ¿otro proyecto?"
   [[ "$PGUSER" == "postgres.${PROJECT_REF}" ]] || rb_die "PGUSER debe ser postgres.${PROJECT_REF}"
   [[ "$PGHOST" =~ ^[a-z0-9-]+\.pooler\.supabase\.com$ ]] || rb_die "PGHOST debe ser el pooler (*.pooler.supabase.com)"
   [[ "$PGPORT" == "5432" ]] || rb_die "use el Session pooler (puerto 5432): el modo transacción (6543) no sostiene los locks ni la sesión de las consolas"
 }
 
-# Declaraciones de ventana: en Test las hace Marcelo, escribiendo el ref.
+# Declaraciones de ventana: fuera de local las hace Marcelo, escribiendo la frase. Lo que no sea local NUNCA retorna sin pedirla
+# (se pregunta `local`, no `test`: un destino nuevo falla cerrado, no abierto).
+#   test        VENTANA <ref>
+#   production  PRODUCCION <ref> <AAAA-MM-DD> <run-id>   (el ref completo, la fecha de hoy y la corrida: no se puede copiar de otro día ni de otra corrida)
 rb_confirm_window() {
-  [[ "$ENV_NAME" == "test" ]] || return 0
-  rb_confirm "VENTANA ${PROJECT_REF}" "Ventana exclusiva en Test (nadie más escribe), registro público cerrado, MAIL_ENABLED=false y respaldo de Test restaurable confirmados."
+  [[ "$ENV_NAME" == "local" ]] && return 0
+  if [[ "$ENV_NAME" == "production" ]]; then
+    local today; today="$(date +%F)"
+    rb_confirm "PRODUCCION ${PROJECT_REF} ${today} ${RUN_ID}" "PRODUCCIÓN (${PROJECT_REF}): ventana exclusiva (nadie más escribe), registro público cerrado, MAIL_ENABLED=false, crones notif-% pausados y pg_dump del destino hecho y verificado."
+    export ETL_PRODUCTION_ENABLE="${PROJECT_REF}|${RUN_ID}|${today}"
+  else
+    rb_confirm "VENTANA ${PROJECT_REF}" "Ventana exclusiva en Test (nadie más escribe), registro público cerrado, MAIL_ENABLED=false y respaldo de Test restaurable confirmados."
+  fi
   export ETL_F1_SIGNUP_CLOSED=1 ETL_F1_WINDOW_CONFIRMED="$PROJECT_REF" ETL_F2_WINDOW_CONFIRMED="$PROJECT_REF" ETL_F3_WINDOW_CONFIRMED="$PROJECT_REF"
 }
 

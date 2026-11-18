@@ -80,7 +80,7 @@ elif [[ -f "$FP_BASE" ]]; then
     *) rb_die "L9: la huella de ${ENV_NAME} difiere del baseline: cada diferencia se explica o se corrige, no se acepta por defecto" ;;
   esac
 else
-  [[ "$ENV_NAME" == "test" ]] && rb_die "L9 es requisito de E7: falta el baseline del ensayo local ($(basename "$FP_BASE"))"
+  [[ "$ENV_NAME" != "local" ]] && rb_die "L9 es requisito de E7: falta el baseline del ensayo local ($(basename "$FP_BASE"))"
   rb_warn "L9 NO SE COMPARÓ: no existe el baseline ${FP_BASE}. Se registra más tarde con --record-fingerprint-baseline y ETL_BASELINE_FINGERPRINT=<ruta nueva> (solo local y con orden de Marcelo); hasta entonces L9 queda pendiente, no aprobada"
 fi
 

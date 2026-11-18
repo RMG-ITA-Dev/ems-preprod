@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { KNOWN_REFS } from "../fase1-db.mjs";
+import { KNOWN_REFS, localIsoDate } from "../fase1-db.mjs";
 
 const dir = path.resolve(__dirname, "../runbook");
 const scripts = readdirSync(dir).filter((name) => name.endsWith(".sh")).sort();
@@ -21,8 +21,52 @@ describe("runbook ETL F1→F3: guardas estáticas", () => {
     expect(lib).toContain(`TEST_REF="${KNOWN_REFS.test}"`);
     expect(lib).toContain(`"${KNOWN_REFS.production}"`);
     expect(lib).toContain("ugqxfnrxvksiltwxzist");
-    expect(lib).toMatch(/--env debe ser local o test/);
+    expect(lib).toMatch(/--env debe ser local, test o production/);
+    expect(lib).toContain(`PROD_REF="${KNOWN_REFS.production}"`);
     for (const name of scripts.filter((s) => s !== "lib.sh")) expect(read(name), name).not.toContain(KNOWN_REFS.production);
+  });
+  // 18/11/2026: producción comparte los pasos de Test; la diferencia es la frase de habilitación. Una guarda que pregunte por «test» a secas
+  // fallaría ABIERTA en producción (se saltaría la ventana y las pausas): lo que no es local debe pedirla siempre.
+  it("ninguna guarda pregunta por «test» a secas: lo que no es local pide siempre la ventana, la pausa SIGUE y el baseline L9", () => {
+    for (const name of scripts) {
+      const risky = read(name).split("\n").filter((line) => /\[\[ "\$ENV_NAME" == "test" \]\] (&&|\|\|)/.test(line) && !line.includes("export ETL_TEST_ENV_FILE"));
+      expect(risky, name).toEqual([]);
+    }
+    const lib = read("lib.sh");
+    expect(lib).toMatch(/rb_confirm_window\(\) \{\r?\n {2}\[\[ "\$ENV_NAME" == "local" \]\] && return 0/);
+    expect(lib).toContain('rb_confirm "PRODUCCION ${PROJECT_REF} ${today} ${RUN_ID}"');
+    expect(lib).toContain('export ETL_PRODUCTION_ENABLE="${PROJECT_REF}|${RUN_ID}|${today}"');
+    expect(read("10-reset.sh")).toContain('rb_confirm "RESET PRODUCCION ${PROJECT_REF}"');
+    expect(read("11-recover-reset.sh")).toContain('drop_phrase="DROP fund_request_number_seq ${PROJECT_REF}"');
+    expect(read("run.sh")).toMatch(/\[\[ "\$ENV_NAME" != "local" && "\$n" != "00" \]\]/);
+    expect(read("50-reconcile.sh")).toMatch(/\[\[ "\$ENV_NAME" != "local" \]\] && rb_die "L9 es requisito/);
+    expect(read("00-preflight.sh")).toContain("git diff --quiet origin/main -- supabase/migrations");
+  });
+  const bashLib = (script: string, input = "") => {
+    try { return { code: 0, out: execFileSync("bash", ["-c", `source ./lib.sh; ${script}`], { cwd: dir, input, stdio: ["pipe", "pipe", "pipe"] }).toString() }; }
+    catch (error) { const e = error as { status?: number; stdout?: Buffer }; return { code: e.status ?? 1, out: String(e.stdout ?? "") }; }
+  };
+  it.skipIf(!hasBash)("--env admite local, test y production; cualquier otro destino se rechaza", () => {
+    for (const env of ["local", "test", "production"]) expect(bashLib(`rb_parse_args --env ${env} --run-id p001; echo "ENV=$ENV_NAME"`).out).toContain(`ENV=${env}`);
+    expect(bashLib("rb_parse_args --env staging --run-id p001").code).not.toBe(0);
+    expect(bashLib("rb_parse_args --env production --yes-local --run-id p001").code).not.toBe(0);
+  });
+  it.skipIf(!hasBash)("rb_confirm_window: producción solo se habilita con la frase exacta (ref, fecha de hoy y run-id) y no retorna sin pedirla", () => {
+    const ref = KNOWN_REFS.production;
+    const ask = (answer: string, env = "production") => bashLib(`ENV_NAME=${env}; PROJECT_REF=${ref}; RUN_ID=p001; rb_confirm_window; echo "ENABLE=$ETL_PRODUCTION_ENABLE"`, `${answer}\n`);
+    const ok = ask(`PRODUCCION ${ref} ${localIsoDate()} p001`);
+    expect(ok.code).toBe(0);
+    expect(ok.out).toContain(`ENABLE=${ref}|p001|${localIsoDate()}`);
+    for (const wrong of [`VENTANA ${ref}`, `PRODUCCION ${ref} 2020-01-01 p001`, `PRODUCCION ${ref} ${localIsoDate()} p002`, `PRODUCCION slkqdcwwvmjtcbakajib ${localIsoDate()} p001`, "", "SIGUE"]) {
+      const bad = ask(wrong);
+      expect(bad.code, wrong).not.toBe(0);
+      expect(bad.out, wrong).not.toContain("ENABLE=xcdc");
+    }
+    // Test sigue pidiendo solo «VENTANA <ref>» y NO exporta la habilitación de producción; local no pregunta.
+    const test = bashLib(`ENV_NAME=test; PROJECT_REF=slkqdcwwvmjtcbakajib; RUN_ID=0004; rb_confirm_window; echo "ENABLE=[\${ETL_PRODUCTION_ENABLE:-}] W=$ETL_F3_WINDOW_CONFIRMED"`, "VENTANA slkqdcwwvmjtcbakajib\n");
+    expect(test.code).toBe(0);
+    expect(test.out).toContain("ENABLE=[] W=slkqdcwwvmjtcbakajib");
+    expect(bashLib(`ENV_NAME=local; PROJECT_REF=local; rb_confirm_window; echo "ENABLE=[\${ETL_PRODUCTION_ENABLE:-}]"`).out).toContain("ENABLE=[]");
   });
   it("ninguna credencial se imprime ni se pasa por argv; no hay trazas ni bypass", () => {
     for (const name of scripts) {
@@ -39,7 +83,8 @@ describe("runbook ETL F1→F3: guardas estáticas", () => {
     expect(lib).toMatch(/\[\[ "\$ENV_NAME" == "local" && "\$ASSUME_LOCAL_YES" == "1" \]\]/);
     expect(read("35-bajas.sh")).toContain('rb_confirm "APLICAR ${N_INACTIVE} BAJAS"');
     expect(read("15-crones.sh")).toContain('rb_confirm "PAUSAR CRONES"');
-    expect(read("11-recover-reset.sh")).toContain('rb_confirm "DROP fund_request_number_seq"');
+    expect(read("11-recover-reset.sh")).toContain('drop_phrase="DROP fund_request_number_seq"');
+    expect(read("11-recover-reset.sh")).toContain('rb_confirm "$drop_phrase"');
     expect(read("40-f3.sh")).toContain('rb_confirm "ACEPTO ${block}"');
     expect(read("lib.sh")).toContain('rb_confirm "VENTANA ${PROJECT_REF}"');
   });
@@ -67,7 +112,8 @@ describe("runbook ETL F1→F3: guardas estáticas", () => {
   // Hallazgo de E3 (01/11): por el Session pooler `current_user` es `postgres` (no `postgres.<ref>`); el ref se comprueba en PGUSER.
   it("el pre-vuelo valida PGUSER con el ref y acepta postgres como rol efectivo del pooler", () => {
     const pre = read("00-preflight.sh");
-    expect(pre).toContain('"${PGUSER:-}" == "postgres.${TEST_REF}" && "$who" == "postgres"');
+    expect(pre).toContain('"${PGUSER:-}" == "postgres.${PROJECT_REF}" && "$who" == "postgres"');
+    expect(pre).not.toContain('"$who" == "postgres.${PROJECT_REF}"');
     expect(pre).not.toContain('"$who" == "postgres.${TEST_REF}"');
   });
   // Hallazgo de E4 (01/11): `text || "char"` es ambiguo en Postgres; relkind debe convertirse a text en el diagnóstico del §6.1.
