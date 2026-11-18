@@ -1,11 +1,67 @@
 import { useLocation, useNavigate } from "react-router-dom";
-import { LayoutDashboard, Grid3X3, Timer, Menu } from "lucide-react";
+import { LayoutDashboard, Grid3X3, Timer, Menu, type LucideIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
 import { useAuthorization } from "@/hooks/useAuthorization";
 
 interface MobileBottomNavProps {
   onMoreClick: () => void;
+}
+
+interface NavTabProps {
+  icon: LucideIcon;
+  label: string;
+  active: boolean;
+  onClick: () => void;
+  /** "Más" abre un panel (drawer), no navega. */
+  ariaHasPopup?: boolean;
+}
+
+/**
+ * Pestaña de la barra inferior móvil.
+ * - Activa: píldora detrás del ícono (mismo bg-sidebar-accent que el ítem activo de la barra
+ *   lateral de escritorio) y etiqueta en negrita; antes solo cambiaba el tono del texto.
+ * - Al tocar: leve reducción (active:scale-95); hover no existe en pantallas táctiles.
+ * - Horizontal (landscape): ícono y etiqueta lado a lado para que la barra baje a 48px.
+ */
+function NavTab({ icon: Icon, label, active, onClick, ariaHasPopup }: NavTabProps) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-current={active ? "page" : undefined}
+      aria-haspopup={ariaHasPopup ? "dialog" : undefined}
+      className={cn(
+        // Vertical: contenido alineado arriba, para que los íconos queden en la misma línea aunque
+        // una etiqueta ocupe 2 líneas ("Registros de Tiempo"); centrado, ese ícono subía.
+        // 6px + píldora 28px + 2px + 2 líneas de 11px ≈ 64px (h-16).
+        "flex flex-1 min-w-0 h-full flex-col items-center justify-start gap-0.5 px-1 pt-1.5 transition-[color,transform] duration-150",
+        "landscape:flex-row landscape:justify-center landscape:gap-1.5 landscape:pt-0",
+        "active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sidebar-foreground/60",
+        active
+          ? "text-sidebar-accent-foreground"
+          : "text-sidebar-foreground/70 hover:text-sidebar-foreground",
+      )}
+    >
+      <span
+        data-testid="nav-tab-indicator"
+        className={cn(
+          "flex h-7 w-12 shrink-0 items-center justify-center rounded-full transition-colors landscape:h-7 landscape:w-9",
+          active && "bg-sidebar-accent",
+        )}
+      >
+        <Icon className="h-5 w-5" />
+      </span>
+      <span
+        className={cn(
+          "line-clamp-2 max-w-full text-center text-[11px] leading-tight landscape:line-clamp-1",
+          active ? "font-semibold" : "font-medium",
+        )}
+      >
+        {label}
+      </span>
+    </button>
+  );
 }
 
 export function MobileBottomNav({ onMoreClick }: MobileBottomNavProps) {
@@ -27,34 +83,31 @@ export function MobileBottomNav({ onMoreClick }: MobileBottomNavProps) {
     return location.pathname.startsWith(path);
   };
 
+  // Rutas que no son una pestaña (Clientes, Encargos, ...) se abren desde "Más": se marca
+  // "Más" para no perder la referencia de dónde se está.
+  const isMoreActive = !navItems.some((item) => isActive(item.path));
+
   return (
-    <nav className="fixed bottom-0 inset-x-0 z-[100] bg-sidebar border-t border-sidebar-border md:hidden safe-area-bottom">
-      <div className="flex items-center justify-around h-16">
-        {navItems.map((item) => {
-          const active = isActive(item.path);
-          return (
-            <button
-              key={item.path}
-              onClick={() => navigate(item.path)}
-              className={cn(
-                "flex flex-col items-center justify-center flex-1 h-full min-w-[64px] gap-0.5 transition-colors",
-                active
-                  ? "text-sidebar-accent-foreground"
-                  : "text-sidebar-foreground/70 hover:text-sidebar-foreground"
-              )}
-            >
-              <item.icon className="h-5 w-5" />
-              <span className="text-[10px] font-medium">{t(item.labelKey)}</span>
-            </button>
-          );
-        })}
-        <button
+    <nav
+      className="fixed bottom-0 inset-x-0 z-[100] bg-sidebar border-t border-sidebar-border md:hidden safe-area-bottom"
+    >
+      <div className="flex items-stretch justify-around h-16 landscape:h-12">
+        {navItems.map((item) => (
+          <NavTab
+            key={item.path}
+            icon={item.icon}
+            label={t(item.labelKey)}
+            active={isActive(item.path)}
+            onClick={() => navigate(item.path)}
+          />
+        ))}
+        <NavTab
+          icon={Menu}
+          label={t("common.more")}
+          active={isMoreActive}
           onClick={onMoreClick}
-          className="flex flex-col items-center justify-center flex-1 h-full min-w-[64px] gap-0.5 text-sidebar-foreground/70 hover:text-sidebar-foreground transition-colors"
-        >
-          <Menu className="h-5 w-5" />
-          <span className="text-[10px] font-medium">{t("common.more")}</span>
-        </button>
+          ariaHasPopup
+        />
       </div>
     </nav>
   );
