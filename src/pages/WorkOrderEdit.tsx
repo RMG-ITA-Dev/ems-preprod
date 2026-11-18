@@ -1054,7 +1054,8 @@ const WorkOrderEdit = () => {
   };
 
   const handleResync = async () => {
-    if (!workOrder || !linkedWorksheet || lockedByFinalized) return;
+    // 1113-233: también isLocked — un modal abierto en Draft no debe confirmar si la OT ya se bloqueó.
+    if (!workOrder || !linkedWorksheet || lockedByFinalized || isLocked) return;
     await resyncWorksheet.mutateAsync({
       worksheetId: linkedWorksheet.id,
       woId: workOrder.wo_id,
@@ -1316,7 +1317,7 @@ const WorkOrderEdit = () => {
             <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
             <AlertDialogAction 
               onClick={handleResync}
-              disabled={resyncWorksheet.isPending}
+              disabled={resyncWorksheet.isPending || isLocked}
             >
               {resyncWorksheet.isPending ? t("common.loading") : t("workMatrix.resyncToWorkOrder")}
             </AlertDialogAction>
