@@ -1,6 +1,7 @@
-import { Menu, LogOut, UserCheck, UserX } from "lucide-react";
+import { Menu, LogOut, UserCheck, UserX, Sun, Moon, Monitor } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { SidebarTrigger } from "@/components/ui/sidebar";
+import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
+import { cn } from "@/lib/utils";
 import { useAuth } from "@/hooks/useAuth";
 import { useCurrentStaff } from "@/hooks/useCurrentStaff";
 import { useTranslation } from "react-i18next";
@@ -10,15 +11,23 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useTheme } from "@/components/theme/ThemeProvider";
 import { Badge } from "@/components/ui/badge";
 import { RunningTimerChip } from "@/components/tracker/RunningTimerChip";
 import { ExchangeRateIndicator } from "@/components/layout/ExchangeRateIndicator";
 import { ThemeToggle } from "@/components/theme/ThemeToggle";
 import { accountDisplayName, accountInitials } from "@/lib/userDisplay";
 import { useProfilePhoto } from "@/hooks/useProfilePhoto";
+
+const THEME_OPTIONS = [
+  { value: "light", icon: Sun },
+  { value: "system", icon: Monitor },
+  { value: "dark", icon: Moon },
+] as const;
 
 interface AppHeaderProps {
   title?: string;
@@ -31,7 +40,12 @@ export function AppHeader({ title = "Dashboard", focusMode }: AppHeaderProps) {
   // Foto de Microsoft (solo si se ingresó con Microsoft); si no hay, las iniciales.
   const profilePhoto = useProfilePhoto(user?.id);
   const { data: staffRecord } = useCurrentStaff();
+  const { theme, setTheme } = useTheme();
+  const { state: sidebarState } = useSidebar();
   const navigate = useNavigate();
+  // From md the sidebar (offcanvas) shows the EMS logo while expanded; AppLayout does not render
+  // it in focus mode.
+  const sidebarLogoVisible = !focusMode && sidebarState === "expanded";
 
   const displayName = staffRecord
     ? (staffRecord.short_name || `${staffRecord.first_name} ${staffRecord.last_name}`)
@@ -67,34 +81,43 @@ export function AppHeader({ title = "Dashboard", focusMode }: AppHeaderProps) {
         </h1>
       </div>
 
-      {/* Center zone: brand */}
+      {/* Center zone: brand. Full name from xl, where it fits next to the right zone. Below xl,
+          the logo only when the sidebar (which already shows it) is not on screen: phones (< md),
+          focus mode, or sidebar collapsed — otherwise there would be two EMS logos side by side. */}
       <div className="flex items-center justify-center px-2 shrink-0">
         <img
           src="/logo.png"
           alt="EMS"
-          className="h-8 w-auto shrink-0 md:hidden dark:brightness-0 dark:invert"
+          className={cn(
+            "h-8 w-auto shrink-0 dark:brightness-0 dark:invert",
+            sidebarLogoVisible ? "md:hidden" : "xl:hidden",
+          )}
         />
         <span
-          className="hidden md:inline font-bold text-primary text-lg md:text-xl leading-none whitespace-nowrap"
+          className="hidden xl:inline font-bold text-primary text-xl leading-none whitespace-nowrap"
           style={{ fontFamily: '"IBM Plex Sans", system-ui, sans-serif' }}
         >
           RuizmierGroup - EMS 2.0
         </span>
       </div>
 
-      {/* Right zone: running timer chip + exchange rate + bell + purple user name + avatar dropdown */}
-      <div className="flex items-center gap-3 justify-self-end min-w-0 shrink-0">
+      {/* Right zone: running timer chip + exchange rate + bell + purple user name + avatar dropdown.
+          No min-w-0 here on purpose: its 1fr track must keep at least the width of its content, so
+          on narrow screens the title (left, truncated) gives way instead of this zone overlapping
+          the brand. */}
+      <div className="flex items-center gap-2 lg:gap-3 justify-self-end shrink-0">
         <RunningTimerChip />
         <ExchangeRateIndicator />
         <NotificationsPanel />
         <div className="hidden sm:block">
           <ThemeToggle />
         </div>
+        {/* Name only from lg; below that it is in the avatar menu. */}
         <span
-          className="text-base font-bold text-brand-purple truncate hidden sm:inline"
-    title={displayName || t("common.user")}
-  >
-    {displayName || t("common.user")}
+          className="text-base font-bold text-brand-purple truncate max-w-48 hidden lg:inline"
+          title={displayName || t("common.user")}
+        >
+          {displayName || t("common.user")}
         </span>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -131,6 +154,20 @@ export function AppHeader({ title = "Dashboard", focusMode }: AppHeaderProps) {
               )}
             </div>
             <DropdownMenuSeparator />
+            {/* Below sm the theme button is hidden from the bar; the choice lives here instead. */}
+            <div className="sm:hidden" data-testid="header-theme-options">
+              <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
+                {t("theme.label")}
+              </DropdownMenuLabel>
+              {THEME_OPTIONS.map(({ value, icon: Icon }) => (
+                <DropdownMenuItem key={value} onClick={() => setTheme(value)}>
+                  <Icon className="mr-2 h-4 w-4" />
+                  {t(`theme.${value}`)}
+                  {theme === value && <span className="ml-auto">&#10003;</span>}
+                </DropdownMenuItem>
+              ))}
+              <DropdownMenuSeparator />
+            </div>
             <DropdownMenuItem onClick={handleSignOut} className="text-destructive focus:text-destructive">
               <LogOut className="mr-2 h-4 w-4" />
               {t("nav.signOut")}
