@@ -100,7 +100,8 @@ describe("producción: evidencia técnica del pg_dump antes del reset (rb_requir
     return posix(f);
   };
   const header = Buffer.from("--\n-- PostgreSQL database dump\n--\n");
-  const big = (withHeader: boolean) => Buffer.concat([withHeader ? header : Buffer.from("no es un dump\n"), Buffer.alloc(1_300_000, 97)]);
+  const footer = Buffer.from("\n--\n-- PostgreSQL database dump complete\n--\n");
+  const big = (withHeader: boolean, withFooter = withHeader) => Buffer.concat([withHeader ? header : Buffer.from("no es un dump\n"), Buffer.alloc(1_300_000, 97), withFooter ? footer : Buffer.alloc(0)]);
   const check = (dump: string | null) => withLib(`rb_require_prod_dump; echo DUMP_OK`, dump === null ? {} : { ETL_PROD_DUMP: dump });
 
   it.skipIf(!hasBash)("exige un respaldo que exista, pese más de 1 MB, sea de las últimas 48 h y sea legible; registra tamaño y SHA-256", () => {
@@ -109,9 +110,11 @@ describe("producción: evidencia técnica del pg_dump antes del reset (rb_requir
     expect(check(file("chico.dump", Buffer.from("x".repeat(100)))).out).toMatch(/menos de 1 MB/);
     expect(check(file("viejo.dump", big(true), 72)).out).toMatch(/más de 48 horas/);
     expect(check(file("basura.dump", big(false))).out).toMatch(/no es legible/);
+    // Review de Codex: un SQL plano con la cabecera de pg_dump pero SIN su marca final es un volcado cortado y no se acepta.
+    expect(check(file("truncado.sql", big(true, false))).out).toMatch(/parece truncado/);
     const ok = check(file("bueno.sql", big(true)));
     expect(ok.code).toBe(0);
-    expect(ok.out).toMatch(/respaldo de producción: bueno\.sql · \d+ bytes · .* · sha256 [0-9a-f]{16}…/);
+    expect(ok.out).toMatch(/respaldo de producción: bueno\.sql · \d+ bytes · SQL plano completo \(cabecera y marca final\) · sha256 [0-9a-f]{16}…/);
     expect(ok.out).toContain("DUMP_OK");
   });
 
@@ -320,5 +323,86 @@ describe("producción: la anon key opaca se verifica contra el endpoint de Auth 
     const fn = /rb_verify_public_key\(\) \{[\s\S]*?\r?\n\}/.exec(lb)?.[0] ?? "";
     expect(fn).toContain('BASE_URL="$1" KEY="$2" node -e');
     expect(fn).not.toMatch(/node -e '[\s\S]*\$2[\s\S]*' (\$|")/);
+  });
+});
+
+// Reviews de Codex (PR #428, 18/11/2026, tanda 3): service_role opaca, respaldo completo y dependencias dentro de la guarda de código.
+describe("producción: la service_role opaca se verifica contra la Admin API del proyecto (rb_verify_service_key)", () => {
+  const runAsync = (script: string) => new Promise<{ code: number; out: string }>((resolve) => {
+    execFile("bash", ["-c", `exec 2>&1; source "${lib}"; PROJECT_REF=${PROD}; ${script}`], { env: process.env }, (error, stdout) => {
+      const code = error ? (typeof (error as { code?: unknown }).code === "number" ? (error as { code: number }).code : 1) : 0;
+      resolve({ code, out: String(stdout) });
+    });
+  });
+  const serve = (status: number) => new Promise<{ url: string; seen: string[]; close: () => Promise<void> }>((resolve) => {
+    const seen: string[] = [];
+    const server = http.createServer((req, res) => { seen.push(`${req.method} ${req.url}|${String(req.headers.apikey ?? "")}|${String(req.headers.authorization ?? "")}`); res.statusCode = status; res.end("{}"); });
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address() as { port: number };
+      resolve({ url: `http://127.0.0.1:${port}`, seen, close: () => new Promise<void>((r) => { server.close(() => r()); }) });
+    });
+  });
+  const KEY = "sb_secret_clave-de-prueba";
+  const probe = async (status: number) => {
+    const srv = await serve(status);
+    try { const r = await runAsync(`rb_verify_service_key "${srv.url}" "${KEY}"`); return { ...r, seen: srv.seen }; } finally { await srv.close(); }
+  };
+
+  it.skipIf(!hasBash)("404 (usuario inexistente) y 200 la aceptan; 401/403 la rechazan; 5xx o sin respuesta no se dan por buenas; pide un uuid inexistente (sin datos de nadie) y no imprime la clave", async () => {
+    const ok = await probe(404);
+    expect(ok.code).toBe(0);
+    expect(ok.out).toMatch(/service_role key aceptada/);
+    expect(ok.seen).toEqual([`GET /auth/v1/admin/users/00000000-0000-0000-0000-000000000000|${KEY}|Bearer ${KEY}`]);
+    expect((await probe(200)).code).toBe(0);
+    for (const status of [401, 403]) {
+      const bad = await probe(status);
+      expect(bad.code, String(status)).not.toBe(0);
+      expect(bad.out).toMatch(/service_role key NO es válida para xcdcxtduotwgwmhxvsiz/);
+    }
+    const down = await probe(502);
+    expect(down.code).not.toBe(0);
+    expect(down.out).toMatch(/no se pudo verificar la service_role key/);
+    const srv = await serve(404); const url = srv.url; await srv.close();
+    const refused = await runAsync(`rb_verify_service_key "${url}" "${KEY}"`);
+    expect(refused.code).not.toBe(0);
+    expect(refused.out).toMatch(/no se pudo verificar la service_role key/);
+    for (const r of [ok, down, refused]) expect(r.out).not.toContain(KEY);
+  }, 60_000);
+
+  it("rb_setup_env la ejecuta en producción ANTES de etiquetar la clave para el proyecto, y solo para la service_role que se acaba de pedir", () => {
+    const lb = read("lib.sh");
+    const call = 'if [[ "$ENV_NAME" == "production" ]]; then rb_verify_service_key "$SUPABASE_URL" "$SUPABASE_SERVICE_ROLE_KEY"; fi';
+    expect(lb).toContain(call);
+    expect(lb.indexOf(call)).toBeGreaterThan(lb.indexOf('rb_check_key_ref "service_role key" "$SUPABASE_SERVICE_ROLE_KEY"'));
+    expect(lb.indexOf(call)).toBeLessThan(lb.indexOf('export ETL_SERVICE_KEY_TARGET="$PROJECT_REF"'));
+    expect(/rb_verify_service_key\(\) \{[\s\S]*?\r?\n\}/.exec(lb)?.[0] ?? "").toContain('BASE_URL="$1" KEY="$2" node -e');
+  });
+});
+
+describe("producción: el respaldo se lee entero y las dependencias entran en la guarda de código", () => {
+  it("un respaldo custom/directory se lee completo con pg_restore (no solo el índice) y un SQL plano exige la marca final de pg_dump", () => {
+    const lb = read("lib.sh");
+    expect(lb).toContain('pg_restore --list "$dump"');
+    expect(lb).toContain('pg_restore -f - "$dump" >/dev/null 2>&1 || rb_die "pg_restore no pudo leer el respaldo completo');
+    expect(lb.indexOf('pg_restore -f - "$dump"')).toBeGreaterThan(lb.indexOf('pg_restore --list "$dump"'));
+    expect(lb).toContain('tail -c 8192 "$dump" | grep -q "PostgreSQL database dump complete"');
+  });
+
+  const g = "git -c user.name=t -c user.email=t@t";
+  const sh = (cmd: string, cwd: string) => execFileSync("bash", ["-c", cmd], { cwd, stdio: "pipe" }).toString();
+  it.skipIf(!hasBash)("un cambio en package.json o package-lock.json en la rama que corre (aunque scripts/etl y supabase coincidan con la referencia) bloquea la guarda", () => {
+    const t = mkdtempSync(path.join(os.tmpdir(), "etl-deps-"));
+    sh(`git init -q --bare remote.git && git clone -q remote.git a 2>/dev/null && cd a && git checkout -q -b feat/ETL && mkdir -p scripts/etl supabase && echo 1 > scripts/etl/x.mjs && echo 1 > supabase/s.sql && echo '{"dependencies":{"@supabase/supabase-js":"2.90.1"}}' > package.json && echo '{"lockfileVersion":3}' > package-lock.json && git add . && ${g} commit -qm 1 && git push -q origin HEAD:main && git push -q origin HEAD:feat/ETL`, t);
+    const repo = posix(path.join(t, "a"));
+    const gate = () => withLib(`cd "${repo}"; rb_production_code_gate; echo GATE_OK`);
+    expect(gate().out).toContain("GATE_OK");
+    sh(`echo '{"dependencies":{"@supabase/supabase-js":"9.9.9"}}' > package.json && git add . && ${g} commit -qm 2 && git push -q origin HEAD:feat/ETL`, repo);
+    const manifest = gate();
+    expect(manifest.code).not.toBe(0);
+    expect(manifest.out).toMatch(/package\.json difiere de origin\/main/);
+    sh(`git checkout -q HEAD~1 -- package.json && echo '{"lockfileVersion":4}' > package-lock.json && git add . && ${g} commit -qm 3 && git push -q origin HEAD:feat/ETL`, repo);
+    const lock = gate();
+    expect(lock.code).not.toBe(0);
+    expect(lock.out).toMatch(/package-lock\.json difiere de origin\/main/);
   });
 });

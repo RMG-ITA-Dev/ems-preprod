@@ -190,7 +190,7 @@ describe("runbook ETL F1→F3: guardas estáticas", () => {
     expect(vsDev).toContain("PASS supabase/migrations idéntico a origin/development");
     expect(vsDev).toContain("PASS scripts/etl idéntico a origin/development");
     // Review de Codex: el código que ejecuta la corrida también debe ser el de la referencia: scripts/etl y todo supabase/ (reset-desde-cero.sh, verify-seed.sql…), no solo las migraciones.
-    expect(block).toContain("for dep in scripts/etl supabase; do");
+    expect(block).toContain("for dep in scripts/etl supabase package.json package-lock.json; do");
     // (c) La referencia trae un cambio en un helper del reset que esta rama no tiene; las migraciones y scripts/etl siguen idénticos, y aun así debe bloquear.
     sh(`git clone -q remote.git c 2>/dev/null && cd c && git checkout -q development && mkdir -p supabase/tests/local && echo 1 > supabase/tests/local/reset-desde-cero.sh && git add . && ${g} commit -qm 2b && git push -q origin HEAD:development`);
     const helper = run("development");

@@ -144,6 +144,26 @@ rb_verify_public_key() {   # rb_verify_public_key <url del proyecto> <clave púb
   esac
 }
 
+# La service_role en formato nuevo (sb_secret_…) tampoco es un JWT: rb_check_key_ref no la puede asociar a un proyecto y la etiqueta ETL_SERVICE_KEY_TARGET solo dice qué ref escribió quien la cargó
+# (review de Codex, PR #428). Una clave secreta de Test pegada en el prompt de producción se aceptaría y se etiquetaría sin haberse usado; F1 crearía la ficha antes de que ensureAuth la ejerza.
+# Se prueba contra la Admin API del propio proyecto con las mismas cabeceras que usa supabase-js (apikey y Authorization): GET /auth/v1/admin/users/<uuid inexistente>. 404 (o 200) = la acepta como
+# service_role; 401/403 = es de otro proyecto, no es service_role o no vale; cualquier otra cosa (sin red, 5xx) = no se pudo verificar y no se continúa. Es solo lectura, NO devuelve datos de nadie
+# (el uuid no existe) y el cuerpo de la respuesta ni siquiera se lee. La clave viaja por el entorno del proceso, nunca por argv ni en pantalla.
+rb_verify_service_key() {   # rb_verify_service_key <url del proyecto> <service_role key>
+  local rc=0
+  BASE_URL="$1" KEY="$2" node -e '
+    const base = String(process.env.BASE_URL).replace(/\/$/, "");
+    fetch(base + "/auth/v1/admin/users/00000000-0000-0000-0000-000000000000", { headers: { apikey: process.env.KEY, Authorization: "Bearer " + process.env.KEY }, signal: AbortSignal.timeout(15000) })
+      .then((r) => process.exit((r.status === 404 || r.status === 200) ? 0 : (r.status === 401 || r.status === 403) ? 3 : 4))
+      .catch(() => process.exit(4));
+  ' || rc=$?
+  case "$rc" in
+    0) rb_pass "service_role key aceptada por la Admin API de ${PROJECT_REF}" ;;
+    3) rb_die "la service_role key NO es válida para ${PROJECT_REF}: la Admin API del proyecto la rechazó (¿es la clave secreta de otro proyecto, o no es la service_role?)" ;;
+    *) rb_die "no se pudo verificar la service_role key contra la Admin API de ${PROJECT_REF} (sin respuesta válida): no se continúa" ;;
+  esac
+}
+
 # La service_role es la credencial más peligrosa y NO se puede comprobar contra el destino cuando es del formato nuevo (sb_secret_…, no JWT).
 # Por eso una clave heredada de la terminal solo se reutiliza si quien la cargó la etiquetó para ESTE proyecto (ETL_SERVICE_KEY_TARGET=<ref>,
 # que escribe este runbook al aceptarla y el helper cargar_secretos al pedirla). Sin etiqueta o con la de otro proyecto:
@@ -223,6 +243,7 @@ rb_setup_env() {
       rb_scope_service_key
       rb_prompt_secret SUPABASE_SERVICE_ROLE_KEY "service_role key de ${label}"
       rb_check_key_ref "service_role key" "$SUPABASE_SERVICE_ROLE_KEY"
+      if [[ "$ENV_NAME" == "production" ]]; then rb_verify_service_key "$SUPABASE_URL" "$SUPABASE_SERVICE_ROLE_KEY"; fi
       export ETL_SERVICE_KEY_TARGET="$PROJECT_REF"
     fi
   fi
@@ -265,7 +286,8 @@ rb_production_code_gate() {
   [[ -z "$(git ls-files --others --exclude-standard -- scripts/etl supabase)" ]] || rb_die "hay archivos sin versionar en scripts/etl o supabase/ (p. ej. una migración nueva): el reset los aplicaría y no están en la rama de referencia"
   head="$(git rev-parse HEAD)"; remote="$(git rev-parse --verify -q "origin/${branch}" || true)"
   [[ -n "$remote" && "$remote" == "$head" ]] || rb_die "HEAD ${head:0:8} no coincide con origin/${branch}: suba el commit y espere el CI"
-  for dep in scripts/etl supabase; do
+  # Además del código, las dependencias con las que corre (fase1.mjs importa @supabase/supabase-js): package.json y package-lock.json (review de Codex, PR #428).
+  for dep in scripts/etl supabase package.json package-lock.json; do
     git diff --quiet "origin/${base}" -- "$dep" || rb_die "${dep} difiere de origin/${base}: producción debe ejecutarse con el código de ${base} (¿falta el merge del PR?)"
   done
 }
@@ -273,17 +295,23 @@ rb_production_code_gate() {
 # Evidencia técnica del pg_dump antes del reset de producción (que es irreversible): la ruta sale de ETL_PROD_DUMP o se pregunta; debe existir, no estar vacío, ser de las últimas 48 h
 # y ser legible (pg_restore --list para formato custom/directory; cabecera de pg_dump para SQL plano). Se muestra el tamaño y el SHA-256 para el acta.
 rb_require_prod_dump() {
-  local dump="${ETL_PROD_DUMP:-}" size entries
+  local dump="${ETL_PROD_DUMP:-}" size entries detail
   if [[ -z "$dump" ]]; then printf 'Ruta del pg_dump de PRODUCCIÓN hecho para esta corrida (pg_dump -Fc): ' >&2; read -r dump; fi
   [[ "$dump" == [A-Za-z]:* ]] && command -v cygpath >/dev/null 2>&1 && dump="$(cygpath -u "$dump")"
   [[ -e "$dump" ]] || rb_die "no existe el respaldo de producción: ${dump:-(vacío)}"
   if [[ -d "$dump" ]]; then size="$(du -sk "$dump" | cut -f1)"; size=$((size * 1024)); else size="$(wc -c < "$dump" | tr -d ' ')"; fi
   [[ "$size" -gt 1048576 ]] || rb_die "el respaldo pesa ${size} bytes (menos de 1 MB): no es un pg_dump de producción"
   [[ -n "$(find "$dump" -maxdepth 0 -mmin -2880 2>/dev/null)" ]] || rb_die "el respaldo tiene más de 48 horas: haga uno nuevo justo antes del reset"
-  if command -v pg_restore >/dev/null 2>&1 && entries="$(pg_restore --list "$dump" 2>/dev/null | grep -c '^[0-9]' || true)" && [[ "${entries:-0}" -ge 10 ]]; then :
-  elif [[ -f "$dump" ]] && head -c 4096 "$dump" | grep -q "PostgreSQL database dump"; then entries="SQL plano"
-  else rb_die "el respaldo no es legible (ni pg_restore --list ni cabecera de pg_dump): no se continúa"; fi
-  if [[ -f "$dump" ]]; then rb_pass "respaldo de producción: $(basename "$dump") · ${size} bytes · ${entries} entradas · sha256 $(sha256sum "$dump" | cut -c1-16)…"; else rb_pass "respaldo de producción (directorio): $(basename "$dump") · ${size} bytes · ${entries} entradas"; fi
+  # pg_restore --list solo lee el índice del archivo (en un respaldo custom está al principio): un archivo truncado en los datos lo pasaría. Por eso, además, pg_restore LEE EL ARCHIVO ENTERO (-f -
+  # hacia la nada): si falta una parte, termina con error. Un SQL plano no tiene índice: se acepta solo con la cabecera Y la marca final que pg_dump escribe al terminar (un volcado cortado no la tiene).
+  if command -v pg_restore >/dev/null 2>&1 && entries="$(pg_restore --list "$dump" 2>/dev/null | grep -c '^[0-9]' || true)" && [[ "${entries:-0}" -ge 10 ]]; then
+    pg_restore -f - "$dump" >/dev/null 2>&1 || rb_die "pg_restore no pudo leer el respaldo completo (¿truncado o dañado?): no se continúa"
+    detail="${entries} entradas, archivo leído completo"
+  elif [[ -f "$dump" ]] && head -c 4096 "$dump" | grep -q "PostgreSQL database dump"; then
+    tail -c 8192 "$dump" | grep -q "PostgreSQL database dump complete" || rb_die "el SQL plano no termina con «PostgreSQL database dump complete»: el respaldo parece truncado, no se continúa"
+    detail="SQL plano completo (cabecera y marca final)"
+  else rb_die "el respaldo no es legible (ni pg_restore ni cabecera de pg_dump): no se continúa"; fi
+  if [[ -f "$dump" ]]; then rb_pass "respaldo de producción: $(basename "$dump") · ${size} bytes · ${detail} · sha256 $(sha256sum "$dump" | cut -c1-16)…"; else rb_pass "respaldo de producción (directorio): $(basename "$dump") · ${size} bytes · ${detail}"; fi
 }
 
 # El reset y la recuperación vinculan la CLI al proyecto que tocan (supabase link) y nadie lo deshace: el siguiente «supabase db push --linked» desde este árbol iría a producción.

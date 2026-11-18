@@ -45,7 +45,7 @@ if [[ "$ENV_NAME" == "production" ]]; then
     if git diff --quiet origin/${PROD_BASE} -- supabase/migrations; then rb_pass "supabase/migrations idéntico a origin/${PROD_BASE}"; else rb_warn "supabase/migrations difiere de origin/${PROD_BASE}: producción debe cargarse con las migraciones de ${PROD_BASE} (¿falta el merge del PR a ${PROD_BASE}?)"; fail=1; fi
     # Reviews de Codex (PR #428): correr producción desde feat/ETL solo es seguro si TODO el código que ejecuta la corrida es el de la referencia (ni de más ni de menos).
     # Se comparan los dos árboles de los que depende: scripts/etl (consolas y runbook) y supabase/ completo (migraciones, reset-desde-cero.sh, verify-seed.sql, verify-auth-bootstrap.sh, seed y config). No es una lista de archivos: un helper nuevo queda cubierto solo.
-    for dep in scripts/etl supabase; do
+    for dep in scripts/etl supabase package.json package-lock.json; do
       if git diff --quiet origin/${PROD_BASE} -- "$dep"; then rb_pass "$dep idéntico a origin/${PROD_BASE}"; else rb_warn "$dep difiere de origin/${PROD_BASE}: producción debe ejecutarse con el código de ${PROD_BASE} (¿falta el merge del PR, o ${PROD_BASE} tiene cambios que esta rama no trae?)"; fail=1; fi
     done
   else rb_warn "no se pudo comparar supabase/migrations con origin/${PROD_BASE} (git fetch falló)"; fail=1; fi
