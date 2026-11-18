@@ -13,6 +13,12 @@ branch="$(git rev-parse --abbrev-ref HEAD)"
 # Local y Test corren desde feat/ETL. Producción admite además main: cuando main se reconstruye desde development, ejecutar el ETL desde el código ya desplegado es válido
 # (y entonces la comparación de migraciones con origin/main de más abajo es trivial). Cualquier otra rama se rechaza.
 if [[ "$branch" == "feat/ETL" || ( "$ENV_NAME" == "production" && "$branch" == "main" ) ]]; then rb_pass "rama ${branch}"; else rb_warn "rama actual: $branch (se esperaba feat/ETL$( [[ "$ENV_NAME" == "production" ]] && printf ' o main'))"; fail=1; fi
+# Las comparaciones con origin deben hacerse contra el estado ACTUAL del remoto: una referencia origin/<rama> vieja haría pasar el «HEAD == origin»
+# con código desactualizado (review de Codex, PR #428). Se actualiza antes de comparar; si no se puede, no se puede verificar y es un hallazgo.
+if [[ "$ENV_NAME" != "local" ]]; then
+  if git fetch -q origin "$branch" 2>/dev/null; then rb_pass "origin/${branch} actualizado (git fetch)"; else rb_warn "no se pudo actualizar origin/${branch} (git fetch falló): no se puede verificar HEAD == origin"; fail=1; fi
+  if [[ "$ENV_NAME" == "production" && "$branch" != "main" ]]; then git fetch -q origin main 2>/dev/null || { rb_warn "no se pudo actualizar origin/main (git fetch falló)"; fail=1; }; fi
+fi
 tracked_dirty="$(git status --porcelain --untracked-files=no | wc -l | tr -d ' ')"
 if [[ "$tracked_dirty" == "0" ]]; then rb_pass "sin cambios sin commit en archivos versionados"; else rb_warn "$tracked_dirty archivos versionados con cambios sin commit"; [[ "$ENV_NAME" != "local" ]] && fail=1; fi
 head="$(git rev-parse HEAD)"; remote="$(git rev-parse --verify -q "origin/${branch}" || true)"

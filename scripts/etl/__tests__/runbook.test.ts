@@ -128,6 +128,29 @@ describe("runbook ETL F1→F3: guardas estáticas", () => {
     expect(lib).toContain("to_regclass('${tbl}') is not null");
     expect(lib).not.toMatch(/rb_counts_each\(\)[\s\S]*?(INSERT|UPDATE|DELETE|DROP|TRUNCATE)/i);
   });
+  // Review de Codex (PR #428): `HEAD == origin/<rama>` comparaba contra una referencia local vieja; ahora se hace `git fetch` antes de comparar.
+  it.skipIf(!hasBash)("el pre-vuelo actualiza origin antes de comparar HEAD: un origin local viejo no hace pasar código desactualizado", () => {
+    const pre = read("00-preflight.sh");
+    const section = pre.slice(pre.indexOf('branch="$(git rev-parse --abbrev-ref HEAD)"'), pre.indexOf('migs="$(ls supabase/migrations'));
+    expect(section).toContain('git fetch -q origin "$branch"');
+    expect(section.indexOf("git fetch -q origin")).toBeLessThan(section.indexOf('git rev-parse --verify -q "origin/${branch}"'));
+    const tmp = mkdtempSync(path.join(os.tmpdir(), "etl-git-"));
+    const sh = (cmd: string, cwd = tmp) => execFileSync("bash", ["-c", cmd], { cwd, stdio: "pipe" }).toString();
+    const g = "git -c user.name=t -c user.email=t@t";
+    sh(`git init -q --bare remote.git && git clone -q remote.git a 2>/dev/null && cd a && git checkout -q -b feat/ETL && echo 1 > f && git add f && ${g} commit -qm 1 && git push -q origin feat/ETL && git push -q origin HEAD:main`);
+    sh(`git clone -q remote.git b 2>/dev/null && cd b && git checkout -q feat/ETL && echo 2 >> f && ${g} commit -qam 2 && git push -q origin feat/ETL`);
+    const run = (env: string) => sh(`rb_pass() { echo "PASS $*"; }; rb_warn() { echo "WARN $*"; }; rb_info() { :; }; ENV_NAME=${env}; fail=0; ${section}\necho "FAIL=$fail"`, path.join(tmp, "a"));
+    // El remoto avanzó (commit 2) y el origin/feat/ETL de «a» sigue en el commit 1: sin fetch, HEAD == origin/feat/ETL pasaría.
+    const stale = run("production");
+    expect(stale).toContain("FAIL=1");
+    expect(stale).toMatch(/WARN HEAD [0-9a-f]{8} no coincide con origin\/feat\/ETL/);
+    expect(run("test")).toContain("FAIL=1");
+    sh("git pull -q origin feat/ETL", path.join(tmp, "a"));
+    const fresh = run("production");
+    expect(fresh).toContain("FAIL=0");
+    expect(fresh).toContain("PASS origin/feat/ETL actualizado (git fetch)");
+    expect(run("local")).toContain("FAIL=0");
+  });
   it("el runbook borra las claves heredadas antes de cargar el .env del destino y comprueba su claim ref", () => {
     const lib = read("lib.sh");
     expect(lib).toContain("unset SUPABASE_ANON_KEY ANON_KEY SUPABASE_PUBLISHABLE_KEY VITE_SUPABASE_PUBLISHABLE_KEY");
