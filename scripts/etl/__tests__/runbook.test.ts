@@ -91,6 +91,33 @@ describe("runbook ETL F1→F3: guardas estáticas", () => {
     expect(check(jwt(), prod).out).toContain("LISTO");                       // JWT sin claim ref: no se puede comprobar
     expect(check("sb_publishable_abc123", prod).out).toContain("LISTO");    // formato nuevo, no es JWT
   });
+  // Review de Codex (PR #428), segunda: la service_role heredada de una corrida de Test no puede reutilizarse en producción.
+  it.skipIf(!hasBash)("rb_scope_service_key: producción solo reutiliza una service_role etiquetada para su ref; Test conserva su comportamiento", () => {
+    const prod = KNOWN_REFS.production, test = KNOWN_REFS.test;
+    const scope = (envName: string, ref: string, tag?: string) => bashLib(`ENV_NAME=${envName}; PROJECT_REF=${ref}; rb_scope_service_key; echo "KEY=[\${SUPABASE_SERVICE_ROLE_KEY:-}]"`, "",
+      { SUPABASE_SERVICE_ROLE_KEY: "clave-heredada", ...(tag === undefined ? {} : { ETL_SERVICE_KEY_TARGET: tag }) });
+    expect(scope("production", prod, test).out).toContain("KEY=[]");                 // cargada para Test: se descarta (el caso del review)
+    expect(scope("production", prod).out).toContain("KEY=[]");                       // sin etiqueta: producción falla cerrado
+    expect(scope("production", prod, prod).out).toContain("KEY=[clave-heredada]");   // etiquetada para producción: se reutiliza entre pasos
+    expect(scope("test", test).out).toContain("KEY=[clave-heredada]");               // Test sin etiqueta: igual que antes
+    expect(scope("test", test, test).out).toContain("KEY=[clave-heredada]");
+    expect(scope("test", test, prod).out).toContain("KEY=[]");                       // etiquetada para producción: no se usa en Test
+    expect(bashLib(`ENV_NAME=production; PROJECT_REF=${prod}; unset SUPABASE_SERVICE_ROLE_KEY; rb_scope_service_key; echo OK`).out).toContain("OK");
+  });
+  it.skipIf(!hasBash)("una service_role JWT de otro proyecto (claim ref) se rechaza; las del formato nuevo pasan", () => {
+    const jwt = (ref: string) => ["eyJhbGciOiJIUzI1NiJ9", Buffer.from(JSON.stringify({ ref, role: "service_role" })).toString("base64url"), "firma"].join(".");
+    const check = (key: string) => bashLib(`PROJECT_REF=${KNOWN_REFS.production}; rb_check_key_ref "service_role key" '${key}'; echo LISTO`);
+    expect(check(jwt(KNOWN_REFS.production)).out).toContain("LISTO");
+    const crossed = check(jwt(KNOWN_REFS.test));
+    expect(crossed.code).not.toBe(0);
+    expect(crossed.out).toMatch(/service_role key no pertenece al proyecto/);
+    expect(check("sb_secret_abc123").out).toContain("LISTO");
+  });
+  it("la service_role se etiqueta para el destino al aceptarla y se descarta si la etiqueta es de otro proyecto", () => {
+    const lib = read("lib.sh");
+    expect(lib).toMatch(/rb_scope_service_key\r?\n\s+rb_prompt_secret SUPABASE_SERVICE_ROLE_KEY/);
+    expect(lib).toContain('export ETL_SERVICE_KEY_TARGET="$PROJECT_REF"');
+  });
   it("el runbook borra las claves heredadas antes de cargar el .env del destino y comprueba su claim ref", () => {
     const lib = read("lib.sh");
     expect(lib).toContain("unset SUPABASE_ANON_KEY ANON_KEY SUPABASE_PUBLISHABLE_KEY VITE_SUPABASE_PUBLISHABLE_KEY");

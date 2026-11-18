@@ -109,14 +109,29 @@ rb_read_public_key() {
 # Defensa adicional: una anon key en formato JWT trae el ref del proyecto en su claim «ref». Si no coincide con el destino, la clave es de otro
 # proyecto (típicamente un valor heredado de otra terminal) y se aborta ANTES de cualquier escritura. Las claves que no son JWT (formato
 # sb_publishable_…) o sin claim «ref» no se pueden comprobar así y se aceptan. La clave viaja por el entorno del proceso, nunca por argv.
-rb_check_anon_key_ref() {
-  local rc=0
-  KEY="$SUPABASE_ANON_KEY" REF="$PROJECT_REF" node -e '
+rb_check_key_ref() {
+  local label="$1" rc=0
+  KEY="$2" REF="$PROJECT_REF" node -e '
     const parts = String(process.env.KEY).split("."); if (parts.length !== 3) process.exit(0);
     let payload; try { payload = JSON.parse(Buffer.from(parts[1].replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8")); } catch { process.exit(0); }
     if (payload && typeof payload.ref === "string" && payload.ref !== process.env.REF) process.exit(3);
   ' || rc=$?
-  [[ "$rc" != "3" ]] || rb_die "la anon key pública no pertenece al proyecto ${PROJECT_REF} (su claim ref es de otro proyecto): ¿valor heredado de otra terminal o archivo de claves equivocado?"
+  [[ "$rc" != "3" ]] || rb_die "la ${label} no pertenece al proyecto ${PROJECT_REF} (su claim ref es de otro proyecto): ¿valor heredado de otra terminal o archivo de claves equivocado?"
+}
+rb_check_anon_key_ref() { rb_check_key_ref "anon key pública" "$SUPABASE_ANON_KEY"; }
+
+# La service_role es la credencial más peligrosa y NO se puede comprobar contra el destino cuando es del formato nuevo (sb_secret_…, no JWT).
+# Por eso una clave heredada de la terminal solo se reutiliza si quien la cargó la etiquetó para ESTE proyecto (ETL_SERVICE_KEY_TARGET=<ref>,
+# que escribe este runbook al aceptarla y el helper cargar_secretos al pedirla). Sin etiqueta o con la de otro proyecto:
+#   · producción la descarta y pide la de producción (falla cerrado);
+#   · Test conserva el comportamiento de siempre solo si NO hay etiqueta (clave exportada a mano); con la etiqueta de otro proyecto también la descarta.
+rb_scope_service_key() {
+  [[ -n "${SUPABASE_SERVICE_ROLE_KEY:-}" ]] || return 0
+  local tag="${ETL_SERVICE_KEY_TARGET:-}"
+  [[ "$tag" == "$PROJECT_REF" ]] && return 0
+  if [[ -z "$tag" && "$ENV_NAME" != "production" ]]; then return 0; fi
+  rb_warn "la SUPABASE_SERVICE_ROLE_KEY heredada de la terminal no está etiquetada para ${PROJECT_REF} (etiqueta: ${tag:-ninguna}): se descarta y se pide la de este destino"
+  unset SUPABASE_SERVICE_ROLE_KEY
 }
 
 # --- Entorno ----------------------------------------------------------------------------------
@@ -166,7 +181,12 @@ rb_setup_env() {
     rb_prompt_secret SUPABASE_DB_URL "Connection string de Postgres (Session pooler, puerto 5432)"
     rb_parse_db_url
     export DB_URL="$SUPABASE_DB_URL"
-    [[ "$RB_NEED_AUTH" == "1" ]] && rb_prompt_secret SUPABASE_SERVICE_ROLE_KEY "service_role key de ${label}"
+    if [[ "$RB_NEED_AUTH" == "1" ]]; then
+      rb_scope_service_key
+      rb_prompt_secret SUPABASE_SERVICE_ROLE_KEY "service_role key de ${label}"
+      rb_check_key_ref "service_role key" "$SUPABASE_SERVICE_ROLE_KEY"
+      export ETL_SERVICE_KEY_TARGET="$PROJECT_REF"
+    fi
   fi
   if [[ "$RB_NEED_AUTH" == "1" ]]; then
     rb_prompt_secret ADMIN_TEMP_PASSWORD "Contraseña temporal del administrador (≥ 12 caracteres)"
