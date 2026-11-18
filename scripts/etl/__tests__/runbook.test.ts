@@ -39,6 +39,11 @@ describe("runbook ETL F1→F3: guardas estáticas", () => {
     expect(lib).toContain('export ETL_PRODUCTION_ENABLE="${PROJECT_REF}|${RUN_ID}|${today}"');
     expect(read("10-reset.sh")).toContain('rb_confirm "RESET PRODUCCION ${PROJECT_REF}"');
     expect(read("11-recover-reset.sh")).toContain('drop_phrase="DROP fund_request_number_seq ${PROJECT_REF}"');
+    expect(read("11-recover-reset.sh")).toContain('rb_confirm "BORRAR CUENTAS AUTH ${PROJECT_REF}"');
+    // Contrato: todo paso que se conecta al destino pide la frase de la ventana (la que exporta ETL_PRODUCTION_ENABLE) antes de tocar nada; solo el preflight es de solo lectura.
+    for (const step of ["10-reset.sh", "11-recover-reset.sh", "15-crones.sh", "20-f1.sh", "30-f2.sh", "35-bajas.sh", "40-f3.sh", "50-reconcile.sh"]) {
+      expect(read(step), step).toMatch(/^rb_confirm_window\s*$/m);
+    }
     expect(read("run.sh")).toMatch(/\[\[ "\$ENV_NAME" != "local" && "\$n" != "00" \]\]/);
     expect(read("50-reconcile.sh")).toMatch(/\[\[ "\$ENV_NAME" != "local" \]\] && rb_die "L9 es requisito/);
     expect(read("00-preflight.sh")).toContain("git diff --quiet origin/${PROD_BASE} -- supabase/migrations");

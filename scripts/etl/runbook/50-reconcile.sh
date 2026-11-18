@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Paso 50 — Conciliación contra el legacy y segunda pasada sin cambios (SOLO LECTURA + relecturas idempotentes).
-#   bash scripts/etl/runbook/50-reconcile.sh --env test|local [--run-id 0001] [--skip-second-pass] [--dry-run]
+#   bash scripts/etl/runbook/50-reconcile.sh --env test|local|production [--run-id 0001] [--skip-second-pass] [--dry-run]
 #  1. `fase3 reconcile-legacy` (L1–L8): lo cargado frente a los seis CSV legacy; BLOQUEADO ante cualquier diferencia.
 #  2. Segunda pasada de F3: se repite cada `load` y no debe cambiar NINGUNA fila (huella md5 de las tablas del lote
 #     antes y después, incluida la cola de correo). La segunda pasada de F2 ya corrió en el paso 30 (antes de las

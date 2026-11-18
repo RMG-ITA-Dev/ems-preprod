@@ -47,6 +47,8 @@ rb_mut env SUPABASE_DB_PASSWORD="$PGPASSWORD" supabase db push --include-all --l
 
 rb_info "3. Cuentas de Auth: paso 4b del reset, que no llegó a ejecutarse"
 if [[ "$DRY_RUN" != "1" ]]; then
+  # Producción: el borrado de cuentas de Auth tiene su propia frase (este paso puede ejecutarse suelto, sin haber pasado por la del reset).
+  if [[ "$ENV_NAME" == "production" && "$auth_users" != "0" ]]; then rb_confirm "BORRAR CUENTAS AUTH ${PROJECT_REF}" "Se borrarán las ${auth_users} cuentas de Auth de PRODUCCIÓN (${PROJECT_REF}) (paso 4b del reset)."; fi
   rb_psql -q <<'SQL'
 DELETE FROM auth.users;
 DO $$ BEGIN IF to_regclass('auth.audit_log_entries') IS NOT NULL THEN EXECUTE 'DELETE FROM auth.audit_log_entries'; END IF; END $$;

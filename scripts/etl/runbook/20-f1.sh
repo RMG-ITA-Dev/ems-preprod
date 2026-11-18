@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Paso 20 — Fase 1: administrador genérico (admin@ruizmier.com) + 28 feriados.
-#   bash scripts/etl/runbook/20-f1.sh --env test|local [--run-id 0001] [--dry-run]
+#   bash scripts/etl/runbook/20-f1.sh --env test|local|production [--run-id 0001] [--dry-run]
 # Requiere el destino en estado preinit (paso 10). Es reanudable: cada comando de la consola usa su journal.
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 rb_init "$@"
