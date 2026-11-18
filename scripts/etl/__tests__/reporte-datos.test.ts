@@ -3,8 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ExcelJS from "exceljs";
 import { describe, expect, it } from "vitest";
-import { buildReportData, dateFlags } from "../reportes/reporte-datos.mjs";
-import { writeWorkbook } from "../reportes/reporte-libro.mjs";
+import { buildReportData, dateFlags, filterBySociety } from "../reportes/reporte-datos.mjs";
+import { writeWorkbook, writeWorkbookContabilidad } from "../reportes/reporte-libro.mjs";
 
 // Fixture mínimo: una OT en BOB (TC 6,96) y una en USD, con horas, gastos, plan de pagos y una fila «no facturar».
 const base = {
@@ -75,8 +75,17 @@ describe("reportes Legacy ↔ EMS: datos", () => {
     expect(billable.map((row) => row.monto)).toEqual([45550, 45550]);
     expect(Math.round(billable.reduce((sum, row) => sum + row.monto, 0) * 100)).toBe(9110000);
     expect(rows.at(-1)).toMatchObject({ tipo: "Nota «no facturar»", monto: null, textoLegacy: "Ajuste (no facturar)" });
-    expect(billable[0].tcPlan).toBeNull(); // BOB: el plan no lleva TC
+    expect(billable[0]).toMatchObject({ tcPlan: 6.96, montoBob: billable[0].monto }); // BOB: el TC se muestra y el monto en USD = monto ÷ TC
     expect(cuotas.find((row) => row.cot === "2026.22.002")).toMatchObject({ tipo: "Cuota facturada (por texto)", facturadaPorTexto: true, tcPlan: 6.96, monto: 7000 });
+  });
+
+  it("muestra cada cuota en USD y en BOB con el TC de la OT, y el control del total", () => {
+    const bobRow = cuotas.find((row) => row.cot === "2026.11.001" && row.monto !== null)!; const usdRow = cuotas.find((row) => row.cot === "2026.22.002")!;
+    expect(bobRow).toMatchObject({ moneda: "BOB", tcPlan: 6.96, montoBob: 45550, montoUsd: Math.round((45550 / 6.96) * 100) / 100 });
+    expect(usdRow).toMatchObject({ moneda: "USD", montoUsd: 7000, montoBob: Math.round(7000 * 6.96 * 100) / 100 });
+    const otBob = ot.find((row) => row.cot === "2026.11.001")!;
+    expect(otBob.totalBob).toBe(otBob.totalAcordado); // OT en BOB: el total acordado es el de la columna BOB
+    expect(ot.find((row) => row.cot === "2026.22.002")!.totalUsd).toBe(7000);
   });
 
   it("calcula la fecha de pago (30 días hábiles) y la bandera «vencida» con la fecha fija recibida", () => {
@@ -133,6 +142,77 @@ describe("reportes Legacy ↔ EMS: libro xlsx", () => {
       const headerRow = [1, 2, 3, 4].map((column) => obsSheet.getCell(4, column).value);
       expect(headerRow).toEqual(["Observación", "Cuotas", "OT", "Qué se pide"]);
       expect(obsSheet.getCell(5, 1).value).toBe("1. Fechas de factura atípicas");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe("reportes Legacy ↔ EMS: versión para Contabilidad", () => {
+  const data = buildReportData(source, { overdueReference: "2026-03-01" });
+
+  it("calcula los días de atraso, la antigüedad y los gastos dentro de las cuotas", () => {
+    const [first] = data.cuotas.filter((row) => row.cot === "2026.11.001" && row.monto !== null);
+    expect(first.diasAtraso).toBe(3); // pago el 26/02 frente al 01/03
+    expect(data.cuotas.find((row) => row.tipo === "Nota «no facturar»")!.diasAtraso).toBeNull();
+    expect(data.observaciones.antiguedad).toEqual({ masDeUnAnio: 0, de181a365: 0, de91a180: 0, de31a90: 1, hasta30: 1 });
+    expect(data.observaciones.conGastos).toEqual({ cuotas: 2, ot: 1, vencidas: 1 });
+    expect(data.observaciones.gestionAnterior).toEqual({ cuotas: 0, vencidas: 0, ot: 0 });
+  });
+
+  it("escribe Léame, Obs - Conta, Cuotas y OT con columnas de respuesta y sin columnas EMS", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "reporte-conta-"));
+    try {
+      const path = join(dir, "conta.xlsx");
+      await writeWorkbookContabilidad(data, { generatedAt: "2026-11-17", overdueReference: "2026-03-01", hoursCutoff: "2026-10-30", files: ["a.csv"] }, path);
+      const workbook = new ExcelJS.Workbook(); await workbook.xlsx.readFile(path);
+      expect(workbook.worksheets.map((sheet) => sheet.name)).toEqual(["Léame", "Obs - Conta", "Cuotas", "OT"]);
+      const cuotas = workbook.getWorksheet("Cuotas")!;
+      const headers = cuotas.getRow(1).values as string[];
+      expect(headers).toContain("¿Cobrada? (Sí / No / Parcial)");
+      expect(headers.some((header) => String(header).includes("EMS"))).toBe(false);
+      expect(cuotas.autoFilter).toBeTruthy();
+      const column = headers.indexOf("¿Cobrada? (Sí / No / Parcial)");
+      const rows = [2, 3, 4, 5].map((row) => ({ tipo: cuotas.getCell(row, headers.indexOf("Tipo de fila")).value, validation: cuotas.getCell(row, column).dataValidation }));
+      for (const row of rows) {
+        if (String(row.tipo).startsWith("Nota")) expect(row.validation?.type).toBeUndefined();
+        else expect(row.validation).toMatchObject({ type: "list", formulae: ['"Sí,No,Parcial"'] });
+      }
+      const obs = workbook.getWorksheet("Obs - Conta")!;
+      const texts: string[] = []; obs.eachRow((row) => row.eachCell((cell) => texts.push(String(cell.value))));
+      expect(texts).toContain("Resolución de Contabilidad");
+      expect(texts.some((text) => text.startsWith("4. Gastos presupuestados dentro de las cuotas"))).toBe(true);
+      const ot = workbook.getWorksheet("OT")!;
+      expect((ot.getRow(2).values as string[]).some((header) => String(header).includes("Horas"))).toBe(false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe("reportes Legacy ↔ EMS: división por sociedad", () => {
+  const data = buildReportData(source, { overdueReference: "2026-03-01" });
+
+  it("separa las OT por sociedad con sus cuotas y recalcula las observaciones de cada una", () => {
+    const pelaez = filterBySociety(data, "Ruizmier Pelaez"); const jauregui = filterBySociety(data, "Ruizmier Jauregui");
+    expect(pelaez.ot.map((row) => row.cot)).toEqual(["2026.11.001"]);
+    expect(jauregui.ot.map((row) => row.cot)).toEqual(["2026.22.002"]);
+    expect(pelaez.cuotas).toHaveLength(3); // 2 cuotas y 1 nota «no facturar»
+    expect(pelaez.observaciones).toMatchObject({ cuotasTotales: 2, notas: { cuotas: 1, ot: 1 }, facturadas: { cuotas: 0, ot: 0 }, conGastos: { cuotas: 2, ot: 1, vencidas: 1 } });
+    expect(jauregui.observaciones).toMatchObject({ cuotasTotales: 1, notas: { cuotas: 0, ot: 0 }, facturadas: { cuotas: 1, ot: 1 }, conGastos: { cuotas: 0, ot: 0, vencidas: 0 } });
+    expect(pelaez.cuotas.length + jauregui.cuotas.length).toBe(data.cuotas.length); // ninguna cuota se pierde ni se repite
+    expect(pelaez.ot.length + jauregui.ot.length).toBe(data.ot.length);
+  });
+
+  it("el libro de una sociedad la nombra y cuenta solo sus filas", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "reporte-sociedad-"));
+    try {
+      const subset = filterBySociety(data, "Ruizmier Jauregui");
+      const path = join(dir, "jauregui.xlsx");
+      await writeWorkbookContabilidad(subset, { generatedAt: "2026-11-17", overdueReference: "2026-03-01", hoursCutoff: "2026-10-30", sociedad: "Ruizmier Jauregui", files: ["a.csv"] }, path);
+      const workbook = new ExcelJS.Workbook(); await workbook.xlsx.readFile(path);
+      const text = (sheet: string, row: number) => String(workbook.getWorksheet(sheet)!.getCell(row, 1).value);
+      expect(text("Léame", 1)).toContain("Ruizmier Jauregui");
+      expect(text("Léame", 2)).toContain("1 OT de cliente de Ruizmier Jauregui");
+      expect(text("Obs - Conta", 1)).toContain("Ruizmier Jauregui");
+      expect(workbook.getWorksheet("OT")!.rowCount).toBe(2 + 1);
+      expect(workbook.getWorksheet("Cuotas")!.rowCount).toBe(1 + 1);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

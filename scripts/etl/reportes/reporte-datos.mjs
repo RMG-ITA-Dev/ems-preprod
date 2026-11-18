@@ -18,6 +18,8 @@ const POW = (exponent) => 10n ** BigInt(exponent);
 const roundHalfUp = (numerator, denominator) => (numerator * 2n + denominator) / (2n * denominator);
 const ceilDivide = (numerator, denominator) => (numerator + denominator - 1n) / denominator;
 const money = (units) => Number(formatUnits(units, 2));
+const optionalMoney = (value) => { const raw = String(value ?? "").trim(); return raw ? money(decimalUnits(raw, 2)) : null; };
+const roundMoney = (value) => Math.round((value + Number.EPSILON) * 100) / 100;
 const daysBetween = (later, earlier) => Math.round((Date.parse(`${later}T00:00:00Z`) - Date.parse(`${earlier}T00:00:00Z`)) / 86400000);
 const addOneYear = (iso) => { const date = new Date(`${iso}T00:00:00Z`); date.setUTCFullYear(date.getUTCFullYear() + 1); return date.toISOString().slice(0, 10); };
 export const formatDate = (iso) => (iso ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}` : "");
@@ -114,7 +116,7 @@ export function buildReportData(source, { overdueReference = OVERDUE_REFERENCE, 
       servicio: serviceNames.get(text(engagement.legacy_service_id)) ?? "", practica: PRACTICE_BY_DEPARTMENT[department] ?? "", sociedad: SOCIETY_BY_DEPARTMENT[department] ?? "",
       socio: person(engagement.legacy_partner_profile_id), gerente: person(engagement.legacy_manager_profile_id), finVigencia: text(engagement.ems_end_date),
       moneda: bob ? "BOB" : "USD", tc: Number(text(engagement.legacy_exchange_rate)),
-      presupuestadoUsd: money(presupuestadoCents), gastos: money(expensesCents), totalAcordado: money(decimalUnits(totalText, 2)),
+      presupuestadoUsd: money(presupuestadoCents), gastos: money(expensesCents), totalAcordado: money(decimalUnits(totalText, 2)), totalUsd: optionalMoney(engagement.legacy_fee_usd), totalBob: optionalMoney(engagement.legacy_fee_bob),
       estandarUsd: money(figures.standardUsdCents), estandarMoneda: money(figures.standardOtCents),
       realizacion: figures.standardUsdCents > 0n ? Number(presupuestadoCents) / Number(figures.standardUsdCents) : null,
       horasPresupuestadas: budgetHours, horasEjecutadas: executedHours, usoHoras: budgetHours > 0 ? executedHours / budgetHours : null,
@@ -131,17 +133,18 @@ export function buildReportData(source, { overdueReference = OVERDUE_REFERENCE, 
     const tcDifferent = Number(text(engagement.legacy_exchange_rate)) !== OFFICIAL_EXCHANGE_RATE;
     for (const row of billable) {
       const number = text(row.legacy_installment_number); const flag = flags.get(number); const paymentDate = row.payment_due_date;
+      const rate = Number(text(row.legacy_exchange_rate)); const amount = Number(row.amount); // el TC del plan es el de la OT en las 428 filas
       cuotas.push({
         ...common, numero: Number(number), tipo: row.invoiced ? "Cuota facturada (por texto)" : "Cuota", porcentaje: Number(text(row.legacy_percentage)),
-        fechaFactura: text(row.legacy_invoice_date), monto: Number(row.amount), tcPlan: bob ? null : Number(text(row.legacy_exchange_rate)),
-        fechaPago: paymentDate, vencida: paymentDate <= overdueReference, textoLegacy: row.invoiced ? text(row.legacy_detail) : "",
+        fechaFactura: text(row.legacy_invoice_date), monto: amount, tcPlan: rate, montoUsd: bob ? roundMoney(amount / rate) : amount, montoBob: bob ? amount : roundMoney(amount * rate),
+        fechaPago: paymentDate, vencida: paymentDate <= overdueReference, diasAtraso: paymentDate <= overdueReference ? daysBetween(overdueReference, paymentDate) : null, textoLegacy: row.invoiced ? text(row.legacy_detail) : "",
         fechaAtipica: flag?.reason ?? "", kinds: flag?.kinds ?? [], posibleCausa: flag?.cause ?? "", facturadaPorTexto: row.invoiced === true, tcDistinto: tcDifferent,
       });
     }
     for (const row of artifact.notes) {
       cuotas.push({
         ...common, numero: Number(text(row.legacy_installment_number)), tipo: "Nota «no facturar»", porcentaje: Number(text(row.legacy_percentage)), fechaFactura: text(row.legacy_invoice_date),
-        monto: null, tcPlan: null, fechaPago: null, vencida: null, textoLegacy: text(row.legacy_detail), fechaAtipica: "", kinds: [], posibleCausa: "", facturadaPorTexto: false, tcDistinto: tcDifferent,
+        monto: null, tcPlan: null, montoUsd: null, montoBob: null, fechaPago: null, vencida: null, diasAtraso: null, textoLegacy: text(row.legacy_detail), fechaAtipica: "", kinds: [], posibleCausa: "", facturadaPorTexto: false, tcDistinto: tcDifferent,
       });
     }
   }
@@ -162,12 +165,32 @@ export function buildObservations(ot, cuotas) {
     const cots = new Set(list.map((row) => row.cot));
     return { gerente, ot: list.length, vencidas: overdue.filter((row) => cots.has(row.cot)).length, otTodasVencidas: [...cots].filter((cot) => allOverdueCots.has(cot)).length };
   }).sort((a, b) => b.vencidas - a.vencidas || a.gerente.localeCompare(b.gerente));
+  const gestionByCot = new Map(ot.map((row) => [row.cot, row.gestion]));
+  const withExpenses = new Set(ot.filter((row) => row.gastos > 0).map((row) => row.cot));
+  const bucket = (from, to) => overdue.filter((row) => row.diasAtraso >= from && row.diasAtraso <= to).length;
+  const previousYears = real.filter((row) => gestionByCot.get(row.cot) <= 2025);
+  const expenseInstallments = real.filter((row) => withExpenses.has(row.cot));
   return {
     cuotasTotales: real.length, notas: count(cuotas.filter((row) => row.monto === null)),
     fechasAtipicas: { ...count(real.filter((row) => row.kinds.length)), ordenRoto: count(withKind("orden")), anteriorCreacion: count(withKind("creacion")), mismaFecha: count(withKind("misma")) },
     facturadas: count(real.filter((row) => row.facturadaPorTexto)),
     vencidas: { ...count(overdue), otTodasVencidas: allOverdueCots.size },
     tcDistinto: { ot: ot.filter((row) => row.tc !== OFFICIAL_EXCHANGE_RATE).length, menoresAlOficial: ot.filter((row) => row.tc < OFFICIAL_EXCHANGE_RATE).map((row) => row.cot) },
+    // Antigüedad de las vencidas: días entre su fecha de pago y la fecha de referencia.
+    antiguedad: { masDeUnAnio: bucket(366, Infinity), de181a365: bucket(181, 365), de91a180: bucket(91, 180), de31a90: bucket(31, 90), hasta30: bucket(0, 30) },
+    gestionAnterior: { cuotas: previousYears.length, vencidas: previousYears.filter((row) => row.vencida).length, ot: new Set(previousYears.map((row) => row.cot)).size },
+    conGastos: { cuotas: expenseInstallments.length, ot: withExpenses.size, vencidas: expenseInstallments.filter((row) => row.vencida).length },
     porGerente,
   };
+}
+
+// Sociedades que facturan (07_OT-encargo §2.3: Auditoría → Ruizmier Pelaez; Compliance y Tax & Advisory → Ruizmier Jauregui). Cada una la maneja una entidad distinta.
+export const SOCIETIES = Object.freeze(["Ruizmier Pelaez", "Ruizmier Jauregui"]);
+
+/** Devuelve solo las OT de una sociedad, con sus cuotas, y recalcula las observaciones sobre ese subconjunto. */
+export function filterBySociety(data, society) {
+  const ot = data.ot.filter((row) => row.sociedad === society);
+  const cots = new Set(ot.map((row) => row.cot));
+  const cuotas = data.cuotas.filter((row) => cots.has(row.cot));
+  return { ot, cuotas, observaciones: buildObservations(ot, cuotas) };
 }
