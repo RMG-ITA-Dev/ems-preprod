@@ -196,6 +196,30 @@ describe("runbook ETL F1→F3: guardas estáticas", () => {
     expect(ahead).toContain("FAIL=1");
     expect(ahead).toMatch(/WARN scripts\/etl difiere de origin\/development/);
   });
+  it.skipIf(!hasBash)("--record-baseline solo graba en local: en test y production falla y no sobrescribe el baseline (review de Codex)", () => {
+    const pre = read("00-preflight.sh");
+    const block = /current="\$\(mktemp\)"[\s\S]*?\r?\nrm -f "\$current"/.exec(pre)?.[0] ?? "";
+    expect(block).toContain("--record-baseline");
+    const tmp = mkdtempSync(path.join(os.tmpdir(), "etl-bl-"));
+    const csvFile = path.join(tmp, "a.csv").replace(/\\/g, "/");
+    const baseline = path.join(tmp, "baseline.sha256").replace(/\\/g, "/");
+    const run = (env: string) => {
+      writeFileSync(path.join(tmp, "a.csv"), "x\n");
+      writeFileSync(path.join(tmp, "baseline.sha256"), "CONFIABLE  a.csv\n");
+      const out = execFileSync("bash", ["-c", `rb_pass() { echo "PASS $*"; }; rb_warn() { echo "WARN $*"; }; fail=0; ENV_NAME=${env}; BASELINE=${baseline}; files=(${csvFile}); RB_EXTRA_ARGS=(--record-baseline)\n${block}\necho "FAIL=$fail"`], { stdio: "pipe" }).toString();
+      return { out, baseline: readFileSync(path.join(tmp, "baseline.sha256"), "utf8") };
+    };
+    for (const env of ["production", "test"]) {
+      const r = run(env);
+      expect(r.out).toContain("FAIL=1");
+      expect(r.out).toMatch(/WARN --record-baseline solo se admite en local/);
+      expect(r.baseline).toBe("CONFIABLE  a.csv\n");
+    }
+    const local = run("local");
+    expect(local.out).toContain("FAIL=0");
+    expect(local.out).toContain("PASS baseline de 1 huellas guardado");
+    expect(local.baseline).not.toContain("CONFIABLE");
+  });
   it("el runbook borra las claves heredadas antes de cargar el .env del destino y comprueba su claim ref", () => {
     const lib = read("lib.sh");
     expect(lib).toContain("unset SUPABASE_ANON_KEY ANON_KEY SUPABASE_PUBLISHABLE_KEY VITE_SUPABASE_PUBLISHABLE_KEY");

@@ -82,7 +82,8 @@ mapfile -t files < <(PF_F2="${BASE_F2_CONFIG:-scripts/etl/fase2.local.config.jso
 current="$(mktemp)"; : > "$current"
 for f in "${files[@]}"; do [[ -f "$f" ]] || { rb_warn "no existe $f"; fail=1; continue; }; printf '%s  %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "$(basename "$f")" >> "$current"; done
 sort -o "$current" "$current"
-if [[ " ${RB_EXTRA_ARGS[*]:-} " == *" --record-baseline "* ]]; then mkdir -p "$(dirname "$BASELINE")"; cp "$current" "$BASELINE"; rb_pass "baseline de ${#files[@]} huellas guardado en $(basename "$BASELINE")"
+if [[ " ${RB_EXTRA_ARGS[*]:-} " == *" --record-baseline "* && "$ENV_NAME" != "local" ]]; then rb_warn "--record-baseline solo se admite en local: en ${ENV_NAME} el baseline del ensayo es la referencia y no se sobrescribe (se compara)"; fail=1
+elif [[ " ${RB_EXTRA_ARGS[*]:-} " == *" --record-baseline "* ]]; then mkdir -p "$(dirname "$BASELINE")"; cp "$current" "$BASELINE"; rb_pass "baseline de ${#files[@]} huellas guardado en $(basename "$BASELINE")"
 elif [[ -f "$BASELINE" ]]; then if diff -q <(sort "$BASELINE") "$current" >/dev/null; then rb_pass "las ${#files[@]} huellas coinciden con el baseline del ensayo"; else rb_warn "las huellas difieren del baseline (cambió algún CSV)"; diff <(sort "$BASELINE") "$current" >&2 || true; fail=1; fi
 else rb_warn "no hay baseline: ejecute primero el ensayo local con --record-baseline"; [[ "$ENV_NAME" != "local" ]] && fail=1; fi
 rm -f "$current"
