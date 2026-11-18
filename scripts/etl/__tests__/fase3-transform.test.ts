@@ -76,11 +76,15 @@ describe("ETL fase 3: transformaciones", () => {
     expect(client.managerId).toBe("mary");
   });
   it("administrativas: socio y gerente (el aprobador), sociedad y cliente interno según el socio", () => {
-    const row = { legacy_cot: "2027.10.101", legacy_engagement_name: "  Administrativo  ", legacy_partner_profile_id: "1", legacy_approver_profile_id: "94", legacy_created_date: "2026-10-01" };
+    const row = { legacy_cot: "2027.10.101", legacy_engagement_name: "  Administrativo  ", legacy_partner_profile_id: "1", legacy_approver_profile_id: "94", legacy_created_date: "2026-10-01", ems_practice_code: "0", ems_function_code: "0" };
     const [admin] = buildAdministrativeEngagementPayloads([row], engagementMaps);
     expect(admin).toMatchObject({ name: "Administrativo", clientId: "internal-rp", partnerId: "partner", managerId: "hr", sqrId: null, encargadoId: null, itSpecialistId: null, taxSpecialistId: null, office: 2, practice: 0, function: 0, societyId: "rp", endDate: "2027-09-30" });
     const [jauregui] = buildAdministrativeEngagementPayloads([{ ...row, legacy_partner_profile_id: "68", legacy_approver_profile_id: "89" }], engagementMaps);
     expect(jauregui).toMatchObject({ clientId: "internal-rj", societyId: "rj", partnerId: "partner-rj", managerId: "mary", office: 1 });
+    // 18/11/2026: práctica y función salen del CSV (Training = función 2; Legal = práctica 6), ya no son 0/0 fijos.
+    const [training] = buildAdministrativeEngagementPayloads([{ ...row, ems_practice_code: "3", ems_function_code: "2" }], engagementMaps);
+    expect(training).toMatchObject({ practice: 3, function: 2, internal: true, workOrderRequired: false, activityRequired: false });
+    expect(buildAdministrativeEngagementPayloads([{ ...row, ems_practice_code: "6" }], engagementMaps)[0]).toMatchObject({ practice: 6, function: 0 });
     expect(() => buildAdministrativeEngagementPayloads([{ ...row, legacy_approver_profile_id: "999" }], engagementMaps)).toThrow(/aprobador administrativo/);
     expect(() => buildAdministrativeEngagementPayloads([row], { ...engagementMaps, societyKeyByStaffId: {} })).toThrow(/sociedad del socio/);
     const [approved] = buildAdministrativeEngagementPayloads([row], engagementMaps, { approvalOrigin: "TimeControlDB_20261106_1600" });

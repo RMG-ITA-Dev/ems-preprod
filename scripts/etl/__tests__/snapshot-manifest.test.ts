@@ -74,6 +74,16 @@ describe("manifiesto por snapshot", () => {
     expect(() => validateManifestShape({ ...ok, f3: { ...ok.f3, endDates: { ...ok.f3.endDates, counts: { "2030-01-01": 1 } } } }, FINAL)).toThrow(/endDates.counts/);
   });
 
+  it("f3.administrativeByPracticeFunction: claves «práctica/función» del catálogo, enteros que suman las administrativas; el manifiesto v2 declara las 107", () => {
+    const ok = JSON.parse(JSON.stringify(loadSnapshotManifest(FINAL)));
+    const withClass = (byClass: unknown) => ({ ...ok, f3: { ...ok.f3, administrativeByPracticeFunction: byClass } });
+    expect(() => validateManifestShape(withClass({ "0/0": 100, "6/2": 7 }), FINAL)).not.toThrow();
+    for (const bad of [{ "0/0": 100 }, { "9/0": 107 }, { "0/1": 107 }, { "0/0": 0, "1/0": 107 }, { "0/0": 106.5, "1/0": 0.5 }, [], null]) expect(() => validateManifestShape(withClass(bad), FINAL)).toThrow(/administrativeByPracticeFunction/);
+    const v2 = loadSnapshotManifest("TimeControlDB_20261106_1600_d41_legacy_total_v2");
+    expect(Object.values(v2.f3.administrativeByPracticeFunction as Record<string, number>).reduce((a, b) => a + b, 0)).toBe(v2.f3.administrativeEngagements);
+    expect(v2.f3.administrativeEngagements).toBe(107);
+    expect(v2.origin.database).toBe("TimeControlDB_20261106_1600"); // el origen legacy no cambia: solo el contrato
+  });
   it("null = sin declarar: en local no se aplica el control; fuera de local bloquea", () => {
     expect(declared("local", null, "f2.contacts")).toBeNull(); expect(declared("local", 7, "x")).toBe(7);
     expect(() => declared("test", null, "f2.contacts")).toThrow(SnapshotManifestError); expect(() => declared("production", undefined, "x")).toThrow(/sin declarar/);

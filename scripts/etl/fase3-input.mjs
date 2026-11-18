@@ -7,7 +7,11 @@ import { assertEndDateCounts, declared as declaredCount, resolveEndDate } from "
 
 export const EXPENSE_HEADERS = ["legacy_expense_budget_id", "legacy_cot", "legacy_currency_raw", "legacy_exchange_rate", "legacy_expense_type_id", "legacy_amount_usd", "disposition"];
 export const PAYMENT_HEADERS = ["legacy_plan_payment_id", "legacy_cot", "legacy_installment_number", "legacy_detail", "legacy_percentage", "legacy_invoice_date", "legacy_currency_raw", "legacy_exchange_rate", "legacy_fee_with_tax", "proposed_disposition"];
-export const ADMINISTRATIVE_HEADERS = ["legacy_cot", "legacy_fiscal_year", "legacy_sequence", "legacy_internal_client_id", "legacy_engagement_name", "legacy_partner_profile_id", "legacy_approver_profile_id", "legacy_created_date", "legacy_closing_date", "legacy_active_flag", "legacy_creator_profile_id", "legacy_comments", "legacy_evidence_rows", "legacy_evidence_hours", "selector_profile_count", "total_administrative_engagements"];
+export const ADMINISTRATIVE_HEADERS = ["legacy_cot", "legacy_fiscal_year", "legacy_sequence", "legacy_internal_client_id", "legacy_engagement_name", "legacy_partner_profile_id", "legacy_approver_profile_id", "legacy_created_date", "legacy_closing_date", "legacy_active_flag", "legacy_creator_profile_id", "legacy_comments", "legacy_evidence_rows", "legacy_evidence_hours", "selector_profile_count", "total_administrative_engagements", "ems_practice_code", "ems_function_code"];
+// 18/11/2026: la práctica y la función EMS de cada administrativa vienen en el CSV (antes eran 0/0 fijos en el cargador).
+// Práctica = código de public.practicas (0 Firmwide, 1 AUD, 2 COM, 3 TAX, 4 PTR, 5 MYA, 6 LEG, 7 GYS). Función: 0 Administrativa, 2 Capacitación (Training), 3 Calidad; la 1 es Cliente y no aplica aquí.
+export const ADMINISTRATIVE_PRACTICE_CODES = Object.freeze([0, 1, 2, 3, 4, 5, 6, 7]);
+export const ADMINISTRATIVE_FUNCTION_CODES = Object.freeze([0, 2, 3]);
 export const EXECUTION_HEADERS = ["legacy_execution_id", "legacy_approval_id", "legacy_cot", "legacy_profile_id", "legacy_sqr_profile_id", "legacy_department_id", "legacy_fiscal_year", "legacy_worked_at", "legacy_registered_at", "legacy_day", "legacy_week", "legacy_hours", "legacy_category_id", "legacy_specialty_id", "legacy_sent", "legacy_pending_approval", "legacy_recovery_count", "legacy_last_recovery_at", "legacy_engagement_created_date", "approval_evidence_count", "approved_evidence_count", "disposition"];
 
 // D41 Parte I (13/11/2026): aprobador y fecha REALES de cada hora aprobada, en un archivo lateral por legacy_approval_id (los CSV v3 no se modifican).
@@ -90,6 +94,14 @@ export function validateClientEngagements(rows) {
   return rows;
 }
 
+/** Conteo de administrativas por «práctica/función» (p. ej. {"0/0": 22, "1/2": 6}), ordenado por clave. Lo usan la validación contra el manifiesto y el control L1d. */
+export function administrativeClassificationCounts(rows) {
+  const counts = {};
+  for (const row of rows) { const k = `${Number(row.ems_practice_code)}/${Number(row.ems_function_code)}`; counts[k] = (counts[k] ?? 0) + 1; }
+  return Object.fromEntries(Object.entries(counts).sort(([a], [b]) => a.localeCompare(b)));
+}
+export const formatClassificationCounts = (counts) => Object.entries(counts).map(([k, n]) => `${k}:${n}`).join(", ");
+
 export function validateAdministrativeEngagements(rows) {
   unique(rows, (row) => row.legacy_cot, "COT administrativo");
   for (const row of rows) {
@@ -97,6 +109,9 @@ export function validateAdministrativeEngagements(rows) {
     if (text(row.legacy_fiscal_year) !== "2027" || !bool01(row.legacy_active_flag, "active_flag")) throw new Fase3InputError(`administrativo fuera de alcance: ${row.legacy_cot}`);
     // El equipo administrativo es socio + gerente (el aprobador del legacy): ambos son obligatorios.
     if (!text(row.legacy_internal_client_id) || !text(row.legacy_partner_profile_id) || !text(row.legacy_approver_profile_id) || !text(row.legacy_engagement_name)) throw new Fase3InputError(`administrativo incompleto: ${row.legacy_cot}`);
+    // Práctica y función EMS: enteros del catálogo; sin valor por defecto (una celda vacía es un error, no un 0).
+    if (!/^\d$/.test(text(row.ems_practice_code)) || !ADMINISTRATIVE_PRACTICE_CODES.includes(Number(row.ems_practice_code))) throw new Fase3InputError(`administrativo con práctica EMS inválida: ${row.legacy_cot}`);
+    if (!/^\d$/.test(text(row.ems_function_code)) || !ADMINISTRATIVE_FUNCTION_CODES.includes(Number(row.ems_function_code))) throw new Fase3InputError(`administrativo con función EMS inválida: ${row.legacy_cot}`);
   }
   return rows;
 }
@@ -260,6 +275,12 @@ export function validateInputs(inputs, { enforceExpected = false, manifest = nul
     const wantClient = declaredCount(environment, manifest.f3.clientEngagements, "f3.clientEngagements"); const wantAdmin = declaredCount(environment, manifest.f3.administrativeEngagements, "f3.administrativeEngagements");
     assertExecutionTotals(inputs.executions, manifest.f3.hours, environment);
     if ((wantClient !== null && clientEngagements.length !== wantClient) || (wantAdmin !== null && inputs.administrativeEngagements.length !== wantAdmin)) throw new Fase3InputError(`el alcance F3 exige ${wantClient} COT cliente y ${wantAdmin} administrativos (manifiesto ${manifest.snapshot})`);
+    // 18/11/2026: la cantidad de administrativas por práctica y función también se declara en el manifiesto (opcional: los manifiestos anteriores no la traen).
+    if (manifest.f3.administrativeByPracticeFunction) {
+      const want = manifest.f3.administrativeByPracticeFunction; const got = administrativeClassificationCounts(inputs.administrativeEngagements);
+      const diffs = [...new Set([...Object.keys(want), ...Object.keys(got)])].sort().filter((k) => (want[k] ?? 0) !== (got[k] ?? 0)).map((k) => `${k}: ${got[k] ?? 0} de ${want[k] ?? 0}`);
+      if (diffs.length) throw new Fase3InputError(`administrativas por práctica/función fuera del manifiesto (${diffs.join("; ")})`);
+    }
     // R403-04: el fin de vigencia (ems_end_date o fin por gestión) y su reparto se comprueban ANTES del reset, no al armar los encargos tras F2.
     if (manifest.f3.endDates) { try { assertEndDateCounts(clientEngagements.map((row) => resolveEndDate(row, manifest.f3.endDates)), manifest.f3.endDates, environment); } catch (error) { throw new Fase3InputError(error.message); } }
   }

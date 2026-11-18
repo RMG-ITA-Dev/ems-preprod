@@ -86,10 +86,11 @@ export function createFase3DbAdapter({ env = process.env, execFileImpl } = {}) {
           'clientEngagements',(SELECT count(*) FROM public.engagements e JOIN eng ON eng.id=e.engagement_id),
           'administrativeEngagements',(SELECT count(*) FROM public.engagements e JOIN adm ON adm.id=e.engagement_id),
           'administrativeApproved',(SELECT count(*) FROM public.engagements e JOIN adm ON adm.id=e.engagement_id
-            WHERE e.funcion=0 AND NOT e.work_order_required AND e.approval_required
+            WHERE e.funcion IN (0,2,3) AND NOT e.work_order_required AND e.approval_required
               AND e.partner_approval_status='approved' AND e.partner_approval_legacy_source IS NOT NULL
               AND e.partner_approval_decided_by IS NULL AND e.partner_approval_decided_at IS NULL
               AND NOT EXISTS (SELECT 1 FROM public.work_orders w WHERE w.engagement_id=e.engagement_id)),
+          'administrativeByPracticeFunction',(SELECT COALESCE(json_agg(json_build_array(q.k,q.n) ORDER BY q.k),'[]'::json) FROM (SELECT e.practica::text||'/'||e.funcion::text AS k, count(*) AS n FROM public.engagements e JOIN adm ON adm.id=e.engagement_id GROUP BY 1) q),
           'matrixHours',(SELECT COALESCE(sum(c.budget_hours),0)::text FROM public.activity_worksheet_cells c JOIN ws ON ws.id=c.worksheet_id),
           'expensesCount',(SELECT count(*) FROM public.wo_expense_budget b JOIN wo ON wo.id=b.wo_id),
           'expensesAmount',(SELECT COALESCE(sum(b.budgeted_amount),0)::text FROM public.wo_expense_budget b JOIN wo ON wo.id=b.wo_id),
@@ -222,7 +223,7 @@ export function createFase3DbAdapter({ env = process.env, execFileImpl } = {}) {
           partner_approval_decided_by=NULL,partner_approval_decided_at=NULL,partner_approval_reason=NULL
         FROM etl_f3_created_engagements c
         WHERE e.engagement_id=c.engagement_id AND c.legacy_approval_source IS NOT NULL
-          AND e.funcion=0 AND NOT e.work_order_required AND e.partner_approval_status='pending'
+          AND e.funcion IN (0,2,3) AND NOT e.work_order_required AND e.partner_approval_status='pending'
           AND NOT EXISTS (SELECT 1 FROM public.work_orders wo WHERE wo.engagement_id=e.engagement_id);
         DO $guard$ BEGIN
           IF EXISTS (SELECT 1 FROM etl_f3_created_engagements c JOIN public.engagements e USING (engagement_id)

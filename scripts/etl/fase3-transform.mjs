@@ -55,7 +55,7 @@ export function buildAdministrativeEngagementPayloads(rows, maps, { approvalOrig
     const societyKey = required(maps.societyKeyByStaffId?.[partner], `sociedad del socio ${row.legacy_partner_profile_id}`);
     // Decisión 16/11: ya aprobados en legacy; no inventar firmante ni fecha EMS. La procedencia integra el hash durable.
     return { sourceKey: row.legacy_cot, ...(approvalOrigin ? { legacyApprovalSource: `legacy:${approvalOrigin}:${row.legacy_cot}` } : {}), name: required(String(row.legacy_engagement_name).trim(), `nombre administrativo ${row.legacy_cot}`), clientId: required(maps.internalClients?.[societyKey], `cliente interno ${societyKey}`), partnerId: partner,
-      managerId: manager, sqrId: null, encargadoId: null, itSpecialistId: null, taxSpecialistId: null, startDate: String(row.legacy_created_date), endDate: "2027-09-30", closingDate: "2027-09-30", status: "active", office: required(maps.officeByStaffId[partner], `oficina socio ${row.legacy_partner_profile_id}`), practice: 0, function: 0, fiscalYear: 2027,
+      managerId: manager, sqrId: null, encargadoId: null, itSpecialistId: null, taxSpecialistId: null, startDate: String(row.legacy_created_date), endDate: "2027-09-30", closingDate: "2027-09-30", status: "active", office: required(maps.officeByStaffId[partner], `oficina socio ${row.legacy_partner_profile_id}`), practice: Number(row.ems_practice_code), function: Number(row.ems_function_code), fiscalYear: 2027,
       workOrderRequired: false, activityRequired: false, internal: true, approvalRequired: true, fiscalOverride: false, societyId: required(maps.societies[societyKey], `sociedad ${societyKey}`), taxonomyId: null, contractFilePath: null };
   });
 }
