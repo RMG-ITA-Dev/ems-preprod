@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict fsrFSIIkJQeaoBEQ0eo8NgHBK9KhuXEnl5dydfHCbc4avjhiHOhzyfduL8pu8NL
+\restrict YKqmTS9FqFo5qot9hQAUWDBPPw359zZepTx618flo7GhqJvoZqb4h6fM0lPx2An
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.12 (Ubuntu 17.12-1.pgdg26.04+1)
@@ -3045,7 +3045,7 @@ CREATE TABLE public.engagements (
     partner_approval_reason text,
     partner_approval_legacy_source text,
     CONSTRAINT chk_engagements_funcion CHECK ((funcion = ANY (ARRAY[0, 1, 2, 3]))),
-    CONSTRAINT chk_engagements_legacy_approval CHECK (((partner_approval_legacy_source IS NULL) OR ((NOT (partner_approval_status IS DISTINCT FROM 'approved'::text)) AND (NOT (funcion IS DISTINCT FROM 0)) AND (work_order_required IS FALSE) AND (partner_approval_decided_by IS NULL) AND (partner_approval_decided_at IS NULL) AND (partner_approval_reason IS NULL) AND (partner_approval_legacy_source ~ '^legacy:[A-Za-z0-9_]+:[0-9]{4}\.[0-9]+\.[0-9]+$'::text)))),
+    CONSTRAINT chk_engagements_legacy_approval CHECK (((partner_approval_legacy_source IS NULL) OR ((NOT (partner_approval_status IS DISTINCT FROM 'approved'::text)) AND (COALESCE((funcion)::integer, '-1'::integer) = ANY (ARRAY[0, 2, 3])) AND (work_order_required IS FALSE) AND (partner_approval_decided_by IS NULL) AND (partner_approval_decided_at IS NULL) AND (partner_approval_reason IS NULL) AND (partner_approval_legacy_source ~ '^legacy:[A-Za-z0-9_]+:[0-9]{4}\.[0-9]+\.[0-9]+$'::text)))),
     CONSTRAINT chk_engagements_manager_not_specialist CHECK (((manager_id IS NULL) OR ((manager_id IS DISTINCT FROM specialist_it_id) AND (manager_id IS DISTINCT FROM specialist_tax_id)))),
     CONSTRAINT chk_engagements_oficina CHECK ((oficina = ANY (ARRAY[0, 1, 2]))),
     CONSTRAINT chk_engagements_partner_approval_status CHECK (((partner_approval_status IS NULL) OR (partner_approval_status = ANY (ARRAY['pending'::text, 'approved'::text, 'rejected'::text])))),
@@ -26370,22 +26370,6 @@ PARTITION BY RANGE (inserted_at);
 
 
 --
--- Name: messages_2026_11_16; Type: TABLE; Schema: realtime; Owner: -
---
-
-CREATE TABLE realtime.messages_2026_11_16 (
-    topic text NOT NULL,
-    extension text NOT NULL,
-    payload jsonb,
-    event text,
-    private boolean DEFAULT false,
-    updated_at timestamp without time zone DEFAULT now() NOT NULL,
-    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
-    id uuid DEFAULT gen_random_uuid() NOT NULL
-);
-
-
---
 -- Name: messages_2026_11_17; Type: TABLE; Schema: realtime; Owner: -
 --
 
@@ -26438,6 +26422,22 @@ CREATE TABLE realtime.messages_2026_11_19 (
 --
 
 CREATE TABLE realtime.messages_2026_11_20 (
+    topic text NOT NULL,
+    extension text NOT NULL,
+    payload jsonb,
+    event text,
+    private boolean DEFAULT false,
+    updated_at timestamp without time zone DEFAULT now() NOT NULL,
+    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL
+);
+
+
+--
+-- Name: messages_2026_11_21; Type: TABLE; Schema: realtime; Owner: -
+--
+
+CREATE TABLE realtime.messages_2026_11_21 (
     topic text NOT NULL,
     extension text NOT NULL,
     payload jsonb,
@@ -26730,13 +26730,6 @@ CREATE TABLE supabase_migrations.schema_migrations (
 
 
 --
--- Name: messages_2026_11_16; Type: TABLE ATTACH; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_11_16 FOR VALUES FROM ('2026-11-16 00:00:00') TO ('2026-11-17 00:00:00');
-
-
---
 -- Name: messages_2026_11_17; Type: TABLE ATTACH; Schema: realtime; Owner: -
 --
 
@@ -26762,6 +26755,13 @@ ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_11_19
 --
 
 ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_11_20 FOR VALUES FROM ('2026-11-20 00:00:00') TO ('2026-11-21 00:00:00');
+
+
+--
+-- Name: messages_2026_11_21; Type: TABLE ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_11_21 FOR VALUES FROM ('2026-11-21 00:00:00') TO ('2026-11-22 00:00:00');
 
 
 --
@@ -27731,14 +27731,6 @@ ALTER TABLE ONLY realtime.messages
 
 
 --
--- Name: messages_2026_11_16 messages_2026_11_16_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages_2026_11_16
-    ADD CONSTRAINT messages_2026_11_16_pkey PRIMARY KEY (id, inserted_at);
-
-
---
 -- Name: messages_2026_11_17 messages_2026_11_17_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
 --
 
@@ -27768,6 +27760,14 @@ ALTER TABLE ONLY realtime.messages_2026_11_19
 
 ALTER TABLE ONLY realtime.messages_2026_11_20
     ADD CONSTRAINT messages_2026_11_20_pkey PRIMARY KEY (id, inserted_at);
+
+
+--
+-- Name: messages_2026_11_21 messages_2026_11_21_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages_2026_11_21
+    ADD CONSTRAINT messages_2026_11_21_pkey PRIMARY KEY (id, inserted_at);
 
 
 --
@@ -28900,13 +28900,6 @@ CREATE INDEX messages_inserted_at_topic_index ON ONLY realtime.messages USING bt
 
 
 --
--- Name: messages_2026_11_16_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
---
-
-CREATE INDEX messages_2026_11_16_inserted_at_topic_idx ON realtime.messages_2026_11_16 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
-
-
---
 -- Name: messages_2026_11_17_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
 --
 
@@ -28932,6 +28925,13 @@ CREATE INDEX messages_2026_11_19_inserted_at_topic_idx ON realtime.messages_2026
 --
 
 CREATE INDEX messages_2026_11_20_inserted_at_topic_idx ON realtime.messages_2026_11_20 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
+
+
+--
+-- Name: messages_2026_11_21_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
+--
+
+CREATE INDEX messages_2026_11_21_inserted_at_topic_idx ON realtime.messages_2026_11_21 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
 
 
 --
@@ -29033,20 +29033,6 @@ CREATE INDEX supabase_functions_hooks_request_id_idx ON supabase_functions.hooks
 
 
 --
--- Name: messages_2026_11_16_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_11_16_inserted_at_topic_idx;
-
-
---
--- Name: messages_2026_11_16_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_11_16_pkey;
-
-
---
 -- Name: messages_2026_11_17_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
 --
 
@@ -29100,6 +29086,20 @@ ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.
 --
 
 ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_11_20_pkey;
+
+
+--
+-- Name: messages_2026_11_21_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_11_21_inserted_at_topic_idx;
+
+
+--
+-- Name: messages_2026_11_21_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_11_21_pkey;
 
 
 --
@@ -33501,5 +33501,5 @@ CREATE EVENT TRIGGER pgrst_drop_watch ON sql_drop
 -- PostgreSQL database dump complete
 --
 
-\unrestrict fsrFSIIkJQeaoBEQ0eo8NgHBK9KhuXEnl5dydfHCbc4avjhiHOhzyfduL8pu8NL
+\unrestrict YKqmTS9FqFo5qot9hQAUWDBPPw359zZepTx618flo7GhqJvoZqb4h6fM0lPx2An
 
