@@ -140,14 +140,21 @@ export function AppHeader({ title = "Dashboard", focusMode }: AppHeaderProps) {
             <DropdownMenuSeparator />
             <div className="px-2 py-1.5">
               {staffRecord ? (
-                <div className="flex items-center gap-2 text-xs">
-                  <UserCheck className="h-3.5 w-3.5 text-success" />
-                  <span className="text-muted-foreground">{t("header.linkedToStaff")} </span>
-                  {staffRecord.category?.category_name && (
-                    <Badge variant="secondary" className="text-xs">
-                      {staffRecord.category.category_name}
-                    </Badge>
-                  )}
+                // Texto arriba y categoría abajo: en una sola línea, una categoría larga
+                // ("Gerente de Contabilidad") no entraba en el menú de 16rem y se deformaba.
+                <div className="flex items-start gap-2 text-xs">
+                  <UserCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success" />
+                  <div className="flex min-w-0 flex-col items-start gap-1">
+                    <span className="text-muted-foreground">{t("header.linkedToStaff")}</span>
+                    {staffRecord.category?.category_name && (
+                      <Badge
+                        variant="secondary"
+                        className="max-w-full whitespace-normal break-words text-left text-xs leading-tight"
+                      >
+                        {staffRecord.category.category_name}
+                      </Badge>
+                    )}
+                  </div>
                 </div>
               ) : (
                 <div className="flex items-center gap-2 text-xs text-muted-foreground">
