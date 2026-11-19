@@ -89,7 +89,7 @@ const FUND_STATUS_KEY: Record<string, string> = {
 export function PersonalTab() {
   const { t } = useTranslation();
   const { startDateStr, endDateStr } = useDashboard();
-  const { can, status: authzStatus } = useAuthorization();
+  const { can, status: authzStatus, permissions } = useAuthorization();
   const { data, isLoading, isError, error } = usePersonalOverview(startDateStr, endDateStr);
   const [attentionExpanded, setAttentionExpanded] = useState(false);
   const [selectedWeekIndex, setSelectedWeekIndex] = useState<number | null>(null);
@@ -114,7 +114,11 @@ export function PersonalTab() {
   // get_my_authorization_context() falla, pero la pestaña Personal sigue abierta en ese caso
   // (useDashboardAccess) y personal_overview() puede haber respondido: sin esta excepción, a quien
   // sí carga horas se le esconderían sus semanas rechazadas o sin enviar sin ningún error visible.
-  const canLogHours = authzStatus === "error" || can("timesheet.create");
+  // La excepción vale solo si NUNCA se resolvió un contexto: en TanStack v5 un refetch fallido deja
+  // status "error" pero conserva los permisos en caché, y ahí la denegación sigue valiendo
+  // (`permissions` es {} únicamente cuando no hay datos).
+  const authzNeverResolved = authzStatus === "error" && Object.keys(permissions).length === 0;
+  const canLogHours = authzNeverResolved || can("timesheet.create");
   const payload = useMemo(() => {
     const vm = toPersonalViewModel(data);
     return canLogHours ? vm : { ...vm, compliance_weeks: [] };
