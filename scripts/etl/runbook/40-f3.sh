@@ -3,7 +3,7 @@
 # cuotas facturadas) y horas. Los conteos salen del manifiesto del snapshot (scripts/etl/snapshots/<base>.json); al 06/11/2026:
 # 155 encargos cliente, 107 administrativos (D36), 155 matrices y OT, 428 filas de plan (414 cuotas y 14 notas), 27 cuotas facturadas.
 #   --tracking-start AAAA-MM-DD (lunes)  fija TS_TRACKING_START_DATE al terminar F3 (D24); sin él, el paso lo avisa como pendiente.
-#   bash scripts/etl/runbook/40-f3.sh --env test|local [--run-id 0001] [--from <bloque>] [--dry-run] [--yes-local]
+#   bash scripts/etl/runbook/40-f3.sh --env test|local|production [--run-id 0001] [--from <bloque>] [--dry-run] [--yes-local]
 # Bloques: client-engagements administrative-engagements matrices work-orders hours
 # Cada bloque se verifica y su aceptación la escribe Marcelo (acta con el hash del bloque): sin aceptación el
 # siguiente no corre (la consola lo bloquea). En local, --yes-local acepta sin pausa (solo ensayo E1).
@@ -45,6 +45,14 @@ TECH_ADMIN_ID="$(rb_scalar "select s.auth_user_id from public.staff s join publi
 [[ "$TECH_ADMIN_ID" =~ ^[0-9a-f-]{36}$ ]] || rb_die "no se resolvió un único administrador bootstrap (admin/admin) como actor técnico"
 export TECH_ADMIN_ID
 rb_pass "F2 verificada, ${N_INACTIVE} bajas aplicadas y actor técnico resuelto"
+# cero_02 se editó en sitio (chk_engagements_legacy_approval admite funcion 0, 2 y 3): ningún pre-vuelo compara el cuerpo de la constraint, y una base reseteada con el cero_02 anterior fallaría a media carga
+# (CHECK violation en la primera administrativa de función 2, clasificada como RECONCILIACION_REQUERIDA). Se comprueba ANTES de escribir nada.
+# Se lee del manifiesto de F3 (rb_manifest_f3), no del de F2: en producción el de F2 (…_d41) no declara la clasificación y la comprobación se saltaría siempre (review de Greptile, PR #428).
+if [[ -n "$(rb_manifest_f3 f3.administrativeByPracticeFunction)" ]]; then
+  cdef="$(rb_scalar "select pg_get_constraintdef(oid) from pg_constraint where conname = 'chk_engagements_legacy_approval' and conrelid = 'public.engagements'::regclass")"
+  [[ "$cdef" == *"ARRAY[0, 2, 3]"* ]] || rb_die "chk_engagements_legacy_approval no admite las funciones 0, 2 y 3 (el destino se reseteó con un cero_02 anterior): repita el reset desde este árbol"
+  rb_pass "chk_engagements_legacy_approval admite las funciones 0, 2 y 3"
+fi
 rb_write_config 3
 
 rb_etl 3 validate

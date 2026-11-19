@@ -1,6 +1,6 @@
 # Runbook ETL F1 → F3 (Test y ensayo local)
 
-**Administrativos sin OT, decisión vigente 16/11/2026:** los 107 ya aprobados en legacy se importan aprobados, sin OT y sin fabricar firma/fecha EMS; sus líneas de horas conservan aprobación por el responsable asignado. Nuevos encargos EMS sin OT siguen requiriendo aprobación del encargo. Se agrega L1c y L9 v2; con D41 + `legacy-agreed-total-v1` son 31 controles. `lt01` y su sello se conservan. Preflight exige esquema actualizado; los issues paralelos de responsables aún deben integrarse antes de declarar ejecutable F3. Detalles, pruebas y comandos pendientes: [administrativos-sin-ot.md](administrativos-sin-ot.md). Los apartados históricos de abajo que presuponen aprobación automática sin procedencia o hablan de 28 controles no describen este contrato nuevo.
+**Administrativos sin OT, decisión vigente 16/11/2026:** los 107 ya aprobados en legacy se importan aprobados, sin OT y sin fabricar firma/fecha EMS; sus líneas de horas conservan aprobación por el responsable asignado. Nuevos encargos EMS sin OT siguen requiriendo aprobación del encargo. Se agrega L1c y L9 v2; con D41 + `legacy-agreed-total-v1` son 31 controles, y **32 desde el 18/11/2026** con L1d (conteo de las administrativas por práctica/función, que ahora salen del CSV). `lt01` y su sello se conservan. Preflight exige esquema actualizado; los issues paralelos de responsables aún deben integrarse antes de declarar ejecutable F3. Detalles, pruebas y comandos pendientes: [administrativos-sin-ot.md](administrativos-sin-ot.md). Los apartados históricos de abajo que presuponen aprobación automática sin procedencia o hablan de 28 controles no describen este contrato nuevo.
 
 **Actualización de roles 16/11/2026:** Karina Linares (`legacy:13`) se prepara con `secretariat_head` (Jefe de secretaría), espejo `manager`, sin cambiar categoría Gerente ni práctica/sociedad/programabilidad. Nueva base F2 privada: `scripts/etl/fase2.local-v5-secretaria.config.json`; entradas: `bugs/ETL/carga/fase4/inputs-v3-d41-secretaria.sha256`. F3 mantiene `scripts/etl/fase3.local-v6-total-legacy.config.json`. Usar un run-id nuevo; no reanudar `lt01`, no sobrescribir su L9 ni esperar la misma huella de personal. No se ejecutó ninguna carga con este rol. Los issues aplazados y la incompatibilidad técnica de las restricciones nuevas están detallados en `bugs/ETL/carga/fase4/decisiones_20261116.md`.
 
@@ -30,8 +30,30 @@ Tras decisión de Marcelo sobre las excepciones y orden explícita para otro ens
 
 Scripts que encadenan las tres consolas (`fase1.mjs`, `fase2.mjs`, `fase3.mjs`) con el reset, el paso manual
 de bajas, las verificaciones y la conciliación contra el legacy. Plan: `bugs/ETL/carga/fase4/plan_v1.md`.
-Destinos: `--env local` (ensayo E1) y `--env test` (ref fijo `slkqdcwwvmjtcbakajib`). **No existe destino de
-producción**: su ref está vetado y la consola F3 lo rechaza.
+Destinos: `--env local` (ensayo E1), `--env test` (ref fijo `slkqdcwwvmjtcbakajib`) y, desde el 18/11/2026,
+`--env production` (ref fijo `xcdcxtduotwgwmhxvsiz`). **Producción usa los mismos pasos y los mismos comandos que Test**
+(`run.sh --env production --run-id <id>`); lo único distinto es la habilitación: cada paso que escribe pide la frase
+`PRODUCCION <ref> <AAAA-MM-DD> <run-id>` (ref completo, fecha de hoy y corrida) y solo entonces exporta
+`ETL_PRODUCTION_ENABLE`, sin la cual F1, F2 y F3 se niegan a conectar aunque haya `ETL_F*_WINDOW_CONFIRMED` sueltos
+(`fase1-db.mjs`, `productionEnableProblems`). Además, `10-reset.sh` pide `RESET PRODUCCION <ref>` y `11-recover-reset.sh` la
+frase `DROP fund_request_number_seq <ref>`. Las claves públicas salen de `ETL_PROD_ENV_FILE` (por defecto
+`.env.production.local`), que no puede contener el ref de Test; el preflight de producción exige además que
+`supabase/migrations` sea idéntico a la rama de referencia de producción: `origin/main` por defecto, porque `docs/operations.md` dice que «main is production» y que llevar development a main es una promoción deliberada. Mientras main esté protegido y no se pueda promover, el operador declara la EXCEPCIÓN de forma explícita con `ETL_PRODUCTION_BASE_BRANCH=development` (el pre-vuelo la avisa en cada corrida; debe estar aprobada por el responsable del repositorio); cualquier otro valor se rechaza. Producción corre desde `feat/ETL` o desde la rama de referencia. La protección es contra el uso accidental (otra terminal, otra corrida,
+otro día), no contra un operador que fabrique la variable a propósito. Lovable sigue vetado en todos los destinos.
+
+Además, en producción (revisión adversarial del 18/11/2026):
+
+- **El código se vuelve a comprobar en cada paso que escribe**, no solo en el 00: la frase de ventana (`rb_confirm_window`) ejecuta antes
+  `rb_production_code_gate` (rama `feat/ETL` o la de referencia, árbol limpio, `HEAD == origin/<rama>` tras un fetch, y `scripts/etl` y `supabase/`
+  idénticos a `origin/<referencia>`). Así `run.sh --from 10` o `10-reset.sh` suelto no pueden aplicar otro esquema.
+- **El reset exige evidencia del respaldo**: `ETL_PROD_DUMP=<ruta del pg_dump>` (si no, la pregunta). Debe existir, pesar más de 1 MB, ser de las últimas
+  48 h y ser legible (`pg_restore --list` o cabecera de pg_dump); se registra su tamaño y SHA-256. También rechaza un `.env` de producción que defina
+  `SUPABASE_DB_URL`/`DB_URL`.
+- **El vínculo de la CLI se restaura al salir** de `10-reset.sh` y `11-recover-reset.sh` (el reset vincula `supabase` a xcdc); si no se puede, avisa con la orden manual.
+- `ENV_NAME` y `RUN_ID` no se leen del entorno; `--env=production` (con signo igual) se rechaza; `PGSERVICE`, `PGSERVICEFILE` y `PGHOSTADDR` heredados se borran.
+- La contraseña temporal del admin sigue la misma regla que la service_role: producción la descarta si no está etiquetada (`ETL_ADMIN_PASSWORD_TARGET=<ref>`).
+- Producción solo carga con los snapshots aprobados (`PROD_SNAPSHOT_F2` y `PROD_SNAPSHOT_F3` en `lib.sh`), y el paso 40 comprueba que
+  `chk_engagements_legacy_approval` admita las funciones 0, 2 y 3 antes de escribir nada.
 
 Se ejecutan en **Git Bash** (el `bash` de PowerShell puede ser el de WSL), en **una sola terminal** para toda la
 corrida.
@@ -46,7 +68,7 @@ corrida.
 | 30 | `30-f2.sh` | F2: `validate`/`preflight`/`load`, **`contain-emails`** (D40: deja como no entregables los correos `auth.role.changed` que encolan los roles de F2 y exige 0 pendientes), `verify`/`report`, segunda `load` sin cambios, sondeos opcionales (`--probe legacy:N`) | sí |
 | 35 | `35-bajas.sh` | Paso manual de las bajas (al 06/11: 151 activas / 16 inactivas, corte 2026-11-06), verificado por SQL contra el journal de F2; frase `APLICAR <n> BAJAS` | sí |
 | 40 | `40-f3.sh` | F3 por bloques con acta de aceptación escrita por Marcelo (`ACEPTO <bloque>`); incluye las cuotas facturadas (`--operation invoices`, D19) y, con `--tracking-start <lunes>`, fija `TS_TRACKING_START_DATE` (D24) | sí |
-| 50 | `50-reconcile.sh` | `reconcile-legacy` (contrato anterior: **25 controles**; contrato D41: **28**, con L8a–L8h de períodos, cierre/procedencia, líneas aprobadas, entradas vinculadas, sumas y ausencia de avisos), segunda pasada de F3 con huella md5 de las tablas del lote y L9 (huella por clave natural) contra un baseline del mismo snapshot, resumen sin PII | no (relecturas) |
+| 50 | `50-reconcile.sh` | `reconcile-legacy` (contrato anterior: **25 controles**; contrato D41: **28** (31 con `legacy-agreed-total-v1`, 32 con L1d desde el 18/11/2026), con L8a–L8h de períodos, cierre/procedencia, líneas aprobadas, entradas vinculadas, sumas y ausencia de avisos), segunda pasada de F3 con huella md5 de las tablas del lote y L9 (huella por clave natural) contra un baseline del mismo snapshot, resumen sin PII | no (relecturas) |
 | — | `run.sh` | Encadena los pasos con una pausa `SIGUE` entre cada uno | según paso |
 
 ```bash

@@ -11,6 +11,23 @@ describe("ETL fase 3: adaptador SQL", () => {
     const db = createFase3DbAdapter({ env: {} });
     await expect(db.createEngagements({ technicalAdminId: "actor", engagements: [engagement] })).rejects.toThrow(/aprobación legacy solo para administrativos/);
   });
+  // 18/11/2026: las administrativas pueden ser función 0 (Administrativa), 2 (Capacitación/Training) o 3 (Calidad); la 4 no existe.
+  // Con un psql falso inyectado: nunca se abre una conexión real. El guard deja pasar la función y el intento llega a «ejecutar SQL» (el psql falso falla al instante).
+  it.each([0, 2, 3])("la aprobación legacy admite la función %i: el guard previo no la rechaza y se llega a ejecutar el SQL", async (fn) => {
+    let psqlCalls = 0;
+    const execFileImpl = (_bin: string, _args: string[], _options: object, done: (error: Error | null, stdout?: string, stderr?: string) => void) => {
+      psqlCalls += 1; setImmediate(() => done(Object.assign(new Error("psql falso"), { code: "ENOENT" }), "", ""));
+      return { stdin: { end: () => undefined } };
+    };
+    const db = createFase3DbAdapter({ env: {}, execFileImpl } as never);
+    const message = await db.createEngagements({ technicalAdminId: "actor", engagements: [{ function: fn, workOrderRequired: false, internal: true, approvalRequired: true, sourceKey: "2027.10.1", legacyApprovalSource: "legacy:Source:2027.10.1" }] }).then(() => "", (error: Error) => error.message);
+    expect(message).not.toMatch(/aprobación legacy solo para administrativos/);
+    expect(psqlCalls).toBe(1);
+  });
+  it("la aprobación legacy sigue rechazando la función 4", async () => {
+    const db = createFase3DbAdapter({ env: {} });
+    await expect(db.createEngagements({ technicalAdminId: "actor", engagements: [{ function: 4, workOrderRequired: false, internal: true, approvalRequired: true, sourceKey: "2027.10.1", legacyApprovalSource: "legacy:Source:2027.10.1" }] })).rejects.toThrow(/aprobación legacy solo para administrativos/);
+  });
   it("no puede ejecutar una unidad sin actor técnico", async () => {
     const db = createFase3DbAdapter({ env: {} }); await expect(db.executeBlock({ block: "matrices", payload: {}, technicalAdminId: "" })).rejects.toThrow(/actor técnico/);
   });

@@ -63,6 +63,11 @@ export function validateManifestShape(raw, name) {
   // f3.hours (opcional; manifiestos anteriores al 06/11 no lo traen): ancla de las horas aprobadas que migran. Cada valor es null (sin declarar) o su cifra.
   if (hours !== undefined && (!hours || typeof hours !== "object" || !isCount(hours.rows) || !isCount(hours.persons) || !isCount(hours.engagements) || !(hours.total === null || /^\d+(\.\d+)?$/.test(String(hours.total))) || !(hours.lastWorkedDay === null || (typeof hours.lastWorkedDay === "string" && ISO_DATE.test(hours.lastWorkedDay)))
     || !hoursEntriesShapeOk(hours))) fail(name, "f3.hours inválido (rows, total, persons, engagements, lastWorkedDay y, si existen, entries y holiday.{rows,entries,hours})");
+  // f3.administrativeByPracticeFunction (opcional, 18/11/2026): {"<práctica>/<función>": n}; suma = f3.administrativeEngagements cuando éste está declarado.
+  const byClass = raw.f3.administrativeByPracticeFunction;
+  if (byClass !== undefined && (!byClass || typeof byClass !== "object" || Array.isArray(byClass)
+    || !Object.entries(byClass).every(([k, n]) => /^[0-7]\/[023]$/.test(k) && Number.isInteger(n) && n > 0)
+    || (raw.f3.administrativeEngagements !== null && Object.values(byClass).reduce((s, n) => s + n, 0) !== raw.f3.administrativeEngagements))) fail(name, "f3.administrativeByPracticeFunction inválido (claves «práctica/función», enteros > 0 que sumen f3.administrativeEngagements)");
   if (!expenses || !isCount(expenses.positive) || !isCount(expenses.zero) || !(expenses.totalUnits === null || /^\d+$/.test(String(expenses.totalUnits)))) fail(name, "f3.expenses inválido");
   if (!payments || !["plans", "rows", "billable", "notes"].every((key) => isCount(payments[key]))) fail(name, "f3.payments inválido");
   if (!endDates || !Array.isArray(endDates.allowed) || !endDates.allowed.length || !endDates.allowed.every((d) => ISO_DATE.test(d))) fail(name, "f3.endDates.allowed debe listar fechas AAAA-MM-DD");

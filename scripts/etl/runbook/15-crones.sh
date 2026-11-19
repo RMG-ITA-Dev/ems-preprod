@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Paso 15 — Pausa VERIFICADA de los crones de notificaciones (D24): después del reset (10) y antes de F1/F2/F3.
-#   bash scripts/etl/runbook/15-crones.sh --env test|local [--run-id 0001] [--dry-run]
+#   bash scripts/etl/runbook/15-crones.sh --env test|local|production [--run-id 0001] [--dry-run]
 # Los crones `notif-*` (envío y recordatorios por correo, campana) NO deben correr durante la migración: la carga masiva dispara correos
 # reales y, al reactivarlos, saldrían recordatorios por las cuotas vencidas. Los correos saldrán por Railway DESPUÉS de la migración.
 # El paso pausa los que estén activos (previa frase), verifica que ninguno quede activo y NO los reactiva: la reactivación es posterior

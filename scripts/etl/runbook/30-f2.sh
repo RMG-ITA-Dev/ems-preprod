@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Paso 30 — Fase 2: clientes, contactos y fichas/cuentas/roles (+ bootstrap). Las cifras esperadas salen del manifiesto del snapshot
 # (scripts/etl/snapshots/<base>.json): al 06/11/2026, 269 clientes y 167 fichas.
-#   bash scripts/etl/runbook/30-f2.sh --env test|local [--run-id 0001] [--probe legacy:N ...] [--dry-run]
+#   bash scripts/etl/runbook/30-f2.sh --env test|local|production [--run-id 0001] [--probe legacy:N ...] [--dry-run]
 # Contiene los correos auth.role.changed de las fichas creadas (D40) y verifica que no quede ninguno pendiente.
 # Reanudable: si el canal remoto se interrumpe, vuelva a ejecutarlo; `load` retoma desde el journal.
 # --probe legacy:N (repetible): sondeo de acceso de 2–3 cuentas activas de prácticas distintas (rota la clave al terminar).

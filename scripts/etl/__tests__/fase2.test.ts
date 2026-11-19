@@ -4,7 +4,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { EXPECTED, Fase2InputError, HEADERS, assertLegacyRoleMirror, detectCycles, parseCsv, resolveIndustryRef, topoOrder, validateClients, validateRates, validateRoleAssignment, validateServices } from "../fase2-input.mjs";
 import { writeJournal } from "../fase1.mjs";
-import { EXIT, createContext, journalPathFor, parseConfig, probeAccess, report, requireWindow, reservedClientMatches } from "../fase2.mjs";
+import { EXIT, createContext, guardConnectingCommand, journalPathFor, parseConfig, probeAccess, report, requireWindow, reservedClientMatches } from "../fase2.mjs";
 
 const header = (name: keyof typeof HEADERS) => HEADERS[name].join(",");
 const client = (ref: string, parent = "", relation = "") => `${ref},Cliente ${ref},,001,entidad,${parent},${relation},nacional,nit_propio,Industria,Dirección,true,`;
@@ -203,5 +203,30 @@ describe("ETL fase 2: sondeo de acceso (plan §4.5)", () => {
     await expect(probeAccess(ctx, "legacy:1")).rejects.toThrow(message as RegExp);
     expect(auth.calls.filter((c: any[]) => c[0] === "update")).toHaveLength(2);
     expect(ctx.journal.probes["legacy:1"].state).toBe("acceso_fallido");
+  });
+});
+
+// Revisión de comandos (18/11/2026): verify, probe-access y probe-close se conectan sin pasar por runPreflight; la guarda central también los cubre.
+describe("ETL fase 2: guarda de verify y sondeos", () => {
+  const ref = "xcdcxtduotwgwmhxvsiz";
+  const today = (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; })();
+  const conn = { PGHOST: "aws-0-us-west-2.pooler.supabase.com", PGUSER: `postgres.${ref}` };
+  const ctx = (env: Record<string, string>): any => ({ config: { environment: "production", expectedProjectRef: ref, supabaseUrl: `https://${ref}.supabase.co`, installationId: "f2-production-p001" }, env });
+
+  it("en producción, sin la habilitación del runbook ninguno de los tres comandos conecta", () => {
+    for (const command of ["verify", "probe-access", "probe-close"]) {
+      expect(() => guardConnectingCommand(ctx({ ...conn, ETL_F2_WINDOW_CONFIRMED: ref }), command), command).toThrow(/habilitación explícita/);
+    }
+  });
+  it("con la habilitación, verify solo lee; los sondeos (escriben en Auth) exigen además la ventana", () => {
+    const enabled = { ...conn, ETL_PRODUCTION_ENABLE: `${ref}|p001|${today}` };
+    expect(() => guardConnectingCommand(ctx(enabled), "verify")).not.toThrow();
+    for (const command of ["probe-access", "probe-close"]) {
+      expect(() => guardConnectingCommand(ctx(enabled), command), command).toThrow(/ETL_F2_WINDOW_CONFIRMED/);
+      expect(() => guardConnectingCommand(ctx({ ...enabled, ETL_F2_WINDOW_CONFIRMED: ref }), command), command).not.toThrow();
+    }
+  });
+  it("los demás comandos no pasan por esta guarda (validate, report y los que ya se guardan solos)", () => {
+    for (const command of ["validate", "report", "preflight", "load", "contain-emails"]) expect(() => guardConnectingCommand(ctx({}), command), command).not.toThrow();
   });
 });

@@ -6,6 +6,7 @@ import path from "node:path";
 import { acceptBlock, assertF2AuxiliaryFile, assertInputsUnchangedSinceProgress, assertPaymentCurrency, assertTarget, createContext, exitCodeFor, load, assertF2Origin, loadF2Maps, lockInstallation, parseConfig, STATES } from "../fase3.mjs";
 import { writeJournal } from "../fase1.mjs";
 import { journalPathFor } from "../fase2.mjs";
+import { localIsoDate } from "../fase1-db.mjs";
 import { fileURLToPath } from "node:url";
 
 const TEST_REF = "slkqdcwwvmjtcbakajib";
@@ -17,7 +18,8 @@ const LOCAL_F3 = { environment: "local", manifest: { snapshot: "TimeControlDB_20
 describe("ETL fase 3: consola y guardas", () => {
   it("admite únicamente destino local loopback y estados ordenados", () => { expect(parseConfig(config).expectedProjectRef).toBe("local"); expect(STATES.indexOf("VALIDADO")).toBeLessThan(STATES.indexOf("PREFLIGHT_VALIDADO")); });
   it("rechaza endpoints remotos con local, secretos y ambientes no habilitados", () => {
-    expect(() => parseConfig({ ...config, environment: "production" })).toThrow(/local\|test/);
+    expect(() => parseConfig({ ...config, environment: "staging" })).toThrow(/local\|test\|production/);
+    expect(() => parseConfig({ ...config, environment: "production" })).toThrow(/exige el ref/); // production con el ref «local» no se admite
     expect(() => parseConfig({ ...config, supabaseUrl: "https://x.supabase.co" })).toThrow(/loopback/);
     expect(() => parseConfig({ ...config, password: "no" })).toThrow(/desconocidas/);
   });
@@ -29,6 +31,28 @@ describe("ETL fase 3: consola y guardas", () => {
     expect(() => parseConfig({ ...test, expectedProjectRef: "ugqxfnrxvksiltwxzist", supabaseUrl: "https://ugqxfnrxvksiltwxzist.supabase.co" })).toThrow(/exige el ref/);
     expect(() => parseConfig({ ...test, supabaseUrl: "http://127.0.0.1:54321" })).toThrow(/exige supabaseUrl/);
     expect(() => parseConfig({ ...test, supabaseUrl: `https://${TEST_REF}.supabase.co.evil.test` })).toThrow(/exige supabaseUrl/);
+  });
+  it("habilita producción sólo con su ref y su URL exactos; nunca con el ref de Test, de Lovable ni de local", () => {
+    const PROD_REF = "xcdcxtduotwgwmhxvsiz";
+    const prod = { ...config, environment: "production", expectedProjectRef: PROD_REF, supabaseUrl: `https://${PROD_REF}.supabase.co`, installationId: "f3-production-p001" };
+    expect(parseConfig(prod).expectedProjectRef).toBe(PROD_REF);
+    expect(() => parseConfig({ ...prod, expectedProjectRef: TEST_REF, supabaseUrl: `https://${TEST_REF}.supabase.co` })).toThrow(/exige el ref/);
+    expect(() => parseConfig({ ...prod, expectedProjectRef: "ugqxfnrxvksiltwxzist", supabaseUrl: "https://ugqxfnrxvksiltwxzist.supabase.co" })).toThrow(/exige el ref/);
+    expect(() => parseConfig({ ...prod, expectedProjectRef: "local" })).toThrow(/exige el ref/);
+    expect(() => parseConfig({ ...prod, supabaseUrl: `https://${TEST_REF}.supabase.co` })).toThrow(/exige supabaseUrl/);
+    expect(() => parseConfig({ ...prod, supabaseUrl: `https://${PROD_REF}.supabase.co.evil.test` })).toThrow(/exige supabaseUrl/);
+  });
+  it("la guarda de destino de producción exige, además de la ventana, la habilitación explícita del runbook", () => {
+    const PROD_REF = "xcdcxtduotwgwmhxvsiz";
+    const prod = parseConfig({ ...config, environment: "production", expectedProjectRef: PROD_REF, supabaseUrl: `https://${PROD_REF}.supabase.co`, installationId: "f3-production-p001" });
+    const env = { PGHOST: "aws-1-us-west-1.pooler.supabase.com", PGUSER: `postgres.${PROD_REF}`, ETL_F3_WINDOW_CONFIRMED: PROD_REF };
+    const enable = `${PROD_REF}|p001|${localIsoDate()}`;
+    expect(() => assertTarget(prod, env)).toThrow(/habilitación explícita/);                                  // ventana sola no basta
+    expect(() => assertTarget(prod, { ...env, ETL_PRODUCTION_ENABLE: enable })).not.toThrow();
+    expect(() => assertTarget(prod, { ...env, ETL_PRODUCTION_ENABLE: `${TEST_REF}|p001|${localIsoDate()}` })).toThrow(/no nombra el ref/);
+    expect(() => assertTarget(prod, { ...env, ETL_PRODUCTION_ENABLE: `${PROD_REF}|p009|${localIsoDate()}` })).toThrow(/otra corrida/);
+    expect(() => assertTarget(prod, { ...env, ETL_F3_WINDOW_CONFIRMED: "", ETL_PRODUCTION_ENABLE: enable })).toThrow(/ETL_F3_WINDOW_CONFIRMED/);
+    expect(() => assertTarget(prod, { ...env, PGUSER: `postgres.${TEST_REF}`, ETL_PRODUCTION_ENABLE: enable })).toThrow(/PGUSER/);
   });
   it("la guarda de destino exige pooler, usuario postgres.<ref> y ventana confirmada en Test, y loopback en local", () => {
     const test = parseConfig({ ...config, environment: "test", expectedProjectRef: TEST_REF, supabaseUrl: `https://${TEST_REF}.supabase.co`, installationId: "f3-test-0001" });

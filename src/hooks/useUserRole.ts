@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
+import { assignUserRole } from "@/lib/assignUserRole";
 import { logger } from "@/lib/logger";
 import { handleError, ErrorCode, AppError } from "@/lib/error-handler";
 
@@ -38,7 +39,8 @@ interface UseUserRoleResult {
 }
 
 export function useUserRole(): UseUserRoleResult {
-  const { user } = useAuth();
+  const { user, session } = useAuth();
+  const accessToken = session?.access_token;
 
   const { data: userRole, isLoading, error, isError, refetch } = useQuery({
     queryKey: ["user_role", user?.id],
@@ -50,12 +52,25 @@ export function useUserRole(): UseUserRoleResult {
         );
       }
       
-      const { data, error } = await supabase
-        .from("user_roles")
-        .select("*")
-        .eq("user_id", user.id)
-        .maybeSingle();
-      
+      const readRole = () =>
+        supabase
+          .from("user_roles")
+          .select("*")
+          .eq("user_id", user.id)
+          .maybeSingle();
+
+      let { data, error } = await readRole();
+
+      // Red de seguridad (ya no va en el login): si la cuenta no tiene fila, `assign-user-role`
+      // la crea y se relee UNA vez. El trigger on_auth_user_created ya asigna el rol al crear la
+      // cuenta, así que esto solo corre en un caso raro (fila borrada a mano, cuenta anómala).
+      if (!error && !data && accessToken) {
+        const assigned = await assignUserRole(accessToken);
+        if (assigned) {
+          ({ data, error } = await readRole());
+        }
+      }
+
       if (error) {
         // Log and throw - this is a real error that should be visible
         logger.error("Failed to fetch user role:", error.message);

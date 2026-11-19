@@ -1,7 +1,7 @@
 // Reconciliación F3 contra el legacy (solo lectura, Fase 4 §7). Los totales esperados salen de los seis CSV con
 // aritmética entera escalada; los reales, de consultas agregadas a la base. El journal solo aporta identidades
 // (qué UUID corresponde a qué COT), nunca un valor esperado: así una carga no se valida contra su propia salida.
-import { isMigrableExecution, riskLevelFromLegacy } from "./fase3-input.mjs";
+import { administrativeClassificationCounts, formatClassificationCounts, isMigrableExecution, riskLevelFromLegacy } from "./fase3-input.mjs";
 import { budgetInOtCurrency, feeWithTax, consolidateExecutions, consolidateResolvedHours, decimalUnits, formatUnits } from "./fase3-transform.mjs";
 import { buildHistoryBlueprint } from "./fase3-history.mjs";
 
@@ -85,7 +85,7 @@ export function legacyExpectations({ inputs, staffByLegacyProfile, officeByStaff
   }
   const unmappedProfiles = [...new Set(kept.filter((row) => !staffByLegacyProfile.has(text(row.legacy_profile_id))).map((row) => text(row.legacy_profile_id)))];
   return {
-    riskLevelByCot, clientEngagements: BigInt(clientCots.length), administrativeEngagements: BigInt(inputs.administrativeEngagements.length), planHoursUnits: planHours,
+    riskLevelByCot, clientEngagements: BigInt(clientCots.length), administrativeEngagements: BigInt(inputs.administrativeEngagements.length), administrativeClassification: administrativeClassificationCounts(inputs.administrativeEngagements), planHoursUnits: planHours,
     expensesPositive: BigInt(positives.length), expensesZeroOmitted: BigInt(inputs.expenses.length - positives.length), expensesSourceUsd: sum(positives, (row) => decimalUnits(row.legacy_amount_usd)), expensesEmsUnits: sum(positives, emsExpenseUnits), expenseByCot,
     plans: BigInt(plansCount), installments: BigInt(billable.length), installmentsInvoiced: BigInt(invoicedRows.length), notes: BigInt(notes.length), feeByCot, originalByCot, financialContract,
     executionsMigrable: BigInt(migrable.length), executionsMigrableHours: sum(migrable, (row) => decimalUnits(row.legacy_hours)),
@@ -108,6 +108,9 @@ export function compareLegacyControls(expected, actual) {
   rows.push(eq("L1a", "encargos cliente en la base (por identidad del journal)", expected.clientEngagements, actual.clientEngagements));
   rows.push(eq("L1b", "encargos administrativos en la base", expected.administrativeEngagements, actual.administrativeEngagements));
   rows.push(eq("L1c", "administrativos aprobados legacy sin OT ni firma EMS", expected.administrativeEngagements, actual.administrativeApproved));
+  // L1d (18/11/2026): cuántas administrativas hay por práctica y función, contra el CSV (no contra el journal).
+  const actualClassification = Object.fromEntries((actual.administrativeByPracticeFunction ?? []).map(([key, count]) => [key, Number(count)]).sort(([a], [b]) => a.localeCompare(b)));
+  rows.push(eq("L1d", "administrativos por práctica/función (práctica/función:cantidad)", formatClassificationCounts(expected.administrativeClassification), formatClassificationCounts(actualClassification)));
   rows.push(eq("L3", "horas presupuestadas en matrices", formatUnits(expected.planHoursUnits), units(actual.matrixHours)));
   // L4: el nivel de riesgo de cada OT cargada es el que traduce su código legacy (por COT; nulo en la base cuenta como diferencia).
   const riskActual = new Map((actual.riskLevelByWo ?? []).map(([wo, level]) => [actual.cotByWo[wo], level]));

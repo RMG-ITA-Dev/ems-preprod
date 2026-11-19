@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Paso 35 — Paso manual posterior a F2: las fichas con baja pasan a inactivas.
-#   bash scripts/etl/runbook/35-bajas.sh --env test|local [--run-id 0001] [--dry-run]
+#   bash scripts/etl/runbook/35-bajas.sh --env test|local|production [--run-id 0001] [--dry-run]
 # Las cifras (corte de bajas, activas, inactivas, programables) salen del manifiesto del snapshot
 # (scripts/etl/snapshots/<base>.json); al 06/11/2026: corte 2026-11-06, 167 fichas = 151 activas + 16 inactivas.
 # Procedimiento de bugs/ETL/carga/fase2/cambios_manuales.md (opción A, SQL), automatizado y con control:
