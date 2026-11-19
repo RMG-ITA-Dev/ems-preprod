@@ -1768,6 +1768,7 @@
     "selectEngagement": "Select engagement",
     "searchEngagement": "Search engagement...",
     "noMatchingEngagements": "No matching engagements.",
+    "searchByFullCodeHint": "To find an engagement you are not assigned to, enter its full code (e.g. 2026.231.068).",
     "selectActivity": "Select activity",
     "admActivityPlaceholder": "ADM - Administrative",
     "weekDays": {

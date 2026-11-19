@@ -1,6 +1,7 @@
 import React from "react";
 import { describe, it, expect, vi, beforeAll } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { TimesheetEngagementCombobox } from "../TimesheetEngagementCombobox";
 import type { ApprovedEngagement } from "@/hooks/useTimesheetWeek";
 
@@ -172,5 +173,106 @@ describe("TimesheetEngagementCombobox (BUG 0220-57)", () => {
     expect(trigger).toBeDisabled();
     fireEvent.click(trigger);
     expect(screen.queryByPlaceholderText("timesheet.searchEngagement")).toBeNull();
+  });
+});
+
+// BUG 1113-230: lista inicial por asignación; el resto se encuentra con el código completo.
+describe("TimesheetEngagementCombobox — assigned engagements (BUG 1113-230)", () => {
+  const ASSIGNED = eng("a", "2026.111.001", "Auditoría Anual", "ACME Corp");
+  const UNASSIGNED = eng("b", "2026.231.068", "Precios de Transferencia", "AHK Bolivia");
+  const ADMIN = { ...eng("adm", "ADM_01", "Feriados", null), funcion: 0 };
+  const ALL = [ASSIGNED, UNASSIGNED, ADMIN];
+  const ASSIGNED_IDS = new Set(["a"]);
+
+  function renderCombobox(props: Partial<React.ComponentProps<typeof TimesheetEngagementCombobox>> = {}) {
+    const onValueChange = vi.fn();
+    render(
+      <TimesheetEngagementCombobox
+        engagements={ALL}
+        value=""
+        onValueChange={onValueChange}
+        assignedEngagementIds={ASSIGNED_IDS}
+        {...props}
+      />
+    );
+    return { onValueChange };
+  }
+
+  it("initially shows only assigned + administrative engagements, with the full-code hint", async () => {
+    const user = userEvent.setup();
+    renderCombobox();
+    await user.click(screen.getByRole("combobox"));
+    expect(screen.getByText("Auditoría Anual")).toBeTruthy();
+    expect(screen.getByText("Feriados")).toBeTruthy();
+    expect(screen.queryByText("Precios de Transferencia")).toBeNull();
+    expect(screen.getByText("timesheet.searchByFullCodeHint")).toBeTruthy();
+  });
+
+  it("does not reveal an unassigned engagement by a partial code", async () => {
+    const user = userEvent.setup();
+    renderCombobox();
+    await user.click(screen.getByRole("combobox"));
+    await user.type(screen.getByPlaceholderText("timesheet.searchEngagement"), "2026.231");
+    expect(screen.queryByText("Precios de Transferencia")).toBeNull();
+  });
+
+  it.each(["2026.231.068", "2026231068", "2026-231-068"])(
+    "reveals and selects an unassigned engagement by its full code (%s)",
+    async (code) => {
+      const user = userEvent.setup();
+      const { onValueChange } = renderCombobox();
+      await user.click(screen.getByRole("combobox"));
+      await user.type(screen.getByPlaceholderText("timesheet.searchEngagement"), code);
+      await user.click(screen.getByText("Precios de Transferencia"));
+      expect(onValueChange).toHaveBeenCalledWith("b");
+    },
+  );
+
+  it("resets the search when the popover closes", async () => {
+    const user = userEvent.setup();
+    renderCombobox();
+    await user.click(screen.getByRole("combobox"));
+    await user.type(screen.getByPlaceholderText("timesheet.searchEngagement"), "2026.231.068");
+    expect(screen.getByText("Precios de Transferencia")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("combobox"));
+    expect(screen.getByPlaceholderText("timesheet.searchEngagement")).toHaveValue("");
+    expect(screen.queryByText("Precios de Transferencia")).toBeNull();
+  });
+
+  it("keeps the trigger label of a selected unassigned engagement", () => {
+    renderCombobox({ value: "b" });
+    expect(screen.getByText("2026.231.068 - Precios de Transferencia")).toBeTruthy();
+  });
+
+  // Nombres largos: el trigger se limita a 2 líneas sin scroll horizontal y deja el nombre
+  // completo en el title (JSDOM no calcula layout; se fijan las clases y el title).
+  it("clamps a long selected label to 2 lines and exposes the full name in the title", () => {
+    const long = eng(
+      "long",
+      "2026.211.046",
+      "AGROPECUARIA FRANCESCA S.A. - Other Assurance Engagements - 2026.21.153",
+      "AGROPECUARIA FRANCESCA S.A.",
+    );
+    render(<TimesheetEngagementCombobox engagements={[long]} value="long" onValueChange={vi.fn()} />);
+    const trigger = screen.getByRole("combobox");
+    const fullLabel = "2026.211.046 - AGROPECUARIA FRANCESCA S.A. - Other Assurance Engagements - 2026.21.153";
+    expect(trigger).toHaveAttribute("title", fullLabel);
+    expect(trigger.className).toContain("whitespace-normal");
+    expect(trigger.className).toContain("max-w-[22rem]");
+    expect(screen.getByText(fullLabel).className).toContain("line-clamp-2");
+  });
+
+  it("has no title while nothing is selected", () => {
+    renderCombobox();
+    expect(screen.getByRole("combobox")).not.toHaveAttribute("title");
+  });
+
+  it("without assignedEngagementIds shows everything and no hint (previous behavior)", async () => {
+    const user = userEvent.setup();
+    renderCombobox({ assignedEngagementIds: undefined });
+    await user.click(screen.getByRole("combobox"));
+    expect(screen.getByText("Precios de Transferencia")).toBeTruthy();
+    expect(screen.queryByText("timesheet.searchByFullCodeHint")).toBeNull();
   });
 });

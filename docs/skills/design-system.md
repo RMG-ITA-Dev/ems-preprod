@@ -16,7 +16,9 @@ All colors are defined as HSL CSS variables in `src/index.css` and consumed via 
 |-------|-------------|-----|-----|-------|
 | `brand-teal` | `--brand-teal` | `186 100% 29%` | `#008795` | Primary theme color, sidebar background |
 | `brand-navy` | `--brand-navy` | `213 77% 25%` | `#0f3c73` | Text foreground, secondary role |
-| `brand-purple` | `--brand-purple` | `255 82% 65%` | `#7c3aed` | Primary action buttons (Add, Save), user name, switches |
+| `brand-purple` | `--brand-purple` | `255 82% 65%` | `#7c3aed` | Primary action buttons (Add, Save), switches |
+| `brand-purple-text` | `--brand-purple-text` | `255 82% 65%` | `#7c3aed` | Purple for **text only** (header user name). Same as `--brand-purple` in light; lighter in dark. Never as a background behind white text |
+| `brand-teal-text` | `--brand-teal-text` | `186 100% 29%` | `#008795` | Teal for **text only** (header brand; in dark mode only "EMS 2.0" uses it, "RuizmierGroup -" is `--foreground`). Same as `--primary` in light; lighter in dark. Never as a background behind white text |
 | `brand-gold` | `--brand-gold` | `41 76% 61%` | `#c9a040` | Accent highlights |
 | `brand-blue` | `--brand-blue` | `217 58% 39%` | `#355a8c` | Sidebar active highlight |
 | `brand-blue-light` | `--brand-blue-light` | `226 33% 57%` | `#7085a8` | Sidebar accent |
@@ -256,6 +258,8 @@ These tokens are NOT overridden in the current `.dark` class. Proposed additions
 | `--brand-teal` | `186 100% 29%` | `186 100% 35%` | `#009eb3` | Brighter for dark bg visibility |
 | `--brand-navy` | `213 77% 25%` | `213 60% 70%` | `#8aaccf` | Inverted: dark→light for readability as text |
 | `--brand-purple` | `255 82% 65%` | `255 80% 72%` | `#9b6ef5` | Slightly brighter for dark bg contrast |
+| `--brand-teal-text` | `186 100% 29%` | `186 55% 50%` | `#39b8c6` | Text only: 5.9:1 on `--card` (with `--primary` it was 4.5:1 and looked dull). `--primary` cannot be lightened: it is the background of buttons with white text |
+| `--brand-purple-text` | `255 82% 65%` | `255 70% 76%` | `#ac97ed` | Text only: 5.7:1 on `--card` (4.5:1 with `--brand-purple`). `--brand-purple` cannot be lightened: it is the background of Add/Save buttons |
 | `--brand-gold` | `41 76% 61%` | `41 80% 65%` | `#e8b832` | Slight brightness boost |
 | `--brand-gray` | `215 12% 40%` | `210 15% 55%` | `#7a8899` | Lighter for dark bg visibility |
 

@@ -169,6 +169,7 @@ const TimeSheet = () => {
     entries,
     engagements,
     activities,
+    assignedEngagementIds,
     isLoading,
     isError,
     error,
@@ -849,6 +850,7 @@ const TimeSheet = () => {
           adminActivityId={adminActivityId}
           isFullyApproved={isFullyApproved}
           assignmentWindows={assignmentSegments.data ?? undefined}
+          assignedEngagementIds={assignedEngagementIds}
         />
 
         {/* Actions */}

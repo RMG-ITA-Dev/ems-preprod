@@ -10,6 +10,7 @@ import {
   SCHEDULER_STAFF_TIMELINE_KEY,
   SCHEDULER_TIMESHEET_AUTHZ_KEY,
 } from "@/hooks/scheduler/keys";
+import { TIMESHEET_ASSIGNED_ENGAGEMENTS_KEY } from "@/hooks/useTimesheetWeek";
 import {
   computeAssignmentDiff,
   rpcRowToDraft,
@@ -126,6 +127,8 @@ export function useSaveEngagementAssignments() {
       void queryClient.invalidateQueries({ queryKey: [SCHEDULER_STAFF_TIMELINE_KEY] });
       void queryClient.invalidateQueries({ queryKey: [SCHEDULER_GAPS_KEY] });
       void queryClient.invalidateQueries({ queryKey: [SCHEDULER_TIMESHEET_AUTHZ_KEY] });
+      // BUG 1113-230: sugerencias por asignación del selector de la Hoja de Tiempo.
+      void queryClient.invalidateQueries({ queryKey: [TIMESHEET_ASSIGNED_ENGAGEMENTS_KEY] });
     },
     onError: (error: unknown) => {
       const code = findEasErrorCode(error);

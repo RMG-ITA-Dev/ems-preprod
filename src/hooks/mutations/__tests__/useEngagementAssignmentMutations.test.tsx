@@ -11,6 +11,7 @@ import {
   SCHEDULER_STAFF_TIMELINE_KEY,
   SCHEDULER_TIMESHEET_AUTHZ_KEY,
 } from "@/hooks/scheduler/keys";
+import { TIMESHEET_ASSIGNED_ENGAGEMENTS_KEY } from "@/hooks/useTimesheetWeek";
 import type { AssignmentDraft, PersistedAssignment } from "@/lib/engagementAssignments";
 import { useSaveEngagementAssignments } from "../useEngagementAssignmentMutations";
 
@@ -190,8 +191,9 @@ describe("useSaveEngagementAssignments", () => {
       SCHEDULER_STAFF_TIMELINE_KEY,
       SCHEDULER_GAPS_KEY,
       SCHEDULER_TIMESHEET_AUTHZ_KEY,
+      TIMESHEET_ASSIGNED_ENGAGEMENTS_KEY, // BUG 1113-230
     ]);
-    expect(invalidateSpy).toHaveBeenCalledTimes(6);
+    expect(invalidateSpy).toHaveBeenCalledTimes(7);
 
     invalidateSpy.mockClear();
     vi.mocked(supabase.rpc).mockResolvedValue({ data: null, error: new Error("boom") } as never);
@@ -203,7 +205,7 @@ describe("useSaveEngagementAssignments", () => {
         deletedIds: [],
       })
     ).rejects.toThrow();
-    expect(invalidateSpy).toHaveBeenCalledTimes(6);
+    expect(invalidateSpy).toHaveBeenCalledTimes(7);
   });
 
   it("preserves dirty state on failure — the caller must not clear drafts (error propagates, no partial-save toast masking)", async () => {

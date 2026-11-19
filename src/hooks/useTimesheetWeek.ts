@@ -5,6 +5,12 @@ import { getFiscalWeekNumber } from "@/lib/fiscalCalculations";
 import { useCurrentStaff } from "./useCurrentStaff";
 import { useLoggableEngagements, type LoggableEngagement } from "./useLoggableEngagements";
 import { useEffect } from "react";
+import { addDays } from "date-fns";
+
+// BUG 1113-230: margen alrededor de la semana mostrada para las sugerencias por asignación.
+const ASSIGNMENT_MARGIN_DAYS = 14;
+// Prefijo de query key; useEngagementAssignmentMutations lo invalida al guardar asignaciones.
+export const TIMESHEET_ASSIGNED_ENGAGEMENTS_KEY = "timesheet-assigned-engagements";
 
 // Types
 export interface TimesheetPeriod {
@@ -54,6 +60,11 @@ export interface TimesheetWeekData {
   entries: TimeEntry[];
   engagements: ApprovedEngagement[];
   activities: ActivityCode[];
+  /**
+   * BUG 1113-230: ids de encargos con asignación propia (±2 semanas de la semana mostrada).
+   * undefined = sin datos (cargando, error o sin staff) -> el selector no filtra.
+   */
+  assignedEngagementIds?: Set<string>;
   isLoading: boolean;
   isError: boolean;
   error: Error | null;
@@ -138,6 +149,35 @@ export function useTimesheetWeek(weekStartDate: Date, workDays: number = 5): Tim
     staleTime: 5 * 60 * 1000,
   });
 
+  // BUG 1113-230: encargos donde la persona tiene una asignación que toca la semana mostrada
+  // con un margen de ±2 semanas (cierres recientes y arranques próximos). Solo prioriza qué
+  // muestra el selector al abrirse -- no autoriza nada: la elegibilidad sigue siendo
+  // list_loggable_engagements. Cuenta cualquier estado salvo CANCELLED (las asignaciones
+  // nacen PROPOSED y casi nunca se confirman). `staff_id` explícito: el admin ve todas las
+  // filas por ea_admin_manage. Fail-open: si falla o aún no resolvió, devuelve undefined y el
+  // selector muestra la lista completa de siempre; por eso no entra en isLoading/isError.
+  const assignFromStr = toISODateString(addDays(weekStartDate, -ASSIGNMENT_MARGIN_DAYS));
+  const assignToStr = toISODateString(addDays(weekDates[weekDates.length - 1], ASSIGNMENT_MARGIN_DAYS));
+  const assignmentsQuery = useQuery({
+    queryKey: [TIMESHEET_ASSIGNED_ENGAGEMENTS_KEY, staffId, assignFromStr, assignToStr],
+    enabled: !!staffId,
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+    queryFn: async ({ signal }) => {
+      const { data, error } = await supabase
+        .from("engagement_assignments")
+        .select("engagement_id")
+        .eq("staff_id", staffId!)
+        .is("deleted_at", null)
+        .neq("status", "CANCELLED")
+        .lte("start_date", assignToStr)
+        .gte("end_date", assignFromStr)
+        .abortSignal(signal);
+      if (error) throw error;
+      return new Set((data ?? []).map((r) => r.engagement_id));
+    },
+  });
+
   // Fetch active activity codes
   const activitiesQuery = useQuery({
     queryKey: ["activity-codes-active"],
@@ -171,6 +211,7 @@ export function useTimesheetWeek(weekStartDate: Date, workDays: number = 5): Tim
     entries: entriesQuery.data || [],
     engagements: engagementsQuery.data || [],
     activities: activitiesQuery.data || [],
+    assignedEngagementIds: assignmentsQuery.isSuccess ? assignmentsQuery.data : undefined,
     isLoading:
       staffLoading ||
       periodQuery.isLoading ||

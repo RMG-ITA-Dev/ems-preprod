@@ -24,6 +24,9 @@ function formatEffectiveDate(fechaVigencia: string): string {
  * bare <div>, so touch users can reach the tooltip detail too (the mockup's hover-only
  * trigger would have left it unreachable on mobile).
  *
+ * Dark mode: border-border is 1.45:1 against the header (--card), so the chip outline vanished;
+ * dark:border-foreground/30 keeps it visible without touching the global --border token.
+ *
  * Never throws: renders a compact translated "unavailable" state on error/empty instead of
  * propagating, since AppHeader is app-wide (incl. focusMode) — mirrors RunningTimerChip.
  */
@@ -36,7 +39,7 @@ export function ExchangeRateIndicator() {
 
   if (isError || !rate) {
     return (
-      <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-border bg-muted/40 px-2.5 py-1 text-xs font-medium text-muted-foreground">
+      <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-border dark:border-foreground/30 bg-muted/40 px-2.5 py-1 text-xs font-medium text-muted-foreground">
         <ArrowLeftRight className="h-3.5 w-3.5 shrink-0" />
         <span>{t("header.exchangeRate.unavailable")}</span>
       </div>
@@ -49,7 +52,7 @@ export function ExchangeRateIndicator() {
         <button
           type="button"
           onClick={() => setOpen((prev) => !prev)}
-          className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-border bg-muted/40 px-2.5 py-1 text-xs font-medium text-foreground cursor-default hover:bg-muted/60 transition-colors"
+          className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-border dark:border-foreground/30 bg-muted/40 px-2.5 py-1 text-xs font-medium text-foreground cursor-default hover:bg-muted/60 transition-colors"
         >
           <ArrowLeftRight className="h-3.5 w-3.5 shrink-0 text-primary" />
           <span>{t("header.exchangeRate.compra", { value: formatRate(rate.compra, i18n.language) })}</span>

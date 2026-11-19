@@ -25,6 +25,7 @@ import {
   SCHEDULER_STAFF_TIMELINE_KEY,
   SCHEDULER_TIMESHEET_AUTHZ_KEY,
 } from "@/hooks/scheduler/keys";
+import { TIMESHEET_ASSIGNED_ENGAGEMENTS_KEY } from "@/hooks/useTimesheetWeek";
 import type { EngagementAssignmentRow } from "@/hooks/useEmsData";
 import type { GanttBarChange, GanttCanvasRow } from "../GanttCanvas";
 
@@ -214,7 +215,7 @@ describe("L2StaffGantt — Fase 7 drag/resize commit gate (rollback transacciona
     expect(toast.error).toHaveBeenCalledTimes(1);
     expect(toast.error).toHaveBeenCalledWith("engagement.assignments.errors.outOfEngagementRange");
 
-    expect(invalidateSpy).toHaveBeenCalledTimes(6);
+    expect(invalidateSpy).toHaveBeenCalledTimes(7);
     const keys = invalidateSpy.mock.calls.map((c) => (c[0] as { queryKey: unknown[] }).queryKey[0]);
     expect(keys).toEqual([
       "engagementAssignments",
@@ -223,6 +224,7 @@ describe("L2StaffGantt — Fase 7 drag/resize commit gate (rollback transacciona
       SCHEDULER_STAFF_TIMELINE_KEY,
       SCHEDULER_GAPS_KEY,
       SCHEDULER_TIMESHEET_AUTHZ_KEY,
+      TIMESHEET_ASSIGNED_ENGAGEMENTS_KEY, // BUG 1113-230
     ]);
     expect(supabase.rpc).toHaveBeenCalledTimes(1);
   });

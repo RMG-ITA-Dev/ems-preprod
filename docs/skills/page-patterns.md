@@ -242,13 +242,26 @@ Fixed at bottom (from `src/components/layout/MobileBottomNav.tsx`):
 
 | Zone | Content |
 |------|---------|
-| **Left** | Sidebar trigger (desktop) + page title (`text-sm md:text-base font-semibold`) |
-| **Center** | Brand name ("RuizmierGroup - EMS 2.0") — hidden on mobile |
-| **Right** | Running timer chip, notification bell, user display name (`text-brand-purple font-bold`), avatar dropdown |
+| **Left** | Sidebar trigger (desktop) + page title (`text-sm md:text-base font-semibold`, truncated) |
+| **Center** | Brand name ("RuizmierGroup - EMS 2.0") from `xl`. Below `xl`, the logo only when the sidebar is not on screen (< `md`, focus mode, or sidebar collapsed) — the expanded sidebar already shows it |
+| **Right** | Running timer chip, exchange rate chip, notification bell, theme toggle (from `sm`), user display name (`text-brand-purple font-bold`, from `lg`, `max-w-48` truncated), avatar dropdown |
+
+The right zone must **not** have `min-w-0`: its `1fr` track keeps at least the width of its
+content, so on narrow screens the title gives way (truncates) instead of the right zone
+overlapping the brand.
+
+| Width | Brand | User name | Theme toggle |
+|-------|-------|-----------|--------------|
+| < `sm` (phone portrait) | Logo | Avatar menu | Avatar menu |
+| `sm`–`md` (phone landscape) | Logo | Avatar menu | Bar |
+| `md`–`lg` (tablet) | Logo only if sidebar hidden | Avatar menu | Bar |
+| `lg`–`xl` (small laptop) | Logo only if sidebar hidden | Bar | Bar |
+| ≥ `xl` | Full name | Bar | Bar |
 
 Avatar dropdown includes:
 - User name + email
 - Staff linkage status (linked/not linked)
+- Theme options (only below `sm`, where the bar hides the toggle)
 - Sign Out (destructive text)
 
 ---
@@ -262,7 +275,7 @@ Avatar dropdown includes:
 | Page padding | `p-3` | `p-6` |
 | Bottom padding | `pb-20` (nav clearance) | `pb-6` |
 | DataTable | Card view | Table view |
-| Brand in header | Hidden | Visible |
+| Brand in header | Logo | Full name from `xl`; below, logo only if the sidebar is hidden |
 | Font | IBM Plex Sans Condensed | IBM Plex Sans |
 | Form buttons | Full-width stacked | Side-by-side, auto-width |
 | Form grid | 1 column | 2-4 columns |

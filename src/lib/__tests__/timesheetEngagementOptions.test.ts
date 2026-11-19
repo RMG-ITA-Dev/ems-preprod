@@ -1,5 +1,10 @@
 import { describe, it, expect } from "vitest";
-import { sortEngagements, engagementCoversDate } from "../timesheetEngagementOptions";
+import {
+  sortEngagements,
+  engagementCoversDate,
+  normalizeEngagementCode,
+  selectEngagementOptions,
+} from "../timesheetEngagementOptions";
 import type { ApprovedEngagement } from "@/hooks/useTimesheetWeek";
 
 function eng(
@@ -90,5 +95,64 @@ describe("engagementCoversDate (BUG 1028-217)", () => {
     expect(engagementCoversDate({ start_date: null, end_date: null }, D)).toBe(true);
     expect(engagementCoversDate({ start_date: null, end_date: D }, "2026-01-01")).toBe(true);
     expect(engagementCoversDate({ start_date: D, end_date: null }, "2027-01-01")).toBe(true);
+  });
+});
+
+// BUG 1113-230: lista inicial por asignación + búsqueda por código completo tolerante.
+describe("normalizeEngagementCode (BUG 1113-230)", () => {
+  it("ignores case, spaces, dots and dashes", () => {
+    for (const v of ["2026.231.068", "2026231068", "2026-231-068", " 2026 . 231 . 068 "]) {
+      expect(normalizeEngagementCode(v)).toBe("2026231068");
+    }
+    expect(normalizeEngagementCode("ADM_01")).toBe(normalizeEngagementCode("adm_01"));
+  });
+});
+
+describe("selectEngagementOptions (BUG 1113-230)", () => {
+  const assigned = eng("a", "2026.111.001", "Auditoría", "ACME");
+  const other = eng("b", "2026.231.068", "Precios de transferencia", "AHK Bolivia");
+  const admin = { ...eng("adm", "ADM_01", "Feriados", null), funcion: 0 };
+  const training = { ...eng("cap", "CAP_01", "Capacitación", null), funcion: 2 };
+  const noCode = eng("nc", null, "Sin código", "Beta");
+  const available = [assigned, other, admin, training, noCode];
+  const ids = (list: { engagement_id: string }[]) => list.map((e) => e.engagement_id);
+
+  it("returns everything unchanged when assignedIds is undefined (fail-open)", () => {
+    expect(selectEngagementOptions(available, undefined, "")).toBe(available);
+  });
+
+  it("with an empty search shows assigned + administrative engagements only", () => {
+    expect(ids(selectEngagementOptions(available, new Set(["a"]), ""))).toEqual(["a", "adm", "cap"]);
+  });
+
+  it("with no assignments shows only administrative engagements", () => {
+    expect(ids(selectEngagementOptions(available, new Set(), ""))).toEqual(["adm", "cap"]);
+  });
+
+  it.each(["2026.231.068", "2026231068", "2026-231-068", " 2026.231.068 "])(
+    "admits an unassigned engagement by its full code (%s)",
+    (q) => {
+      expect(ids(selectEngagementOptions(available, new Set(["a"]), q))).toEqual(["a", "b", "adm", "cap"]);
+    },
+  );
+
+  it.each(["2026.231", "Precios", "AHK", "231.068"])(
+    "never reveals an unassigned engagement by a partial code, name or client (%s)",
+    (q) => {
+      expect(ids(selectEngagementOptions(available, new Set(["a"]), q))).not.toContain("b");
+    },
+  );
+
+  it("never matches an engagement with a null code", () => {
+    expect(ids(selectEngagementOptions(available, new Set(), "Sin código"))).not.toContain("nc");
+  });
+
+  it("keeps the input order and does not duplicate an assigned engagement matched by code", () => {
+    const result = ids(selectEngagementOptions(available, new Set(["a", "b"]), "2026.231.068"));
+    expect(result).toEqual(["a", "b", "adm", "cap"]);
+  });
+
+  it("only searches inside `available` (an engagement out of the week is not revealed)", () => {
+    expect(selectEngagementOptions([assigned], new Set(["a"]), "2026.231.068")).toEqual([assigned]);
   });
 });
