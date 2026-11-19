@@ -132,7 +132,9 @@ describe("PersonalTab", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     dashboardState = baseDashboardState();
-    mockCan = () => false;
+    // 1113-232: los avisos de horas solo aplican con `timesheet.create`; el caso por defecto
+    // es alguien que registra horas. PT17 cubre al que no.
+    mockCan = (key) => key === "timesheet.create";
   });
 
   it("PT1: sin ficha de personal -> estado vacío explícito", () => {
@@ -338,7 +340,7 @@ describe("PersonalTab", () => {
     const { rerender } = render(<PersonalTab />, { wrapper: createWrapper() });
     expect(screen.queryByText("dashboard.personal.management.title")).not.toBeInTheDocument();
 
-    mockCan = (key) => key === "timesheet_approval.approve";
+    mockCan = (key) => key === "timesheet_approval.approve" || key === "timesheet.create";
     rerender(<PersonalTab />);
     expect(screen.getByText("dashboard.personal.management.title")).toBeInTheDocument();
     const link = screen.getByText("dashboard.personal.management.approvals").closest("a");
@@ -507,5 +509,73 @@ describe("PersonalTab", () => {
     // BOB sigue presente (siempre se sintetiza) aunque el RPC no haya mandado su bucket.
     expect(screen.getByText("dashboard.personal.funds.currency.bob")).toBeInTheDocument();
     expect(screen.getByText("dashboard.personal.funds.currency.usd")).toBeInTheDocument();
+  });
+
+  // 1113-232: quien no registra horas (su rol no tiene `timesheet.create`) no ve ningún aviso
+  // de horas, aunque el RPC entregue semanas pendientes; el resto de la pestaña no cambia.
+  function pendingHoursPayload() {
+    const week = (week_start: string, week_end: string, status: ComplianceWeekStatus, saved_hours: number, deadline: string | null) => ({
+      week_start,
+      week_end,
+      status,
+      saved_hours,
+      approved_hours: 0,
+      period_id: status === "NOT_LOGGED" || status === "NOT_SUBMITTED" ? null : `p-${week_start}`,
+      deadline,
+      submitted_at: status === "REJECTED" ? "2026-09-15T00:00:00Z" : null,
+      review_notes: [],
+    });
+    return payloadWith({
+      compliance_weeks: [
+        week("2026-09-07", "2026-09-13", "NOT_SUBMITTED", 16, null),
+        week("2026-09-14", "2026-09-20", "REJECTED", 8, null),
+        week("2026-09-21", "2026-09-27", "NOT_LOGGED", 0, "2026-09-30"),
+      ],
+      fund_requests: [
+        {
+          fund_request_id: "fr-old",
+          request_number: "SF-090",
+          purpose: null,
+          status: "fondos_entregados",
+          request_currency: "BOB",
+          due_back_date: "2026-09-10",
+          amounts_by_currency: [],
+          expenses: [],
+        },
+      ],
+    });
+  }
+
+  it("PT17: sin timesheet.create no aparece ningún aviso de horas; fondos y asignaciones siguen", () => {
+    mockCan = () => false;
+    mockUsePersonalOverview.mockReturnValue({ isLoading: false, isError: false, data: pendingHoursPayload() });
+    const { container } = render(<PersonalTab />, { wrapper: createWrapper() });
+    const html = container.innerHTML;
+
+    expect(screen.queryByText("dashboard.personal.compliance.title")).not.toBeInTheDocument();
+    expect(html).not.toContain("dashboard.personal.compliance.openTimesheet");
+    expect(html).not.toContain("dashboard.personal.deadlines.timesheetDue");
+    expect(html).not.toContain("dashboard.personal.attention.timesheetRejected");
+    expect(html).not.toContain("dashboard.personal.attention.timesheetNotSubmitted");
+    expect(html).not.toContain("dashboard.personal.kpi.weeklyStatus");
+    expect(html).not.toContain("dashboard.personal.kpi.remaining");
+
+    expect(screen.getByText("dashboard.personal.kpi.thisWeek")).toBeInTheDocument();
+    expect(screen.getByText("dashboard.personal.kpi.nextAssignment")).toBeInTheDocument();
+    expect(html).toContain("dashboard.personal.attention.fundOverdue");
+  });
+
+  it("PT18: con timesheet.create los avisos de horas se mantienen", () => {
+    mockUsePersonalOverview.mockReturnValue({ isLoading: false, isError: false, data: pendingHoursPayload() });
+    const { container } = render(<PersonalTab />, { wrapper: createWrapper() });
+    const html = container.innerHTML;
+
+    expect(screen.getByText("dashboard.personal.compliance.title")).toBeInTheDocument();
+    expect(html).toContain("dashboard.personal.deadlines.timesheetDue(date=30/09/2026)");
+    expect(html).toContain("dashboard.personal.attention.timesheetRejected(week=14/09/2026)");
+    expect(html).toContain("dashboard.personal.attention.timesheetNotSubmitted(week=07/09/2026,hours=16)");
+    expect(html).toContain("dashboard.personal.kpi.weeklyStatus");
+    expect(html).toContain("dashboard.personal.kpi.remaining");
+    expect(html).toContain("dashboard.personal.attention.fundOverdue");
   });
 });

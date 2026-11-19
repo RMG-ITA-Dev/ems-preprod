@@ -105,7 +105,16 @@ export function PersonalTab() {
     throw new Error(message);
   }
 
-  const payload = useMemo(() => toPersonalViewModel(data), [data]);
+  // 1113-232: registrar horas lo decide el rol a través de `timesheet.create`. Sin ese permiso
+  // ningún aviso de horas aplica: se vacían las semanas de cumplimiento en un solo punto, y con
+  // eso desaparecen los ítems de atención de timesheet (incluidas las semanas REJECTED, que sin
+  // permiso no se pueden corregir), los vencimientos `timesheetDue` y el estado semanal del KPI.
+  // Los datos no se tocan: si el rol recupera el permiso, los avisos vuelven solos.
+  const canLogHours = can("timesheet.create");
+  const payload = useMemo(() => {
+    const vm = toPersonalViewModel(data);
+    return canLogHours ? vm : { ...vm, compliance_weeks: [] };
+  }, [data, canLogHours]);
   const attentionItems = useMemo(() => buildAttentionItems(payload), [payload]);
   const deadlines = useMemo(() => buildUpcomingDeadlines(payload), [payload]);
   const functionGroups = useMemo(() => groupByFunction(payload.current_week_engagements), [payload]);
@@ -211,11 +220,13 @@ export function PersonalTab() {
                 {t("dashboard.personal.kpi.forecastHours", { hours: Math.round(payload.current_week.forecast_hours) })}
               </p>
             )}
-            <p className="text-xs text-muted-foreground">
-              {t("dashboard.personal.kpi.remaining", {
-                hours: Math.round(remainingHours(payload.current_week.planned_hours, payload.current_week.saved_hours)),
-              })}
-            </p>
+            {canLogHours && (
+              <p className="text-xs text-muted-foreground">
+                {t("dashboard.personal.kpi.remaining", {
+                  hours: Math.round(remainingHours(payload.current_week.planned_hours, payload.current_week.saved_hours)),
+                })}
+              </p>
+            )}
             {payload.current_week.approved_hours > 0 && (
               <p className="text-xs text-success">
                 {t("dashboard.personal.kpi.approvedHours", { hours: Math.round(payload.current_week.approved_hours) })}
@@ -385,7 +396,8 @@ export function PersonalTab() {
         </CardContent>
       </Card>
 
-      {/* Cumplimiento de timesheets */}
+      {/* Cumplimiento de timesheets (1113-232: solo para quien registra horas) */}
+      {canLogHours && (
       <Card className={CARD_CLASS}>
         <CardHeader className="pb-3">
           <CardTitle className="text-sm font-medium">{t("dashboard.personal.compliance.title")}</CardTitle>
@@ -452,6 +464,7 @@ export function PersonalTab() {
           )}
         </CardContent>
       </Card>
+      )}
 
       {/* Fondos y rendiciones / Próximos vencimientos / Análisis histórico, una fila de 3 columnas */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
