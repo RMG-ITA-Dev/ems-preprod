@@ -129,13 +129,16 @@ rb_check_anon_key_ref() { rb_check_key_ref "anon key pública" "$SUPABASE_ANON_K
 # de claves solo se descubriría en el login de F1, DESPUÉS de crear el staff y la cuenta de Auth. Por eso, en producción se prueba contra el endpoint público de Auth del propio proyecto
 # (GET /auth/v1/settings con la cabecera apikey): 200 = el proyecto la acepta; 401/403 = es de otro proyecto o no vale; cualquier otra cosa (sin red, 5xx) = no se pudo verificar y no se
 # continúa (falla cerrada). Solo lectura, sin datos, y la clave viaja por el entorno del proceso (nunca por argv ni en pantalla).
+# NO usar process.exit() dentro del then: en Windows con Node 24, contra la red real, el proceso termina con la aserción de libuv (UV_HANDLE_CLOSING, exit 3221226505) DESPUÉS de recibir la respuesta,
+# y el pre-vuelo fallaba cerrado aunque la clave fuera válida (diagnóstico del 19/11 contra xcdc: 6/6 fallos con process.exit, 3/3 aciertos con process.exitCode). Contra un servidor local no se reproduce.
+# Se fija process.exitCode y se deja que el proceso termine solo (el cuerpo se cancela sin leerlo).
 rb_verify_public_key() {   # rb_verify_public_key <url del proyecto> <clave pública>
   local rc=0
   BASE_URL="$1" KEY="$2" node -e '
     const base = String(process.env.BASE_URL).replace(/\/$/, "");
     fetch(base + "/auth/v1/settings", { headers: { apikey: process.env.KEY }, signal: AbortSignal.timeout(15000) })
-      .then((r) => process.exit(r.status === 200 ? 0 : (r.status === 401 || r.status === 403) ? 3 : 4))
-      .catch(() => process.exit(4));
+      .then(async (r) => { await r.body?.cancel().catch(() => {}); process.exitCode = r.status === 200 ? 0 : (r.status === 401 || r.status === 403) ? 3 : 4; })
+      .catch(() => { process.exitCode = 4; });
   ' || rc=$?
   case "$rc" in
     0) rb_pass "anon key pública aceptada por el endpoint de Auth de ${PROJECT_REF}" ;;
@@ -149,13 +152,16 @@ rb_verify_public_key() {   # rb_verify_public_key <url del proyecto> <clave púb
 # Se prueba contra la Admin API del propio proyecto con las mismas cabeceras que usa supabase-js (apikey y Authorization): GET /auth/v1/admin/users/<uuid inexistente>. 404 (o 200) = la acepta como
 # service_role; 401/403 = es de otro proyecto, no es service_role o no vale; cualquier otra cosa (sin red, 5xx) = no se pudo verificar y no se continúa. Es solo lectura, NO devuelve datos de nadie
 # (el uuid no existe) y el cuerpo de la respuesta ni siquiera se lee. La clave viaja por el entorno del proceso, nunca por argv ni en pantalla.
+# NO usar process.exit() dentro del then: en Windows con Node 24, contra la red real, el proceso termina con la aserción de libuv (UV_HANDLE_CLOSING, exit 3221226505) DESPUÉS de recibir la respuesta,
+# y el pre-vuelo fallaba cerrado aunque la clave fuera válida (diagnóstico del 19/11 contra xcdc: 6/6 fallos con process.exit, 3/3 aciertos con process.exitCode). Contra un servidor local no se reproduce.
+# Se fija process.exitCode y se deja que el proceso termine solo (el cuerpo se cancela sin leerlo).
 rb_verify_service_key() {   # rb_verify_service_key <url del proyecto> <service_role key>
   local rc=0
   BASE_URL="$1" KEY="$2" node -e '
     const base = String(process.env.BASE_URL).replace(/\/$/, "");
     fetch(base + "/auth/v1/admin/users/00000000-0000-0000-0000-000000000000", { headers: { apikey: process.env.KEY, Authorization: "Bearer " + process.env.KEY }, signal: AbortSignal.timeout(15000) })
-      .then((r) => process.exit((r.status === 404 || r.status === 200) ? 0 : (r.status === 401 || r.status === 403) ? 3 : 4))
-      .catch(() => process.exit(4));
+      .then(async (r) => { await r.body?.cancel().catch(() => {}); process.exitCode = (r.status === 404 || r.status === 200) ? 0 : (r.status === 401 || r.status === 403) ? 3 : 4; })
+      .catch(() => { process.exitCode = 4; });
   ' || rc=$?
   case "$rc" in
     0) rb_pass "service_role key aceptada por la Admin API de ${PROJECT_REF}" ;;

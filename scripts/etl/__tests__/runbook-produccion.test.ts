@@ -322,6 +322,9 @@ describe("producción: la anon key opaca se verifica contra el endpoint de Auth 
     expect(lb.indexOf(call)).toBeGreaterThan(lb.indexOf("    rb_check_anon_key_ref\n") === -1 ? lb.indexOf("    rb_check_anon_key_ref\r\n") : lb.indexOf("    rb_check_anon_key_ref\n"));
     const fn = /rb_verify_public_key\(\) \{[\s\S]*?\r?\n\}/.exec(lb)?.[0] ?? "";
     expect(fn).toContain('BASE_URL="$1" KEY="$2" node -e');
+    // Windows + Node 24: process.exit() dentro del then revienta con UV_HANDLE_CLOSING contra la red real (no se reproduce con un servidor local, por eso se vigila aquí).
+    expect(fn).not.toContain("process.exit(");
+    expect(fn).toContain("process.exitCode");
     expect(fn).not.toMatch(/node -e '[\s\S]*\$2[\s\S]*' (\$|")/);
   });
 });
@@ -375,7 +378,11 @@ describe("producción: la service_role opaca se verifica contra la Admin API del
     expect(lb).toContain(call);
     expect(lb.indexOf(call)).toBeGreaterThan(lb.indexOf('rb_check_key_ref "service_role key" "$SUPABASE_SERVICE_ROLE_KEY"'));
     expect(lb.indexOf(call)).toBeLessThan(lb.indexOf('export ETL_SERVICE_KEY_TARGET="$PROJECT_REF"'));
-    expect(/rb_verify_service_key\(\) \{[\s\S]*?\r?\n\}/.exec(lb)?.[0] ?? "").toContain('BASE_URL="$1" KEY="$2" node -e');
+    const fn = /rb_verify_service_key\(\) \{[\s\S]*?\r?\n\}/.exec(lb)?.[0] ?? "";
+    expect(fn).toContain('BASE_URL="$1" KEY="$2" node -e');
+    // Windows + Node 24: process.exit() dentro del then revienta con UV_HANDLE_CLOSING contra la red real (no se reproduce con un servidor local, por eso se vigila aquí).
+    expect(fn).not.toContain("process.exit(");
+    expect(fn).toContain("process.exitCode");
   });
 });
 
