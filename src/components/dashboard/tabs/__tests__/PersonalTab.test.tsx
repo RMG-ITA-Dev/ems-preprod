@@ -64,8 +64,10 @@ vi.mock("@/hooks/usePersonalOverview", () => ({
 }));
 
 let mockCan = (_key: string) => false;
+let mockAuthzStatus: "loading" | "error" | "no-role" | "ready" = "ready";
 vi.mock("@/hooks/useAuthorization", () => ({
   useAuthorization: () => ({
+    status: mockAuthzStatus,
     can: (key: string) => mockCan(key),
     scope: () => null,
     isLoading: false,
@@ -135,6 +137,7 @@ describe("PersonalTab", () => {
     // 1113-232: los avisos de horas solo aplican con `timesheet.create`; el caso por defecto
     // es alguien que registra horas. PT17 cubre al que no.
     mockCan = (key) => key === "timesheet.create";
+    mockAuthzStatus = "ready";
   });
 
   it("PT1: sin ficha de personal -> estado vacío explícito", () => {
@@ -577,5 +580,33 @@ describe("PersonalTab", () => {
     expect(html).toContain("dashboard.personal.kpi.weeklyStatus");
     expect(html).toContain("dashboard.personal.kpi.remaining");
     expect(html).toContain("dashboard.personal.attention.fundOverdue");
+  });
+
+  // Review de Codex en el PR: `can()` es fail-closed, así que un fallo de
+  // get_my_authorization_context() se leía como "no registra horas" y escondía los avisos de
+  // quien sí los necesita. Solo una denegación resuelta los oculta.
+  it("PT19: si la autorización falla, los avisos de horas se conservan", () => {
+    mockAuthzStatus = "error";
+    mockCan = () => false;
+    mockUsePersonalOverview.mockReturnValue({ isLoading: false, isError: false, data: pendingHoursPayload() });
+    const { container } = render(<PersonalTab />, { wrapper: createWrapper() });
+    const html = container.innerHTML;
+
+    expect(screen.getByText("dashboard.personal.compliance.title")).toBeInTheDocument();
+    expect(html).toContain("dashboard.personal.deadlines.timesheetDue(date=30/09/2026)");
+    expect(html).toContain("dashboard.personal.attention.timesheetRejected(week=14/09/2026)");
+    expect(html).toContain("dashboard.personal.attention.timesheetNotSubmitted(week=07/09/2026,hours=16)");
+    expect(html).toContain("dashboard.personal.kpi.weeklyStatus");
+    expect(html).toContain("dashboard.personal.kpi.remaining");
+  });
+
+  it("PT20: una denegación resuelta sin rol (no-role) oculta los avisos de horas", () => {
+    mockAuthzStatus = "no-role";
+    mockCan = () => false;
+    mockUsePersonalOverview.mockReturnValue({ isLoading: false, isError: false, data: pendingHoursPayload() });
+    const { container } = render(<PersonalTab />, { wrapper: createWrapper() });
+
+    expect(screen.queryByText("dashboard.personal.compliance.title")).not.toBeInTheDocument();
+    expect(container.innerHTML).not.toContain("dashboard.personal.deadlines.timesheetDue");
   });
 });

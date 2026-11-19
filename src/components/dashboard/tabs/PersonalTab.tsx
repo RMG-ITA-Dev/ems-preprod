@@ -89,7 +89,7 @@ const FUND_STATUS_KEY: Record<string, string> = {
 export function PersonalTab() {
   const { t } = useTranslation();
   const { startDateStr, endDateStr } = useDashboard();
-  const { can } = useAuthorization();
+  const { can, status: authzStatus } = useAuthorization();
   const { data, isLoading, isError, error } = usePersonalOverview(startDateStr, endDateStr);
   const [attentionExpanded, setAttentionExpanded] = useState(false);
   const [selectedWeekIndex, setSelectedWeekIndex] = useState<number | null>(null);
@@ -110,7 +110,11 @@ export function PersonalTab() {
   // eso desaparecen los ítems de atención de timesheet (incluidas las semanas REJECTED, que sin
   // permiso no se pueden corregir), los vencimientos `timesheetDue` y el estado semanal del KPI.
   // Los datos no se tocan: si el rol recupera el permiso, los avisos vuelven solos.
-  const canLogHours = can("timesheet.create");
+  // Solo una denegación RESUELTA oculta los avisos. `can()` es fail-closed y devuelve false si
+  // get_my_authorization_context() falla, pero la pestaña Personal sigue abierta en ese caso
+  // (useDashboardAccess) y personal_overview() puede haber respondido: sin esta excepción, a quien
+  // sí carga horas se le esconderían sus semanas rechazadas o sin enviar sin ningún error visible.
+  const canLogHours = authzStatus === "error" || can("timesheet.create");
   const payload = useMemo(() => {
     const vm = toPersonalViewModel(data);
     return canLogHours ? vm : { ...vm, compliance_weeks: [] };
