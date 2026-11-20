@@ -287,7 +287,7 @@ describe("scheduler-l1 visibility (security boundary, D5)", () => {
     const c = ctx("senior", SEN, fixtures);
     const res = await handleAction(c, L1_BODY);
     expect(res.status).toBe(200);
-    expect(res.payload).toEqual({ rows: [], truncated: false });
+    expect(res.payload).toEqual({ rows: [], truncated: false, partner_options: [], manager_options: [] });
     expect(c.queryLog.some((q) => q.table === "engagements")).toBe(false);
   });
 
@@ -421,7 +421,7 @@ describe("scheduler-l1 error semantics (errors are errors)", () => {
     c.failTable("engagements", { code: "42P01", message: "relation does not exist" });
     const res = await handleAction(c, L1_BODY);
     expect(res.status).toBe(200);
-    expect(res.payload).toEqual({ rows: [], truncated: false });
+    expect(res.payload).toEqual({ rows: [], truncated: false, partner_options: [], manager_options: [] });
   });
 
   it("other query failures yield the 500 envelope", async () => {
@@ -510,6 +510,49 @@ describe("scheduler-l1 truncation at the 500 cap (tests at 499/500/501)", () => 
     const payload = res.payload as { rows: unknown[]; truncated: boolean };
     expect(payload.truncated).toBe(truncated);
     expect(payload.rows).toHaveLength(expectRows);
+  });
+
+  // BUG 1118-240 (review del PR): las opciones de Socio/Gerente se calculan ANTES del recorte. Un socio que solo
+  // figura en el encargo 501 (fuera de las filas devueltas) igual tiene que poder elegirse.
+  it("partner_options / manager_options include people that only appear past the 500 cap", async () => {
+    const fixtures = bulkFixtures(501);
+    const P_IN = uuid(9001);
+    const P_OUT = uuid(9002);
+    const M_OUT = uuid(9003);
+    // El encargo de P_OUT/M_OUT empieza después que el resto: el orden (start_date primero) lo deja en el
+    // puesto 501, fuera del recorte.
+    fixtures.engagements = (fixtures.engagements as Record<string, unknown>[]).map((e, i) => ({
+      ...e,
+      start_date: i === 500 ? "2026-06-01" : e.start_date,
+      partner_id: i === 500 ? P_OUT : P_IN,
+      manager_id: i === 500 ? M_OUT : null,
+    }));
+    fixtures.staff = [
+      ...((fixtures.staff as Record<string, unknown>[]) ?? []),
+      { staff_id: P_IN, short_name: "pdentro" },
+      { staff_id: P_OUT, short_name: "pfuera" },
+      { staff_id: M_OUT, short_name: "mfuera" },
+    ];
+    const res = await handleAction(ctx("admin", null, fixtures), L1_BODY);
+    const payload = res.payload as {
+      rows: { partner_id: string | null }[];
+      truncated: boolean;
+      partner_options: { staff_id: string; short_name: string | null }[];
+      manager_options: { staff_id: string; short_name: string | null }[];
+    };
+    expect(payload.truncated).toBe(true);
+    // El encargo de P_OUT quedó fuera de las filas…
+    expect(payload.rows).toHaveLength(500);
+    expect(payload.rows.some((r) => r.partner_id === P_OUT)).toBe(false);
+    // …pero P_OUT y M_OUT están en las opciones, con su nombre corto, sin duplicados.
+    expect(payload.partner_options).toEqual(
+      expect.arrayContaining([
+        { staff_id: P_IN, short_name: "pdentro" },
+        { staff_id: P_OUT, short_name: "pfuera" },
+      ]),
+    );
+    expect(payload.partner_options).toHaveLength(2);
+    expect(payload.manager_options).toEqual([{ staff_id: M_OUT, short_name: "mfuera" }]);
   });
 
   it("ordering is stable across repeated calls (engagement_id tiebreaker)", async () => {

@@ -424,7 +424,7 @@ async function schedulerL1(
       ...new Set((rows as { engagement_id: string }[]).map((r) => r.engagement_id)),
     ];
     if (assignedIds.length === 0) {
-      return { status: 200, payload: { rows: [], truncated: false } };
+      return { status: 200, payload: { rows: [], truncated: false, partner_options: [], manager_options: [] } };
     }
   }
 
@@ -463,7 +463,7 @@ async function schedulerL1(
     const { rows, error } = await pagedSelect(() => buildBase(null), "engagement_id");
     if (error) {
       if (SCHEMA_NOT_READY_CODES.has(error.code ?? "")) {
-        return { status: 200, payload: { rows: [], truncated: false } };
+        return { status: 200, payload: { rows: [], truncated: false, partner_options: [], manager_options: [] } };
       }
       return err(500, "query_failed", "Could not load engagements");
     }
@@ -488,6 +488,11 @@ async function schedulerL1(
   // per-chunk ordering must be re-established globally).
   engagements.sort(compareL1Rows);
   const truncated = engagements.length > L1_LIMIT;
+  // BUG 1118-240 (review del PR): socios y gerentes de TODOS los encargos que pasaron los filtros, antes del
+  // recorte. Con más de L1_LIMIT encargos, derivar las opciones de las filas devueltas dejaba fuera a quien solo
+  // figura en los recortados, aunque filtrar por esa persona sí da resultados.
+  const partnerFacetIds = [...new Set(engagements.map((e) => e.partner_id).filter(Boolean))] as string[];
+  const managerFacetIds = [...new Set(engagements.map((e) => e.manager_id).filter(Boolean))] as string[];
   engagements = engagements.slice(0, L1_LIMIT);
 
   const scopeIds = engagements.map((e) => e.engagement_id);
@@ -545,11 +550,9 @@ async function schedulerL1(
 
   // Display names (client / partner / manager short names).
   const clientIds = [...new Set(engagements.map((e) => e.client_id).filter(Boolean))] as string[];
-  const staffIds = [
-    ...new Set(
-      engagements.flatMap((e) => [e.partner_id, e.manager_id]).filter(Boolean)
-    ),
-  ] as string[];
+  // Incluye a los socios/gerentes de los encargos recortados (partner_options / manager_options); los de las filas
+  // devueltas son un subconjunto.
+  const staffIds = [...new Set([...partnerFacetIds, ...managerFacetIds])];
   const { rows: clientRows, error: cErr } = await chunkedIn(clientIds, (chunk) =>
     ctx.db.from("clients").select("client_id, client_legal_name").in("client_id", chunk)
   );
@@ -599,7 +602,20 @@ async function schedulerL1(
     };
   });
 
-  return { status: 200, payload: { rows, truncated } };
+  const toOptions = (ids: string[]) =>
+    ids
+      .map((staff_id) => ({ staff_id, short_name: staffShortName.get(staff_id) ?? null }))
+      .sort((a, b) => (a.short_name ?? "").localeCompare(b.short_name ?? "", "es") || a.staff_id.localeCompare(b.staff_id));
+
+  return {
+    status: 200,
+    payload: {
+      rows,
+      truncated,
+      partner_options: toOptions(partnerFacetIds),
+      manager_options: toOptions(managerFacetIds),
+    },
+  };
 }
 
 // ── Action: scheduler-staff-load (narrowed contract) ─────────────

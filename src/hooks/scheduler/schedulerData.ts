@@ -59,9 +59,18 @@ export interface SchedulerL1Row {
   staffing_health: StaffingHealth;
 }
 
+/** BUG 1118-240: socio/gerente que figura en algún encargo de la ventana (antes del recorte a 500). */
+export interface SchedulerL1StaffOption {
+  staff_id: string;
+  short_name: string | null;
+}
+
 export interface SchedulerL1Result {
   rows: SchedulerL1Row[];
   truncated: boolean;
+  /** Opcionales: una edge function desplegada antes de este cambio no los envía; la página cae a las filas. */
+  partner_options?: SchedulerL1StaffOption[];
+  manager_options?: SchedulerL1StaffOption[];
 }
 
 export interface StaffLoadRow {

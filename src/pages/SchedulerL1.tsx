@@ -294,24 +294,31 @@ const SchedulerL1 = () => {
     clientFilter: client || undefined,
   });
   const notAvailable = t("common.notAvailable");
-  const optionRows = optionsQuery.data?.rows;
+  // La lista viene armada del servidor (partner_options / manager_options), calculada ANTES del recorte a 500
+  // encargos: derivarla de las filas dejaba fuera a quien solo figura en los recortados. Si la edge function aún no
+  // la envía (desplegada antes que este frontend), se cae a las filas como antes.
+  const optionsData = optionsQuery.data;
   const partnerOptions = useMemo(
     () =>
       withSelected(
-        distinctStaffOptions(optionRows, (r) => r.partner_id, (r) => r.partner_short_name, notAvailable),
+        optionsData?.partner_options
+          ? distinctStaffOptions(optionsData.partner_options, (o) => o.staff_id, (o) => o.short_name, notAvailable)
+          : distinctStaffOptions(optionsData?.rows, (r) => r.partner_id, (r) => r.partner_short_name, notAvailable),
         partner,
         notAvailable,
       ),
-    [optionRows, partner, notAvailable]
+    [optionsData, partner, notAvailable]
   );
   const managerOptions = useMemo(
     () =>
       withSelected(
-        distinctStaffOptions(optionRows, (r) => r.manager_id, (r) => r.manager_short_name, notAvailable),
+        optionsData?.manager_options
+          ? distinctStaffOptions(optionsData.manager_options, (o) => o.staff_id, (o) => o.short_name, notAvailable)
+          : distinctStaffOptions(optionsData?.rows, (r) => r.manager_id, (r) => r.manager_short_name, notAvailable),
         manager,
         notAvailable,
       ),
-    [optionRows, manager, notAvailable]
+    [optionsData, manager, notAvailable]
   );
 
   const backendUnavailable = query.error instanceof SchedulerUnavailableError;
