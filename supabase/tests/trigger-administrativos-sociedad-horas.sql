@@ -163,6 +163,17 @@ BEGIN
   END;
   PERFORM pg_temp.expect_ok('(10) S2 edita las horas de una fila existente en el administrativo de P', v_err);
 
+  -- (10b) Review del PR: S2 mueve su fila vieja en EP a otro día: equivale a cargar ese día, se bloquea.
+  BEGIN
+    UPDATE public.time_entries SET date_worked = '2026-03-13'
+     WHERE staff_id = '5a5c1120-0000-4000-8000-000000000002'
+       AND engagement_id = '7a5c1120-0000-4000-8000-0000000000e1' AND date_worked = '2026-03-10';
+    v_err := NULL;
+  EXCEPTION WHEN OTHERS THEN
+    v_err := SQLERRM;
+  END;
+  PERFORM pg_temp.expect_blocked('(10b) S2 no mueve a otro día su fila vieja del administrativo de P', v_err);
+
   -- (11) S2 mueve su fila de Cliente al administrativo de P: se bloquea.
   BEGIN
     UPDATE public.time_entries SET engagement_id = '7a5c1120-0000-4000-8000-0000000000e1', date_worked = '2026-03-12'
@@ -197,6 +208,33 @@ BEGIN
   END;
   PERFORM set_config('request.jwt.claims', '', true);
   PERFORM pg_temp.expect_ok('(12b) S1 inicia un timer en el administrativo de P', v_err);
+
+  -- (12c/12d) Review del PR: un timer viejo de S2 en EP (creado sin sesión, como antes del cambio) no se mueve a
+  -- otro día, pero sí se puede cerrar (ended_at no dispara el guard).
+  INSERT INTO public.timer_entries (staff_id, engagement_id, activity_id, started_at)
+  VALUES ('5a5c1120-0000-4000-8000-000000000002', '7a5c1120-0000-4000-8000-0000000000e1',
+          (SELECT activity_id FROM public.activity_codes WHERE activity_code = 'ADMSOC-ACT' AND is_active),
+          TIMESTAMPTZ '2026-03-11 14:00:00+00');
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', pg_temp.sub(2), 'role', 'authenticated')::text, true);
+  BEGIN
+    UPDATE public.timer_entries SET started_at = TIMESTAMPTZ '2026-03-12 14:00:00+00'
+     WHERE staff_id = '5a5c1120-0000-4000-8000-000000000002'
+       AND started_at = TIMESTAMPTZ '2026-03-11 14:00:00+00';
+    v_err := NULL;
+  EXCEPTION WHEN OTHERS THEN
+    v_err := SQLERRM;
+  END;
+  PERFORM pg_temp.expect_blocked('(12c) S2 no mueve a otro día su timer viejo del administrativo de P', v_err);
+  BEGIN
+    UPDATE public.timer_entries SET ended_at = TIMESTAMPTZ '2026-03-11 15:00:00+00'
+     WHERE staff_id = '5a5c1120-0000-4000-8000-000000000002'
+       AND started_at = TIMESTAMPTZ '2026-03-11 14:00:00+00';
+    v_err := NULL;
+  EXCEPTION WHEN OTHERS THEN
+    v_err := SQLERRM;
+  END;
+  PERFORM set_config('request.jwt.claims', '', true);
+  PERFORM pg_temp.expect_ok('(12d) S2 cierra su timer viejo del administrativo de P', v_err);
 
   -- Selector (list_loggable_engagements) ─────────────────────────────────────────────────────────────────────────
   v_list := pg_temp.loggable(pg_temp.sub(1));

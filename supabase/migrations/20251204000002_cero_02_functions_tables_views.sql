@@ -2627,8 +2627,9 @@ $$;
 --
 
 -- Guard del guardado para can_log_administrative_engagement(): sin él, sacar el administrativo del selector sería
--- solo visual. Corre en time_entries y timer_entries al crear una fila o cambiarla de encargo/persona; editar las
--- horas de una fila existente no lo dispara. Sin sesión (ETL, cron, service_role) y con rol admin (carga por otra
+-- solo visual. Corre en time_entries y timer_entries al crear una fila o cambiarla de encargo, persona o fecha
+-- (date_worked / started_at: mover una fila vieja a otro día equivale a cargar ese día); editar solo las horas de
+-- una fila existente no lo dispara. Sin sesión (ETL, cron, service_role) y con rol admin (carga por otra
 -- persona) no bloquea. Las horas ya cargadas no se tocan.
 CREATE FUNCTION public.enforce_administrative_engagement_society() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER
@@ -2640,10 +2641,17 @@ BEGIN
   IF auth.uid() IS NULL THEN
     RETURN NEW;
   END IF;
+  -- La fecha se llama distinto en cada tabla; IFs separados porque NEW.date_worked no existe en timer_entries.
   IF TG_OP = 'UPDATE'
      AND NEW.engagement_id IS NOT DISTINCT FROM OLD.engagement_id
      AND NEW.staff_id IS NOT DISTINCT FROM OLD.staff_id THEN
-    RETURN NEW;
+    IF TG_TABLE_NAME = 'time_entries' THEN
+      IF NEW.date_worked IS NOT DISTINCT FROM OLD.date_worked THEN
+        RETURN NEW;
+      END IF;
+    ELSIF NEW.started_at IS NOT DISTINCT FROM OLD.started_at THEN
+      RETURN NEW;
+    END IF;
   END IF;
   v_role := public.current_role_key();
   IF v_role = 'admin' THEN

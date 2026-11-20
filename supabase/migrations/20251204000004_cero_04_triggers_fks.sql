@@ -243,8 +243,8 @@ CREATE TRIGGER trg_check_engagement_dates BEFORE INSERT OR UPDATE ON public.time
 
 CREATE TRIGGER trg_check_wo_approved BEFORE INSERT OR UPDATE ON public.time_entries FOR EACH ROW EXECUTE FUNCTION public.check_wo_approved();
 -- Administrativos por sociedad (2026-11-20): ver enforce_administrative_engagement_society().
-CREATE TRIGGER trg_enforce_admin_engagement_society BEFORE INSERT OR UPDATE OF engagement_id, staff_id ON public.time_entries FOR EACH ROW EXECUTE FUNCTION public.enforce_administrative_engagement_society();
-CREATE TRIGGER trg_enforce_admin_engagement_society BEFORE INSERT OR UPDATE OF engagement_id, staff_id ON public.timer_entries FOR EACH ROW EXECUTE FUNCTION public.enforce_administrative_engagement_society();
+CREATE TRIGGER trg_enforce_admin_engagement_society BEFORE INSERT OR UPDATE OF engagement_id, staff_id, date_worked ON public.time_entries FOR EACH ROW EXECUTE FUNCTION public.enforce_administrative_engagement_society();
+CREATE TRIGGER trg_enforce_admin_engagement_society BEFORE INSERT OR UPDATE OF engagement_id, staff_id, started_at ON public.timer_entries FOR EACH ROW EXECUTE FUNCTION public.enforce_administrative_engagement_society();
 
 CREATE TRIGGER trg_check_timer_engagement_approved BEFORE INSERT OR UPDATE OF engagement_id, started_at ON public.timer_entries FOR EACH ROW EXECUTE FUNCTION public.check_wo_approved();
 
