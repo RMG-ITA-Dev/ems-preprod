@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict sUYz5UwoMhIQ8AkuCKOnIrRLHYli0FDAhMdaodtbzxS9y0KUDk9OpDL4GPevzUZ
+\restrict UEebRYu91aRuvzNKWi4wzclXcssR9GsUtx0L2htKeuAqNhFaNHNC1bZhFXYDDSt
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.12 (Ubuntu 17.12-1.pgdg26.04+1)
@@ -1999,6 +1999,57 @@ $$;
 
 
 --
+-- Name: can_log_administrative_engagement(uuid, uuid, text); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.can_log_administrative_engagement(p_engagement_id uuid, p_staff_id uuid, p_role_key text) RETURNS boolean
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_funcion smallint;
+  v_society uuid;
+  v_created uuid;
+  v_manager uuid;
+  v_partner uuid;
+BEGIN
+  SELECT e.funcion, e.society_id, e.created_by_staff_id, e.manager_id, e.partner_id
+    INTO v_funcion, v_society, v_created, v_manager, v_partner
+    FROM public.engagements e
+   WHERE e.engagement_id = p_engagement_id;
+  IF NOT FOUND OR COALESCE(v_funcion, 1) = 1 OR v_society IS NULL THEN
+    RETURN true;
+  END IF;
+  -- El encargo de feriados (HOLIDAY_ENGAGEMENT_ID) es uno solo para toda la firma: enforce_holiday_blocking() obliga a
+  -- cargar ahí los feriados, así que lo usan las dos sociedades.
+  IF EXISTS (SELECT 1 FROM public.global_settings g
+              WHERE g.setting_key = 'HOLIDAY_ENGAGEMENT_ID' AND TRIM(g.setting_value) = p_engagement_id::text) THEN
+    RETURN true;
+  END IF;
+  IF p_role_key IN ('admin', 'hr_manager', 'hr_analyst') THEN
+    RETURN true;
+  END IF;
+  IF p_staff_id IS NULL THEN
+    RETURN false;
+  END IF;
+  IF p_staff_id = v_created OR p_staff_id = v_manager OR p_staff_id = v_partner THEN
+    RETURN true;
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.staff s WHERE s.staff_id = p_staff_id AND s.society_id = v_society) THEN
+    RETURN true;
+  END IF;
+  RETURN EXISTS (
+    SELECT 1 FROM public.engagement_assignments a
+     WHERE a.engagement_id = p_engagement_id
+       AND a.staff_id = p_staff_id
+       AND a.deleted_at IS NULL
+       AND a.status <> 'CANCELLED'
+  );
+END;
+$$;
+
+
+--
 -- Name: can_read_engagement_assignments(uuid); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -3969,6 +4020,38 @@ $$;
 --
 
 COMMENT ON FUNCTION public.enforce_administrative_engagement_rules() IS '0722-160: para funciones Administrativa/Capacitacion/Calidad exige el cliente interno de su sociedad y fuerza interno=true/activity_required=false. Ademas hace `funcion` inmutable tras crear (unica excepcion NULL -> 1), porque cambiarla dejaria las OTs del encargo sin normalizar y desincronizaria engagement_code.';
+
+
+--
+-- Name: enforce_administrative_engagement_society(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.enforce_administrative_engagement_society() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_role text;
+BEGIN
+  IF auth.uid() IS NULL THEN
+    RETURN NEW;
+  END IF;
+  IF TG_OP = 'UPDATE'
+     AND NEW.engagement_id IS NOT DISTINCT FROM OLD.engagement_id
+     AND NEW.staff_id IS NOT DISTINCT FROM OLD.staff_id THEN
+    RETURN NEW;
+  END IF;
+  v_role := public.current_role_key();
+  IF v_role = 'admin' THEN
+    RETURN NEW;
+  END IF;
+  IF NOT public.can_log_administrative_engagement(NEW.engagement_id, NEW.staff_id, v_role) THEN
+    RAISE EXCEPTION 'ADMIN_ENGAGEMENT_SOCIETY: el encargo administrativo es de otra sociedad'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
 
 
 --
@@ -9790,6 +9873,7 @@ DECLARE
   v_can_see_history boolean;
   v_current_fiscal_year int;
   v_me uuid;
+  v_my_society uuid;
 BEGIN
   IF auth.uid() IS NULL THEN
     RETURN '[]'::jsonb;
@@ -9804,6 +9888,7 @@ BEGIN
   -- normal) ve el histórico de LO SUYO: su pestaña "Mis encargos" no puede perder un encargo al cambiar
   -- el año fiscal. Solo amplía filas donde ya figura como creador, Gerente o Socio.
   v_me := public.get_my_staff_id();
+  v_my_society := public.my_society_id();
 
   -- Espejo de getCurrentFiscalPeriod() (src/lib/fiscalCalculations.ts): el año
   -- fiscal corre de octubre a septiembre; de octubre en adelante ya es el
@@ -9869,9 +9954,13 @@ BEGIN
          -- 1110-220 (operador 2026-11-12): Control de Calidad (3) también sale en la pestaña "Todos", que es una lista de
          -- consulta sin detalle. Abrirlo sigue cerrado: la RLS y el portafolio solo lo dejan ver a admin y a quien
          -- figura en él (N19).
+         -- Operador 2026-11-20: quien no crea administrativos ve los del año vigente o futuro SOLO de su sociedad
+         -- (antes veía los de todas). Lo suyo (creador, Gerente o Socio) sigue visible en cualquier año y sociedad.
+         -- Sin sociedad en la ficha, solo lo suyo.
          AND (v_can_see_history
-              OR (e.anio_fiscal IS NOT NULL AND e.anio_fiscal >= v_current_fiscal_year)
-              OR (v_me IS NOT NULL AND v_me IN (e.created_by_staff_id, e.manager_id, e.partner_id)))
+              OR (v_me IS NOT NULL AND v_me IN (e.created_by_staff_id, e.manager_id, e.partner_id))
+              OR (e.anio_fiscal IS NOT NULL AND e.anio_fiscal >= v_current_fiscal_year
+                  AND v_my_society IS NOT NULL AND e.society_id = v_my_society))
          -- Alcance por sociedad (2026-10-28): Contabilidad y Cobranzas solo ven los de su sociedad.
          AND (NOT public.is_society_scoped_role() OR e.society_id = public.my_society_id())
     ),
@@ -9885,7 +9974,7 @@ $$;
 -- Name: FUNCTION list_administrative_engagements(); Type: COMMENT; Schema: public; Owner: -
 --
 
-COMMENT ON FUNCTION public.list_administrative_engagements() IS '0722-160: listado minimo de encargos Administrativa/Capacitacion/Calidad. Quien los crea (engagement.create con rol admin, hr_manager o hr_analyst, 1110-220) ve todo el historico; el resto solo ve anio_fiscal vigente o futuro (espejo server-side del filtro que antes vivia solo en el frontend). Devuelve work_order_required, engagement_state_override y el estado de la OT para que la lista muestre el estado efectivo, no el status legacy; y created_by_staff_id/manager_id/partner_id para la pestaña Mis encargos (1110-220). El corte del anio fiscal se calcula en America/La_Paz: con now() en UTC se adelantaba cuatro horas el 30 de septiembre. No concede acceso al detalle.';
+COMMENT ON FUNCTION public.list_administrative_engagements() IS '0722-160: listado minimo de encargos Administrativa/Capacitacion/Calidad. Quien los crea (engagement.create con rol admin, hr_manager o hr_analyst, 1110-220) ve todo el historico de todas las sociedades; el resto solo ve anio_fiscal vigente o futuro de SU sociedad (espejo server-side del filtro que antes vivia solo en el frontend; sociedad desde 2026-11-20), mas los suyos (creador, Gerente o Socio) de cualquier anio y sociedad. Devuelve work_order_required, engagement_state_override y el estado de la OT para que la lista muestre el estado efectivo, no el status legacy; y created_by_staff_id/manager_id/partner_id para la pestaña Mis encargos (1110-220). El corte del anio fiscal se calcula en America/La_Paz: con now() en UTC se adelantaba cuatro horas el 30 de septiembre. No concede acceso al detalle.';
 
 
 --
@@ -10334,6 +10423,12 @@ CREATE FUNCTION public.list_loggable_engagements(p_ref_date date DEFAULT NULL::d
        -- Group B: override manual Aprobado/Emergencia (4/5), cargable aunque la OT no lo esté.
        OR e.engagement_state_override IN (4, 5)
      )
+     -- Administrativos por sociedad (2026-11-20): un no-Cliente solo aparece si es de la sociedad de quien carga, si
+     -- lo creó o es su Gerente/Socio, o si tiene asignación en él (admin/hr_manager/hr_analyst: todos). Misma regla
+     -- que el trigger enforce_administrative_engagement_society() al guardar.
+     AND (COALESCE(e.funcion, 1) = 1
+          OR e.society_id IS NULL
+          OR public.can_log_administrative_engagement(e.engagement_id, public.get_my_staff_id(), public.current_role_key()))
    -- Paridad con las queries que reemplaza (Tracker/Carga Manual ordenaban created_at DESC).
    ORDER BY e.created_at DESC, e.engagement_id
 $$;
@@ -10343,7 +10438,7 @@ $$;
 -- Name: FUNCTION list_loggable_engagements(p_ref_date date); Type: COMMENT; Schema: public; Owner: -
 --
 
-COMMENT ON FUNCTION public.list_loggable_engagements(p_ref_date date) IS 'BUG 0828-186: encargos elegibles para cargar horas (Hoja de Tiempo/Tracker/Carga Manual), sin filtrar por asignación -- alcance decidido por el operador. Gateado por time_entry.create. No sustituye is_assigned_to_engagement/is_assigned_to_client (fuera de alcance de este issue). BUG 1028-217: con p_ref_date suma los Finalizados (7) cuyo end_date >= p_ref_date.';
+COMMENT ON FUNCTION public.list_loggable_engagements(p_ref_date date) IS 'BUG 0828-186: encargos elegibles para cargar horas (Hoja de Tiempo/Tracker/Carga Manual), sin filtrar por asignación -- alcance decidido por el operador. Gateado por time_entry.create. No sustituye is_assigned_to_engagement/is_assigned_to_client (fuera de alcance de este issue). BUG 1028-217: con p_ref_date suma los Finalizados (7) cuyo end_date >= p_ref_date. Administrativos por sociedad (2026-11-20): un no-Cliente solo si can_log_administrative_engagement().';
 
 
 --
@@ -10404,11 +10499,11 @@ COMMENT ON FUNCTION public.list_my_assignments(p_toggle text, p_date_from date, 
 -- Name: list_own_engagement_labels(uuid[]); Type: FUNCTION; Schema: public; Owner: -
 --
 
-CREATE FUNCTION public.list_own_engagement_labels(p_engagement_ids uuid[]) RETURNS TABLE(engagement_id uuid, engagement_code character varying, engagement_name character varying, start_date date, end_date date)
+CREATE FUNCTION public.list_own_engagement_labels(p_engagement_ids uuid[]) RETURNS TABLE(engagement_id uuid, engagement_code character varying, engagement_name character varying, start_date date, end_date date, funcion smallint, practica smallint)
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'public'
     AS $$
-  SELECT e.engagement_id, e.engagement_code, e.engagement_name, e.start_date, e.end_date
+  SELECT e.engagement_id, e.engagement_code, e.engagement_name, e.start_date, e.end_date, e.funcion, e.practica
     FROM public.engagements e
    WHERE e.engagement_id = ANY (p_engagement_ids)
      AND public.get_my_staff_id() IS NOT NULL
@@ -10429,7 +10524,7 @@ $$;
 -- Name: FUNCTION list_own_engagement_labels(p_engagement_ids uuid[]); Type: COMMENT; Schema: public; Owner: -
 --
 
-COMMENT ON FUNCTION public.list_own_engagement_labels(p_engagement_ids uuid[]) IS 'B3c-2: codigo, nombre y fechas de los encargos pedidos donde el llamador tiene registros propios (horas, timers o solicitudes de reversion). DEFINER a proposito: engagements tiene RLS y quien no tiene engagement.read (asistente, senior, semisenior) ve null en el embed. NUNCA agregar cliente, equipo ni estado.';
+COMMENT ON FUNCTION public.list_own_engagement_labels(p_engagement_ids uuid[]) IS 'B3c-2: codigo, nombre, fechas, funcion y practica de los encargos pedidos donde el llamador tiene registros propios (horas, timers o solicitudes de reversion). DEFINER a proposito: engagements tiene RLS y quien no tiene engagement.read (asistente, senior, semisenior) ve null en el embed. NUNCA agregar cliente, equipo ni estado.';
 
 
 --
@@ -26383,38 +26478,6 @@ PARTITION BY RANGE (inserted_at);
 
 
 --
--- Name: messages_2026_11_17; Type: TABLE; Schema: realtime; Owner: -
---
-
-CREATE TABLE realtime.messages_2026_11_17 (
-    topic text NOT NULL,
-    extension text NOT NULL,
-    payload jsonb,
-    event text,
-    private boolean DEFAULT false,
-    updated_at timestamp without time zone DEFAULT now() NOT NULL,
-    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
-    id uuid DEFAULT gen_random_uuid() NOT NULL
-);
-
-
---
--- Name: messages_2026_11_18; Type: TABLE; Schema: realtime; Owner: -
---
-
-CREATE TABLE realtime.messages_2026_11_18 (
-    topic text NOT NULL,
-    extension text NOT NULL,
-    payload jsonb,
-    event text,
-    private boolean DEFAULT false,
-    updated_at timestamp without time zone DEFAULT now() NOT NULL,
-    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
-    id uuid DEFAULT gen_random_uuid() NOT NULL
-);
-
-
---
 -- Name: messages_2026_11_19; Type: TABLE; Schema: realtime; Owner: -
 --
 
@@ -26451,6 +26514,38 @@ CREATE TABLE realtime.messages_2026_11_20 (
 --
 
 CREATE TABLE realtime.messages_2026_11_21 (
+    topic text NOT NULL,
+    extension text NOT NULL,
+    payload jsonb,
+    event text,
+    private boolean DEFAULT false,
+    updated_at timestamp without time zone DEFAULT now() NOT NULL,
+    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL
+);
+
+
+--
+-- Name: messages_2026_11_22; Type: TABLE; Schema: realtime; Owner: -
+--
+
+CREATE TABLE realtime.messages_2026_11_22 (
+    topic text NOT NULL,
+    extension text NOT NULL,
+    payload jsonb,
+    event text,
+    private boolean DEFAULT false,
+    updated_at timestamp without time zone DEFAULT now() NOT NULL,
+    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL
+);
+
+
+--
+-- Name: messages_2026_11_23; Type: TABLE; Schema: realtime; Owner: -
+--
+
+CREATE TABLE realtime.messages_2026_11_23 (
     topic text NOT NULL,
     extension text NOT NULL,
     payload jsonb,
@@ -26743,20 +26838,6 @@ CREATE TABLE supabase_migrations.schema_migrations (
 
 
 --
--- Name: messages_2026_11_17; Type: TABLE ATTACH; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_11_17 FOR VALUES FROM ('2026-11-17 00:00:00') TO ('2026-11-18 00:00:00');
-
-
---
--- Name: messages_2026_11_18; Type: TABLE ATTACH; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_11_18 FOR VALUES FROM ('2026-11-18 00:00:00') TO ('2026-11-19 00:00:00');
-
-
---
 -- Name: messages_2026_11_19; Type: TABLE ATTACH; Schema: realtime; Owner: -
 --
 
@@ -26775,6 +26856,20 @@ ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_11_20
 --
 
 ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_11_21 FOR VALUES FROM ('2026-11-21 00:00:00') TO ('2026-11-22 00:00:00');
+
+
+--
+-- Name: messages_2026_11_22; Type: TABLE ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_11_22 FOR VALUES FROM ('2026-11-22 00:00:00') TO ('2026-11-23 00:00:00');
+
+
+--
+-- Name: messages_2026_11_23; Type: TABLE ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_11_23 FOR VALUES FROM ('2026-11-23 00:00:00') TO ('2026-11-24 00:00:00');
 
 
 --
@@ -27744,22 +27839,6 @@ ALTER TABLE ONLY realtime.messages
 
 
 --
--- Name: messages_2026_11_17 messages_2026_11_17_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages_2026_11_17
-    ADD CONSTRAINT messages_2026_11_17_pkey PRIMARY KEY (id, inserted_at);
-
-
---
--- Name: messages_2026_11_18 messages_2026_11_18_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages_2026_11_18
-    ADD CONSTRAINT messages_2026_11_18_pkey PRIMARY KEY (id, inserted_at);
-
-
---
 -- Name: messages_2026_11_19 messages_2026_11_19_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
 --
 
@@ -27781,6 +27860,22 @@ ALTER TABLE ONLY realtime.messages_2026_11_20
 
 ALTER TABLE ONLY realtime.messages_2026_11_21
     ADD CONSTRAINT messages_2026_11_21_pkey PRIMARY KEY (id, inserted_at);
+
+
+--
+-- Name: messages_2026_11_22 messages_2026_11_22_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages_2026_11_22
+    ADD CONSTRAINT messages_2026_11_22_pkey PRIMARY KEY (id, inserted_at);
+
+
+--
+-- Name: messages_2026_11_23 messages_2026_11_23_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages_2026_11_23
+    ADD CONSTRAINT messages_2026_11_23_pkey PRIMARY KEY (id, inserted_at);
 
 
 --
@@ -28913,20 +29008,6 @@ CREATE INDEX messages_inserted_at_topic_index ON ONLY realtime.messages USING bt
 
 
 --
--- Name: messages_2026_11_17_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
---
-
-CREATE INDEX messages_2026_11_17_inserted_at_topic_idx ON realtime.messages_2026_11_17 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
-
-
---
--- Name: messages_2026_11_18_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
---
-
-CREATE INDEX messages_2026_11_18_inserted_at_topic_idx ON realtime.messages_2026_11_18 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
-
-
---
 -- Name: messages_2026_11_19_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
 --
 
@@ -28945,6 +29026,20 @@ CREATE INDEX messages_2026_11_20_inserted_at_topic_idx ON realtime.messages_2026
 --
 
 CREATE INDEX messages_2026_11_21_inserted_at_topic_idx ON realtime.messages_2026_11_21 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
+
+
+--
+-- Name: messages_2026_11_22_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
+--
+
+CREATE INDEX messages_2026_11_22_inserted_at_topic_idx ON realtime.messages_2026_11_22 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
+
+
+--
+-- Name: messages_2026_11_23_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
+--
+
+CREATE INDEX messages_2026_11_23_inserted_at_topic_idx ON realtime.messages_2026_11_23 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
 
 
 --
@@ -29046,34 +29141,6 @@ CREATE INDEX supabase_functions_hooks_request_id_idx ON supabase_functions.hooks
 
 
 --
--- Name: messages_2026_11_17_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_11_17_inserted_at_topic_idx;
-
-
---
--- Name: messages_2026_11_17_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_11_17_pkey;
-
-
---
--- Name: messages_2026_11_18_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_11_18_inserted_at_topic_idx;
-
-
---
--- Name: messages_2026_11_18_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_11_18_pkey;
-
-
---
 -- Name: messages_2026_11_19_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
 --
 
@@ -29113,6 +29180,34 @@ ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.
 --
 
 ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_11_21_pkey;
+
+
+--
+-- Name: messages_2026_11_22_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_11_22_inserted_at_topic_idx;
+
+
+--
+-- Name: messages_2026_11_22_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_11_22_pkey;
+
+
+--
+-- Name: messages_2026_11_23_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_11_23_inserted_at_topic_idx;
+
+
+--
+-- Name: messages_2026_11_23_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_11_23_pkey;
 
 
 --
@@ -29556,6 +29651,20 @@ CREATE TRIGGER trg_clients_enforce_activation BEFORE INSERT OR UPDATE ON public.
 --
 
 CREATE TRIGGER trg_enforce_activity_default BEFORE INSERT OR UPDATE ON public.time_entries FOR EACH ROW EXECUTE FUNCTION public.enforce_activity_default();
+
+
+--
+-- Name: time_entries trg_enforce_admin_engagement_society; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_enforce_admin_engagement_society BEFORE INSERT OR UPDATE OF engagement_id, staff_id ON public.time_entries FOR EACH ROW EXECUTE FUNCTION public.enforce_administrative_engagement_society();
+
+
+--
+-- Name: timer_entries trg_enforce_admin_engagement_society; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_enforce_admin_engagement_society BEFORE INSERT OR UPDATE OF engagement_id, staff_id ON public.timer_entries FOR EACH ROW EXECUTE FUNCTION public.enforce_administrative_engagement_society();
 
 
 --
@@ -33514,5 +33623,5 @@ CREATE EVENT TRIGGER pgrst_drop_watch ON sql_drop
 -- PostgreSQL database dump complete
 --
 
-\unrestrict sUYz5UwoMhIQ8AkuCKOnIrRLHYli0FDAhMdaodtbzxS9y0KUDk9OpDL4GPevzUZ
+\unrestrict UEebRYu91aRuvzNKWi4wzclXcssR9GsUtx0L2htKeuAqNhFaNHNC1bZhFXYDDSt
 
