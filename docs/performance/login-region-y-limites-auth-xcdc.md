@@ -249,6 +249,7 @@ Panel de Supabase de `xcdc`: **Authentication → Rate Limits**.
 
 ## 8. Lo que quedó en la base de `xcdc` por las pruebas
 
+- **BORRADAS el 19/11 (tras las pruebas, a petición del operador):** las **767** sesiones de Auth creadas por las pruebas (149 usuarios distintos, ninguna anterior a las 19:00 UTC), con sus 767 refresh tokens (se borran en cascada). Se hizo en una sola transacción que **abortaba si el número no era exactamente 767** y acotada a la ventana 19:00–23:26 UTC (VERIFICADO: 0 sesiones y 0 refresh tokens restantes; `auth_login_attempts` 0, `user_roles` 168 y `staff` 168, sin cambios). **Queda pendiente la re-randomización de la contraseña común**, que es del operador. Lo que sigue describe lo que había antes del borrado.
 - **Sesiones y tokens de Auth:** de las 11 de la línea base, el contador llegó a **≈ 570** (cada login deja una sesión y un refresh token vivos). **Rotar la contraseña no las cierra.** Hay que borrarlas por usuario y por fecha al terminar todas las pruebas, y **no** confiar en el contador de cada corrida: una corrida interrumpida a los 7 s dejó ≈ 47 sesiones que ningún resumen cuenta.
 - **`last_sign_in_at`** de las cuentas usadas quedó con valor (antes vacío). **NO CONFIRMADO** que ningún flujo de primer ingreso de la app dependa de ese campo.
 - **No se escribió** en `auth_login_attempts`, `user_roles`, `staff`, horas, períodos ni notificaciones.
@@ -291,7 +292,7 @@ Scripts en `bugs/tests/k6/produccion/fix/medicion_login/` (no versionados; hay q
 | 2 | **Seguir observando el *memory commitment*** (24 min sin carga: 2,21 GB, no bajó a ≈ 1,5 GB; 43 de 90 conexiones, 31 de PostgREST en `idle`; ver §7). Mirarlo de nuevo al día siguiente sin usuarios. Opcional: reiniciar Postgres y repetir un R100 con región para confirmar que el *commitment* vuelve a ≈ 2,2 GB (techo del *pool*). | Operador |
 | 3 | **Decidir el valor permanente** de *token refreshes* y *sign-ups and sign-ins*, y comprobar **de qué IP cuenta el límite** (§6.3). | Operador / seguridad |
 | 4 | **Decidir si la Small alcanza** a la vista de la memoria (§7) o si conviene subir de plan antes de abrir. Es una decisión de costo. | Operador |
-| 5 | **Borrar las sesiones y los refresh tokens** creados por las pruebas y **re-randomizar** la contraseña común. | Operador |
+| 5 | **Sesiones y refresh tokens: BORRADOS** (767, §8). **Falta re-randomizar** la contraseña común de las cuentas. Cualquier prueba nueva dejará sesiones nuevas que habrá que borrar igual. | Operador |
 | 6 | Confirmar que ningún flujo de la app depende de `last_sign_in_at` vacío. | Otro frente |
 | 7 | **Flujo semanal de 100 ciclos** (login → timesheet → envío → aprobación): el script `flujo_semanal.js` aún limita la lista de planes a 10; hay que subir el guardia a 100. Los 100 empleados también hacen login: repartir el arranque (`K6_FS_VENTANA_S` ≥ 200 s) o tener los límites subidos. Requiere correos apagados, crones `notif-*` pausados y una frase por fase. | Agente, con orden |
 | 8 | **Revisar el mensaje que ve el usuario** cuando `secure-signin` devuelve `Request rate limit reached`; si no dice «inténtalo en unos segundos», corregirlo. No se ha revisado. | Código |
