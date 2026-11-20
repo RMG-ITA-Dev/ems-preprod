@@ -1829,6 +1829,8 @@
     "deleteAllFailed": "Error deleting entries",
     "holidayAutoInserted": "{{count}} holiday entries auto-inserted",
     "engagementDateSkipped": "{{count}} entries skipped due to engagement date range",
+    "notLoggableEntriesSkipped": "{{count}} entries skipped due to engagements you can no longer log time on",
+    "adminEngagementOtherSociety": "You cannot log time on this administrative engagement: it belongs to another society and you are not assigned to it.",
     "noSourceEntries": "The selected week has no entries to copy",
     "rowMerged": "A row with this engagement and activity already exists. Hours were merged automatically.",
     "cannotSelectApprovedEngagement": "This engagement + activity combination is already approved. Select a different activity or contact your approver.",

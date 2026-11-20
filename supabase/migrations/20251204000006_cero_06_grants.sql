@@ -2151,6 +2151,11 @@ REVOKE EXECUTE ON FUNCTION public.set_installment_overdue(p_installment_id uuid,
 
 GRANT EXECUTE ON FUNCTION public.is_collections_role() TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.is_society_scoped_role() TO authenticated, service_role;
+-- Administrativos por sociedad (2026-11-20): helper interno y trigger; nadie los llama por PostgREST.
+REVOKE EXECUTE ON FUNCTION public.can_log_administrative_engagement(p_engagement_id uuid, p_staff_id uuid, p_role_key text) FROM PUBLIC, anon, authenticated;
+REVOKE EXECUTE ON FUNCTION public.enforce_administrative_engagement_society() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.can_log_administrative_engagement(p_engagement_id uuid, p_staff_id uuid, p_role_key text) TO service_role;
+GRANT EXECUTE ON FUNCTION public.enforce_administrative_engagement_society() TO service_role;
 GRANT EXECUTE ON FUNCTION public.my_society_id() TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.my_society_engagement_ids() TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.my_society_wo_ids() TO authenticated, service_role;

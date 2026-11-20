@@ -1829,6 +1829,8 @@
     "deleteAllFailed": "Error al borrar los registros",
     "holidayAutoInserted": "{{count}} registros de feriado insertados automáticamente",
     "engagementDateSkipped": "{{count}} registros omitidos por fechas de encargo",
+    "notLoggableEntriesSkipped": "{{count}} registros omitidos por encargos en los que ya no puede cargar horas",
+    "adminEngagementOtherSociety": "No puede cargar horas en este encargo administrativo: es de otra sociedad y no está asignado a él.",
     "noSourceEntries": "La semana seleccionada no tiene registros para copiar",
     "rowMerged": "Ya existe una fila con este encargo y actividad. Las horas se combinaron automáticamente.",
     "cannotSelectApprovedEngagement": "Esta combinación de encargo y actividad ya fue aprobada. Seleccione una actividad diferente o contacte a su aprobador.",
