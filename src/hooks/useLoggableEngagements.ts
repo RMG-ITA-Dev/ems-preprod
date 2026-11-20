@@ -26,6 +26,12 @@ export interface LoggableEngagement {
   end_date: string | null;
   engagement_state_override?: number | null;
   partner_approval_status?: string | null;
+  /**
+   * Administrativos por sociedad (2026-11-20): encargo que list_loggable_engagements() ya no devuelve pero donde la
+   * persona tiene horas en la semana (p. ej. un administrativo de otra sociedad). Sirve para el nombre de la fila y
+   * las validaciones; nunca se ofrece en el selector para filas nuevas.
+   */
+  recordedOnly?: boolean;
   client: {
     client_id: string;
     client_legal_name: string;

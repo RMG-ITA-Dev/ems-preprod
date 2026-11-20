@@ -5190,6 +5190,8 @@ export type Database = {
         Args: { p_engagement_ids: string[] }
         Returns: {
           end_date: string
+          funcion: number | null
+          practica: number | null
           engagement_code: string
           engagement_id: string
           engagement_name: string

@@ -215,6 +215,17 @@ BEGIN
   END IF;
   RAISE NOTICE 'OK (15) S3 de J asignado ve el administrativo de P';
 
+  -- (17) Review del PR: S2 ya tiene horas en EP (las cargó el admin en (6)). EP no está en su lista cargable, pero
+  -- list_own_engagement_labels() le devuelve nombre, funcion y practica para nombrar y validar esa fila.
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', pg_temp.sub(2), 'role', 'authenticated')::text, true);
+  SELECT string_agg(engagement_code || ':' || COALESCE(funcion::text, 'null'), ',') INTO v_list
+    FROM public.list_own_engagement_labels(ARRAY['7a5c1120-0000-4000-8000-0000000000e1']::uuid[]);
+  PERFORM set_config('request.jwt.claims', '', true);
+  IF v_list IS DISTINCT FROM 'ADMSOC-EP:0' THEN
+    RAISE EXCEPTION 'FAIL (17): list_own_engagement_labels debía devolver EP con funcion 0 a S2, devolvió: %', v_list;
+  END IF;
+  RAISE NOTICE 'OK (17) S2 recibe nombre y funcion de EP, donde ya tiene horas, para validar la fila';
+
   -- Grants: el helper y el trigger no se exponen por PostgREST.
   IF has_function_privilege('anon', 'public.can_log_administrative_engagement(uuid, uuid, text)', 'EXECUTE')
      OR has_function_privilege('authenticated', 'public.can_log_administrative_engagement(uuid, uuid, text)', 'EXECUTE')

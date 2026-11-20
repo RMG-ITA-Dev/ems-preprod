@@ -28,19 +28,26 @@ export function normalizeEngagementCode(code: string): string {
  *   `search`. Un código parcial, un nombre o un cliente nunca revelan un encargo no asignado.
  * Los administrativos (funcion 0/2/3) siguen la misma regla: ya no se listan siempre, porque
  * eran de todas las sociedades y, al ser muchos, el popover crecía hasta tapar el buscador.
- * Su código se consulta en /administrative-engagements.
+ * Su código se consulta en /administrative-engagements. Excepción: `pinnedId`, el encargo de feriados, siempre visible.
  * Conserva el orden de `available` y no duplica.
  */
 export function selectEngagementOptions(
   available: ApprovedEngagement[],
   assignedIds: Set<string> | undefined,
   search: string,
+  pinnedId?: string | null,
 ): ApprovedEngagement[] {
-  if (!assignedIds) return available;
+  // Administrativos por sociedad (2026-11-20): un encargo que solo está para nombrar una fila ya cargada
+  // (recordedOnly) nunca se ofrece para una fila nueva.
+  const selectable = available.filter((e) => !e.recordedOnly);
+  if (!assignedIds) return selectable;
   const q = normalizeEngagementCode(search);
-  return available.filter(
+  return selectable.filter(
     (e) =>
       assignedIds.has(e.engagement_id) ||
+      // El encargo de feriados (HOLIDAY_ENGAGEMENT_ID) siempre está: la Hoja obliga a cargar ahí los feriados y
+      // quien es de la otra sociedad no tiene dónde ver su código.
+      (pinnedId != null && e.engagement_id === pinnedId) ||
       (q !== "" && e.engagement_code != null && normalizeEngagementCode(e.engagement_code) === q),
   );
 }

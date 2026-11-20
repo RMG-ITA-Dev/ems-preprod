@@ -31,6 +31,8 @@ interface TimesheetEngagementComboboxProps {
    * undefined = sin filtro (comportamiento previo).
    */
   assignedEngagementIds?: Set<string>;
+  /** Encargo que siempre se ofrece aunque no esté asignado: el de feriados (HOLIDAY_ENGAGEMENT_ID). */
+  pinnedEngagementId?: string | null;
 }
 
 export function TimesheetEngagementCombobox({
@@ -40,6 +42,7 @@ export function TimesheetEngagementCombobox({
   disabled = false,
   placeholder,
   assignedEngagementIds,
+  pinnedEngagementId,
 }: TimesheetEngagementComboboxProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -53,7 +56,7 @@ export function TimesheetEngagementCombobox({
       ? `${selected.engagement_code} - ${selected.engagement_name}`
       : selected.engagement_name
     : undefined;
-  const options = selectEngagementOptions(engagements, assignedEngagementIds, search);
+  const options = selectEngagementOptions(engagements, assignedEngagementIds, search, pinnedEngagementId);
   const normalizedSearch = normalizeEngagementCode(search);
   const isCodeMatch = (eng: ApprovedEngagement) =>
     normalizedSearch !== "" &&

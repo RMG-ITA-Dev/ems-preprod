@@ -4,7 +4,7 @@ import { toISODateString, getWorkDays } from "@/lib/timesheetUtils";
 import { getFiscalWeekNumber } from "@/lib/fiscalCalculations";
 import { useCurrentStaff } from "./useCurrentStaff";
 import { useLoggableEngagements, type LoggableEngagement } from "./useLoggableEngagements";
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { addDays } from "date-fns";
 
 // BUG 1113-230: margen alrededor de la semana mostrada para las sugerencias por asignación.
@@ -178,6 +178,59 @@ export function useTimesheetWeek(weekStartDate: Date, workDays: number = 5): Tim
     },
   });
 
+  // Administrativos por sociedad (2026-11-20): encargos con horas propias en la semana que la lista cargable ya no
+  // trae (un administrativo de otra sociedad, o uno que dejó de ser cargable). Sin sus datos la fila perdía el nombre
+  // y se validaba como de Cliente: invalidActivityRow bloqueaba el envío. list_own_engagement_labels() solo devuelve
+  // encargos donde la persona ya tiene registros. Fail-open: si falla, queda como antes.
+  const missingEngagementIds = useMemo(() => {
+    if (!engagementsQuery.isSuccess) return [];
+    const loggable = new Set((engagementsQuery.data ?? []).map((e) => e.engagement_id));
+    return [...new Set((entriesQuery.data ?? []).map((e) => e.engagement_id))]
+      .filter((id) => !loggable.has(id))
+      .sort();
+  }, [engagementsQuery.isSuccess, engagementsQuery.data, entriesQuery.data]);
+
+  const recordedEngagementsQuery = useQuery({
+    queryKey: ["timesheet-recorded-engagements", staffId, missingEngagementIds],
+    enabled: !!staffId && missingEngagementIds.length > 0,
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+    queryFn: async (): Promise<ApprovedEngagement[]> => {
+      const { data, error } = await supabase.rpc("list_own_engagement_labels" as never, {
+        p_engagement_ids: missingEngagementIds,
+      } as never);
+      if (error) throw error;
+      return (((data ?? []) as unknown) as {
+        engagement_id: string;
+        engagement_code: string | null;
+        engagement_name: string;
+        start_date: string | null;
+        end_date: string | null;
+        funcion: number | null;
+        practica: number | null;
+      }[]).map((row) => ({
+        engagement_id: row.engagement_id,
+        engagement_code: row.engagement_code,
+        engagement_name: row.engagement_name,
+        activity_required: row.funcion == null || row.funcion === 1,
+        work_order_required: row.funcion == null || row.funcion === 1,
+        is_internal: row.funcion != null && row.funcion !== 1,
+        practica: row.practica,
+        funcion: row.funcion,
+        start_date: row.start_date,
+        end_date: row.end_date,
+        client: null,
+        recordedOnly: true,
+      }));
+    },
+  });
+
+  const engagements = useMemo(() => {
+    const loggable = engagementsQuery.data || [];
+    const recorded = missingEngagementIds.length > 0 ? recordedEngagementsQuery.data ?? [] : [];
+    return recorded.length > 0 ? [...loggable, ...recorded] : loggable;
+  }, [engagementsQuery.data, recordedEngagementsQuery.data, missingEngagementIds.length]);
+
   // Fetch active activity codes
   const activitiesQuery = useQuery({
     queryKey: ["activity-codes-active"],
@@ -209,7 +262,7 @@ export function useTimesheetWeek(weekStartDate: Date, workDays: number = 5): Tim
   return {
     period: periodQuery.data || null,
     entries: entriesQuery.data || [],
-    engagements: engagementsQuery.data || [],
+    engagements,
     activities: activitiesQuery.data || [],
     assignedEngagementIds: assignmentsQuery.isSuccess ? assignmentsQuery.data : undefined,
     isLoading:

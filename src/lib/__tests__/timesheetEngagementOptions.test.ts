@@ -117,8 +117,22 @@ describe("selectEngagementOptions (BUG 1113-230)", () => {
   const available = [assigned, other, admin, training, noCode];
   const ids = (list: { engagement_id: string }[]) => list.map((e) => e.engagement_id);
 
-  it("returns everything unchanged when assignedIds is undefined (fail-open)", () => {
-    expect(selectEngagementOptions(available, undefined, "")).toBe(available);
+  it("returns everything when assignedIds is undefined (fail-open)", () => {
+    expect(selectEngagementOptions(available, undefined, "")).toEqual(available);
+  });
+
+  // Administrativos por sociedad (2026-11-20, review del PR).
+  it("always offers the pinned holiday engagement, even unassigned and with an empty search", () => {
+    expect(ids(selectEngagementOptions(available, new Set(["a"]), "", "cap"))).toEqual(["a", "cap"]);
+    expect(ids(selectEngagementOptions(available, new Set(), "", "cap"))).toEqual(["cap"]);
+  });
+
+  it("never offers a recordedOnly engagement, not by assignment, code or fail-open", () => {
+    const recorded = { ...eng("rec", "ADM-J-01", "Administrativo Jauregui", null), funcion: 0, recordedOnly: true };
+    const withRecorded = [...available, recorded];
+    expect(ids(selectEngagementOptions(withRecorded, new Set(["rec"]), "ADM-J-01"))).not.toContain("rec");
+    expect(ids(selectEngagementOptions(withRecorded, undefined, ""))).not.toContain("rec");
+    expect(ids(selectEngagementOptions(withRecorded, new Set(), "", "rec"))).not.toContain("rec");
   });
 
   it("with an empty search shows assigned engagements only (administrative ones are not listed)", () => {

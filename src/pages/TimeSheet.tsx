@@ -703,7 +703,7 @@ const TimeSheet = () => {
         )}
 
         {/* No engagements warning */}
-        {engagements.length === 0 && (
+        {!engagements.some((e) => !e.recordedOnly) && (
           <Alert>
             <AlertCircle className="h-4 w-4" />
             <AlertDescription>{t("timesheet.noEngagements")}</AlertDescription>

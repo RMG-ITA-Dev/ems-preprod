@@ -868,6 +868,7 @@ export function TimesheetGrid({
                       disabled={isRowLocked}
                       placeholder={t("timesheet.selectEngagement")}
                       assignedEngagementIds={assignedEngagementIds}
+                      pinnedEngagementId={holidayEngagementId}
                     />
                     {row.engagementId && row.activityId && renderApprovalBadge(row.engagementId, row.activityId)}
                   </div>
