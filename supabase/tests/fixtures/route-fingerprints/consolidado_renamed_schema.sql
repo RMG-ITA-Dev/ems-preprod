@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict UEebRYu91aRuvzNKWi4wzclXcssR9GsUtx0L2htKeuAqNhFaNHNC1bZhFXYDDSt
+\restrict 88YDI2RZlYYd9h8TcoVyyReYeCfrzU9sihuCsYtteoJaR1hEqyW7oVLWi3ew3Cs
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.12 (Ubuntu 17.12-1.pgdg26.04+1)
@@ -4036,10 +4036,17 @@ BEGIN
   IF auth.uid() IS NULL THEN
     RETURN NEW;
   END IF;
+  -- La fecha se llama distinto en cada tabla; IFs separados porque NEW.date_worked no existe en timer_entries.
   IF TG_OP = 'UPDATE'
      AND NEW.engagement_id IS NOT DISTINCT FROM OLD.engagement_id
      AND NEW.staff_id IS NOT DISTINCT FROM OLD.staff_id THEN
-    RETURN NEW;
+    IF TG_TABLE_NAME = 'time_entries' THEN
+      IF NEW.date_worked IS NOT DISTINCT FROM OLD.date_worked THEN
+        RETURN NEW;
+      END IF;
+    ELSIF NEW.started_at IS NOT DISTINCT FROM OLD.started_at THEN
+      RETURN NEW;
+    END IF;
   END IF;
   v_role := public.current_role_key();
   IF v_role = 'admin' THEN
@@ -29657,14 +29664,14 @@ CREATE TRIGGER trg_enforce_activity_default BEFORE INSERT OR UPDATE ON public.ti
 -- Name: time_entries trg_enforce_admin_engagement_society; Type: TRIGGER; Schema: public; Owner: -
 --
 
-CREATE TRIGGER trg_enforce_admin_engagement_society BEFORE INSERT OR UPDATE OF engagement_id, staff_id ON public.time_entries FOR EACH ROW EXECUTE FUNCTION public.enforce_administrative_engagement_society();
+CREATE TRIGGER trg_enforce_admin_engagement_society BEFORE INSERT OR UPDATE OF engagement_id, staff_id, date_worked ON public.time_entries FOR EACH ROW EXECUTE FUNCTION public.enforce_administrative_engagement_society();
 
 
 --
 -- Name: timer_entries trg_enforce_admin_engagement_society; Type: TRIGGER; Schema: public; Owner: -
 --
 
-CREATE TRIGGER trg_enforce_admin_engagement_society BEFORE INSERT OR UPDATE OF engagement_id, staff_id ON public.timer_entries FOR EACH ROW EXECUTE FUNCTION public.enforce_administrative_engagement_society();
+CREATE TRIGGER trg_enforce_admin_engagement_society BEFORE INSERT OR UPDATE OF engagement_id, staff_id, started_at ON public.timer_entries FOR EACH ROW EXECUTE FUNCTION public.enforce_administrative_engagement_society();
 
 
 --
@@ -33623,5 +33630,5 @@ CREATE EVENT TRIGGER pgrst_drop_watch ON sql_drop
 -- PostgreSQL database dump complete
 --
 
-\unrestrict UEebRYu91aRuvzNKWi4wzclXcssR9GsUtx0L2htKeuAqNhFaNHNC1bZhFXYDDSt
+\unrestrict 88YDI2RZlYYd9h8TcoVyyReYeCfrzU9sihuCsYtteoJaR1hEqyW7oVLWi3ew3Cs
 
