@@ -27,7 +27,7 @@ interface TimesheetEngagementComboboxProps {
   placeholder?: string;
   /**
    * BUG 1113-230: encargos con asignación propia. Si viene, la lista inicial muestra solo
-   * esos + los administrativos; el resto aparece al escribir su código completo.
+   * esos; el resto (administrativos incluidos) aparece al escribir su código completo.
    * undefined = sin filtro (comportamiento previo).
    */
   assignedEngagementIds?: Set<string>;
@@ -90,10 +90,14 @@ export function TimesheetEngagementCombobox({
         </Button>
       </PopoverTrigger>
       <PopoverContent
-        className="min-w-(--radix-popover-trigger-width) w-auto max-w-[600px] p-0"
+        // La altura se limita al espacio libre del lado donde Radix abre el popover: con una lista
+        // larga y la fila cerca del borde, el buscador quedaba fuera de la pantalla. La lista hace
+        // scroll dentro; el buscador y el aviso quedan siempre visibles.
+        className="flex min-w-(--radix-popover-trigger-width) w-auto max-w-[600px] max-h-(--radix-popover-content-available-height) flex-col overflow-hidden p-0"
         align="start"
+        collisionPadding={8}
       >
-        <Command>
+        <Command className="min-h-0">
           <CommandInput
             placeholder={t("timesheet.searchEngagement")}
             value={search}
@@ -104,7 +108,7 @@ export function TimesheetEngagementCombobox({
               {t("timesheet.searchByFullCodeHint")}
             </p>
           )}
-          <CommandList>
+          <CommandList className="min-h-0">
             <CommandEmpty>{t("timesheet.noMatchingEngagements")}</CommandEmpty>
             <CommandGroup>
               {options.map((eng) => (

@@ -6,8 +6,8 @@ import { TimesheetGrid } from "../TimesheetGrid";
 import type { ApprovedEngagement, ActivityCode, TimeEntry } from "@/hooks/useTimesheetWeek";
 
 /**
- * BUG 1113-230: grilla real + selector real. El selector abre con los encargos asignados (más
- * los administrativos); un encargo no asignado se encuentra con su código completo y una fila
+ * BUG 1113-230: grilla real + selector real. El selector abre solo con los encargos asignados
+ * (los administrativos ya no se listan); un encargo no asignado se encuentra con su código completo y una fila
  * ya registrada en un encargo no asignado conserva su label. El recorte por semana de
  * availableEngagements sigue aplicándose antes del filtro por asignación.
  */
@@ -122,13 +122,13 @@ function openFirstSelector() {
 }
 
 describe("TimesheetGrid — encargos asignados en el selector (BUG 1113-230)", () => {
-  it("opens with assigned + administrative engagements only", async () => {
+  it("opens with assigned engagements only (administrative ones need their full code)", async () => {
     const user = userEvent.setup();
     render(<TimesheetGrid {...baseProps} entries={[]} assignedEngagementIds={new Set(["a"])} />);
     await user.click(openFirstSelector());
     const list = screen.getByRole("listbox");
     expect(within(list).getByText("Auditoría Anual")).toBeTruthy();
-    expect(within(list).getByText("Feriados")).toBeTruthy();
+    expect(within(list).queryByText("Feriados")).toBeNull();
     expect(within(list).queryByText("Precios de Transferencia")).toBeNull();
   });
 

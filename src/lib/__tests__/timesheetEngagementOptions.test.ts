@@ -121,18 +121,30 @@ describe("selectEngagementOptions (BUG 1113-230)", () => {
     expect(selectEngagementOptions(available, undefined, "")).toBe(available);
   });
 
-  it("with an empty search shows assigned + administrative engagements only", () => {
-    expect(ids(selectEngagementOptions(available, new Set(["a"]), ""))).toEqual(["a", "adm", "cap"]);
+  it("with an empty search shows assigned engagements only (administrative ones are not listed)", () => {
+    expect(ids(selectEngagementOptions(available, new Set(["a"]), ""))).toEqual(["a"]);
   });
 
-  it("with no assignments shows only administrative engagements", () => {
-    expect(ids(selectEngagementOptions(available, new Set(), ""))).toEqual(["adm", "cap"]);
+  it("with no assignments shows nothing until a full code is typed", () => {
+    expect(ids(selectEngagementOptions(available, new Set(), ""))).toEqual([]);
+  });
+
+  it.each(["ADM_01", "adm_01", " ADM_01 "])("admits an administrative engagement by its full code (%s)", (q) => {
+    expect(ids(selectEngagementOptions(available, new Set(["a"]), q))).toEqual(["a", "adm"]);
+  });
+
+  it.each(["ADM", "Feriados"])("never reveals an administrative engagement by a partial code or name (%s)", (q) => {
+    expect(ids(selectEngagementOptions(available, new Set(), q))).toEqual([]);
+  });
+
+  it("keeps an assigned administrative engagement in the initial list", () => {
+    expect(ids(selectEngagementOptions(available, new Set(["cap"]), ""))).toEqual(["cap"]);
   });
 
   it.each(["2026.231.068", "2026231068", "2026-231-068", " 2026.231.068 "])(
     "admits an unassigned engagement by its full code (%s)",
     (q) => {
-      expect(ids(selectEngagementOptions(available, new Set(["a"]), q))).toEqual(["a", "b", "adm", "cap"]);
+      expect(ids(selectEngagementOptions(available, new Set(["a"]), q))).toEqual(["a", "b"]);
     },
   );
 
@@ -149,7 +161,7 @@ describe("selectEngagementOptions (BUG 1113-230)", () => {
 
   it("keeps the input order and does not duplicate an assigned engagement matched by code", () => {
     const result = ids(selectEngagementOptions(available, new Set(["a", "b"]), "2026.231.068"));
-    expect(result).toEqual(["a", "b", "adm", "cap"]);
+    expect(result).toEqual(["a", "b"]);
   });
 
   it("only searches inside `available` (an engagement out of the week is not revealed)", () => {

@@ -24,9 +24,11 @@ export function normalizeEngagementCode(code: string): string {
 /**
  * BUG 1113-230: opciones que muestra el selector de la Hoja de Tiempo.
  * - Sin `assignedIds` (sin datos o la consulta falló): todo `available`, como antes.
- * - Con `assignedIds`: los encargos asignados + los administrativos (funcion 0/2/3, siempre
- *   visibles) + el encargo cuyo código completo coincide con `search`. Un código parcial, un
- *   nombre o un cliente nunca revelan un encargo no asignado.
+ * - Con `assignedIds`: los encargos asignados + el encargo cuyo código completo coincide con
+ *   `search`. Un código parcial, un nombre o un cliente nunca revelan un encargo no asignado.
+ * Los administrativos (funcion 0/2/3) siguen la misma regla: ya no se listan siempre, porque
+ * eran de todas las sociedades y, al ser muchos, el popover crecía hasta tapar el buscador.
+ * Su código se consulta en /administrative-engagements.
  * Conserva el orden de `available` y no duplica.
  */
 export function selectEngagementOptions(
@@ -39,7 +41,6 @@ export function selectEngagementOptions(
   return available.filter(
     (e) =>
       assignedIds.has(e.engagement_id) ||
-      (e.funcion != null && e.funcion !== 1) ||
       (q !== "" && e.engagement_code != null && normalizeEngagementCode(e.engagement_code) === q),
   );
 }

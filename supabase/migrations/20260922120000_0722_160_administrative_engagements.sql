@@ -1122,6 +1122,7 @@ DECLARE
   v_can_see_history boolean;
   v_current_fiscal_year int;
   v_me uuid;
+  v_my_society uuid;
 BEGIN
   IF auth.uid() IS NULL THEN
     RETURN '[]'::jsonb;
@@ -1136,6 +1137,7 @@ BEGIN
   -- normal) ve el histórico de LO SUYO: su pestaña "Mis encargos" no puede perder un encargo al cambiar
   -- el año fiscal. Solo amplía filas donde ya figura como creador, Gerente o Socio.
   v_me := public.get_my_staff_id();
+  v_my_society := public.my_society_id();
 
   -- Espejo de getCurrentFiscalPeriod() (src/lib/fiscalCalculations.ts): el año
   -- fiscal corre de octubre a septiembre; de octubre en adelante ya es el
@@ -1201,9 +1203,13 @@ BEGIN
          -- 1110-220 (operador 2026-11-12): Control de Calidad (3) también sale en la pestaña "Todos", que es una lista de
          -- consulta sin detalle. Abrirlo sigue cerrado: la RLS y el portafolio solo lo dejan ver a admin y a quien
          -- figura en él (N19).
+         -- Operador 2026-11-20: quien no crea administrativos ve los del año vigente o futuro SOLO de su sociedad
+         -- (antes veía los de todas). Lo suyo (creador, Gerente o Socio) sigue visible en cualquier año y sociedad.
+         -- Sin sociedad en la ficha, solo lo suyo.
          AND (v_can_see_history
-              OR (e.anio_fiscal IS NOT NULL AND e.anio_fiscal >= v_current_fiscal_year)
-              OR (v_me IS NOT NULL AND v_me IN (e.created_by_staff_id, e.manager_id, e.partner_id)))
+              OR (v_me IS NOT NULL AND v_me IN (e.created_by_staff_id, e.manager_id, e.partner_id))
+              OR (e.anio_fiscal IS NOT NULL AND e.anio_fiscal >= v_current_fiscal_year
+                  AND v_my_society IS NOT NULL AND e.society_id = v_my_society))
          -- Alcance por sociedad (2026-10-28): Contabilidad y Cobranzas solo ven los de su sociedad.
          AND (NOT public.is_society_scoped_role() OR e.society_id = public.my_society_id())
     ),
@@ -1213,7 +1219,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION public.list_administrative_engagements() IS
-  '0722-160: listado minimo de encargos Administrativa/Capacitacion/Calidad. Quien los crea (engagement.create con rol admin, hr_manager o hr_analyst, 1110-220) ve todo el historico; el resto solo ve anio_fiscal vigente o futuro (espejo server-side del filtro que antes vivia solo en el frontend). Devuelve work_order_required, engagement_state_override y el estado de la OT para que la lista muestre el estado efectivo, no el status legacy; y created_by_staff_id/manager_id/partner_id para la pestaña Mis encargos (1110-220). El corte del anio fiscal se calcula en America/La_Paz: con now() en UTC se adelantaba cuatro horas el 30 de septiembre. No concede acceso al detalle.';
+  '0722-160: listado minimo de encargos Administrativa/Capacitacion/Calidad. Quien los crea (engagement.create con rol admin, hr_manager o hr_analyst, 1110-220) ve todo el historico de todas las sociedades; el resto solo ve anio_fiscal vigente o futuro de SU sociedad (espejo server-side del filtro que antes vivia solo en el frontend; sociedad desde 2026-11-20), mas los suyos (creador, Gerente o Socio) de cualquier anio y sociedad. Devuelve work_order_required, engagement_state_override y el estado de la OT para que la lista muestre el estado efectivo, no el status legacy; y created_by_staff_id/manager_id/partner_id para la pestaña Mis encargos (1110-220). El corte del anio fiscal se calcula en America/La_Paz: con now() en UTC se adelantaba cuatro horas el 30 de septiembre. No concede acceso al detalle.';
 
 REVOKE ALL ON FUNCTION public.list_administrative_engagements() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.list_administrative_engagements() TO authenticated;
