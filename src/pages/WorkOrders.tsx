@@ -26,7 +26,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Plus, Search, Sun, Snowflake, ArrowUpDown, ArrowUp, ArrowDown, Filter, ChevronDown } from "lucide-react";
 import { useWorkOrders, WorkOrder } from "@/hooks/useEmsData";
 import { useAuthorization } from "@/hooks/useAuthorization";
-import { useCategoryStaff } from "@/hooks/useCategoryStaff";
+import { distinctStaffOptions, staffDisplayLabel } from "@/lib/staffFilterOptions";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
@@ -87,7 +87,29 @@ const WorkOrders = () => {
   // FEAT 1105-219: sin ?status= abre en "No finalizadas"; Pending_Approval queda como alias crudo.
   const [searchParams] = useSearchParams();
   const { data: workOrders, isLoading } = useWorkOrders();
-  const { partnerOptions, managerOptions } = useCategoryStaff();
+  // BUG 1118-240: Socio/Gerente ofrecen solo a quienes figuran en las OT cargadas (antes de pestaña de
+  // moneda, búsqueda y filtros), no el directorio completo de la categoría.
+  const notAvailable = t("common.notAvailable");
+  const partnerOptions = useMemo(
+    () =>
+      distinctStaffOptions(
+        workOrders,
+        (wo) => wo.engagement?.partner_id,
+        (wo) => staffDisplayLabel(wo.engagement?.partner, ""),
+        notAvailable,
+      ),
+    [workOrders, notAvailable],
+  );
+  const managerOptions = useMemo(
+    () =>
+      distinctStaffOptions(
+        workOrders,
+        (wo) => wo.engagement?.manager_id,
+        (wo) => staffDisplayLabel(wo.engagement?.manager, ""),
+        notAvailable,
+      ),
+    [workOrders, notAvailable],
+  );
   const { can } = useAuthorization();
   const canCreate = can("work_order.create");
 

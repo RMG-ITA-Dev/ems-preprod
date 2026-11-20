@@ -6,6 +6,7 @@ import { parseDateLocal } from "@/lib/timesheetUtils";
 import { createMutationErrorHandler } from "@/lib/error-handler";
 import { createTimesheetError, isTimesheetError } from "@/lib/timesheetErrors";
 import { holidayAppliesToCity } from "@/hooks/useHolidays";
+import { fetchLoggableEngagementIds } from "@/hooks/useLoggableEngagements";
 import i18n from "@/i18n";
 // Upsert a time entry (create or update)
 export function useUpsertTimeEntry() {
@@ -89,6 +90,11 @@ export function useUpsertTimeEntry() {
       // BUG 0220-63: Engagement date range guard
       if (errorMsg.includes("ENGAGEMENT_DATE_RANGE")) {
         toast.error(i18n.t("timesheet.dateOutsideEngagementRange"));
+        return;
+      }
+      // Administrativos por sociedad (2026-11-20): trigger enforce_administrative_engagement_society().
+      if (errorMsg.includes("ADMIN_ENGAGEMENT_SOCIETY")) {
+        toast.error(i18n.t("timesheet.adminEngagementOtherSociety"));
         return;
       }
       createMutationErrorHandler("saving time entry")(error);
@@ -505,20 +511,32 @@ export function useCopyPreviousWeek() {
         return true;
       });
 
+      // Administrativos por sociedad (2026-11-20): se omiten las filas de encargos donde ya no puede cargar (p. ej.
+      // un administrativo de otra sociedad); si no, el guardado rechaza el lote entero.
+      const loggableIds = filteredEntries.length > 0 ? await fetchLoggableEngagementIds(currentWeekStartStr) : null;
+      let notLoggableSkippedCount = 0;
+      const insertableEntries = loggableIds
+        ? filteredEntries.filter((entry) => {
+            if (loggableIds.has(entry.engagement_id)) return true;
+            notLoggableSkippedCount++;
+            return false;
+          })
+        : filteredEntries;
+
       // 7. If nothing to insert, return early
-      if (filteredEntries.length === 0) {
-        return { copiedCount: 0, holidaySkippedCount };
+      if (insertableEntries.length === 0) {
+        return { copiedCount: 0, holidaySkippedCount, notLoggableSkippedCount };
       }
 
       // 8. Insert only new entries (NOT upsert -- dedup already done)
       const { error: insertError } = await supabase
         .from("time_entries")
-        .insert(filteredEntries);
+        .insert(insertableEntries);
 
       if (insertError) throw insertError;
 
       // 9. Return accurate count
-      return { copiedCount: filteredEntries.length, holidaySkippedCount };
+      return { copiedCount: insertableEntries.length, holidaySkippedCount, notLoggableSkippedCount };
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["time-entries"] });
@@ -529,7 +547,14 @@ export function useCopyPreviousWeek() {
           })
         );
       }
-      if (data.copiedCount === 0 && data.holidaySkippedCount === 0) {
+      if (data.notLoggableSkippedCount > 0) {
+        toast.info(
+          i18n.t("timesheet.notLoggableEntriesSkipped", {
+            count: data.notLoggableSkippedCount,
+          })
+        );
+      }
+      if (data.copiedCount === 0 && data.holidaySkippedCount === 0 && data.notLoggableSkippedCount === 0) {
         toast.info(
           i18n.t("timesheet.previousWeekAlreadyCopied")
         );
@@ -807,12 +832,24 @@ export function useCopyToCurrentWeek() {
           (e) => `${e.engagement_id}|${e.activity_id}|${e.date_worked}|${e.is_forecast}`
         )
       );
-      const finalEntries = mappedEntries.filter(
+      const dedupedEntries = mappedEntries.filter(
         (e) => !existingKeys.has(`${e.engagement_id}|${e.activity_id}|${e.date_worked}|${e.is_forecast}`)
       );
 
+      // Administrativos por sociedad (2026-11-20): se omiten las filas de encargos donde ya no puede cargar (p. ej.
+      // un administrativo de otra sociedad). Las filas de feriado auto-insertadas no se tocan.
+      const loggableIds = dedupedEntries.length > 0 ? await fetchLoggableEngagementIds(destStartStr) : null;
+      let notLoggableSkippedCount = 0;
+      const finalEntries = loggableIds
+        ? dedupedEntries.filter((e) => {
+            if (e.engagement_id === holidayEngagementId || loggableIds.has(e.engagement_id)) return true;
+            notLoggableSkippedCount++;
+            return false;
+          })
+        : dedupedEntries;
+
       if (finalEntries.length === 0) {
-        return { copiedCount: 0, holidaySkippedCount, holidayAutoCount, engagementSkippedCount };
+        return { copiedCount: 0, holidaySkippedCount, holidayAutoCount, engagementSkippedCount, notLoggableSkippedCount };
       }
 
       // Step 13: Insert
@@ -826,6 +863,7 @@ export function useCopyToCurrentWeek() {
         holidaySkippedCount,
         holidayAutoCount,
         engagementSkippedCount,
+        notLoggableSkippedCount,
       };
     },
     onSuccess: (data) => {
@@ -848,6 +886,11 @@ export function useCopyToCurrentWeek() {
       if (data.engagementSkippedCount > 0) {
         toast.info(
           i18n.t("timesheet.engagementDateSkipped", { count: data.engagementSkippedCount })
+        );
+      }
+      if (data.notLoggableSkippedCount) {
+        toast.info(
+          i18n.t("timesheet.notLoggableEntriesSkipped", { count: data.notLoggableSkippedCount })
         );
       }
     },

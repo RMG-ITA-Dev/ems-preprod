@@ -6,8 +6,8 @@ import { TimesheetGrid } from "../TimesheetGrid";
 import type { ApprovedEngagement, ActivityCode, TimeEntry } from "@/hooks/useTimesheetWeek";
 
 /**
- * BUG 1113-230: grilla real + selector real. El selector abre con los encargos asignados (más
- * los administrativos); un encargo no asignado se encuentra con su código completo y una fila
+ * BUG 1113-230: grilla real + selector real. El selector abre solo con los encargos asignados
+ * (los administrativos ya no se listan); un encargo no asignado se encuentra con su código completo y una fila
  * ya registrada en un encargo no asignado conserva su label. El recorte por semana de
  * availableEngagements sigue aplicándose antes del filtro por asignación.
  */
@@ -122,13 +122,13 @@ function openFirstSelector() {
 }
 
 describe("TimesheetGrid — encargos asignados en el selector (BUG 1113-230)", () => {
-  it("opens with assigned + administrative engagements only", async () => {
+  it("opens with assigned engagements only (administrative ones need their full code)", async () => {
     const user = userEvent.setup();
     render(<TimesheetGrid {...baseProps} entries={[]} assignedEngagementIds={new Set(["a"])} />);
     await user.click(openFirstSelector());
     const list = screen.getByRole("listbox");
     expect(within(list).getByText("Auditoría Anual")).toBeTruthy();
-    expect(within(list).getByText("Feriados")).toBeTruthy();
+    expect(within(list).queryByText("Feriados")).toBeNull();
     expect(within(list).queryByText("Precios de Transferencia")).toBeNull();
   });
 
@@ -176,5 +176,88 @@ describe("TimesheetGrid — encargos asignados en el selector (BUG 1113-230)", (
     const list = screen.getByRole("listbox");
     expect(within(list).getByText("Precios de Transferencia")).toBeTruthy();
     expect(within(list).queryByText("timesheet.searchByFullCodeHint")).toBeNull();
+  });
+
+  // Administrativos por sociedad (2026-11-20, review del PR).
+  it("always offers the holiday engagement (holidayEngagementId) without its code", async () => {
+    const user = userEvent.setup();
+    render(
+      <TimesheetGrid {...baseProps} entries={[]} assignedEngagementIds={new Set(["a"])} holidayEngagementId="adm" />,
+    );
+    await user.click(openFirstSelector());
+    const list = screen.getByRole("listbox");
+    expect(within(list).getByText("Feriados")).toBeTruthy();
+    expect(within(list).queryByText("Precios de Transferencia")).toBeNull();
+  });
+
+  it("names a recorded row on a recordedOnly engagement but never offers it for a new row", async () => {
+    const user = userEvent.setup();
+    const recorded = eng("rec", "ADM-J-01", "Administrativo Jauregui", { funcion: 0, client: null, recordedOnly: true });
+    const entries: TimeEntry[] = [
+      {
+        time_id: "t-rec",
+        staff_id: "staff-1",
+        engagement_id: "rec",
+        activity_id: "act-1",
+        date_worked: "2026-11-10",
+        hours_logged: 4,
+        description: null,
+        period_id: "period-1",
+        is_forecast: false,
+      },
+    ];
+    render(
+      <TimesheetGrid
+        {...baseProps}
+        engagements={[...ENGAGEMENTS, recorded]}
+        entries={entries}
+        assignedEngagementIds={new Set(["a", "rec"])}
+      />,
+    );
+    expect(screen.getByText("ADM-J-01 - Administrativo Jauregui")).toBeTruthy();
+    await user.click(screen.getByText("ADM-J-01 - Administrativo Jauregui"));
+    await user.type(screen.getByPlaceholderText("timesheet.searchEngagement"), "ADM-J-01");
+    expect(within(screen.getByRole("listbox")).queryByText("Administrativo Jauregui")).toBeNull();
+  });
+
+  // Review del PR: en una fila de un encargo recordedOnly solo se editan las celdas con hora guardada; una celda
+  // vacía crearía una fila que el guardado rechaza (ADMIN_ENGAGEMENT_SOCIETY).
+  it("on a recordedOnly row keeps the saved cell editable and disables the empty ones", () => {
+    const recorded = eng("rec", "ADM-J-01", "Administrativo Jauregui", {
+      funcion: 0,
+      client: null,
+      recordedOnly: true,
+      activity_required: false,
+    });
+    const entries: TimeEntry[] = [
+      {
+        time_id: "t-rec",
+        staff_id: "staff-1",
+        engagement_id: "rec",
+        activity_id: "act-adm",
+        date_worked: "2026-11-10",
+        hours_logged: 4,
+        description: null,
+        period_id: "period-1",
+        is_forecast: false,
+      },
+    ];
+    render(
+      <TimesheetGrid
+        {...baseProps}
+        engagements={[...ENGAGEMENTS, recorded]}
+        entries={entries}
+        activities={[ACTIVITY, { ...ACTIVITY, activity_id: "act-adm", activity_code: "ADM", is_system: true }]}
+        activityNotRequiredIds={new Set(["rec"])}
+        adminActivityId="act-adm"
+      />,
+    );
+    const row = screen.getByText("ADM-J-01 - Administrativo Jauregui").closest("tr")!;
+    const inputs = within(row).getAllByRole("textbox");
+    const saved = inputs.find((i) => (i as HTMLInputElement).value === "4")!;
+    expect(saved).not.toBeDisabled();
+    const empty = inputs.filter((i) => (i as HTMLInputElement).value === "");
+    expect(empty.length).toBeGreaterThan(0);
+    for (const cell of empty) expect(cell).toBeDisabled();
   });
 });

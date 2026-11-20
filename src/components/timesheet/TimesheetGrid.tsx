@@ -195,6 +195,14 @@ export function TimesheetGrid({
     return map;
   }, [engagements]);
 
+  // Administrativos por sociedad (2026-11-20, review del PR): encargos que solo están para nombrar filas ya
+  // cargadas. En esas filas se editan las celdas con hora guardada; una celda vacía crearía una fila nueva que el
+  // guardado rechaza (ADMIN_ENGAGEMENT_SOCIETY), así que queda deshabilitada.
+  const recordedOnlyIds = useMemo(
+    () => new Set(engagements.filter((eng) => eng.recordedOnly).map((eng) => eng.engagement_id)),
+    [engagements]
+  );
+
   // BUG 0220-63: Week-overlap dropdown filtering (grid-owned)
   const weekStartStr = toISODateString(weekDates[0]);
   const weekEndStr = toISODateString(weekDates[weekDates.length - 1]);
@@ -868,6 +876,7 @@ export function TimesheetGrid({
                       disabled={isRowLocked}
                       placeholder={t("timesheet.selectEngagement")}
                       assignedEngagementIds={assignedEngagementIds}
+                      pinnedEngagementId={holidayEngagementId}
                     />
                     {row.engagementId && row.activityId && renderApprovalBadge(row.engagementId, row.activityId)}
                   </div>
@@ -927,8 +936,9 @@ export function TimesheetGrid({
                   const isBeforeEngStart = !!(engDates?.start && dateStr < engDates.start);
                   const isAfterEngEnd = !!(engDates?.end && dateStr > engDates.end);
                   const isOutOfEngagementRange = isBeforeEngStart || isAfterEngEnd;
+                  const isRecordedOnlyEmptyCell = recordedOnlyIds.has(row.engagementId) && !row.entryIds[dateStr];
                   const isDisabled =
-                    isRowLocked || isDayLockedByHire || isDayLockedByTermination || isHolidayBlocked || isAdmMissing || isOutOfEngagementRange || !row.engagementId || (!row.activityId && !isActivityNotRequired) || isActivityInvalidForEngagement;
+                    isRowLocked || isDayLockedByHire || isDayLockedByTermination || isHolidayBlocked || isAdmMissing || isOutOfEngagementRange || !row.engagementId || (!row.activityId && !isActivityNotRequired) || isActivityInvalidForEngagement || isRecordedOnlyEmptyCell;
 
                   // Fase 6: advisory no bloqueante (bugs/scheduler/fase_6). INVARIANTE: nunca
                   // entra en isDisabled ni en ningún guard de guardado. Se excluyen las ramas

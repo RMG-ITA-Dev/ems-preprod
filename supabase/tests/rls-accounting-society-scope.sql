@@ -337,7 +337,9 @@ BEGIN
   PERFORM pg_temp.expect('list_administrative_engagements: gerente contable A solo ve el de A',
     pg_temp.rpc_text(u2, $q$SELECT string_agg(x->>'engagement_code', ',') FROM jsonb_array_elements(public.list_administrative_engagements()) x
                               WHERE x->>'engagement_code' LIKE '5C%'$q$), '5C2A');
-  PERFORM pg_temp.expect('list_administrative_engagements: control, el gerente ve los dos',
+  -- Desde 2026-11-20 quien no crea administrativos solo ve los de su sociedad; U4 (de A) ve también 5C2B porque es su
+  -- Gerente (lo suyo no se recorta por sociedad). El recorte sin vínculo lo cubre rpc-0722-160.
+  PERFORM pg_temp.expect('list_administrative_engagements: control, el gerente ve los dos (es Gerente de ambos)',
     pg_temp.rpc_text(u4, $q$SELECT string_agg(x->>'engagement_code', ',' ORDER BY x->>'engagement_code') FROM jsonb_array_elements(public.list_administrative_engagements()) x
                               WHERE x->>'engagement_code' LIKE '5C%'$q$), '5C2A,5C2B');
   -- 1110-220: además ve los administrativos de SU sociedad (5C2A), no los de B (5C2B), para abrir la ficha que lista

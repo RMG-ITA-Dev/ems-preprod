@@ -9,7 +9,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Card, CardContent } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Search, Plus, ArrowUpDown, ArrowUp, ArrowDown, ChevronLeft, ChevronRight, Filter, ChevronDown } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Search, Plus, ArrowUpDown, ArrowUp, ArrowDown, ChevronLeft, ChevronRight, Filter, ChevronDown, X } from "lucide-react";
 import { useIsMobile } from "@/hooks/useMobile";
 
 /**
@@ -218,8 +219,13 @@ export function DataTable<T extends Record<string, unknown>>({
         onOpenChange={(open) => setOpenFilterKey(open ? filterKey : null)}
       >
         <PopoverTrigger asChild>
-          <button className="p-0.5 hover:bg-muted rounded">
-            <Filter className={`h-3 w-3 ${active ? "text-accent" : "opacity-50"}`} />
+          <button
+            className={`p-0.5 rounded ${active ? "bg-primary/10 hover:bg-primary/20" : "hover:bg-muted"}`}
+            aria-label={t("common.filterBy", { label: filterConfig.label })}
+            aria-pressed={!!active}
+            data-active={active ? "true" : undefined}
+          >
+            <Filter className={`h-3 w-3 ${active ? "text-primary" : "opacity-50"}`} />
           </button>
         </PopoverTrigger>
         <PopoverContent className="w-56 p-2" align="start">
@@ -245,6 +251,27 @@ export function DataTable<T extends Record<string, unknown>>({
       </Popover>
     );
   };
+
+  // BUG 1118-240: un chip removible por filtro activo, visible fuera del popover (escritorio y
+  // móvil, también con 0 resultados). Se deriva del estado existente; no hay estado propio.
+  const notAvailableLabel = t("common.notAvailable");
+  const statusFieldLabel = t("common.status");
+  const activeFilterChips = useMemo(() => {
+    const optionLabel = (options: { value: string; label: string }[], value: string) =>
+      options.find((o) => o.value.toLowerCase() === value.toLowerCase())?.label ?? notAvailableLabel;
+    const chips: { key: string; field: string; value: string }[] = [];
+    if (statusFilter && statusValue !== "all") {
+      chips.push({ key: statusFilter.key, field: statusFieldLabel, value: optionLabel(statusFilter.options, statusValue) });
+    }
+    const seen = new Set(chips.map((c) => c.key));
+    filters.forEach((filter) => {
+      const value = filterValues[filter.key];
+      if (!value || value === "all" || seen.has(filter.key)) return;
+      seen.add(filter.key);
+      chips.push({ key: filter.key, field: filter.label, value: optionLabel(filter.options, value) });
+    });
+    return chips;
+  }, [statusFilter, statusValue, filters, filterValues, notAvailableLabel, statusFieldLabel]);
 
   const filteredAndSortedData = useMemo(() => {
     let result = [...data];
@@ -550,6 +577,35 @@ export function DataTable<T extends Record<string, unknown>>({
           </div>
         )}
       </div>
+
+      {activeFilterChips.length > 0 && (
+        <div
+          className="flex flex-wrap items-center gap-2"
+          role="group"
+          data-testid="active-filters"
+          aria-label={t("common.activeFilters")}
+        >
+          {activeFilterChips.map((chip) => (
+            <Badge
+              key={chip.key}
+              variant="outline"
+              className="gap-1 border-primary/20 bg-primary/10 py-0.5 pl-2 pr-1 text-xs font-normal text-primary"
+            >
+              <span>
+                <span className="font-medium">{chip.field}:</span> {chip.value}
+              </span>
+              <button
+                type="button"
+                className="rounded p-0.5 hover:bg-primary/20"
+                aria-label={t("common.removeFilter", { label: chip.field })}
+                onClick={() => setFilterValue(chip.key, "all")}
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </Badge>
+          ))}
+        </div>
+      )}
 
       {/* Conditional Table/Cards View */}
       {isMobile ? renderMobileCards() : renderDesktopTable()}

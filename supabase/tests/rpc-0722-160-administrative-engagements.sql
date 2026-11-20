@@ -409,6 +409,24 @@ BEGIN
     json_build_object('sub', 'a0722160-0000-4000-8000-000000000001', 'role', 'authenticated')::text,
     true
   );
+  -- Operador 2026-11-20: quien no crea administrativos solo ve los de SU sociedad. Sin ficha (sin sociedad) no ve
+  -- ninguno ajeno.
+  IF public.list_administrative_engagements() <> '[]'::jsonb THEN
+    RAISE EXCEPTION '0722-160 un llamador sin sociedad vio administrativos (devolvió %)', public.list_administrative_engagements();
+  END IF;
+
+  -- De otra sociedad (Jauregui): no ve el administrativo de Pelaez.
+  INSERT INTO auth.users (id) VALUES ('a0722160-0000-4000-8000-000000000001');
+  INSERT INTO public.staff (staff_id, auth_user_id, first_name, last_name, is_active,
+                            practica_id, society_id, weekly_capacity_hours, hire_date, city)
+  VALUES ('50722160-0000-4000-8000-000000000001', 'a0722160-0000-4000-8000-000000000001', 'ADM0722', 'Lector', true,
+          (SELECT practica_id FROM public.practicas WHERE code = 1), v_juaregui_society, 40, DATE '2020-01-01', 'La Paz');
+  IF public.list_administrative_engagements() <> '[]'::jsonb THEN
+    RAISE EXCEPTION '0722-160 un llamador de otra sociedad vio el administrativo de Pelaez (devolvió %)', public.list_administrative_engagements();
+  END IF;
+
+  -- De su sociedad (Pelaez): lo ve.
+  UPDATE public.staff SET society_id = v_pelaez_society WHERE staff_id = '50722160-0000-4000-8000-000000000001';
   v_payload := public.list_administrative_engagements();
   IF jsonb_array_length(v_payload) <> 1
      OR (v_payload -> 0 ->> 'engagement_id')::uuid <> v_engagement

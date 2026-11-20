@@ -6,7 +6,7 @@ import { useStaff, type Engagement } from "@/hooks/useEmsData";
 import { usePortfolioEngagements } from "@/hooks/usePortfolioEngagements";
 import { useAuthorization } from "@/hooks/useAuthorization";
 import { isAdministrativeOnlyCreator } from "@/lib/engagementRoleAccess";
-import { useCategoryStaff } from "@/hooks/useCategoryStaff";
+import { distinctStaffOptions, staffDisplayLabel } from "@/lib/staffFilterOptions";
 import {
   effectiveEngagementState,
   engagementStateI18nKey,
@@ -50,7 +50,6 @@ export function ClientEngagementsTable({ clientId, clientActive = true }: Client
   const navigate = useNavigate();
   const { data: engagements, isLoading } = usePortfolioEngagements();
   const { data: staff } = useStaff();
-  const { partners, managers } = useCategoryStaff();
   const { can, roleKey } = useAuthorization();
   // 1110-220: quien solo crea encargos no-Cliente no los da de alta desde la ficha del cliente.
   const canCreateEngagement = can("engagement.create") && !isAdministrativeOnlyCreator(roleKey);
@@ -67,6 +66,20 @@ export function ClientEngagementsTable({ clientId, clientActive = true }: Client
     if (!engagements) return [];
     return engagements.filter((e) => e.client_id === clientId);
   }, [engagements, clientId]);
+
+  // BUG 1118-240: Socio/Gerente ofrecen solo a quienes figuran en los encargos de este cliente que
+  // el usuario ve, no el directorio completo de la categoría. Nombre embebido por la RPC; si falta,
+  // el del directorio.
+  const filterOptions = useMemo(() => {
+    const notAvailable = t("common.notAvailable");
+    const staffById = new Map((staff ?? []).map((s) => [s.staff_id, s]));
+    const labelFor = (embedded: Engagement["partner"], id: string | null) =>
+      staffDisplayLabel(embedded, staffDisplayLabel(id ? staffById.get(id) : undefined, ""));
+    return {
+      partners: distinctStaffOptions(clientEngagements, (e) => e.partner_id, (e) => labelFor(e.partner, e.partner_id), notAvailable),
+      managers: distinctStaffOptions(clientEngagements, (e) => e.manager_id, (e) => labelFor(e.manager, e.manager_id), notAvailable),
+    };
+  }, [clientEngagements, staff, t]);
 
   // Get staff short_name by ID (with fallback to full name)
   const getStaffName = useCallback((staffId: string | null) => {
@@ -222,9 +235,9 @@ export function ClientEngagementsTable({ clientId, clientActive = true }: Client
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">{t("common.all")} {t("engagement.partner")}</SelectItem>
-            {partners.map((p) => (
-              <SelectItem key={p.staff_id} value={p.staff_id}>
-                {p.first_name} {p.last_name}
+            {filterOptions.partners.map((o) => (
+              <SelectItem key={o.value} value={o.value}>
+                {o.label}
               </SelectItem>
             ))}
           </SelectContent>
@@ -236,9 +249,9 @@ export function ClientEngagementsTable({ clientId, clientActive = true }: Client
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">{t("common.all")} {t("engagement.manager")}</SelectItem>
-            {managers.map((m) => (
-              <SelectItem key={m.staff_id} value={m.staff_id}>
-                {m.first_name} {m.last_name}
+            {filterOptions.managers.map((o) => (
+              <SelectItem key={o.value} value={o.value}>
+                {o.label}
               </SelectItem>
             ))}
           </SelectContent>
