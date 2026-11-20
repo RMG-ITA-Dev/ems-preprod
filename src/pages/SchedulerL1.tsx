@@ -33,7 +33,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { useAuthorization } from "@/hooks/useAuthorization";
-import { useCategoryStaff } from "@/hooks/useCategoryStaff";
+import { distinctStaffOptions, type StaffFilterOption } from "@/lib/staffFilterOptions";
 import { useClientDirectory } from "@/hooks/useEmsData";
 import { useSchedulerL1Rows, type SchedulerL1StatusFilter } from "@/hooks/scheduler/useSchedulerL1";
 import { SchedulerUnavailableError } from "@/hooks/scheduler/schedulerData";
@@ -62,6 +62,17 @@ function defaultWindow(): { from: string; to: string } {
     from: format(addMonths(startOfQuarter(today), -3), "yyyy-MM-dd"),
     to: format(addMonths(endOfQuarter(today), 3), "yyyy-MM-dd"),
   };
+}
+
+// BUG 1118-240: el valor elegido (p. ej. de la URL) siempre figura en las opciones, para que el
+// combobox no quede en blanco con un filtro aplicado.
+function withSelected(
+  options: StaffFilterOption[],
+  selected: string,
+  fallbackLabel: string
+): StaffFilterOption[] {
+  if (!selected || options.some((o) => o.value === selected)) return options;
+  return [...options, { value: selected, label: fallbackLabel }];
 }
 
 // Minimal searchable single-select (command + popover — the
@@ -249,7 +260,6 @@ const SchedulerL1 = () => {
 
   const hasFilters = status !== "all" || !!partner || !!manager || !!client;
 
-  const { partnerOptions, managerOptions } = useCategoryStaff();
   // Directorio (solo nombre) y no la tabla: con la RLS de `clients` (B3c) el senior, que no tiene
   // `client.read`, vería cero clientes en el filtro aunque L1 le muestre sus encargos.
   const { data: clients } = useClientDirectory();
@@ -270,6 +280,39 @@ const SchedulerL1 = () => {
     managerFilter: manager || undefined,
     clientFilter: client || undefined,
   });
+
+  // BUG 1118-240: Socio/Gerente ofrecen solo a quienes figuran en los encargos de la ventana, no el
+  // directorio completo de la categoría. L1 filtra en el servidor, así que las opciones salen de la
+  // misma consulta SIN filtros de persona: sin filtro de persona activo es la misma query key (cero
+  // requests extra) y, con uno activo, es la que ya estaba en caché antes de elegirlo.
+  const optionsQuery = useSchedulerL1Rows({
+    from,
+    to,
+    statusFilter: status as SchedulerL1StatusFilter,
+    partnerFilter: undefined,
+    managerFilter: undefined,
+    clientFilter: client || undefined,
+  });
+  const notAvailable = t("common.notAvailable");
+  const optionRows = optionsQuery.data?.rows;
+  const partnerOptions = useMemo(
+    () =>
+      withSelected(
+        distinctStaffOptions(optionRows, (r) => r.partner_id, (r) => r.partner_short_name, notAvailable),
+        partner,
+        notAvailable,
+      ),
+    [optionRows, partner, notAvailable]
+  );
+  const managerOptions = useMemo(
+    () =>
+      withSelected(
+        distinctStaffOptions(optionRows, (r) => r.manager_id, (r) => r.manager_short_name, notAvailable),
+        manager,
+        notAvailable,
+      ),
+    [optionRows, manager, notAvailable]
+  );
 
   const backendUnavailable = query.error instanceof SchedulerUnavailableError;
   const unavailable = roleResolved && (!canView || backendUnavailable);
