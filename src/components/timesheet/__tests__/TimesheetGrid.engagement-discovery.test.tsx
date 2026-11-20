@@ -219,4 +219,45 @@ describe("TimesheetGrid — encargos asignados en el selector (BUG 1113-230)", (
     await user.type(screen.getByPlaceholderText("timesheet.searchEngagement"), "ADM-J-01");
     expect(within(screen.getByRole("listbox")).queryByText("Administrativo Jauregui")).toBeNull();
   });
+
+  // Review del PR: en una fila de un encargo recordedOnly solo se editan las celdas con hora guardada; una celda
+  // vacía crearía una fila que el guardado rechaza (ADMIN_ENGAGEMENT_SOCIETY).
+  it("on a recordedOnly row keeps the saved cell editable and disables the empty ones", () => {
+    const recorded = eng("rec", "ADM-J-01", "Administrativo Jauregui", {
+      funcion: 0,
+      client: null,
+      recordedOnly: true,
+      activity_required: false,
+    });
+    const entries: TimeEntry[] = [
+      {
+        time_id: "t-rec",
+        staff_id: "staff-1",
+        engagement_id: "rec",
+        activity_id: "act-adm",
+        date_worked: "2026-11-10",
+        hours_logged: 4,
+        description: null,
+        period_id: "period-1",
+        is_forecast: false,
+      },
+    ];
+    render(
+      <TimesheetGrid
+        {...baseProps}
+        engagements={[...ENGAGEMENTS, recorded]}
+        entries={entries}
+        activities={[ACTIVITY, { ...ACTIVITY, activity_id: "act-adm", activity_code: "ADM", is_system: true }]}
+        activityNotRequiredIds={new Set(["rec"])}
+        adminActivityId="act-adm"
+      />,
+    );
+    const row = screen.getByText("ADM-J-01 - Administrativo Jauregui").closest("tr")!;
+    const inputs = within(row).getAllByRole("textbox");
+    const saved = inputs.find((i) => (i as HTMLInputElement).value === "4")!;
+    expect(saved).not.toBeDisabled();
+    const empty = inputs.filter((i) => (i as HTMLInputElement).value === "");
+    expect(empty.length).toBeGreaterThan(0);
+    for (const cell of empty) expect(cell).toBeDisabled();
+  });
 });

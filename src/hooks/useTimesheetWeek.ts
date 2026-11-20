@@ -181,7 +181,8 @@ export function useTimesheetWeek(weekStartDate: Date, workDays: number = 5): Tim
   // Administrativos por sociedad (2026-11-20): encargos con horas propias en la semana que la lista cargable ya no
   // trae (un administrativo de otra sociedad, o uno que dejó de ser cargable). Sin sus datos la fila perdía el nombre
   // y se validaba como de Cliente: invalidActivityRow bloqueaba el envío. list_own_engagement_labels() solo devuelve
-  // encargos donde la persona ya tiene registros. Fail-open: si falla, queda como antes.
+  // encargos donde la persona ya tiene registros. Entra en isLoading/isError/refetch (review del PR): sin estos datos
+  // la Hoja no puede validar esas filas, así que un fallo se muestra en vez de bloquear el envío en silencio.
   const missingEngagementIds = useMemo(() => {
     if (!engagementsQuery.isSuccess) return [];
     const loggable = new Set((engagementsQuery.data ?? []).map((e) => e.engagement_id));
@@ -194,7 +195,6 @@ export function useTimesheetWeek(weekStartDate: Date, workDays: number = 5): Tim
     queryKey: ["timesheet-recorded-engagements", staffId, missingEngagementIds],
     enabled: !!staffId && missingEngagementIds.length > 0,
     staleTime: 5 * 60 * 1000,
-    retry: false,
     queryFn: async (): Promise<ApprovedEngagement[]> => {
       const { data, error } = await supabase.rpc("list_own_engagement_labels" as never, {
         p_engagement_ids: missingEngagementIds,
@@ -257,6 +257,7 @@ export function useTimesheetWeek(weekStartDate: Date, workDays: number = 5): Tim
     entriesQuery.refetch();
     engagementsQuery.refetch();
     activitiesQuery.refetch();
+    if (missingEngagementIds.length > 0) recordedEngagementsQuery.refetch();
   };
 
   return {
@@ -270,17 +271,20 @@ export function useTimesheetWeek(weekStartDate: Date, workDays: number = 5): Tim
       periodQuery.isLoading ||
       entriesQuery.isLoading ||
       engagementsQuery.isLoading ||
-      activitiesQuery.isLoading,
+      activitiesQuery.isLoading ||
+      recordedEngagementsQuery.isLoading,
     isError:
       periodQuery.isError ||
       entriesQuery.isError ||
       engagementsQuery.isError ||
-      activitiesQuery.isError,
+      activitiesQuery.isError ||
+      recordedEngagementsQuery.isError,
     error:
       periodQuery.error ||
       entriesQuery.error ||
       engagementsQuery.error ||
-      activitiesQuery.error,
+      activitiesQuery.error ||
+      recordedEngagementsQuery.error,
     refetch,
   };
 }
