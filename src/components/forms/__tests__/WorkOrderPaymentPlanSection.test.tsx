@@ -179,6 +179,8 @@ beforeAll(() => {
 // ── Import under test (after all vi.mock hoists) ───────────────────────────────
 import { WorkOrderPaymentPlanSection } from "../WorkOrderPaymentPlanSection";
 import type { PaymentInstallmentInput, PaymentInstallmentStatus } from "@/types/workOrderPaymentPlan";
+import en from "@/locales/en.json";
+import es from "@/locales/es.json";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -498,6 +500,78 @@ describe("WorkOrderPaymentPlanSection — input editability", () => {
     const container = renderSection({ installments, isEditable: false });
     const numericInputs = container.querySelectorAll<HTMLInputElement>('[data-testid="numeric-input"]');
     numericInputs.forEach(input => expect(input.disabled).toBe(true));
+  });
+});
+
+// ── Ajuste contractual de Pelaez, E-07 (diseño B): plazo en días de CALENDARIO ──────────────
+// 2026-09-18 es viernes. Con días hábiles +30 habría dado otra fecha; en calendario es el
+// domingo 2026-10-18. Los valores se fijan a mano para que el test no repita la fórmula.
+
+describe("WorkOrderPaymentPlanSection — días de pago en calendario (E-07)", () => {
+  const paymentDaysInput = (): HTMLInputElement => {
+    const label = screen.getByText("workOrders.paymentPlan.paymentDays");
+    return label.parentElement!.querySelector("input") as HTMLInputElement;
+  };
+
+  it("PCAL1: la etiqueta del plazo dice «calendario» en español e inglés", () => {
+    renderSection();
+    // El mock de i18n devuelve la clave: se comprueba que la etiqueta usa esa clave...
+    expect(screen.getByText("workOrders.paymentPlan.paymentDays")).toBeInTheDocument();
+    // ...y que el texto real de las dos locales dejó de hablar de días hábiles.
+    expect(en.workOrders.paymentPlan.paymentDays).toBe("Payment days (calendar)");
+    expect(es.workOrders.paymentPlan.paymentDays).toBe("Días de pago (calendario)");
+  });
+
+  it("PCAL2: cambiar la fecha de facturación acordada calcula el pago a plazo corrido (18/09 + 30 = 18/10)", () => {
+    const onInstallmentsChange = vi.fn();
+    renderSection({
+      plan: { wo_id: "wo-1", exchange_rate: null, payment_days: 30 },
+      installments: [makeInstallment({ percentage: 100 })],
+      onInstallmentsChange,
+    });
+    const firstDate = document.querySelector<HTMLInputElement>('input[type="date"]')!;
+    fireEvent.change(firstDate, { target: { value: "2026-09-18" } });
+
+    expect(onInstallmentsChange).toHaveBeenCalledTimes(1);
+    expect(onInstallmentsChange.mock.calls[0][0][0]).toEqual(
+      expect.objectContaining({ agreed_invoice_date: "2026-09-18", agreed_payment_date: "2026-10-18" }),
+    );
+  });
+
+  it("PCAL3: cambiar el plazo a 240 recalcula solo las cuotas con fecha (18/09/2026 + 240 = 16/05/2027)", () => {
+    const onPlanChange = vi.fn();
+    const onInstallmentsChange = vi.fn();
+    renderSection({
+      plan: { wo_id: "wo-1", exchange_rate: null, payment_days: 30 },
+      installments: [
+        makeInstallment({ installment_number: 1, percentage: 50, agreed_invoice_date: "2026-09-18", agreed_payment_date: "2026-10-18" }),
+        makeInstallment({ installment_number: 2, percentage: 50 }),
+      ],
+      onPlanChange,
+      onInstallmentsChange,
+    });
+    fireEvent.change(paymentDaysInput(), { target: { value: "240" } });
+
+    expect(onPlanChange).toHaveBeenCalledWith(expect.objectContaining({ payment_days: 240 }));
+    const rows = onInstallmentsChange.mock.calls[0][0] as PaymentInstallmentInput[];
+    expect(rows[0].agreed_payment_date).toBe("2027-05-16");
+    expect(rows[1].agreed_payment_date).toBeNull();
+  });
+
+  it("PCAL4: abrir un plan existente conserva sus fechas guardadas (no las recalcula)", () => {
+    const onPlanChange = vi.fn();
+    const onInstallmentsChange = vi.fn();
+    // La fecha de pago guardada (02/10) NO coincide con el cálculo corrido (18/10) a propósito:
+    // si abrir la pantalla recalculara, el espía lo delataría.
+    renderSection({
+      plan: { wo_id: "wo-1", exchange_rate: null, payment_days: 30 },
+      installments: [makeInstallment({ percentage: 100, agreed_invoice_date: "2026-09-18", agreed_payment_date: "2026-10-02" })],
+      onPlanChange,
+      onInstallmentsChange,
+    });
+    expect(onPlanChange).not.toHaveBeenCalled();
+    expect(onInstallmentsChange).not.toHaveBeenCalled();
+    expect(paymentDaysInput().value).toBe("30");
   });
 });
 

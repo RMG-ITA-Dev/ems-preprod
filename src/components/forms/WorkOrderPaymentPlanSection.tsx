@@ -87,7 +87,7 @@ interface WorkOrderPaymentPlanSectionProps {
   isAdminDateEditable: boolean;
   // Decision del operador 2026-09-10 (ampliada el mismo dia): solo el gerente del
   // encargo (o un admin) puede editar el plan de pagos -- TC inicial, toggle
-  // Fijo/Variable, dias habiles, cuotas y sus fechas/porcentajes. Un socio (partner_id),
+  // Fijo/Variable, dias de pago (calendario), cuotas y sus fechas/porcentajes. Un socio (partner_id),
   // pese a seguir siendo team member para el resto de la OT, ya NO puede escribir nada
   // de esta seccion -- reemplaza la primera version de esta decision, que dejaba
   // payment_days/cuotas/fechas abiertos a todo el equipo bajo isEditable solo. Reflejado
@@ -1524,7 +1524,7 @@ export function WorkOrderPaymentPlanSection({
             </div>
           )}
 
-          {/* Días Hábiles */}
+          {/* Días de pago (calendario, E-07): el vencimiento = facturación + estos días corridos */}
           <div className="flex flex-col gap-1 min-w-[150px]">
             <Label>{t("workOrders.paymentPlan.paymentDays")}</Label>
             <NumericInput

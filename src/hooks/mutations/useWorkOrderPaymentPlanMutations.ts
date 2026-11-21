@@ -373,11 +373,9 @@ export function useBatchUpsertInstallments() {
 // El snapshot de TC sigue viajando en la misma llamada porque el guard de freeze evalúa
 // OLD.status: una vez facturada/cobrada la cuota, su TC ya no se puede escribir.
 //
-// `paymentDays` sigue haciendo falta: el vencimiento se calcula con el calendario de días
-// hábiles de TypeScript (src/lib/boliviaHolidays.ts). La tabla public.holidays no sirve
-// como fuente — sólo está sembrada 2026-2027 y además trae 2 feriados "puente" que el
-// generador no produce — así que la RPC lo recibe y lo valida en vez de recalcularlo, para
-// no crear un segundo calendario divergente.
+// `paymentDays` sigue haciendo falta: el vencimiento se calcula en TypeScript
+// (computePaymentDate: facturación + días de pago en CALENDARIO, E-07) y la RPC lo recibe y
+// lo valida en vez de recalcularlo, para no mantener el cálculo en dos sitios.
 
 export function useUpdateInstallmentStatus() {
   const queryClient = useQueryClient();
@@ -487,9 +485,8 @@ export function useDeletePaymentPlan() {
 // diálogo) como control de concurrencia: si alguien ya reprogramó mientras tanto, la RPC
 // responde INSTALLMENT_STALE en vez de pisar la fecha nueva con una vieja.
 //
-// `paymentDays` hace falta porque la fecha de pago prevista se calcula acá: el calendario de
-// días hábiles vive en TypeScript (src/lib/boliviaHolidays.ts). La RPC la valida, no la
-// recalcula, para no crear un segundo calendario divergente.
+// `paymentDays` hace falta porque la fecha de pago prevista se calcula acá, en días de pago
+// de CALENDARIO (computePaymentDate, E-07). La RPC la valida, no la recalcula.
 
 export function useRescheduleInstallment() {
   const queryClient = useQueryClient();
@@ -750,8 +747,8 @@ export function useCreateExpenseReimbursementRow() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async ({ woId, paymentDays }: { woId: string; paymentDays?: number }) => {
-      // El vencimiento se calcula acá, en días HÁBILES, igual que el de las cuotas de
-      // honorarios: el calendario de feriados vive en el cliente.
+      // El vencimiento se calcula acá, en días de CALENDARIO (E-07), igual que el de las
+      // cuotas de honorarios.
       const { error } = await rpcUntyped("create_expense_reimbursement_row", {
         p_wo_id: woId,
         p_payment_due_date: computePaymentDate(todayInLaPaz(), paymentDays ?? 30),
