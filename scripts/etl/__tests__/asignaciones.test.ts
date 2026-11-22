@@ -6,7 +6,8 @@ import { Fase1Error } from "../fase1-db.mjs";
 import { exitCodeFor, journalPathFor } from "../fase3.mjs";
 import { fingerprint, readInput } from "../fase3-input.mjs";
 import { ENGAGEMENT_HEADERS } from "../fase3-matrix.mjs";
-import { artifactPaths, createContext, loadPlan, main, parseArgs, runApply, runPlan, runPreflight, runRestore, runVerify } from "../asignaciones.mjs";
+import { readJournal, writeJournal } from "../fase1.mjs";
+import { STATES, artifactPaths, createContext, loadPlan, main, parseArgs, runApply, runPlan, runPreflight, runRestore, runVerify } from "../asignaciones.mjs";
 import { sha256Hex, stable } from "../asignaciones-rules.mjs";
 
 const E = (n: number) => `e0000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -234,6 +235,75 @@ describe("asignaciones: respuesta perdida tras el COMMIT", () => {
     const { db, ctx, plan } = await prepared("before");
     db.state.rows.push(row(9, 2, 2));
     await expect(runApply(ctx, { intent: planFile(), approve: plan.sha256, write: true })).rejects.toMatchObject({ code: "BLOQUEADO", message: expect.stringContaining("revisión manual") });
+  });
+});
+
+describe("asignaciones: reanudación sin perder el respaldo original (review R-1, R-4)", () => {
+  const setState = (state: string) => { const file = artifactPaths(dir, ID).journal; writeJournal(file, { ...readJournal(file, { states: STATES }), state }); };
+  const backupText = () => readFileSync(artifactPaths(dir, ID).respaldo, "utf8");
+  const applied = async () => {
+    const db = fakeDb(); const ctx = ctxFor(db, WRITE_ENV);
+    const plan = await runPlan(ctx); await runPreflight(ctx, { intent: planFile() });
+    await runApply(ctx, { intent: planFile(), approve: plan.sha256, write: true });
+    return { db, ctx, plan, original: backupText() };
+  };
+  const go = (ctx: any, plan: any) => runApply(ctx, { intent: planFile(), approve: plan.sha256, write: true });
+
+  it("R-1: apply confirmado pero journal en RESPALDADO → APLICADO sin escribir y con el respaldo original intacto", async () => {
+    const { db, ctx, plan, original } = await applied();
+    setState("RESPALDADO"); // el proceso murió después del COMMIT y antes de guardar APLICADO
+    expect((await go(ctx, plan)).writes).toBe(0);
+    expect(journalState()).toBe("APLICADO"); expect(db.state.applies).toBe(1);
+    expect(backupText()).toBe(original);
+    // y el restore sigue devolviendo las filas originales
+    const backup = JSON.parse(original);
+    await runRestore(ctx, { intent: planFile(), approve: backup.sha256, write: true });
+    expect(db.state.rows.map((r: any) => r.assignment_id).sort()).toEqual(INITIAL().map((r) => r.assignment_id).sort());
+  });
+  it("R-1: journal en RESPALDADO y destino aún sin cambios → repite la intención con el mismo respaldo", async () => {
+    const db = fakeDb(); const ctx = ctxFor(db, WRITE_ENV);
+    const plan = await runPlan(ctx); await runPreflight(ctx, { intent: planFile() });
+    db.state.failure = "before"; await expect(go(ctx, plan)).rejects.toMatchObject({ code: "RECONCILIACION_REQUERIDA" });
+    db.state.failure = null; setState("RESPALDADO");
+    const original = backupText();
+    expect((await go(ctx, plan)).writes).toBe(8);
+    expect(backupText()).toBe(original); expect(journalState()).toBe("APLICADO");
+  });
+  it("R-1: journal en RESPALDADO y destino distinto del respaldo y del plan → BLOQUEADO sin tocar el respaldo", async () => {
+    const db = fakeDb(); const ctx = ctxFor(db, WRITE_ENV);
+    const plan = await runPlan(ctx); await runPreflight(ctx, { intent: planFile() });
+    db.state.failure = "before"; await expect(go(ctx, plan)).rejects.toMatchObject({ code: "RECONCILIACION_REQUERIDA" });
+    db.state.failure = null; setState("RESPALDADO"); const original = backupText();
+    db.state.rows.push(row(9, 2, 2));
+    await expect(go(ctx, plan)).rejects.toMatchObject({ code: "BLOQUEADO", message: expect.stringContaining("revisión manual") });
+    expect(backupText()).toBe(original); expect(db.state.applies).toBe(0);
+  });
+  it("R-4: restore confirmado cuya respuesta se perdió → el reintento marca REVERTIDO sin escribir", async () => {
+    const { db, ctx, plan, original } = await applied();
+    const backup = JSON.parse(original); const real = db.restoreBackup;
+    db.restoreBackup = async (payload: any) => { await real(payload); throw new Fase1Error("RECONCILIACION_REQUERIDA", "se perdió la respuesta tras el COMMIT"); };
+    await expect(runRestore(ctx, { intent: planFile(), approve: backup.sha256, write: true })).rejects.toMatchObject({ code: "RECONCILIACION_REQUERIDA" });
+    expect(journalState()).toBe("APLICADO"); expect(db.state.restores).toBe(1);
+    db.restoreBackup = real;
+    const retry = await runRestore(ctx, { intent: planFile(), approve: backup.sha256, write: true });
+    expect(retry.result).toMatchObject({ reconciled: true });
+    expect(journalState()).toBe("REVERTIDO"); expect(db.state.restores).toBe(1);
+  });
+  it("R-4: restore con el destino distinto de la imagen tras el lote y del respaldo → BLOQUEADO sin escribir", async () => {
+    const { db, ctx, original } = await applied(); const backup = JSON.parse(original);
+    db.state.rows.push(row(9, 2, 2));
+    await expect(runRestore(ctx, { intent: planFile(), approve: backup.sha256, write: true })).rejects.toMatchObject({ code: "BLOQUEADO", message: expect.stringContaining("revisión manual") });
+    expect(db.state.restores).toBe(0); expect(journalState()).toBe("APLICADO");
+  });
+});
+
+describe("asignaciones: el plan descarta un destino que cambió mientras se calculaba (review R-3)", () => {
+  it("cambio de gerente entre la lectura del equipo y la huella → BLOQUEADO y sin plan", async () => {
+    const db = fakeDb(); let reads = 0; const original = db.readUniverseFacts;
+    db.readUniverseFacts = async (ids: string[]) => { reads += 1; const rows = await original(ids); return reads <= 1 ? rows : rows.map((f: any) => (f.engagement_id === E(1) ? { ...f, manager_id: S(3) } : f)); };
+    const ctx = ctxFor(db);
+    await expect(runPlan(ctx)).rejects.toMatchObject({ code: "BLOQUEADO", message: expect.stringContaining("cambió mientras se calculaba") });
+    expect(existsSync(planFile())).toBe(false);
   });
 });
 

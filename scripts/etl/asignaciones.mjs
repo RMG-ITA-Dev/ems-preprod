@@ -62,7 +62,8 @@ export async function gatherPlan(ctx, { resolucionesFile = null } = {}) {
   try { expectedCount = declared(config.environment, config.manifest.f3?.clientEngagements, "f3.clientEngagements"); } catch (error) { blocked(error.message); }
   const entries = f3Journal?.units?.["client-engagements"]?.result?.engagements;
   const adminCots = (f3Journal?.units?.["administrative-engagements"]?.result?.engagements ?? []).map((entry) => entry.sourceKey);
-  const dbFacts = Array.isArray(entries) && entries.length ? await db.readUniverseFacts(entries.map((entry) => entry.engagementId)) : [];
+  const universeIdsFromJournal = Array.isArray(entries) ? entries.map((entry) => entry.engagementId) : [];
+  const dbFacts = universeIdsFromJournal.length ? await db.readUniverseFacts(universeIdsFromJournal) : [];
   const universe = buildUniverse({ journal: f3Journal, clientRows, clientFingerprint, expectedCount, adminCots, dbFacts });
   const { byEngagement: datesByEngagement, startsAfterWindow } = planDates({ universe, clientRows, manifest: config.manifest, environment: config.environment });
 
@@ -89,7 +90,8 @@ export async function gatherPlan(ctx, { resolucionesFile = null } = {}) {
   const allStaffIds = uniq([...staffIds, ...targets.map((target) => target.staffId)]);
   const snapshot = await db.readSnapshot({ universe: universe.ids, staffIds: allStaffIds });
   // Si algo del destino cambió mientras se planeaba, el plan mezclaría dos estados: se rechaza.
-  if (stable(await db.readExistingAssignments(universe.ids)) !== stable(existing) || stable(await db.readOctoberHours(universe.ids)) !== stable(hours) || stable(await db.readStaff(staffIds)) !== stable(staffRows)) blocked("el destino cambió mientras se calculaba el plan; vuelva a ejecutar plan");
+  // También los hechos del encargo (gerente, equipo, fechas, estado): son los que eligen personas y fechas, y la huella los incluye.
+  if (stable(await db.readUniverseFacts(universeIdsFromJournal)) !== stable(dbFacts) || stable(await db.readExistingAssignments(universe.ids)) !== stable(existing) || stable(await db.readOctoberHours(universe.ids)) !== stable(hours) || stable(await db.readStaff(staffIds)) !== stable(staffRows)) blocked("el destino cambió mientras se calculaba el plan; vuelva a ejecutar plan");
 
   const plan = {
     version: 1, kind: "asignaciones", installationId: config.installationId, projectRef: config.expectedProjectRef, environment: config.environment,
@@ -199,16 +201,20 @@ export async function runApply(ctx, flags = {}) {
     ctx.log("apply: el destino ya coincide con el plan; 0 escrituras");
     return { writes: 0 };
   }
-  if (journal.state === "RECONCILIACION_REQUERIDA") {
-    // Respuesta perdida tras el COMMIT: se relee. Estado esperado → APLICADO sin DML; respaldo intacto → se repite la misma intención; otra cosa → BLOQUEADO.
+  // RESPALDADO y RECONCILIACION_REQUERIDA significan lo mismo: el respaldo ya existe y la transacción pudo o no confirmarse.
+  // Nunca se toma un respaldo nuevo ahí: sobrescribiría la imagen previa con el estado ya aplicado.
+  const resuming = ["RESPALDADO", "RECONCILIACION_REQUERIDA"].includes(journal.state);
+  if (resuming) {
+    // Estado esperado → APLICADO sin DML; respaldo intacto → se repite la misma intención; otra cosa → BLOQUEADO.
     const conformance = await readConformance(ctx, plan);
     if (isConforming(conformance, plan)) { saveJournal(ctx, { state: "APLICADO", applied: { ...(journal.applied ?? {}), reconciledAt: new Date().toISOString(), imageAfter: conformance.universeImage } }); ctx.log("apply: la transacción sí se confirmó; se marca APLICADO sin escrituras"); return { writes: 0 }; }
-    const backup = loadBackup(ctx);
-    if (conformance.universeImage !== backup.imageHash) blocked("el destino no coincide ni con el respaldo ni con el plan tras la respuesta perdida: revisión manual");
-  } else if (!["PREFLIGHT_VALIDADO", "RESPALDADO"].includes(journal.state)) blocked(`apply exige preflight validado (estado ${journal.state})`);
+    const saved = loadBackup(ctx);
+    if (saved.planSha256 !== plan.sha256) blocked("el respaldo existente no corresponde a este plan: revisión manual");
+    if (conformance.universeImage !== saved.imageHash) blocked("el destino no coincide ni con el respaldo ni con el plan: revisión manual (si se sabe que no hubo escrituras, vuelva a ejecutar plan)");
+  } else if (journal.state !== "PREFLIGHT_VALIDADO") blocked(`apply exige preflight validado (estado ${journal.state})`);
 
-  const backup = journal.state === "RECONCILIACION_REQUERIDA" ? loadBackup(ctx) : await takeBackup(ctx, plan);
-  if (journal.state !== "RECONCILIACION_REQUERIDA") saveJournal(ctx, { state: "RESPALDADO", backupSha256: backup.sha256 });
+  const backup = resuming ? loadBackup(ctx) : await takeBackup(ctx, plan);
+  if (!resuming) saveJournal(ctx, { state: "RESPALDADO", backupSha256: backup.sha256 });
   let result;
   try { result = await ctx.db.applyPlan(applyPayload(plan, ctx.config, backup)); } catch (error) {
     if (error.code === "RECONCILIACION_REQUERIDA") saveJournal(ctx, { state: "RECONCILIACION_REQUERIDA", lastError: error.message });
@@ -248,6 +254,14 @@ export async function runRestore(ctx, flags = {}) {
   if (!["APLICADO", "VERIFICADO"].includes(journal.state)) blocked(`restore exige un lote aplicado (estado ${journal.state})`);
   const expectedImageHash = journal.verified?.universeImage ?? journal.applied?.imageAfter;
   if (!expectedImageHash) blocked("no hay imagen registrada tras el lote (ejecute verify antes de restaurar)");
+  // Un restore anterior pudo confirmarse sin que llegara la respuesta: el journal sigue en APLICADO/VERIFICADO pero el destino ya es el respaldo.
+  const current = (await ctx.db.readSnapshot({ universe: plan.universe.engagementIds, staffIds: plan.state.staffIds })).universeImage;
+  if (current === backup.imageHash && current !== expectedImageHash) {
+    saveJournal(ctx, { state: "REVERTIDO", restored: { at: new Date().toISOString(), reconciled: true, imageAfter: current } });
+    ctx.log("restore: el destino ya coincide con el respaldo; se marca REVERTIDO sin escrituras");
+    return { result: { reconciled: true } };
+  }
+  if (current !== expectedImageHash) blocked("el destino no coincide ni con la imagen tras el lote ni con el respaldo: revisión manual");
   const result = await ctx.db.restoreBackup({
     technicalAdminId: ctx.config.technicalAdminId, universe: plan.universe.engagementIds, staffIds: plan.state.staffIds,
     expectedImageHash, backupImageHash: backup.imageHash, rows: backup.rows,
