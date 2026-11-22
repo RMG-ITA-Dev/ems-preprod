@@ -35,8 +35,13 @@ export const F3_BLOCKS = Object.freeze(["client-engagements", "administrative-en
  * un journal es HORAS_VERIFICADAS, con los cinco bloques CONFIRMADA y su acta (`acceptedAt`). Es lo que se exige (verificado contra los
  * journals de local, Test y producción). Devuelve el problema o null.
  */
-export function f3JournalProblem(journal) {
+export function f3JournalProblem(journal, binding = null) {
   if (!journal) return "falta el journal F3";
+  // Mismo vínculo que exige F3 (fase3.mjs): el journal es de esta instalación y proyecto, y del mismo manifiesto del snapshot.
+  if (binding) {
+    if (journal.installationId !== binding.installationId || journal.projectRef !== binding.projectRef) return "journal F3 de otra instalación o proyecto";
+    if (journal.snapshotManifestSha256 !== undefined && binding.snapshotManifestSha256 !== undefined && journal.snapshotManifestSha256 !== binding.snapshotManifestSha256) return "el manifiesto del snapshot no es el del journal F3";
+  }
   if (!["HORAS_VERIFICADAS", "ACEPTADO"].includes(journal.state)) return `el journal F3 está en ${journal.state}, no en HORAS_VERIFICADAS (carga terminada)`;
   const open = F3_BLOCKS.filter((block) => journal.units?.[block]?.state !== "CONFIRMADA" || !journal.blocks?.[block]?.acceptedAt);
   return open.length ? `bloques F3 sin confirmar o sin acta: ${open.join(", ")}` : null;
@@ -47,10 +52,10 @@ export function f3JournalProblem(journal) {
  * Sin respaldo heurístico: si algo no cuadra, BLOQUEADO.
  * `dbFacts`: filas de `engagements` con `work_orders` (conteo) tal como las lee el adaptador.
  */
-export function buildUniverse({ journal, clientRows, clientFingerprint, expectedCount = null, adminCots = [], dbFacts = [] }) {
+export function buildUniverse({ journal, clientRows, clientFingerprint, expectedCount = null, adminCots = [], dbFacts = [], binding = null }) {
   if (!journal) blocked("falta el journal F3 de la instalación: sin él no hay universo de encargos (no se infiere por la base)");
   const problems = [];
-  const closed = f3JournalProblem(journal); if (closed) problems.push(closed);
+  const closed = f3JournalProblem(journal, binding); if (closed) problems.push(closed);
   const entries = journal.units?.["client-engagements"]?.result?.engagements;
   if (!Array.isArray(entries) || entries.length === 0) blocked("el journal F3 no trae units[\"client-engagements\"].result.engagements");
   if (expectedCount !== null && entries.length !== expectedCount) problems.push(`el journal F3 trae ${entries.length} encargos de cliente y se esperan ${expectedCount}`);

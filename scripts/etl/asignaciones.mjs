@@ -49,8 +49,15 @@ export const writeJsonAtomic = (file, value, io = DEFAULT_FS) => {
     io.fsyncSync(fd);
   } finally { io.closeSync(fd); }
   io.renameSync(tmp, file);
-  try { const dirFd = io.openSync(path.dirname(file), "r"); try { io.fsyncSync(dirFd); } finally { io.closeSync(dirFd); } } catch { /* Windows no abre directorios para fsync; el rename ya es atómico */ }
+  try { const dirFd = io.openSync(path.dirname(file), "r"); try { io.fsyncSync(dirFd); } finally { io.closeSync(dirFd); } } catch (error) {
+    // Solo se ignora lo que Windows reporta al abrir un directorio; un EIO u otro fallo real tras el rename se propaga (el respaldo no estaría durable).
+    if (!DIRECTORY_SYNC_UNSUPPORTED.has(error?.code)) throw error;
+  }
 };
+/** Vínculo del journal de F3 con la instalación, el proyecto y el manifiesto configurados (mismo criterio que fase3.mjs). */
+const f3Binding = (config) => ({ installationId: config.installationId, projectRef: config.expectedProjectRef, snapshotManifestSha256: config.manifest?.sha256 });
+/** Errores de "no se puede abrir o sincronizar un directorio" (Windows): los únicos que se ignoran al sincronizar la entrada del directorio. */
+const DIRECTORY_SYNC_UNSUPPORTED = new Set(["EISDIR", "EPERM", "EACCES", "EINVAL", "ENOTSUP", "EBADF"]);
 /** Un --out nunca puede apuntar a un artefacto de la instalación, al journal de F3 ni a un archivo de entrada (R-13). */
 const sameFile = (a, b) => (process.platform === "win32" || process.platform === "darwin" ? a.toLowerCase() === b.toLowerCase() : a === b);
 export function assertOutputNotProtected(ctx, out) {
@@ -94,7 +101,7 @@ export async function gatherPlan(ctx, { resolucionesFile = null } = {}) {
   const adminCots = (f3Journal?.units?.["administrative-engagements"]?.result?.engagements ?? []).map((entry) => entry.sourceKey);
   const universeIdsFromJournal = Array.isArray(entries) ? entries.map((entry) => entry.engagementId) : [];
   const dbFacts = universeIdsFromJournal.length ? await db.readUniverseFacts(universeIdsFromJournal) : [];
-  const universe = buildUniverse({ journal: f3Journal, clientRows, clientFingerprint, expectedCount, adminCots, dbFacts });
+  const universe = buildUniverse({ journal: f3Journal, clientRows, clientFingerprint, expectedCount, adminCots, dbFacts, binding: f3Binding(config) });
   const { byEngagement: datesByEngagement, startsAfterWindow } = planDates({ universe, clientRows, manifest: config.manifest, environment: config.environment });
 
   const hours = await db.readOctoberHours(universe.ids);
@@ -167,7 +174,7 @@ export async function runPlan(ctx, flags = {}) {
 async function assertSourcesUnchanged(ctx, plan) {
   const f3Path = journalPathFor(ctx.stateDir, ctx.config.installationId);
   const f3Journal = existsSync(f3Path) ? readJson(f3Path) : null;
-  const closed = f3JournalProblem(f3Journal); if (closed) blocked(closed);
+  const closed = f3JournalProblem(f3Journal, f3Binding(ctx.config)); if (closed) blocked(closed);
   const ids = (f3Journal.units?.["client-engagements"]?.result?.engagements ?? []).map((entry) => entry.engagementId).sort();
   if (stable(ids) !== stable(plan.universe.engagementIds)) blocked("el universo del journal F3 ya no es el del plan");
   const rows = readInput(ctx.config.inputs.clientEngagements, "clientEngagements", { manifest: ctx.config.manifest });
@@ -273,6 +280,9 @@ export async function runApply(ctx, flags = {}) {
 // verify (solo lectura)
 export async function runVerify(ctx, flags = {}) {
   const plan = loadPlan(ctx, flags.intent);
+  // Como preflight/apply/restore: se verifica el plan congelado en el journal, no uno cualquiera (un plan de `--out` no certifica el lote aplicado).
+  const frozen = loadJournal(ctx).planSha256;
+  if (frozen && frozen !== plan.sha256) blocked("el plan indicado no es el congelado en el journal; verifique con el plan aplicado");
   ctx.db.guard?.(ctx.config);
   const conformance = await readConformance(ctx, plan);
   const report = { installationId: ctx.config.installationId, planSha256: plan.sha256, verifiedAt: new Date().toISOString(), ...conformance, conforming: isConforming(conformance, plan) };

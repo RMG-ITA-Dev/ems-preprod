@@ -2,14 +2,19 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 
 // Interruptor para simular un respaldo que queda truncado en disco (el rename entrega un archivo cortado). Por defecto no hace nada.
-const fsHooks = vi.hoisted(() => ({ truncateBackup: false }));
+const fsHooks = vi.hoisted(() => ({ truncateBackup: false, directoryFsyncEio: false }));
 vi.mock("node:fs", async (importOriginal) => {
   const actual: any = await importOriginal();
+  const DIR_FD = 987654;
   const renameSync = (from: string, to: string) => {
     if (fsHooks.truncateBackup && String(to).endsWith(".respaldo.json")) actual.writeFileSync(from, actual.readFileSync(from, "utf8").slice(0, 40));
     return actual.renameSync(from, to);
   };
-  return { ...actual, default: { ...actual, renameSync }, renameSync };
+  // Con el interruptor, abrir un directorio devuelve un descriptor falso cuyo fsync falla con EIO (un fallo real de disco, no el de Windows).
+  const openSync = (target: any, ...rest: any[]) => (fsHooks.directoryFsyncEio && actual.existsSync(target) && actual.statSync(target).isDirectory() ? DIR_FD : actual.openSync(target, ...rest));
+  const fsyncSync = (fd: number) => { if (fd === DIR_FD) throw Object.assign(new Error("EIO: i/o error, fsync"), { code: "EIO" }); return actual.fsyncSync(fd); };
+  const closeSync = (fd: number) => (fd === DIR_FD ? undefined : actual.closeSync(fd));
+  return { ...actual, default: { ...actual, renameSync, openSync, fsyncSync, closeSync }, renameSync, openSync, fsyncSync, closeSync };
 });
 import os from "node:os";
 import path from "node:path";
@@ -101,7 +106,7 @@ function setup(over: { start3?: string } = {}) {
   const units: Record<string, unknown> = Object.fromEntries(blockNames.map((block) => [block, { state: "CONFIRMADA" }]));
   units["client-engagements"] = { state: "CONFIRMADA", result: { engagements: FACTS.map((f) => ({ sourceKey: `2027.10.${f.engagement_code.slice(-1)}`, engagementId: f.engagement_id, engagementCode: f.engagement_code })) } };
   units["administrative-engagements"] = { state: "CONFIRMADA", result: { engagements: [{ sourceKey: "2027.10.900", engagementId: E(900) }] } };
-  writeFileSync(journalPathFor(dir, ID), JSON.stringify({ state: "HORAS_VERIFICADAS", inputs: { clientEngagements: fp }, units, blocks: Object.fromEntries(blockNames.map((block) => [block, { acceptedAt: "2026-11-19T00:00:00Z" }])) }));
+  writeFileSync(journalPathFor(dir, ID), JSON.stringify({ installationId: ID, projectRef: "local", snapshotManifestSha256: "manifiesto", state: "HORAS_VERIFICADAS", inputs: { clientEngagements: fp }, units, blocks: Object.fromEntries(blockNames.map((block) => [block, { acceptedAt: "2026-11-19T00:00:00Z" }])) }));
 }
 const ctxFor = (db: any, env: Record<string, string> = {}) => createContext({ config, env, stateDir: dir, db, log: (line: string) => logs.push(line) });
 const WRITE_ENV = { ETL_ASIG_WINDOW_CONFIRMED: "local" };
@@ -369,6 +374,25 @@ describe("asignaciones: respaldo durable, salidas protegidas y reconciliación s
     try { await expect(go(ctx, plan)).rejects.toThrow(); } finally { fsHooks.truncateBackup = false; }
     expect(db.state.applies).toBe(0); expect(journalState()).toBe("PREFLIGHT_VALIDADO");
   });
+  it("R-20: un fallo real al sincronizar el directorio (EIO) se propaga; lo propio de Windows (EISDIR, EPERM…) se ignora", () => {
+    const make = (dirError?: string) => {
+      const calls: string[] = [];
+      const io: any = { mkdirSync: () => undefined, writeSync: (_f: number, _b: Buffer, _o: number, length: number) => length, renameSync: () => calls.push("rename"), closeSync: () => calls.push("close"),
+        openSync: (p: string) => { if (!p.endsWith(".tmp") && dirError === "open-EISDIR") throw Object.assign(new Error("EISDIR"), { code: "EISDIR" }); return p.endsWith(".tmp") ? 1 : 2; },
+        fsyncSync: (fd: number) => { if (fd === 2 && dirError && dirError !== "open-EISDIR") throw Object.assign(new Error(dirError), { code: dirError }); } };
+      return { io, calls };
+    };
+    const target = path.join(dir, "d.json");
+    const eio = make("EIO"); expect(() => writeJsonAtomic(target, { a: 1 }, eio.io)).toThrow(/EIO/); expect(eio.calls.filter((c) => c === "close")).toHaveLength(2); // el descriptor del directorio se cierra aun así
+    for (const ignorable of ["open-EISDIR", "EPERM", "EINVAL", "ENOTSUP"]) { const ok = make(ignorable); expect(() => writeJsonAtomic(target, { a: 1 }, ok.io), ignorable).not.toThrow(); }
+  });
+  it("R-20: si el fsync del directorio falla de verdad, apply se detiene antes de tocar la BD", async () => {
+    const db = fakeDb(); const ctx = ctxFor(db, WRITE_ENV);
+    const plan = await runPlan(ctx); await runPreflight(ctx, { intent: planFile() });
+    fsHooks.directoryFsyncEio = true;
+    try { await expect(go(ctx, plan)).rejects.toThrow(/EIO/); } finally { fsHooks.directoryFsyncEio = false; }
+    expect(db.state.applies).toBe(0); expect(journalState()).toBe("PREFLIGHT_VALIDADO");
+  });
   it("R-12: el respaldo real se escribe completo y legible (contenido y SHA íntegros)", async () => {
     const db = fakeDb(); const ctx = ctxFor(db, WRITE_ENV);
     const plan = await runPlan(ctx); await runPreflight(ctx, { intent: planFile() }); await go(ctx, plan);
@@ -443,6 +467,38 @@ describe("asignaciones: respaldo durable, salidas protegidas y reconciliación s
     expect(preservedColumnsProblem([{ ...same[0], deleted_at: "2026-11-22T00:00:00+00" }], before)).toMatch(/deleted_at/);
     expect(preservedColumnsProblem([row(9, 1, 2, { notes: null })], before)).toBeNull(); // fila nueva limpia
     expect(preservedColumnsProblem([row(9, 1, 2, { notes: "x" })], before)).toMatch(/notes/);
+  });
+});
+
+describe("asignaciones: journal de F3 ligado al proyecto y verify solo del plan congelado (reviews R-18, R-21)", () => {
+  const editF3 = (patch: Record<string, unknown>) => { const file = journalPathFor(dir, ID); writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), ...patch })); };
+  it.each([
+    ["otra instalación", { installationId: "f3-otra" }, /otra instalación o proyecto/],
+    ["otro proyecto", { projectRef: "otro-ref" }, /otra instalación o proyecto/],
+    ["otro manifiesto del snapshot", { snapshotManifestSha256: "otro-manifiesto" }, /manifiesto/],
+  ])("R-18: plan y preflight rechazan un journal F3 de %s", async (_name, patch, message) => {
+    editF3(patch as Record<string, unknown>);
+    await expect(runPlan(ctxFor(fakeDb()))).rejects.toMatchObject({ code: "BLOQUEADO", message: expect.stringMatching(message as RegExp) });
+    expect(existsSync(planFile())).toBe(false);
+    // y el preflight de un plan ya congelado también vuelve a comprobarlo
+    setup(); const db = fakeDb(); const ctx = ctxFor(db); await runPlan(ctx);
+    editF3(patch as Record<string, unknown>);
+    await expect(runPreflight(ctx, { intent: planFile() })).rejects.toMatchObject({ code: "BLOQUEADO", message: expect.stringMatching(message as RegExp) });
+  });
+  it("R-18: un journal sin snapshotManifestSha256 (F3 antiguo) no se rechaza por ese campo; el coherente planea", async () => {
+    const file = journalPathFor(dir, ID); const journal = JSON.parse(readFileSync(file, "utf8")); delete journal.snapshotManifestSha256; writeFileSync(file, JSON.stringify(journal));
+    expect((await runPlan(ctxFor(fakeDb()))).targets.length).toBeGreaterThan(0);
+  });
+  it("R-21: verify con un plan distinto del congelado → BLOQUEADO sin tocar verify.json ni el journal; con el congelado sigue funcionando", async () => {
+    const db = fakeDb(); const ctx = ctxFor(db, WRITE_ENV);
+    const plan = await runPlan(ctx); await runPreflight(ctx, { intent: planFile() });
+    await runApply(ctx, { intent: planFile(), approve: plan.sha256, write: true });
+    await runVerify(ctx, { intent: planFile() });
+    const alternate = path.join(dir, "comprobacion.plan.json"); await runPlan(ctx, { out: alternate });
+    const verifyBefore = readFileSync(artifactPaths(dir, ID).verify, "utf8"); const journalBefore = readFileSync(artifactPaths(dir, ID).journal, "utf8");
+    await expect(runVerify(ctx, { intent: alternate })).rejects.toMatchObject({ code: "BLOQUEADO", message: expect.stringContaining("no es el congelado") });
+    expect(readFileSync(artifactPaths(dir, ID).verify, "utf8")).toBe(verifyBefore); expect(readFileSync(artifactPaths(dir, ID).journal, "utf8")).toBe(journalBefore);
+    expect((await runVerify(ctx, { intent: planFile() })).conforming).toBe(true);
   });
 });
 

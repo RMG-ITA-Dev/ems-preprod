@@ -211,6 +211,18 @@ describe("asignaciones: universo y plan", () => {
     expect(f3JournalProblem(journal({ state: "OTS_ACEPTADAS" }))).toMatch(/HORAS_VERIFICADAS/);
     expect(f3JournalProblem(null)).toMatch(/falta el journal/);
   });
+  it("R-18: con vínculo, el journal debe ser de la instalación, el proyecto y el manifiesto configurados (el manifiesto solo si ambos lo traen)", () => {
+    const binding = { installationId: "f3-a", projectRef: "ref-a", snapshotManifestSha256: "m1" };
+    const bound = (over: object = {}) => journal({ installationId: "f3-a", projectRef: "ref-a", snapshotManifestSha256: "m1", ...over });
+    expect(f3JournalProblem(bound(), binding)).toBeNull();
+    expect(f3JournalProblem(bound({ installationId: "f3-b" }), binding)).toMatch(/otra instalación o proyecto/);
+    expect(f3JournalProblem(bound({ projectRef: "ref-b" }), binding)).toMatch(/otra instalación o proyecto/);
+    expect(f3JournalProblem(bound({ snapshotManifestSha256: "m2" }), binding)).toMatch(/manifiesto/);
+    expect(f3JournalProblem(bound({ snapshotManifestSha256: undefined }), binding)).toBeNull();
+    expect(f3JournalProblem(bound(), { ...binding, snapshotManifestSha256: undefined })).toBeNull();
+    expect(() => build({ journal: bound({ projectRef: "ref-b" }), binding })).toThrow(/otra instalación o proyecto/);
+    expect(f3JournalProblem(journal())).toBeNull(); // sin vínculo (uso interno/fixtures) no cambia el comportamiento previo
+  });
   it("bloquea si el CSV y el journal no traen los mismos COT", () => { expect(() => build({ clientRows: csv.slice(1) })).toThrow(/conjunto de COT/); });
 
   const basePlan = () => ({
