@@ -1486,7 +1486,10 @@ DECLARE
   st text;
   ov smallint;
   err text;
-  day date := (now() AT TIME ZONE 'America/La_Paz')::date;
+  -- Día hábil (lun-vie): submit_timesheet_safe solo cuenta los días ≤ WORK_DAYS (ISODOW), así que una hora cargada un sábado o domingo
+  -- no se envía y "no se pudo enviar horas sin OT" fallaba solo en fin de semana. Sáb/dom usan el viernes anterior.
+  day date := (now() AT TIME ZONE 'America/La_Paz')::date
+              - (CASE extract(isodow FROM (now() AT TIME ZONE 'America/La_Paz')::date)::int WHEN 6 THEN 1 WHEN 7 THEN 2 ELSE 0 END);
   source text := 'legacy:TimeControlDB_20261106_1600:2027.10.999';
   period uuid;
   activity uuid := (SELECT activity_id FROM public.activity_codes WHERE activity_code='ADM' AND is_active LIMIT 1);
