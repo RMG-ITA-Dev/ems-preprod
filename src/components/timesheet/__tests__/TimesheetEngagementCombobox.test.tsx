@@ -198,14 +198,41 @@ describe("TimesheetEngagementCombobox — assigned engagements (BUG 1113-230)", 
     return { onValueChange };
   }
 
-  it("initially shows only assigned + administrative engagements, with the full-code hint", async () => {
+  it("initially shows only assigned engagements (no administrative ones), with the full-code hint", async () => {
     const user = userEvent.setup();
     renderCombobox();
     await user.click(screen.getByRole("combobox"));
     expect(screen.getByText("Auditoría Anual")).toBeTruthy();
-    expect(screen.getByText("Feriados")).toBeTruthy();
+    expect(screen.queryByText("Feriados")).toBeNull();
     expect(screen.queryByText("Precios de Transferencia")).toBeNull();
     expect(screen.getByText("timesheet.searchByFullCodeHint")).toBeTruthy();
+  });
+
+  it("reveals and selects an administrative engagement by its full code", async () => {
+    const user = userEvent.setup();
+    const { onValueChange } = renderCombobox();
+    await user.click(screen.getByRole("combobox"));
+    await user.type(screen.getByPlaceholderText("timesheet.searchEngagement"), "adm_01");
+    await user.click(screen.getByText("Feriados"));
+    expect(onValueChange).toHaveBeenCalledWith("adm");
+  });
+
+  it("keeps the trigger label of a selected administrative engagement", () => {
+    renderCombobox({ value: "adm" });
+    expect(screen.getByText("ADM_01 - Feriados")).toBeTruthy();
+  });
+
+  // jsdom no calcula posiciones: se fija que el popover se limite al espacio libre y que la lista
+  // pueda achicarse, para que el buscador no quede fuera de la pantalla con una lista larga.
+  it("caps the popover to the available height so the search input stays visible", async () => {
+    const user = userEvent.setup();
+    renderCombobox();
+    await user.click(screen.getByRole("combobox"));
+    const listbox = screen.getByRole("listbox");
+    const popover = listbox.closest("[data-radix-popper-content-wrapper] > *") as HTMLElement;
+    expect(popover.className).toContain("max-h-(--radix-popover-content-available-height)");
+    expect(popover.className).toContain("overflow-hidden");
+    expect(listbox.className).toContain("min-h-0");
   });
 
   it("does not reveal an unassigned engagement by a partial code", async () => {

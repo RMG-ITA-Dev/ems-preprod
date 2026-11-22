@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 
 import { useSocieties, Engagement } from "@/hooks/useEmsData";
 import { usePortfolioEngagements } from "@/hooks/usePortfolioEngagements";
-import { useCategoryStaff } from "@/hooks/useCategoryStaff";
+import { distinctStaffOptions, staffDisplayLabel } from "@/lib/staffFilterOptions";
 import { DataTable, Column } from "@/components/data-table/DataTable";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useAuthorization } from "@/hooks/useAuthorization";
@@ -35,7 +35,6 @@ const Engagements = () => {
   const [searchParams] = useSearchParams();
   const { data: engagements, isLoading } = usePortfolioEngagements();
   const { data: societies } = useSocieties();
-  const { partnerOptions, managerOptions } = useCategoryStaff();
   const { can, roleKey } = useAuthorization();
   // 1110-220: quien solo crea encargos no-Cliente (el Analista de Talento Humano) los da de alta
   // desde Encargos Administrativos, no desde aquí.
@@ -44,7 +43,10 @@ const Engagements = () => {
   // Administrativa, Capacitación y Calidad tienen su propio módulo. El listado
   // general queda reservado para Cliente. Las filas históricas sin función se
   // conservan aquí: antes de este módulo eran encargos de cliente.
-  const clientEngagements = (engagements || []).filter((e) => e.funcion == null || e.funcion === 1);
+  const clientEngagements = useMemo(
+    () => (engagements || []).filter((e) => e.funcion == null || e.funcion === 1),
+    [engagements],
+  );
 
   const rows: EngagementRow[] = clientEngagements.map((e) => ({
     ...e,
@@ -65,6 +67,20 @@ const Engagements = () => {
     });
     return [...bySocietyId.values()].map((soc) => ({ value: soc.society_id, label: soc.name }));
   }, [societies, clientEngagements]);
+
+  // BUG 1118-240: Socio/Gerente ofrecen solo a quienes figuran en los encargos que el usuario ve
+  // (la RPC ya aplica la visibilidad por rol), no el directorio completo de la categoría.
+  const notAvailable = t("common.notAvailable");
+  const partnerFilterOptions = useMemo(
+    () =>
+      distinctStaffOptions(clientEngagements, (e) => e.partner_id, (e) => staffDisplayLabel(e.partner, ""), notAvailable),
+    [clientEngagements, notAvailable],
+  );
+  const managerFilterOptions = useMemo(
+    () =>
+      distinctStaffOptions(clientEngagements, (e) => e.manager_id, (e) => staffDisplayLabel(e.manager, ""), notAvailable),
+    [clientEngagements, notAvailable],
+  );
 
   // Bug 0722-158 (extension a Encargos): 9 columnas -> 7. Cada fusion conserva
   // TODOS sus ordenamientos y filtros via `secondary`, el campo opcional que
@@ -194,12 +210,12 @@ const Engagements = () => {
           {
             key: "partner_id",
             label: t("engagement.partner"),
-            options: partnerOptions,
+            options: partnerFilterOptions,
           },
           {
             key: "manager_id",
             label: t("engagement.manager"),
-            options: managerOptions,
+            options: managerFilterOptions,
           },
         ]}
         statusFilter={{

@@ -898,6 +898,64 @@ $$;
 
 --
 --
+-- Name: can_log_administrative_engagement(uuid, uuid, text); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- Administrativos por sociedad (2026-11-20): en un encargo no-Cliente (funcion 0/2/3) solo carga horas quien es de
+-- su sociedad, lo creó, es su Gerente o Socio, o tiene una asignación no cancelada en él (cualquier fecha). admin,
+-- hr_manager y hr_analyst (quienes crean administrativos) cargan en cualquiera. Los encargos de Cliente (funcion 1)
+-- y el encargo de feriados (HOLIDAY_ENGAGEMENT_ID) quedan abiertos, como antes. La usan
+-- list_loggable_engagements() (qué aparece en la Hoja, el Tracker y la Carga Manual) y el trigger
+-- enforce_administrative_engagement_society() (el guardado). p_role_key es el rol del llamador: el INSERT de horas
+-- solo admite staff_id propio salvo para admin, que no pasa por aquí.
+CREATE FUNCTION public.can_log_administrative_engagement(p_engagement_id uuid, p_staff_id uuid, p_role_key text) RETURNS boolean
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_funcion smallint;
+  v_society uuid;
+  v_created uuid;
+  v_manager uuid;
+  v_partner uuid;
+BEGIN
+  SELECT e.funcion, e.society_id, e.created_by_staff_id, e.manager_id, e.partner_id
+    INTO v_funcion, v_society, v_created, v_manager, v_partner
+    FROM public.engagements e
+   WHERE e.engagement_id = p_engagement_id;
+  IF NOT FOUND OR COALESCE(v_funcion, 1) = 1 OR v_society IS NULL THEN
+    RETURN true;
+  END IF;
+  -- El encargo de feriados (HOLIDAY_ENGAGEMENT_ID) es uno solo para toda la firma: enforce_holiday_blocking() obliga a
+  -- cargar ahí los feriados, así que lo usan las dos sociedades.
+  IF EXISTS (SELECT 1 FROM public.global_settings g
+              WHERE g.setting_key = 'HOLIDAY_ENGAGEMENT_ID' AND TRIM(g.setting_value) = p_engagement_id::text) THEN
+    RETURN true;
+  END IF;
+  IF p_role_key IN ('admin', 'hr_manager', 'hr_analyst') THEN
+    RETURN true;
+  END IF;
+  IF p_staff_id IS NULL THEN
+    RETURN false;
+  END IF;
+  IF p_staff_id = v_created OR p_staff_id = v_manager OR p_staff_id = v_partner THEN
+    RETURN true;
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.staff s WHERE s.staff_id = p_staff_id AND s.society_id = v_society) THEN
+    RETURN true;
+  END IF;
+  RETURN EXISTS (
+    SELECT 1 FROM public.engagement_assignments a
+     WHERE a.engagement_id = p_engagement_id
+       AND a.staff_id = p_staff_id
+       AND a.deleted_at IS NULL
+       AND a.status <> 'CANCELLED'
+  );
+END;
+$$;
+
+
+--
 -- Name: check_time_entry_engagement_dates(); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -2564,6 +2622,50 @@ $$;
 
 
 --
+--
+-- Name: enforce_administrative_engagement_society(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- Guard del guardado para can_log_administrative_engagement(): sin él, sacar el administrativo del selector sería
+-- solo visual. Corre en time_entries y timer_entries al crear una fila o cambiarla de encargo, persona o fecha
+-- (date_worked / started_at: mover una fila vieja a otro día equivale a cargar ese día); editar solo las horas de
+-- una fila existente no lo dispara. Sin sesión (ETL, cron, service_role) y con rol admin (carga por otra
+-- persona) no bloquea. Las horas ya cargadas no se tocan.
+CREATE FUNCTION public.enforce_administrative_engagement_society() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_role text;
+BEGIN
+  IF auth.uid() IS NULL THEN
+    RETURN NEW;
+  END IF;
+  -- La fecha se llama distinto en cada tabla; IFs separados porque NEW.date_worked no existe en timer_entries.
+  IF TG_OP = 'UPDATE'
+     AND NEW.engagement_id IS NOT DISTINCT FROM OLD.engagement_id
+     AND NEW.staff_id IS NOT DISTINCT FROM OLD.staff_id THEN
+    IF TG_TABLE_NAME = 'time_entries' THEN
+      IF NEW.date_worked IS NOT DISTINCT FROM OLD.date_worked THEN
+        RETURN NEW;
+      END IF;
+    ELSIF NEW.started_at IS NOT DISTINCT FROM OLD.started_at THEN
+      RETURN NEW;
+    END IF;
+  END IF;
+  v_role := public.current_role_key();
+  IF v_role = 'admin' THEN
+    RETURN NEW;
+  END IF;
+  IF NOT public.can_log_administrative_engagement(NEW.engagement_id, NEW.staff_id, v_role) THEN
+    RAISE EXCEPTION 'ADMIN_ENGAGEMENT_SOCIETY: el encargo administrativo es de otra sociedad'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+
 --
 -- Name: enforce_activity_default(); Type: FUNCTION; Schema: public; Owner: -
 --

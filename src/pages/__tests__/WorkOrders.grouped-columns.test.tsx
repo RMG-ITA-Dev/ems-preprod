@@ -247,7 +247,8 @@ describe("WorkOrders — columnas agrupadas (bug 0722-158)", () => {
 
     // 1105-219: la barra superior tiene su propio combobox (estado); acotar al popover.
     await user.click(within(await screen.findByRole("dialog")).getByRole("combobox"));
-    await user.click(await screen.findByRole("option", { name: "Victor Pelaez M." }));
+    // BUG 1118-240: las opciones salen del Socio embebido en la OT ("Nombre Apellido").
+    await user.click(await screen.findByRole("option", { name: "Victor Pelaez" }));
 
     expect(dataRows()).toHaveLength(1);
     expect(screen.getByText("Auditoria Alfa")).toBeInTheDocument();
@@ -263,7 +264,8 @@ describe("WorkOrders — columnas agrupadas (bug 0722-158)", () => {
 
     // 1105-219: la barra superior tiene su propio combobox (estado); acotar al popover.
     await user.click(within(await screen.findByRole("dialog")).getByRole("combobox"));
-    await user.click(await screen.findByRole("option", { name: "Isaac Cori A." }));
+    // BUG 1118-240: las opciones salen del Gerente embebido en la OT ("Nombre Apellido").
+    await user.click(await screen.findByRole("option", { name: "Isaac Cori" }));
 
     expect(dataRows()).toHaveLength(1);
     expect(screen.getByText("Auditoria Zeta")).toBeInTheDocument();

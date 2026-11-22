@@ -91,11 +91,17 @@ CREATE FUNCTION public.list_loggable_engagements(p_ref_date date DEFAULT NULL)
        -- Group B: override manual Aprobado/Emergencia (4/5), cargable aunque la OT no lo esté.
        OR e.engagement_state_override IN (4, 5)
      )
+     -- Administrativos por sociedad (2026-11-20): un no-Cliente solo aparece si es de la sociedad de quien carga, si
+     -- lo creó o es su Gerente/Socio, o si tiene asignación en él (admin/hr_manager/hr_analyst: todos). Misma regla
+     -- que el trigger enforce_administrative_engagement_society() al guardar.
+     AND (COALESCE(e.funcion, 1) = 1
+          OR e.society_id IS NULL
+          OR public.can_log_administrative_engagement(e.engagement_id, public.get_my_staff_id(), public.current_role_key()))
    -- Paridad con las queries que reemplaza (Tracker/Carga Manual ordenaban created_at DESC).
    ORDER BY e.created_at DESC, e.engagement_id
 $$;
 
-COMMENT ON FUNCTION public.list_loggable_engagements(date) IS 'BUG 0828-186: encargos elegibles para cargar horas (Hoja de Tiempo/Tracker/Carga Manual), sin filtrar por asignación -- alcance decidido por el operador. Gateado por time_entry.create. No sustituye is_assigned_to_engagement/is_assigned_to_client (fuera de alcance de este issue). BUG 1028-217: con p_ref_date suma los Finalizados (7) cuyo end_date >= p_ref_date.';
+COMMENT ON FUNCTION public.list_loggable_engagements(date) IS 'BUG 0828-186: encargos elegibles para cargar horas (Hoja de Tiempo/Tracker/Carga Manual), sin filtrar por asignación -- alcance decidido por el operador. Gateado por time_entry.create. No sustituye is_assigned_to_engagement/is_assigned_to_client (fuera de alcance de este issue). BUG 1028-217: con p_ref_date suma los Finalizados (7) cuyo end_date >= p_ref_date. Administrativos por sociedad (2026-11-20): un no-Cliente solo si can_log_administrative_engagement().';
 
 REVOKE ALL ON FUNCTION public.list_loggable_engagements(date) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.list_loggable_engagements(date) FROM anon;

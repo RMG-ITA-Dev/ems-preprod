@@ -26,6 +26,12 @@ export interface LoggableEngagement {
   end_date: string | null;
   engagement_state_override?: number | null;
   partner_approval_status?: string | null;
+  /**
+   * Administrativos por sociedad (2026-11-20): encargo que list_loggable_engagements() ya no devuelve pero donde la
+   * persona tiene horas en la semana (p. ej. un administrativo de otra sociedad). Sirve para el nombre de la fila y
+   * las validaciones; nunca se ofrece en el selector para filas nuevas.
+   */
+  recordedOnly?: boolean;
   client: {
     client_id: string;
     client_legal_name: string;
@@ -86,6 +92,22 @@ function isLoggable(e: LoggableEngagement, refDate?: string): boolean {
     !!e.end_date &&
     e.end_date >= refDate
   );
+}
+
+/**
+ * Administrativos por sociedad (2026-11-20): ids de los encargos donde la persona puede cargar horas en `refDate`,
+ * para que las copias de semana omitan las filas que el guardado rechazaría (p. ej. un administrativo de otra
+ * sociedad) en vez de fallar el lote entero. null si la consulta falla: quien llama no filtra (fail-open) y el
+ * guardado sigue validando.
+ */
+export async function fetchLoggableEngagementIds(refDate: string): Promise<Set<string> | null> {
+  try {
+    const { data, error } = await supabase.rpc("list_loggable_engagements" as never, { p_ref_date: refDate } as never);
+    if (error || !Array.isArray(data)) return null;
+    return new Set(((data as unknown) as LoggableEngagementRow[]).map((r) => r.engagement_id));
+  } catch {
+    return null;
+  }
 }
 
 export interface UseLoggableEngagementsOptions {

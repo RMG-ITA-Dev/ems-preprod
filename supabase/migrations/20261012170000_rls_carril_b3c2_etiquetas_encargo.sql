@@ -17,6 +17,11 @@
 -- lote entero. Son fechas de encargos donde la persona ya cargó horas, así que no abren nada nuevo. No sustituye a list_loggable_engagements (selector de carga)
 -- ni abre el catálogo de encargos: pedir un encargo sin registros propios devuelve 0 filas.
 --
+-- funcion y practica (administrativos por sociedad, 2026-11-20): la Hoja de Tiempo los necesita para validar la
+-- actividad de una fila ya cargada en un encargo que list_loggable_engagements() ya no devuelve (p. ej. un
+-- administrativo de otra sociedad); sin ellos la fila bloqueaba el envío de la semana con invalidActivityRow. Son
+-- datos de clasificación de un encargo donde la persona ya cargó horas: no abren nada nuevo.
+--
 -- SECURITY DEFINER (lee `engagements` por encima de su RLS) con search_path fijo; la pertenencia se calcula con
 -- get_my_staff_id(), así que un usuario sin ficha de staff no recibe nada. Se retira EXECUTE a PUBLIC y anon.
 
@@ -28,12 +33,14 @@ CREATE FUNCTION public.list_own_engagement_labels(p_engagement_ids uuid[])
     engagement_code character varying(50),
     engagement_name character varying(255),
     start_date date,
-    end_date date
+    end_date date,
+    funcion smallint,
+    practica smallint
   )
   LANGUAGE sql STABLE SECURITY DEFINER
   SET search_path TO 'public'
   AS $$
-  SELECT e.engagement_id, e.engagement_code, e.engagement_name, e.start_date, e.end_date
+  SELECT e.engagement_id, e.engagement_code, e.engagement_name, e.start_date, e.end_date, e.funcion, e.practica
     FROM public.engagements e
    WHERE e.engagement_id = ANY (p_engagement_ids)
      AND public.get_my_staff_id() IS NOT NULL
@@ -50,7 +57,7 @@ CREATE FUNCTION public.list_own_engagement_labels(p_engagement_ids uuid[])
 $$;
 
 COMMENT ON FUNCTION public.list_own_engagement_labels(uuid[]) IS
-  'B3c-2: codigo, nombre y fechas de los encargos pedidos donde el llamador tiene registros propios (horas, timers '
+  'B3c-2: codigo, nombre, fechas, funcion y practica de los encargos pedidos donde el llamador tiene registros propios (horas, timers '
   'o solicitudes de reversion). DEFINER a proposito: engagements tiene RLS y quien no tiene engagement.read '
   '(asistente, senior, semisenior) ve null en el embed. NUNCA agregar cliente, equipo ni estado.';
 
