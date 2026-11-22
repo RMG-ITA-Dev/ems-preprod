@@ -282,8 +282,17 @@ export function validatePlan(plan) {
  * requirement_id y deleted_at nulos. Si no, alguien editó el destino después del lote y su imagen no puede adoptarse como línea base.
  * Devuelve null si todo coincide o el motivo para el mensaje de BLOQUEADO.
  */
-export function preservedColumnsProblem(currentRows, backupRows) {
+export function preservedColumnsProblem(currentRows, backupRows, operations = null) {
   const before = new Map(backupRows.map((row) => [row.assignment_id, row]));
+  if (operations) {
+    // Identidades: los ids actuales son exactamente los del respaldo menos los borrados del plan, más los insertados del plan.
+    const expected = new Set(backupRows.map((row) => row.assignment_id));
+    for (const op of operations.deletes ?? []) expected.delete(op.assignmentId);
+    for (const op of operations.inserts ?? []) expected.add(op.assignmentId);
+    const current = new Set(currentRows.map((row) => row.assignment_id));
+    const extra = [...current].filter((id) => !expected.has(id)); const missing = [...expected].filter((id) => !current.has(id));
+    if (extra.length || missing.length) return `filas que no son las del plan: ${extra.length} de más (p. ej. ${extra.slice(0, 2).join(", ") || "-"}) y ${missing.length} faltantes (p. ej. ${missing.slice(0, 2).join(", ") || "-"})`;
+  }
   const differences = [];
   for (const row of currentRows) {
     const old = before.get(row.assignment_id);

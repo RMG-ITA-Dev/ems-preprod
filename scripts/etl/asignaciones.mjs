@@ -38,7 +38,16 @@ export const writeJsonAtomic = (file, value, io = DEFAULT_FS) => {
   io.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
   const fd = io.openSync(tmp, "w", 0o600);
-  try { io.writeSync(fd, `${JSON.stringify(value, null, 2)}\n`); io.fsyncSync(fd); } finally { io.closeSync(fd); }
+  const data = Buffer.from(`${JSON.stringify(value, null, 2)}\n`, "utf8");
+  try {
+    // writeSync puede escribir menos de lo pedido (disco lleno, interrupciones): se repite hasta completar y se aborta si no avanza.
+    for (let offset = 0; offset < data.length;) {
+      const written = io.writeSync(fd, data, offset, data.length - offset);
+      if (!(written > 0)) throw new Error(`escritura incompleta de ${file}: ${offset} de ${data.length} bytes`);
+      offset += written;
+    }
+    io.fsyncSync(fd);
+  } finally { io.closeSync(fd); }
   io.renameSync(tmp, file);
   try { const dirFd = io.openSync(path.dirname(file), "r"); try { io.fsyncSync(dirFd); } finally { io.closeSync(dirFd); } } catch { /* Windows no abre directorios para fsync; el rename ya es atómico */ }
 };
@@ -206,6 +215,8 @@ async function takeBackup(ctx, plan) {
   const backup = { version: 1, kind: "asignaciones-respaldo", installationId: ctx.config.installationId, projectRef: ctx.config.expectedProjectRef, takenAt: new Date().toISOString(), planSha256: plan.sha256, universe: plan.universe.engagementIds, imageHash: snapshot.universeImage, rows };
   const framed = { ...backup, sha256: sha256Hex(stable(backup)) };
   writeJsonAtomic(ctx.paths.respaldo, framed);
+  // Se relee lo que quedó en disco (JSON y SHA-256) antes de que apply toque la BD: el lote nunca avanza con un respaldo ilegible.
+  if (loadBackup(ctx).sha256 !== framed.sha256) blocked("el respaldo releído del disco no coincide con el que se acaba de escribir");
   return framed;
 }
 const loadBackup = (ctx) => {
@@ -237,7 +248,7 @@ export async function runApply(ctx, flags = {}) {
     const conformance = await readConformance(ctx, plan);
     if (isConforming(conformance, plan)) {
       // isConforming no mira notes, requirement_id, created_*: si alguien los editó tras el COMMIT, su imagen no se adopta como línea base (restore la pisaría).
-      const preserved = preservedColumnsProblem(await ctx.db.readExistingAssignments(plan.universe.engagementIds), loadBackup(ctx).rows);
+      const preserved = preservedColumnsProblem(await ctx.db.readExistingAssignments(plan.universe.engagementIds), loadBackup(ctx).rows, plan.operations);
       if (preserved) blocked(`el destino cumple el plan pero hay ediciones ajenas desde la respuesta perdida: revisión manual (${preserved})`);
       saveJournal(ctx, { state: "APLICADO", applied: { ...(journal.applied ?? {}), reconciledAt: new Date().toISOString(), imageAfter: conformance.universeImage } }); ctx.log("apply: la transacción sí se confirmó; se marca APLICADO sin escrituras"); return { writes: 0 }; }
     const saved = loadBackup(ctx);

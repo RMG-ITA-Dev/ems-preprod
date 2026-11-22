@@ -1,5 +1,16 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+
+// Interruptor para simular un respaldo que queda truncado en disco (el rename entrega un archivo cortado). Por defecto no hace nada.
+const fsHooks = vi.hoisted(() => ({ truncateBackup: false }));
+vi.mock("node:fs", async (importOriginal) => {
+  const actual: any = await importOriginal();
+  const renameSync = (from: string, to: string) => {
+    if (fsHooks.truncateBackup && String(to).endsWith(".respaldo.json")) actual.writeFileSync(from, actual.readFileSync(from, "utf8").slice(0, 40));
+    return actual.renameSync(from, to);
+  };
+  return { ...actual, default: { ...actual, renameSync }, renameSync };
+});
 import os from "node:os";
 import path from "node:path";
 import { Fase1Error } from "../fase1-db.mjs";
@@ -328,13 +339,35 @@ describe("asignaciones: respaldo durable, salidas protegidas y reconciliación s
 
   it("R-12: el archivo se sincroniza (fsync) antes del rename y el directorio después; si el fsync falla, no se reemplaza nada", () => {
     const calls: string[] = [];
-    const io: any = { mkdirSync: () => calls.push("mkdir"), openSync: (p: string) => { calls.push(`open:${p.endsWith(".tmp") ? "tmp" : "dir"}`); return calls.length; }, writeSync: () => calls.push("write"), fsyncSync: () => calls.push("fsync"), closeSync: () => calls.push("close"), renameSync: () => calls.push("rename") };
+    const io: any = { mkdirSync: () => calls.push("mkdir"), openSync: (p: string) => { calls.push(`open:${p.endsWith(".tmp") ? "tmp" : "dir"}`); return calls.length; }, writeSync: (_fd: number, _buffer: Buffer, _offset: number, length: number) => { calls.push("write"); return length; }, fsyncSync: () => calls.push("fsync"), closeSync: () => calls.push("close"), renameSync: () => calls.push("rename") };
     writeJsonAtomic(path.join(dir, "x.json"), { a: 1 }, io);
     expect(calls).toEqual(["mkdir", "open:tmp", "write", "fsync", "close", "rename", "open:dir", "fsync", "close"]);
     const failing: any = { ...io, fsyncSync: () => { throw new Error("disco lleno"); }, renameSync: () => calls.push("rename-no-debe-ocurrir") };
     calls.length = 0;
     expect(() => writeJsonAtomic(path.join(dir, "x.json"), { a: 1 }, failing)).toThrow(/disco lleno/);
     expect(calls).not.toContain("rename-no-debe-ocurrir"); expect(calls).toContain("close");
+  });
+  it("R-15: las escrituras parciales se completan en bucle: el contenido final es el documento entero", () => {
+    const chunks: Buffer[] = []; const calls: string[] = [];
+    const io: any = { mkdirSync: () => undefined, openSync: () => 7, fsyncSync: () => calls.push("fsync"), closeSync: () => calls.push("close"), renameSync: () => calls.push("rename"),
+      writeSync: (_fd: number, buffer: Buffer, offset: number, length: number) => { const n = Math.min(length, 5); chunks.push(Buffer.from(buffer.subarray(offset, offset + n))); return n; } };
+    writeJsonAtomic(path.join(dir, "y.json"), { clave: "valor largo para forzar varias escrituras", n: [1, 2, 3] }, io);
+    expect(chunks.length).toBeGreaterThan(3);
+    expect(JSON.parse(Buffer.concat(chunks).toString("utf8"))).toEqual({ clave: "valor largo para forzar varias escrituras", n: [1, 2, 3] });
+    expect(calls.slice(0, 3)).toEqual(["fsync", "close", "rename"]);
+  });
+  it("R-15: si una escritura no avanza (0 bytes) se aborta sin sincronizar ni renombrar un archivo incompleto", () => {
+    const calls: string[] = [];
+    const io: any = { mkdirSync: () => undefined, openSync: () => 7, fsyncSync: () => calls.push("fsync"), closeSync: () => calls.push("close"), renameSync: () => calls.push("rename"), writeSync: () => 0 };
+    expect(() => writeJsonAtomic(path.join(dir, "z.json"), { a: 1 }, io)).toThrow(/escritura incompleta/);
+    expect(calls).toEqual(["close"]);
+  });
+  it("R-15: un respaldo que queda truncado en disco detiene el apply antes de escribir en la BD", async () => {
+    const db = fakeDb(); const ctx = ctxFor(db, WRITE_ENV);
+    const plan = await runPlan(ctx); await runPreflight(ctx, { intent: planFile() });
+    fsHooks.truncateBackup = true;
+    try { await expect(go(ctx, plan)).rejects.toThrow(); } finally { fsHooks.truncateBackup = false; }
+    expect(db.state.applies).toBe(0); expect(journalState()).toBe("PREFLIGHT_VALIDADO");
   });
   it("R-12: el respaldo real se escribe completo y legible (contenido y SHA íntegros)", async () => {
     const db = fakeDb(); const ctx = ctxFor(db, WRITE_ENV);
@@ -377,6 +410,23 @@ describe("asignaciones: respaldo durable, salidas protegidas y reconciliación s
     await expect(go(ctx, plan)).rejects.toMatchObject({ code: "BLOQUEADO" });
     inserted.requirement_id = null;
     expect((await go(ctx, plan)).writes).toBe(0); expect(journalState()).toBe("APLICADO");
+  });
+  it("R-16: un objetivo borrado y recreado con otro assignment_id (mismos valores) antes del reintento → BLOQUEADO", async () => {
+    const { db, ctx, plan } = await lost();
+    const target = db.state.rows.find((r: any) => r.staff_id === S(3) && r.engagement_id === E(3));
+    target.assignment_id = "d0000000-0000-4000-8000-0000000000ff"; // misma pareja y valores, otra identidad
+    await expect(go(ctx, plan)).rejects.toMatchObject({ code: "BLOQUEADO", message: expect.stringContaining("no son las del plan") });
+    expect(journalState()).toBe("RECONCILIACION_REQUERIDA");
+  });
+  it("R-16: preservedColumnsProblem con operaciones: ids de más o de menos respecto de respaldo − borrados + insertados", () => {
+    const backup = [row(1, 1, 1), row(2, 1, 9)];
+    const operations = { deletes: [{ assignmentId: row(2, 1, 9).assignment_id }], inserts: [{ assignmentId: row(5, 2, 1).assignment_id }] };
+    const good = [row(1, 1, 1), row(5, 2, 1, { notes: null })];
+    expect(preservedColumnsProblem(good, backup, operations)).toBeNull();
+    expect(preservedColumnsProblem([...good, row(6, 3, 3, { notes: null })], backup, operations)).toMatch(/1 de más/);
+    expect(preservedColumnsProblem([good[0]], backup, operations)).toMatch(/1 faltantes/);
+    expect(preservedColumnsProblem([good[0], row(7, 2, 1, { notes: null })], backup, operations)).toMatch(/1 de más.*1 faltantes/);
+    expect(preservedColumnsProblem([...good, row(2, 1, 9)], backup, operations)).toMatch(/1 de más/); // la borrada que reaparece
   });
   it("R-14: lo mismo vale desde RESPALDADO (apply confirmado y journal sin avanzar)", async () => {
     const db = fakeDb(); const ctx = ctxFor(db, WRITE_ENV);
