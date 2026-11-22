@@ -93,7 +93,9 @@ export async function gatherPlan(ctx, { resolucionesFile = null } = {}) {
   const snapshot = await db.readSnapshot({ universe: universe.ids, staffIds: allStaffIds });
   // Si algo del destino cambió mientras se planeaba, el plan mezclaría dos estados: se rechaza.
   // También los hechos del encargo (gerente, equipo, fechas, estado): son los que eligen personas y fechas, y la huella los incluye.
-  if (stable(await db.readUniverseFacts(universeIdsFromJournal)) !== stable(dbFacts) || stable(await db.readExistingAssignments(universe.ids)) !== stable(existing) || stable(await db.readOctoberHours(universe.ids)) !== stable(hours) || stable(await db.readStaff(staffIds)) !== stable(staffRows)) blocked("el destino cambió mientras se calculaba el plan; vuelva a ejecutar plan");
+  // Se compara como conjunto: el orden en que la base devuelve las filas no es un cambio del destino (además las lecturas ya van ordenadas).
+  const asSet = (rows) => stable([...rows].map((row) => stable(row)).sort());
+  if (asSet(await db.readUniverseFacts(universeIdsFromJournal)) !== asSet(dbFacts) || asSet(await db.readExistingAssignments(universe.ids)) !== asSet(existing) || asSet(await db.readOctoberHours(universe.ids)) !== asSet(hours) || asSet(await db.readStaff(staffIds)) !== asSet(staffRows)) blocked("el destino cambió mientras se calculaba el plan; vuelva a ejecutar plan");
 
   const plan = {
     version: 1, kind: "asignaciones", installationId: config.installationId, projectRef: config.expectedProjectRef, environment: config.environment,
@@ -258,7 +260,8 @@ export async function runRestore(ctx, flags = {}) {
   if (backup.planSha256 !== plan.sha256) blocked("el respaldo no corresponde a este plan");
   const journal = loadJournal(ctx);
   if (!["APLICADO", "VERIFICADO"].includes(journal.state)) blocked(`restore exige un lote aplicado (estado ${journal.state})`);
-  const expectedImageHash = journal.verified?.universeImage ?? journal.applied?.imageAfter;
+  // La línea base es la imagen que dejó el apply (inmutable). verify solo la confirma: no la promueve, porque conforming no mira columnas fuera del plan.
+  const expectedImageHash = journal.applied?.imageAfter ?? journal.verified?.universeImage;
   if (!expectedImageHash) blocked("no hay imagen registrada tras el lote (ejecute verify antes de restaurar)");
   // Un restore anterior pudo confirmarse sin que llegara la respuesta: el journal sigue en APLICADO/VERIFICADO pero el destino ya es el respaldo.
   const current = (await ctx.db.readSnapshot({ universe: plan.universe.engagementIds, staffIds: plan.state.staffIds })).universeImage;

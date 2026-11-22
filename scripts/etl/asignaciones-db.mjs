@@ -45,13 +45,13 @@ const readUniverse = arrayOf("universe"); const readStaff = arrayOf("staffIds");
 
 export const SQL = Object.freeze({
   universeFacts: `${P}
-    SELECT COALESCE(json_agg(json_build_object('engagement_id', e.engagement_id, 'engagement_code', e.engagement_code, 'funcion', e.funcion, 'practica', e.practica, 'start_date', e.start_date::text, 'end_date', e.end_date::text, 'engagement_state_override', e.engagement_state_override, 'work_orders', (SELECT count(*) FROM public.work_orders w WHERE w.engagement_id = e.engagement_id), ${ROLE_COLUMNS.map(([, column]) => `'${column}', e.${column}`).join(", ")}) ORDER BY e.engagement_code), '[]'::json)::text
+    SELECT COALESCE(json_agg(json_build_object('engagement_id', e.engagement_id, 'engagement_code', e.engagement_code, 'funcion', e.funcion, 'practica', e.practica, 'start_date', e.start_date::text, 'end_date', e.end_date::text, 'engagement_state_override', e.engagement_state_override, 'work_orders', (SELECT count(*) FROM public.work_orders w WHERE w.engagement_id = e.engagement_id), ${ROLE_COLUMNS.map(([, column]) => `'${column}', e.${column}`).join(", ")}) ORDER BY e.engagement_code, e.engagement_id), '[]'::json)::text
     FROM public.engagements e WHERE e.engagement_id = ANY(${readUniverse});`,
   octoberHours: `${P}
-    SELECT COALESCE(json_agg(json_build_object('engagement_id', t.engagement_id, 'staff_id', t.staff_id, 'date_worked', t.date_worked::text, 'hours_logged', t.hours_logged::text, 'is_forecast', t.is_forecast)), '[]'::json)::text
+    SELECT COALESCE(json_agg(json_build_object('engagement_id', t.engagement_id, 'staff_id', t.staff_id, 'date_worked', t.date_worked::text, 'hours_logged', t.hours_logged::text, 'is_forecast', t.is_forecast) ORDER BY t.engagement_id, t.staff_id, t.date_worked, t.time_id), '[]'::json)::text
     FROM public.time_entries t WHERE t.engagement_id = ANY(${readUniverse}) AND t.date_worked BETWEEN '${HOURS_FROM}' AND '${HOURS_TO}' AND t.hours_logged > 0 AND COALESCE(t.is_forecast, false) = false;`,
   staff: `${P}
-    SELECT COALESCE(json_agg(json_build_object('staff_id', s.staff_id, 'is_active', s.is_active, 'is_schedulable', s.is_schedulable, 'category_id', s.category_id)), '[]'::json)::text
+    SELECT COALESCE(json_agg(json_build_object('staff_id', s.staff_id, 'is_active', s.is_active, 'is_schedulable', s.is_schedulable, 'category_id', s.category_id) ORDER BY s.staff_id), '[]'::json)::text
     FROM public.staff s WHERE s.staff_id = ANY(${readStaff});`,
   categoriesByPractice: `SELECT COALESCE(json_agg(json_build_object('category_id', c.category_id, 'practica', p.code)), '[]'::json)::text FROM public.categories c JOIN public.practicas p ON p.practica_id = c.practica_id;`,
   existingAssignments: `${P}

@@ -316,6 +316,43 @@ describe("asignaciones: reanudación sin perder el respaldo original (review R-1
   });
 });
 
+describe("asignaciones: línea base de restore y orden de las lecturas (reviews R-7, R-8)", () => {
+  it("R-7: una edición fuera del plan tras el apply no se vuelve línea base por otro verify: restore queda BLOQUEADO y sin escribir", async () => {
+    const db = fakeDb(); const ctx = ctxFor(db, WRITE_ENV);
+    const plan = await runPlan(ctx); await runPreflight(ctx, { intent: planFile() });
+    await runApply(ctx, { intent: planFile(), approve: plan.sha256, write: true });
+    const backup = JSON.parse(readFileSync(artifactPaths(dir, ID).respaldo, "utf8"));
+    await runVerify(ctx, { intent: planFile() });
+    db.state.rows.find((r: any) => r.staff_id === S(3)).notes = "editada a mano después del lote"; // columna que verify no mira
+    expect((await runVerify(ctx, { intent: planFile() })).conforming).toBe(true);
+    await expect(runRestore(ctx, { intent: planFile(), approve: backup.sha256, write: true })).rejects.toMatchObject({ code: "BLOQUEADO", message: expect.stringContaining("revisión manual") });
+    expect(db.state.restores).toBe(0); expect(journalState()).toBe("VERIFICADO");
+  });
+  it("R-7: sin ediciones, apply → verify → verify → restore sigue funcionando", async () => {
+    const db = fakeDb(); const ctx = ctxFor(db, WRITE_ENV);
+    const plan = await runPlan(ctx); await runPreflight(ctx, { intent: planFile() });
+    await runApply(ctx, { intent: planFile(), approve: plan.sha256, write: true });
+    const backup = JSON.parse(readFileSync(artifactPaths(dir, ID).respaldo, "utf8"));
+    await runVerify(ctx, { intent: planFile() }); await runVerify(ctx, { intent: planFile() });
+    await runRestore(ctx, { intent: planFile(), approve: backup.sha256, write: true });
+    expect(journalState()).toBe("REVERTIDO"); expect(db.state.restores).toBe(1);
+  });
+  it("R-8: filas idénticas devueltas en otro orden en la segunda lectura no son un cambio del destino", async () => {
+    const db = fakeDb(); const hours = db.readOctoberHours; const staff = db.readStaff; const facts = db.readUniverseFacts;
+    let calls = 0; const flip = async (read: any, ...args: any[]) => { const rows = await read(...args); calls += 1; return calls > 3 ? [...rows].reverse() : rows; };
+    db.readOctoberHours = (...args: any[]) => flip(hours, ...args);
+    db.readStaff = (...args: any[]) => flip(staff, ...args);
+    db.readUniverseFacts = (...args: any[]) => flip(facts, ...args);
+    const plan = await runPlan(ctxFor(db));
+    expect(plan.targets.length).toBeGreaterThan(0);
+  });
+  it("R-8: un cambio real en una fila sigue bloqueando aunque cambie el orden", async () => {
+    const db = fakeDb(); const staff = db.readStaff; let calls = 0;
+    db.readStaff = async (ids: string[]) => { const rows = await staff(ids); calls += 1; return calls > 1 ? [...rows].reverse().map((r: any, i: number) => (i === 0 ? { ...r, is_schedulable: !r.is_schedulable } : r)) : rows; };
+    await expect(runPlan(ctxFor(db))).rejects.toMatchObject({ code: "BLOQUEADO", message: expect.stringContaining("cambió mientras se calculaba") });
+  });
+});
+
 describe("asignaciones: el plan descarta un destino que cambió mientras se calculaba (review R-3)", () => {
   it("cambio de gerente entre la lectura del equipo y la huella → BLOQUEADO y sin plan", async () => {
     const db = fakeDb(); let reads = 0; const original = db.readUniverseFacts;

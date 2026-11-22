@@ -77,6 +77,12 @@ describe("asignaciones: SQL de apply", () => {
     expect(SQL.octoberHours).toContain("t.hours_logged > 0");
     expect(SQL.octoberHours).toContain("COALESCE(t.is_forecast, false) = false");
   });
+  it("R-8: las lecturas que gatherPlan compara dos veces devuelven sus filas en un orden total estable", () => {
+    expect(SQL.octoberHours).toContain("ORDER BY t.engagement_id, t.staff_id, t.date_worked, t.time_id");
+    expect(SQL.staff).toContain("ORDER BY s.staff_id");
+    expect(SQL.universeFacts).toContain("ORDER BY e.engagement_code, e.engagement_id");
+    expect(SQL.existingAssignments).toContain("ORDER BY a.assignment_id");
+  });
 });
 
 describe("asignaciones: adaptador", () => {
