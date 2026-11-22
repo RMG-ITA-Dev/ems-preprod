@@ -277,6 +277,16 @@ node scripts/etl/fase3.mjs validate   --config <file>   # offline: seis CSV F3 y
 node scripts/etl/fase3.mjs reconcile-legacy --config <file>   # solo lectura: lo cargado contra los CSV legacy (local o Test)
 ```
 
+After F3, the initial staffing of the 155 migrated client engagements is loaded by its own console (plan frozen with a SHA-256, backup, one transaction with notifications suppressed, verify, restore — design in `bugs/ETL/asignaciones/plan_v2.md`):
+
+```bash
+node scripts/etl/asignaciones.mjs plan      --config <file>                                   # read-only: plan.json + SHA-256
+node scripts/etl/asignaciones.mjs preflight --config <file> --intent <plan.json>              # read-only: target gates
+node scripts/etl/asignaciones.mjs apply     --config <file> --intent <plan.json> --approve <sha> --write   # needs ETL_ASIG_WINDOW_CONFIRMED=<ref>
+node scripts/etl/asignaciones.mjs verify    --config <file> --intent <plan.json>              # read-only
+node scripts/etl/asignaciones.mjs restore   --config <file> --intent <plan.json> --approve <backup-sha> --write
+```
+
 SQL goes through `psql` (remote = the Supabase pooler, user `postgres.<ref>`) and Auth through the Admin
 API. Credentials come only from the environment (`PG*`, `SUPABASE_SERVICE_ROLE_KEY`,
 `SUPABASE_ANON_KEY`, `ADMIN_TEMP_PASSWORD`, `ETL_F1_STATE_DIR`); the durable journal lives outside Git.
