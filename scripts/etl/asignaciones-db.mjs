@@ -102,14 +102,16 @@ BEGIN
   IF cardinality(v_universe) = 0 THEN RAISE EXCEPTION 'ETL_ASIG_BLOCKED: universo vacío'; END IF;
   SELECT count(*) INTO v_n FROM (SELECT 1 FROM public.engagements WHERE engagement_id = ANY(v_universe) ORDER BY engagement_id FOR UPDATE) q;
   IF v_n <> cardinality(v_universe) THEN RAISE EXCEPTION 'ETL_ASIG_BLOCKED: % de % encargos del universo existen', v_n, cardinality(v_universe); END IF;
-  LOCK TABLE public.engagement_assignments IN SHARE ROW EXCLUSIVE MODE;`;
+  LOCK TABLE public.engagement_assignments IN SHARE ROW EXCLUSIVE MODE;
+  -- Línea base de lo ajeno ANTES de validar la huella/imagen (READ COMMITTED: time_entries no está bloqueada): una fila confirmada después de esta
+  -- captura rompe la aserción final; una confirmada antes ya está en la huella que se compara con el plan.
+  v_foreign_before := ${foreignExpr("v_universe")};`;
 const GUARDS = `
   IF EXISTS (SELECT 1 FROM public.engagements WHERE engagement_id = ANY(v_universe) AND engagement_state_override IN (6, 7, 9)) THEN
     RAISE EXCEPTION 'ETL_ASIG_BLOCKED: hay encargos Cancelados, Finalizados o en override 9; sus asignaciones no se escriben';
   END IF;
   v_trigger := ${triggerExpr};
   IF v_trigger IS DISTINCT FROM 'O' THEN RAISE EXCEPTION 'ETL_ASIG_BLOCKED: el trigger % no está habilitado (tgenabled=%) antes del lote', '${NOTIFY_TRIGGER}', v_trigger; END IF;
-  v_foreign_before := ${foreignExpr("v_universe")};
   v_notif_before := ${notificationsExpr};`;
 const TAIL_ASSERTS = `
   v_trigger := ${triggerExpr};

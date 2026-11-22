@@ -77,6 +77,19 @@ describe("asignaciones: SQL de apply", () => {
     expect(SQL.octoberHours).toContain("t.hours_logged > 0");
     expect(SQL.octoberHours).toContain("COALESCE(t.is_forecast, false) = false");
   });
+  it("R-17: la línea base de lo ajeno se captura tras los bloqueos y ANTES de validar huella/imagen, una sola vez, en apply y en restore", () => {
+    const at = (sql: string, needle: string) => { const i = sql.indexOf(needle); expect(i, needle).toBeGreaterThan(-1); return i; };
+    const apply = buildApplySql(); const restore = buildRestoreSql();
+    for (const sql of [apply, restore]) {
+      expect(sql.split("v_foreign_before :=").length - 1).toBe(1);
+      expect(at(sql, "v_foreign_before :=")).toBeGreaterThan(at(sql, "LOCK TABLE public.engagement_assignments"));
+      expect(at(sql, "v_foreign_before :=")).toBeLessThan(at(sql, "DISABLE TRIGGER"));
+    }
+    expect(at(apply, "v_foreign_before :=")).toBeLessThan(at(apply, "v_p->>'expectedStateHash'"));
+    expect(at(apply, "v_foreign_before :=")).toBeLessThan(at(apply, "v_p->>'backupImageHash'"));
+    expect(at(restore, "v_foreign_before :=")).toBeLessThan(at(restore, "v_p->>'expectedImageHash'"));
+    expect(at(apply, "IS DISTINCT FROM v_foreign_before")).toBeGreaterThan(at(apply, "INSERT INTO public.engagement_assignments")); // la comparación final sigue al final
+  });
   it("R-10: los objetivos cumplidos se cuentan por (encargo, persona) distintos, no por filas del JOIN, en el lector y en la aserción de apply", () => {
     const distinct = "count(DISTINCT concat_ws('|', t->>'engagementId', t->>'staffId'))";
     expect(SQL.conformance).toContain(`'targetsMatched', (SELECT ${distinct}`);
