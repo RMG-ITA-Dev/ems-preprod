@@ -18,7 +18,9 @@ import {
 
 export const STATES = Object.freeze(["PENDIENTE", "PLAN_CONGELADO", "PREFLIGHT_VALIDADO", "RESPALDADO", "APLICADO", "VERIFICADO", "REVERTIDO", "RECONCILIACION_REQUERIDA"]);
 export const COMMANDS = Object.freeze(["plan", "preflight", "apply", "verify", "restore"]);
-const PLAN_OVERWRITABLE = ["PENDIENTE", "PLAN_CONGELADO", "PREFLIGHT_VALIDADO", "RESPALDADO", "REVERTIDO"];
+// RESPALDADO no está aquí: ahí el COMMIT pudo haberse confirmado y re-planear (y luego respaldar de nuevo) perdería la imagen previa.
+// Solo se permite si el destino sigue idéntico al respaldo (ver runPlan).
+const PLAN_OVERWRITABLE = ["PENDIENTE", "PLAN_CONGELADO", "PREFLIGHT_VALIDADO", "REVERTIDO"];
 const blocked = (message) => { throw new Fase1Error("BLOQUEADO", message); };
 const config_ = (message) => { throw new Fase1Error("CONFIG", message); };
 const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));
@@ -114,7 +116,11 @@ export async function gatherPlan(ctx, { resolucionesFile = null } = {}) {
 export async function runPlan(ctx, flags = {}) {
   const journal = loadJournal(ctx);
   const out = flags.out ? path.resolve(flags.out) : ctx.paths.plan;
-  if (!flags.out && !PLAN_OVERWRITABLE.includes(journal.state)) blocked(`la instalación está en ${journal.state}: no se reescribe el plan aplicado; use --out <archivo> para un plan de comprobación`);
+  if (!flags.out && journal.state === "RESPALDADO") {
+    const saved = loadBackup(ctx);
+    const current = (await ctx.db.readSnapshot({ universe: saved.universe, staffIds: [] })).universeImage;
+    if (current !== saved.imageHash) blocked("la instalación está en RESPALDADO y el destino ya no es el del respaldo (el apply pudo confirmarse): no se reescribe el plan ni el respaldo; ejecute apply para conciliar o use --out <archivo> para un plan de comprobación");
+  } else if (!flags.out && !PLAN_OVERWRITABLE.includes(journal.state)) blocked(`la instalación está en ${journal.state}: no se reescribe el plan aplicado; use --out <archivo> para un plan de comprobación`);
   const resolucionesFile = flags.resoluciones ?? (existsSync(ctx.paths.resoluciones) ? ctx.paths.resoluciones : null);
   const plan = await gatherPlan(ctx, { resolucionesFile });
   writeJsonAtomic(out, plan);
@@ -210,7 +216,7 @@ export async function runApply(ctx, flags = {}) {
     if (isConforming(conformance, plan)) { saveJournal(ctx, { state: "APLICADO", applied: { ...(journal.applied ?? {}), reconciledAt: new Date().toISOString(), imageAfter: conformance.universeImage } }); ctx.log("apply: la transacción sí se confirmó; se marca APLICADO sin escrituras"); return { writes: 0 }; }
     const saved = loadBackup(ctx);
     if (saved.planSha256 !== plan.sha256) blocked("el respaldo existente no corresponde a este plan: revisión manual");
-    if (conformance.universeImage !== saved.imageHash) blocked("el destino no coincide ni con el respaldo ni con el plan: revisión manual (si se sabe que no hubo escrituras, vuelva a ejecutar plan)");
+    if (conformance.universeImage !== saved.imageHash) blocked("el destino no coincide ni con el respaldo ni con el plan: revisión manual: conserve respaldo.json y no re-planee hasta conciliar");
   } else if (journal.state !== "PREFLIGHT_VALIDADO") blocked(`apply exige preflight validado (estado ${journal.state})`);
 
   const backup = resuming ? loadBackup(ctx) : await takeBackup(ctx, plan);

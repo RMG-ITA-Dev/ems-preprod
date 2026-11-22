@@ -41,6 +41,10 @@ describe("asignaciones: SQL de apply", () => {
     expect(stateHashExpr("v_universe", "v_staff")).toContain("public.time_entries");
     expect(stateHashExpr("v_universe", "v_staff")).toContain("public.staff");
   });
+  it("R-6: la huella incluye cuántas OT tiene cada encargo (buildUniverse exige exactamente una) y también la de lo ajeno", () => {
+    expect(stateHashExpr("v_universe", "v_staff")).toMatch(/SELECT count\(\*\) FROM public\.work_orders w WHERE w\.engagement_id = e\.engagement_id/);
+    expect(foreignExpr("v_universe")).toContain("public.work_orders");
+  });
   it("todo DELETE y UPDATE de asignaciones lleva assignment_id y engagement_id = ANY(universo)", () => {
     for (const statement of [sql.slice(at("DELETE FROM public.engagement_assignments"), at("GET DIAGNOSTICS v_deleted")), sql.slice(at("UPDATE public.engagement_assignments"), at("GET DIAGNOSTICS v_updated"))]) {
       expect(statement).toMatch(/assignment_id/); expect(statement).toMatch(/engagement_id = ANY\(v_universe\)/);

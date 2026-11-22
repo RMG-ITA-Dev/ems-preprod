@@ -278,6 +278,25 @@ describe("asignaciones: reanudación sin perder el respaldo original (review R-1
     await expect(go(ctx, plan)).rejects.toMatchObject({ code: "BLOQUEADO", message: expect.stringContaining("revisión manual") });
     expect(backupText()).toBe(original); expect(db.state.applies).toBe(0);
   });
+  it("R-5: plan sin --out en RESPALDADO con el apply ya confirmado → BLOQUEADO; plan, journal y respaldo quedan intactos", async () => {
+    const { ctx, plan, original } = await applied();
+    setState("RESPALDADO"); const planBefore = readFileSync(planFile(), "utf8");
+    await expect(runPlan(ctx)).rejects.toMatchObject({ code: "BLOQUEADO", message: expect.stringContaining("RESPALDADO") });
+    expect(readFileSync(planFile(), "utf8")).toBe(planBefore); expect(backupText()).toBe(original); expect(journalState()).toBe("RESPALDADO");
+    // un plan de comprobación con --out sigue permitido y tampoco toca nada
+    await runPlan(ctx, { out: path.join(dir, "comprobacion.plan.json") });
+    expect(readFileSync(planFile(), "utf8")).toBe(planBefore); expect(backupText()).toBe(original);
+    // y apply sigue conciliando con el respaldo original
+    expect((await go(ctx, plan)).writes).toBe(0); expect(backupText()).toBe(original);
+  });
+  it("R-5: plan sin --out en RESPALDADO con el destino idéntico al respaldo (no hubo escrituras) → se permite", async () => {
+    const db = fakeDb(); const ctx = ctxFor(db, WRITE_ENV);
+    const plan = await runPlan(ctx); await runPreflight(ctx, { intent: planFile() });
+    db.state.failure = "before"; await expect(go(ctx, plan)).rejects.toMatchObject({ code: "RECONCILIACION_REQUERIDA" });
+    db.state.failure = null; setState("RESPALDADO");
+    const again = await runPlan(ctx);
+    expect(again.sha256).toBeTruthy(); expect(journalState()).toBe("PLAN_CONGELADO"); expect(db.state.applies).toBe(0);
+  });
   it("R-4: restore confirmado cuya respuesta se perdió → el reintento marca REVERTIDO sin escribir", async () => {
     const { db, ctx, plan, original } = await applied();
     const backup = JSON.parse(original); const real = db.restoreBackup;
