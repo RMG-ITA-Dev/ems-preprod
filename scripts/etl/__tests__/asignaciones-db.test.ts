@@ -77,6 +77,12 @@ describe("asignaciones: SQL de apply", () => {
     expect(SQL.octoberHours).toContain("t.hours_logged > 0");
     expect(SQL.octoberHours).toContain("COALESCE(t.is_forecast, false) = false");
   });
+  it("R-10: los objetivos cumplidos se cuentan por (encargo, persona) distintos, no por filas del JOIN, en el lector y en la aserción de apply", () => {
+    const distinct = "count(DISTINCT concat_ws('|', t->>'engagementId', t->>'staffId'))";
+    expect(SQL.conformance).toContain(`'targetsMatched', (SELECT ${distinct}`);
+    expect(buildApplySql()).toContain(`SELECT ${distinct} INTO v_n FROM jsonb_array_elements(v_p->'targets') t JOIN`);
+    expect(buildRestoreSql()).not.toContain("targetsMatched");
+  });
   it("R-9: notes (texto libre) no usa el centinela '~' de nz(): NULL y el texto '~' no pueden dar la misma imagen", () => {
     const image = stateHashExpr("v_universe", "v_staff");
     expect(image).toContain("COALESCE('V' || (a.notes), 'N')");

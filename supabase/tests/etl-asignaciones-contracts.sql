@@ -134,7 +134,7 @@ BEGIN
   ALTER TABLE public.engagement_assignments ENABLE TRIGGER tr_notify_engagement_staffing;
   SELECT count(*) INTO v_rows FROM public.engagement_assignments WHERE engagement_id = ANY(v_universe);
   IF v_rows <> jsonb_array_length(v_p->'targets') THEN RAISE EXCEPTION 'ETL_ASIG_BLOCKED: quedan % filas en el universo y el plan declara % objetivos', v_rows, jsonb_array_length(v_p->'targets'); END IF;
-  SELECT count(*) INTO v_n FROM jsonb_array_elements(v_p->'targets') t JOIN public.engagement_assignments a ON a.engagement_id = (t->>'engagementId')::uuid AND a.staff_id = (t->>'staffId')::uuid AND a.deleted_at IS NULL AND a.status = 'PROPOSED' AND a.category_id = (t->>'categoryId')::uuid AND a.start_date = (t->>'startDate')::date AND a.end_date = (t->>'endDate')::date AND a.hours_per_week = (t->>'hours')::numeric AND a.allocation_percent = (t->>'allocation')::numeric;
+  SELECT count(DISTINCT concat_ws('|', t->>'engagementId', t->>'staffId')) INTO v_n FROM jsonb_array_elements(v_p->'targets') t JOIN public.engagement_assignments a ON a.engagement_id = (t->>'engagementId')::uuid AND a.staff_id = (t->>'staffId')::uuid AND a.deleted_at IS NULL AND a.status = 'PROPOSED' AND a.category_id = (t->>'categoryId')::uuid AND a.start_date = (t->>'startDate')::date AND a.end_date = (t->>'endDate')::date AND a.hours_per_week = (t->>'hours')::numeric AND a.allocation_percent = (t->>'allocation')::numeric;
   IF v_n <> jsonb_array_length(v_p->'targets') THEN RAISE EXCEPTION 'ETL_ASIG_BLOCKED: solo % de % objetivos quedaron con sus valores exactos', v_n, jsonb_array_length(v_p->'targets'); END IF;
   SELECT count(*) INTO v_n FROM (SELECT a.staff_id FROM public.engagement_assignments a WHERE a.engagement_id = ANY(v_universe) GROUP BY a.staff_id HAVING sum(a.hours_per_week) <> 40 OR sum(a.allocation_percent) <> 100) q;
   IF v_n <> 0 THEN RAISE EXCEPTION 'ETL_ASIG_BLOCKED: % personas no suman 40 h y 100 %%', v_n; END IF;
@@ -272,6 +272,15 @@ BEGIN
   BEGIN PERFORM pg_temp.asig_apply(v_payload); RAISE EXCEPTION 'ASIG C11: una OT borrada tras el plan debía bloquear';
   EXCEPTION WHEN OTHERS THEN IF SQLERRM NOT LIKE '%ETL_ASIG_BLOCKED: el estado del destino cambió desde el plan%' THEN RAISE; END IF; END;
   IF pg_temp.asig_image(v_u) IS DISTINCT FROM v_before_image THEN RAISE EXCEPTION 'ASIG C11: el bloqueo no debía escribir nada'; END IF;
+
+  -- C13 (review R-10) — dos filas para (e1,p1) y ninguna para (e2,p1), con horas iguales: filas, sumas y el JOIN cuadrarían, pero un objetivo quedó sin fila → el lote aborta y se revierte.
+  v_payload := pg_temp.asig_payload(v_u, v_s, v_deletes, v_updates,
+    jsonb_build_array(
+      jsonb_build_object('id', n1, 'engagementId', c_e1, 'staffId', p1, 'categoryId', cat1, 'startDate', '2026-11-01', 'endDate', '2026-11-30', 'hours', '20.0', 'allocation', '50.0'),
+      jsonb_build_object('id', n2, 'engagementId', c_e1, 'staffId', p2, 'categoryId', cat1, 'startDate', '2026-11-01', 'endDate', '2026-11-30', 'hours', '40.0', 'allocation', '100.0')), v_targets);
+  BEGIN PERFORM pg_temp.asig_apply(v_payload); RAISE EXCEPTION 'ASIG C13: una fila duplicada en lugar de un objetivo debía abortar el lote';
+  EXCEPTION WHEN OTHERS THEN IF SQLERRM NOT LIKE '%ETL_ASIG_BLOCKED: solo 2 de 3 objetivos quedaron con sus valores exactos%' THEN RAISE; END IF; END;
+  IF pg_temp.asig_image(v_u) IS DISTINCT FROM v_before_image THEN RAISE EXCEPTION 'ASIG C13: el aborto no revirtió el lote'; END IF;
 
   -- C8a — hash del plan distinto → BLOQUEADO bajo bloqueo; respaldo distinto → BLOQUEADO. Nada cambia.
   v_payload := pg_temp.asig_payload(v_u, v_s, v_deletes, v_updates, v_inserts, v_targets) || jsonb_build_object('expectedStateHash', 'otro');
