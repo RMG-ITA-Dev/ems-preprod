@@ -77,6 +77,13 @@ describe("asignaciones: SQL de apply", () => {
     expect(SQL.octoberHours).toContain("t.hours_logged > 0");
     expect(SQL.octoberHours).toContain("COALESCE(t.is_forecast, false) = false");
   });
+  it("R-9: notes (texto libre) no usa el centinela '~' de nz(): NULL y el texto '~' no pueden dar la misma imagen", () => {
+    const image = stateHashExpr("v_universe", "v_staff");
+    expect(image).toContain("COALESCE('V' || (a.notes), 'N')");
+    expect(image).not.toContain("COALESCE((a.notes)::text,'~')");
+    expect(universeImageExpr("v_universe")).toContain("COALESCE('V' || (a.notes), 'N')");
+    expect(foreignExpr("v_universe")).toContain("COALESCE('V' || (a.notes), 'N')");
+  });
   it("R-8: las lecturas que gatherPlan compara dos veces devuelven sus filas en un orden total estable", () => {
     expect(SQL.octoberHours).toContain("ORDER BY t.engagement_id, t.staff_id, t.date_worked, t.time_id");
     expect(SQL.staff).toContain("ORDER BY s.staff_id");
