@@ -7,8 +7,8 @@ import { exitCodeFor, journalPathFor } from "../fase3.mjs";
 import { fingerprint, readInput } from "../fase3-input.mjs";
 import { ENGAGEMENT_HEADERS } from "../fase3-matrix.mjs";
 import { readJournal, writeJournal } from "../fase1.mjs";
-import { STATES, artifactPaths, createContext, loadPlan, main, parseArgs, runApply, runPlan, runPreflight, runRestore, runVerify } from "../asignaciones.mjs";
-import { sha256Hex, stable } from "../asignaciones-rules.mjs";
+import { STATES, artifactPaths, createContext, loadPlan, main, parseArgs, runApply, runPlan, runPreflight, runRestore, runVerify, writeJsonAtomic } from "../asignaciones.mjs";
+import { preservedColumnsProblem, sha256Hex, stable } from "../asignaciones-rules.mjs";
 
 const E = (n: number) => `e0000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const S = (n: number) => `a0000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -313,6 +313,86 @@ describe("asignaciones: reanudación sin perder el respaldo original (review R-1
     db.state.rows.push(row(9, 2, 2));
     await expect(runRestore(ctx, { intent: planFile(), approve: backup.sha256, write: true })).rejects.toMatchObject({ code: "BLOQUEADO", message: expect.stringContaining("revisión manual") });
     expect(db.state.restores).toBe(0); expect(journalState()).toBe("APLICADO");
+  });
+});
+
+describe("asignaciones: respaldo durable, salidas protegidas y reconciliación sin ediciones ajenas (reviews R-12, R-13, R-14)", () => {
+  const go = (ctx: any, plan: any) => runApply(ctx, { intent: planFile(), approve: plan.sha256, write: true });
+  const setState = (state: string) => { const file = artifactPaths(dir, ID).journal; writeJournal(file, { ...readJournal(file, { states: STATES }), state }); };
+  const lost = async () => {
+    const db = fakeDb(); db.state.failure = "lose"; const ctx = ctxFor(db, WRITE_ENV);
+    const plan = await runPlan(ctx); await runPreflight(ctx, { intent: planFile() });
+    await expect(go(ctx, plan)).rejects.toMatchObject({ code: "RECONCILIACION_REQUERIDA" }); db.state.failure = null;
+    return { db, ctx, plan };
+  };
+
+  it("R-12: el archivo se sincroniza (fsync) antes del rename y el directorio después; si el fsync falla, no se reemplaza nada", () => {
+    const calls: string[] = [];
+    const io: any = { mkdirSync: () => calls.push("mkdir"), openSync: (p: string) => { calls.push(`open:${p.endsWith(".tmp") ? "tmp" : "dir"}`); return calls.length; }, writeSync: () => calls.push("write"), fsyncSync: () => calls.push("fsync"), closeSync: () => calls.push("close"), renameSync: () => calls.push("rename") };
+    writeJsonAtomic(path.join(dir, "x.json"), { a: 1 }, io);
+    expect(calls).toEqual(["mkdir", "open:tmp", "write", "fsync", "close", "rename", "open:dir", "fsync", "close"]);
+    const failing: any = { ...io, fsyncSync: () => { throw new Error("disco lleno"); }, renameSync: () => calls.push("rename-no-debe-ocurrir") };
+    calls.length = 0;
+    expect(() => writeJsonAtomic(path.join(dir, "x.json"), { a: 1 }, failing)).toThrow(/disco lleno/);
+    expect(calls).not.toContain("rename-no-debe-ocurrir"); expect(calls).toContain("close");
+  });
+  it("R-12: el respaldo real se escribe completo y legible (contenido y SHA íntegros)", async () => {
+    const db = fakeDb(); const ctx = ctxFor(db, WRITE_ENV);
+    const plan = await runPlan(ctx); await runPreflight(ctx, { intent: planFile() }); await go(ctx, plan);
+    const backup = JSON.parse(readFileSync(artifactPaths(dir, ID).respaldo, "utf8")); const { sha256, ...rest } = backup;
+    expect(sha256).toBe(sha256Hex(stable(rest))); expect(backup.rows).toHaveLength(INITIAL().length);
+  });
+
+  it("R-13: --out hacia el plan, respaldo, journal, resoluciones, verify, excepciones, journal de F3 o una entrada → BLOQUEADO y el archivo no cambia", async () => {
+    const db = fakeDb(); const ctx = ctxFor(db, WRITE_ENV);
+    const plan = await runPlan(ctx); await runPreflight(ctx, { intent: planFile() }); await go(ctx, plan);
+    const paths = artifactPaths(dir, ID);
+    for (const file of [paths.plan, paths.respaldo, paths.journal, paths.resoluciones, paths.verify, paths.excepciones, journalPathFor(dir, ID), csvFile]) {
+      const existed = existsSync(file); const before = existed ? readFileSync(file, "utf8") : null;
+      await expect(runPlan(ctx, { out: file })).rejects.toMatchObject({ code: "BLOQUEADO", message: expect.stringContaining("archivo protegido") });
+      expect(existsSync(file)).toBe(existed); if (existed) expect(readFileSync(file, "utf8")).toBe(before);
+    }
+    // una ruta relativa que resuelve al mismo archivo también se rechaza
+    await expect(runPlan(ctx, { out: path.join(dir, "sub", "..", path.basename(paths.respaldo)) })).rejects.toMatchObject({ code: "BLOQUEADO" });
+    // un archivo ajeno sigue funcionando
+    await runPlan(ctx, { out: path.join(dir, "comprobacion.plan.json") }); expect(existsSync(path.join(dir, "comprobacion.plan.json"))).toBe(true);
+  });
+  it.runIf(process.platform === "win32")("R-13: en Windows la comparación ignora mayúsculas", async () => {
+    const ctx = ctxFor(fakeDb(), WRITE_ENV); await runPlan(ctx);
+    await expect(runPlan(ctx, { out: planFile().toUpperCase() })).rejects.toMatchObject({ code: "BLOQUEADO" });
+  });
+
+  it("R-14: respuesta perdida y una nota editada en una fila actualizada antes del reintento → BLOQUEADO, sin adoptar la imagen", async () => {
+    const { db, ctx, plan } = await lost();
+    db.state.rows.find((r: any) => r.staff_id === S(1) && r.engagement_id === E(1)).notes = "editada a mano tras el corte";
+    await expect(go(ctx, plan)).rejects.toMatchObject({ code: "BLOQUEADO", message: expect.stringContaining("revisión manual") });
+    expect(journalState()).toBe("RECONCILIACION_REQUERIDA");
+    expect(JSON.parse(readFileSync(artifactPaths(dir, ID).journal, "utf8")).applied ?? null).toBeNull();
+  });
+  it("R-14: una fila nueva con notes o requirement_id tras el corte → BLOQUEADO; sin edición se concilia como antes", async () => {
+    const { db, ctx, plan } = await lost();
+    const inserted = db.state.rows.find((r: any) => r.staff_id === S(3) && r.engagement_id === E(3)); inserted.notes = "comentario de alguien";
+    await expect(go(ctx, plan)).rejects.toMatchObject({ code: "BLOQUEADO" });
+    inserted.notes = null; inserted.requirement_id = "r0000000-0000-4000-8000-000000000001";
+    await expect(go(ctx, plan)).rejects.toMatchObject({ code: "BLOQUEADO" });
+    inserted.requirement_id = null;
+    expect((await go(ctx, plan)).writes).toBe(0); expect(journalState()).toBe("APLICADO");
+  });
+  it("R-14: lo mismo vale desde RESPALDADO (apply confirmado y journal sin avanzar)", async () => {
+    const db = fakeDb(); const ctx = ctxFor(db, WRITE_ENV);
+    const plan = await runPlan(ctx); await runPreflight(ctx, { intent: planFile() }); await go(ctx, plan);
+    setState("RESPALDADO"); db.state.rows.find((r: any) => r.staff_id === S(1) && r.engagement_id === E(1)).notes = "editada";
+    await expect(go(ctx, plan)).rejects.toMatchObject({ code: "BLOQUEADO", message: expect.stringContaining("revisión manual") });
+    expect(journalState()).toBe("RESPALDADO");
+  });
+  it("preservedColumnsProblem: detecta notes/requirement_id/created_*/deleted_at distintos y acepta lo idéntico", () => {
+    const before = [row(1, 1, 1)]; const same = before.map((r) => ({ ...r, hours_per_week: "20.0", updated_at: "otra" }));
+    expect(preservedColumnsProblem(same, before)).toBeNull(); // las columnas del plan y updated_at pueden cambiar
+    expect(preservedColumnsProblem([{ ...same[0], notes: "x" }], before)).toMatch(/1 columnas ajenas/);
+    expect(preservedColumnsProblem([{ ...same[0], created_by: "otro" }], before)).toMatch(/created_by/);
+    expect(preservedColumnsProblem([{ ...same[0], deleted_at: "2026-11-22T00:00:00+00" }], before)).toMatch(/deleted_at/);
+    expect(preservedColumnsProblem([row(9, 1, 2, { notes: null })], before)).toBeNull(); // fila nueva limpia
+    expect(preservedColumnsProblem([row(9, 1, 2, { notes: "x" })], before)).toMatch(/notes/);
   });
 });
 

@@ -1,7 +1,7 @@
 // Consola ETL de asignaciones iniciales (bugs/ETL/asignaciones/plan_v2.md): plan → preflight → apply → verify → restore.
 // Reutiliza la configuración, el destino y las guardas de F3. `plan`, `preflight` y `verify` solo leen; `apply` y `restore`
 // escriben una sola transacción y exigen --write, la ventana ETL_ASIG_WINDOW_CONFIRMED=<ref> y el SHA aprobado.
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
@@ -13,7 +13,7 @@ import { declared } from "./snapshot-manifest.mjs";
 import { createAsignacionesDbAdapter } from "./asignaciones-db.mjs";
 import {
   TERMINAL_OVERRIDES, applyResolutions, buildUniverse, classifyPairs, collectCandidates, distribute, f3JournalProblem, freezePlan, planDates, planHash,
-  reconcileExisting, sha256Hex, stable, targetProblems, validatePlan,
+  preservedColumnsProblem, reconcileExisting, sha256Hex, stable, targetProblems, validatePlan,
 } from "./asignaciones-rules.mjs";
 
 export const STATES = Object.freeze(["PENDIENTE", "PLAN_CONGELADO", "PREFLIGHT_VALIDADO", "RESPALDADO", "APLICADO", "VERIFICADO", "REVERTIDO", "RECONCILIACION_REQUERIDA"]);
@@ -29,7 +29,26 @@ export const artifactPaths = (stateDir, installationId) => {
   const base = path.join(stateDir, `asignaciones-${installationId}`);
   return { journal: `${base}.journal.json`, plan: `${base}.plan.json`, resoluciones: `${base}.resoluciones.json`, respaldo: `${base}.respaldo.json`, verify: `${base}.verify.json`, excepciones: `${base}.excepciones.json` };
 };
-const writeJsonAtomic = (file, value) => { mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`; writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 }); renameSync(tmp, file); };
+const DEFAULT_FS = { mkdirSync, openSync, writeSync, fsyncSync, closeSync, renameSync };
+/**
+ * Escritura atómica y durable: el contenido llega a disco (fsync) antes del rename y el directorio se sincroniza después, igual que writeJournal.
+ * El respaldo se escribe así antes de cualquier DML: un corte de energía tras el COMMIT no puede dejar un journal RESPALDADO con un respaldo vacío.
+ */
+export const writeJsonAtomic = (file, value, io = DEFAULT_FS) => {
+  io.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  const fd = io.openSync(tmp, "w", 0o600);
+  try { io.writeSync(fd, `${JSON.stringify(value, null, 2)}\n`); io.fsyncSync(fd); } finally { io.closeSync(fd); }
+  io.renameSync(tmp, file);
+  try { const dirFd = io.openSync(path.dirname(file), "r"); try { io.fsyncSync(dirFd); } finally { io.closeSync(dirFd); } } catch { /* Windows no abre directorios para fsync; el rename ya es atómico */ }
+};
+/** Un --out nunca puede apuntar a un artefacto de la instalación, al journal de F3 ni a un archivo de entrada (R-13). */
+const sameFile = (a, b) => (process.platform === "win32" || process.platform === "darwin" ? a.toLowerCase() === b.toLowerCase() : a === b);
+export function assertOutputNotProtected(ctx, out) {
+  const protectedFiles = [...Object.values(ctx.paths), journalPathFor(ctx.stateDir, ctx.config.installationId), ...Object.values(ctx.config.inputs ?? {}).filter((value) => typeof value === "string")];
+  const target = path.resolve(out);
+  if (protectedFiles.some((file) => sameFile(path.resolve(file), target))) blocked(`--out apunta a un archivo protegido (${target}): el plan, el respaldo, el journal, las resoluciones y las entradas no se sobrescriben; elija otra ruta`);
+}
 
 export function createContext({ config, env = process.env, stateDir, db, log = console.log } = {}) {
   return { config, env, stateDir, db: db ?? createAsignacionesDbAdapter({ env }), log, paths: artifactPaths(stateDir, config.installationId) };
@@ -118,6 +137,7 @@ export async function gatherPlan(ctx, { resolucionesFile = null } = {}) {
 export async function runPlan(ctx, flags = {}) {
   const journal = loadJournal(ctx);
   const out = flags.out ? path.resolve(flags.out) : ctx.paths.plan;
+  if (flags.out) assertOutputNotProtected(ctx, out);
   if (!flags.out && journal.state === "RESPALDADO") {
     const saved = loadBackup(ctx);
     const current = (await ctx.db.readSnapshot({ universe: saved.universe, staffIds: [] })).universeImage;
@@ -215,7 +235,11 @@ export async function runApply(ctx, flags = {}) {
   if (resuming) {
     // Estado esperado → APLICADO sin DML; respaldo intacto → se repite la misma intención; otra cosa → BLOQUEADO.
     const conformance = await readConformance(ctx, plan);
-    if (isConforming(conformance, plan)) { saveJournal(ctx, { state: "APLICADO", applied: { ...(journal.applied ?? {}), reconciledAt: new Date().toISOString(), imageAfter: conformance.universeImage } }); ctx.log("apply: la transacción sí se confirmó; se marca APLICADO sin escrituras"); return { writes: 0 }; }
+    if (isConforming(conformance, plan)) {
+      // isConforming no mira notes, requirement_id, created_*: si alguien los editó tras el COMMIT, su imagen no se adopta como línea base (restore la pisaría).
+      const preserved = preservedColumnsProblem(await ctx.db.readExistingAssignments(plan.universe.engagementIds), loadBackup(ctx).rows);
+      if (preserved) blocked(`el destino cumple el plan pero hay ediciones ajenas desde la respuesta perdida: revisión manual (${preserved})`);
+      saveJournal(ctx, { state: "APLICADO", applied: { ...(journal.applied ?? {}), reconciledAt: new Date().toISOString(), imageAfter: conformance.universeImage } }); ctx.log("apply: la transacción sí se confirmó; se marca APLICADO sin escrituras"); return { writes: 0 }; }
     const saved = loadBackup(ctx);
     if (saved.planSha256 !== plan.sha256) blocked("el respaldo existente no corresponde a este plan: revisión manual");
     if (conformance.universeImage !== saved.imageHash) blocked("el destino no coincide ni con el respaldo ni con el plan: revisión manual: conserve respaldo.json y no re-planee hasta conciliar");

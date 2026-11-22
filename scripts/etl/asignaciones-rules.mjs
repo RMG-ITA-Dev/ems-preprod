@@ -277,6 +277,25 @@ export function validatePlan(plan) {
   return true;
 }
 
+/**
+ * Columnas que el lote no toca: una fila que ya estaba en el respaldo debe conservarlas tal cual; una fila nueva debe tener notes,
+ * requirement_id y deleted_at nulos. Si no, alguien editó el destino después del lote y su imagen no puede adoptarse como línea base.
+ * Devuelve null si todo coincide o el motivo para el mensaje de BLOQUEADO.
+ */
+export function preservedColumnsProblem(currentRows, backupRows) {
+  const before = new Map(backupRows.map((row) => [row.assignment_id, row]));
+  const differences = [];
+  for (const row of currentRows) {
+    const old = before.get(row.assignment_id);
+    for (const column of ["notes", "requirement_id", "created_at", "created_by", "deleted_at"]) {
+      if (!old && (column === "created_at" || column === "created_by")) continue;
+      const expected = old ? (old[column] ?? null) : null;
+      if ((row[column] ?? null) !== expected) differences.push(`${row.assignment_id}.${column}`);
+    }
+  }
+  return differences.length ? `${differences.length} columnas ajenas al plan difieren de lo esperado (p. ej. ${differences.slice(0, 3).join(", ")})` : null;
+}
+
 /** SHA-256 canónico del plan sin su propio campo `sha256`: es lo que el operador aprueba. */
 export const planHash = (plan) => { const { sha256: _omit, ...rest } = plan; return sha256Hex(stable(rest)); };
 export const freezePlan = (plan) => ({ ...plan, sha256: planHash(plan) });
