@@ -21,6 +21,8 @@ import { BUDGET_TARGETS, EXTRACTION_ROWS, FIXTURE_REFERENCE_DATE, SNAPSHOT, buil
 
 const ROOT = path.resolve(__dirname, "../../..");
 const sha = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
+// Los manifiestos versionados se guardan con LF en el repositorio, pero un checkout de Windows con core.autocrlf=true los deja con CRLF: su SHA registrado es el del contenido LF.
+const shaLf = (file: string) => createHash("sha256").update(readFileSync(file, "utf8").replace(/\r\n/g, "\n")).digest("hex");
 type Row = Record<string, string>;
 
 // ---------------------------------------------------------------------------------------------
@@ -197,7 +199,7 @@ describe("E-26 · el paquete v4 reemplaza al v3 sin tocar v1, v2 ni v3", () => {
   const snapshots = path.join(ROOT, "scripts/etl/snapshots"); const extracto = path.join(ROOT, "bugs/plan_pagos/extracto");
   const MANIFEST_SHA = { v1: "358acb573e13e8de92091554518f1d4f6387eb6357fb1c76cafd8146d1d698f2", v2: "a5ff1249ae45d469311478c38917c5d760e8f23570b8657d29fae57d38b2603d", v3: "b34905275bb3b525b23a16aeee0ac0e42b30c1e01fbd05d71806e5be75e4d5f9" };
   it("los manifiestos v1, v2 y v3 (versionados) conservan el SHA que tenían", () => {
-    for (const [version, expected] of Object.entries(MANIFEST_SHA)) expect(sha(path.join(snapshots, `ajuste_contractual_pelaez_${version}.json`)), version).toBe(expected);
+    for (const [version, expected] of Object.entries(MANIFEST_SHA)) expect(shaLf(path.join(snapshots, `ajuste_contractual_pelaez_${version}.json`)), version).toBe(expected);
   });
   it("el manifiesto v4 apunta a reglas_por_ot_v4.csv, conserva el extracto de siempre (sin uno nuevo) y reemplaza al v3 con su SHA", () => {
     const v4 = JSON.parse(readFileSync(path.join(snapshots, "ajuste_contractual_pelaez_v4.json"), "utf8"));
