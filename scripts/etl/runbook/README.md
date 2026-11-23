@@ -74,7 +74,7 @@ corrida.
 | 70 | `70-ajuste-plan.sh` | Lotes 70-A, 70-B2, 70-B3 y 70-B4: plazo, modo y TC, estructura, porcentajes, importes y fechas de las cuotas `fee` | sí |
 | 75 | `75-ajuste-cobranza.sh` | Lotes 75-A, 75-B2, 75-B3 y 75-B4: transiciones faltantes a `Invoiced`/`Completed` y notas aprobadas | sí |
 | 80 | `80-ajuste-reprogramacion.sh` | Lotes 80-A, 80-B2, 80-B3 y 80-B4: filas R-22 verificadas (`current_*`; `agreed_*` intactos) | sí |
-| 85 | `85-ajuste-cierre.sh` | `close` (criterios de aceptación), huella L9 contractual y `fingerprint-diff` contra la línea base legacy | no (solo estado privado) |
+| 85 | `85-ajuste-cierre.sh` | `close` (criterios de aceptación), huella L9 contractual, `fingerprint-diff` contra la línea base legacy y, en Test y producción, contra la referencia contractual aprobada (E-33) | no (solo estado privado) |
 | — | `run.sh` | Encadena los pasos con una pausa `SIGUE` entre cada uno. El fin predeterminado es **50**: 60–85 solo corren con `--to 85` o `--from 60` (sin `--to`, llega hasta 85) | según paso |
 
 ```bash
@@ -130,12 +130,17 @@ asignaciones hecho antes del 65 quedaría desfasado. Al integrar `feat/ETL`, cua
   `--record-contractual-baseline` (solo `--env local`, tras cierre y comparación en verde) copia con `cp -n` la huella a la ruta
   explícita y nueva de `ETL_AJUSTE_BASELINE_OUT` (nunca la legacy, el baseline por defecto ni un archivo existente). Test y producción no registran ninguna línea base (la huella contractual de referencia la
   aprueba Marcelo al cierre del local, E-25).
+  **Referencia contractual aprobada (E-25, E-33):** en **Test y producción** el 85 compara además la huella de la instalación contra la referencia que Marcelo aprobó al cierre del local
+  (`ETL_AJUSTE_CONTRACTUAL_BASELINE`, **obligatoria** fuera de local) con `fingerprint-diff --strict`: deben ser **idénticas**. Sin la variable, con un archivo inexistente, con la legacy (por ruta o por contenido)
+  o si la huella no coincide, el paso **falla** (exit 4 = referencia incompatible). Se valida antes de cualquier orden. En local es opcional: si se indica, se compara; si no, avisa «NO SE COMPARÓ».
+  Nadie la registra por el operador: la crea Marcelo en el cierre local con `--record-contractual-baseline` y la pasa a Test y producción.
 - **Frase de ventana en producción para 60 y 85:** aunque no escriban en la base, la consola se niega a conectar a producción sin `ETL_PRODUCTION_ENABLE`, que solo exporta `rb_confirm_window`; por eso en producción
   (y solo ahí) también piden `PRODUCCION <ref> <AAAA-MM-DD> <run-id>`. Test y local no piden frase en 60 y 85.
 - **Guarda del paso 50:** si `ajuste/journal.json` registra algún lote con `commit` (instalación ya ajustada) o un `commitIntent` sin `commit` (COMMIT sin resolver), `50-reconcile.sh` se detiene antes de conciliar
   (también con `--skip-second-pass`): hay que reiniciar desde el paso 00 con un `--run-id` nuevo. La línea base legacy se conserva.
-- **Paquete congelado v3 (E-20):** `bugs/plan_pagos/extracto/reglas_por_ot_v3.csv` y `scripts/etl/snapshots/ajuste_contractual_pelaez_v3.json`. Las notas de retención dicen solo el importe retenido
-  (sin porcentaje) y los textos de las notas ya entran en el SHA de las reglas (columna `notes`). `v1` y `v2` se conservan sin tocar; el extracto de la BASE no cambió.
+- **Paquete congelado v4 (E-26):** `bugs/plan_pagos/extracto/reglas_por_ot_v4.csv` y `scripts/etl/snapshots/ajuste_contractual_pelaez_v4.json` (el vigente por defecto). Las 20 cuotas pendientes sin mes de
+  proyección conservan la facturación acordada del Legacy y su pago acordado pasa a ser **facturación + plazo de la OT en días calendario** (columna `pending_without_month_dates`, bajo el SHA).
+  `v1`, `v2` y `v3` se conservan sin tocar con sus SHA; el extracto de la BASE no cambió. v3 (E-20): las notas de retención dicen solo el importe retenido y los textos de las notas entran en el SHA (columna `notes`).
 
 ## Reglas
 

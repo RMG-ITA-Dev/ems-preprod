@@ -372,14 +372,15 @@ describe("T4 · plazo, fechas y estados", () => {
   });
 
   it("pendiente con mes: pago = día 15 del mes proyectado y factura = pago − plazo en días calendario", () => {
-    expect(pendingDates({ cot: "2026.11.900", number: 1, projectionMonth: "2026-12", paymentDays: 30 })).toMatchObject({ agreedPaymentDate: "2026-12-15", agreedInvoiceDate: "2026-11-15", keepEtlDates: false });
+    expect(pendingDates({ cot: "2026.11.900", number: 1, projectionMonth: "2026-12", paymentDays: 30 })).toMatchObject({ agreedPaymentDate: "2026-12-15", agreedInvoiceDate: "2026-11-15", legacyInvoiceDate: false });
     expect(pendingDates({ cot: "2026.11.900", number: 1, projectionMonth: "2027-03", paymentDays: 7 })).toMatchObject({ agreedPaymentDate: "2027-03-15", agreedInvoiceDate: "2027-03-08" });
     expect(pendingDates({ cot: "2026.11.900", number: 1, projectionMonth: "2027-01", paymentDays: 45 }).agreedInvoiceDate).toBe("2026-12-01");
   });
 
-  it("sin mes conserva las fechas del ETL, salvo las decididas: 020 cuota 3 en abril de 2027 y 018 cuota 2 con factura 16/03/2027 y pago 15/04/2027", () => {
-    expect(pendingDates({ cot: "2026.11.900", number: 1, projectionMonth: "", paymentDays: 30 })).toMatchObject({ keepEtlDates: true, agreedInvoiceDate: null, agreedPaymentDate: null });
-    expect(pendingDates({ cot: "2027.21.020", number: 3, projectionMonth: "", paymentDays: 7 })).toMatchObject({ agreedPaymentDate: "2027-04-15", agreedInvoiceDate: "2027-04-08", keepEtlDates: false });
+  it("sin mes (E-26): la facturación es la del Legacy (las reglas no la conocen) y el pago se recalcula como facturación + plazo; salvo las decididas: 020 cuota 3 en abril de 2027 y 018 cuota 2 con factura 16/03/2027 y pago 15/04/2027", () => {
+    expect(pendingDates({ cot: "2026.11.900", number: 1, projectionMonth: "", paymentDays: 30 })).toMatchObject({ legacyInvoiceDate: true, paymentFromInvoiceDays: 30, agreedInvoiceDate: null, agreedPaymentDate: null, rule: expect.stringMatching(/E-26/) });
+    expect(pendingDates({ cot: "2026.11.900", number: 1, projectionMonth: "", paymentDays: 7 })).toMatchObject({ legacyInvoiceDate: true, paymentFromInvoiceDays: 7 });
+    expect(pendingDates({ cot: "2027.21.020", number: 3, projectionMonth: "", paymentDays: 7 })).toMatchObject({ agreedPaymentDate: "2027-04-15", agreedInvoiceDate: "2027-04-08", legacyInvoiceDate: false });
     expect(pendingDates({ cot: "2027.21.018", number: 2, projectionMonth: "", paymentDays: 30 })).toMatchObject({ agreedPaymentDate: "2027-04-15", agreedInvoiceDate: "2027-03-16" });
   });
 
@@ -617,7 +618,7 @@ describe.skipIf(!existsSync(REAL) || !existsSync(SCHEDULE))("T4 · reglas aplica
     const pastDue = rules.flatMap((r) => r.rows.filter((x: { pastDue?: boolean | null }) => x.pastDue).map((x: { number: number }) => `${r.cot}#${x.number}`));
     expect(pastDue).toEqual(expect.arrayContaining(["2027.11.025#1", "2027.21.014#1"]));
     const row020 = rules.find((r) => r.cot === "2027.21.020")!.rows.find((x: { number: number }) => x.number === 3)!;
-    expect(row020.dates).toMatchObject({ agreedPaymentDate: "2027-04-15", keepEtlDates: false });
+    expect(row020.dates).toMatchObject({ agreedPaymentDate: "2027-04-15", legacyInvoiceDate: false });
   });
 
   it("agrupa por OT en orden de cuota", async () => {

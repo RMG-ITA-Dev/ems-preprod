@@ -312,14 +312,24 @@ export function checkInvoicedAmount({ cot, number, installmentUsdCents, rate, in
 // ---------------------------------------------------------------------------------------------
 
 // Pendiente con mes de proyección: pago acordado = día 15 de ese mes; factura = pago − plazo.
-// Sin mes conserva las fechas del ETL (`keepEtlDates`), salvo override decidido.
+// Sin mes (E-26, v4): la facturación acordada es la del Legacy, que las reglas NO conocen (vive en la preimagen: `legacyInvoiceDate`), y la fecha de pago
+// acordada se recalcula como esa facturación + el plazo de la OT en días calendario (`paymentFromInvoiceDays`; ver `paymentFromInvoice`). El pago que cargó
+// el ETL no era dato del Legacy: lo calculó con 30 días hábiles (fase3-transform.mjs:211). Salvo override decidido (PROJECTION_OVERRIDES).
 export function pendingDates({ cot, number, projectionMonth, paymentDays }) {
   const override = PROJECTION_OVERRIDES[otKey(cot, number)];
   const month = projectionMonth || override?.month || "";
-  if (!month) return { keepEtlDates: true, agreedInvoiceDate: null, agreedPaymentDate: null, rule: "sin_mes_conserva_etl" };
+  if (!month) return { legacyInvoiceDate: true, paymentFromInvoiceDays: paymentDays, agreedInvoiceDate: null, agreedPaymentDate: null, rule: "sin_mes_factura_legacy_mas_plazo (E-26)" };
   if (!/^\d{4}-\d{2}$/.test(month)) throw new Error(`mes de proyección inválido: ${month}`);
   const agreedPaymentDate = `${month}-15`;
-  return { keepEtlDates: false, agreedPaymentDate, agreedInvoiceDate: addCalendarDays(agreedPaymentDate, -paymentDays), rule: projectionMonth ? "dia_15_menos_plazo" : `dia_15_menos_plazo (${override.source})` };
+  return { legacyInvoiceDate: false, paymentFromInvoiceDays: null, agreedPaymentDate, agreedInvoiceDate: addCalendarDays(agreedPaymentDate, -paymentDays), rule: projectionMonth ? "dia_15_menos_plazo" : `dia_15_menos_plazo (${override.source})` };
+}
+
+// E-26: pago acordado = facturación + plazo, en días calendario y UTC (la misma regla de computePaymentDate en src/lib/workOrderPaymentPlan.ts).
+// Sin facturación no hay pago que calcular: devuelve null y quien llama lo informa como hallazgo.
+export function paymentFromInvoice(invoiceIso, days) {
+  if (!invoiceIso) return null;
+  if (!Number.isInteger(days) || days <= 0) throw new Error(`plazo inválido para calcular el pago: ${days}`);
+  return addCalendarDays(String(invoiceIso).slice(0, 10), days);
 }
 
 // Fechas de las cuotas ya facturadas o cobradas. Al facturar se fijan collection_invoice_date y
@@ -442,7 +452,7 @@ export function buildOtRule(cot, rawRows, { schedule = null, referenceDate = nul
       if (candidate) {
         out.candidate = { disposition: candidate.disposition, why: candidate.why };
         if (candidate.disposition === "reprogramar") {
-          if (out.dates.keepEtlDates) issues.push(`${cot} cuota ${number}: candidata a reprogramar sin mes de proyección`);
+          if (out.dates.legacyInvoiceDate) issues.push(`${cot} cuota ${number}: candidata a reprogramar sin mes de proyección`);
           else {
             // acordada = contrato; vigente = lo que Contabilidad proyecta (día 15 del mes menos el plazo).
             out.reschedule = { currentInvoiceDate: out.dates.agreedInvoiceDate, currentPaymentDate: out.dates.agreedPaymentDate, reason: NOTE_TEXTS.reschedule };
@@ -482,7 +492,7 @@ export function buildOtRule(cot, rawRows, { schedule = null, referenceDate = nul
   try { notes = buildInstallmentNotes(cot, otRows); } catch (error) { issues.push(error.message); }
   return {
     cot, baseCurrency, targetCurrency: target, fee, fit, roundingException, days, plan, rows, notes, issues, usesSchedule: Boolean(schedule),
-    counts: { total: otRows.length, pending: count("Pending"), invoiced: count("Invoiced"), completed: count("Completed"), retention: otRows.filter((r) => r.retention === 1).length, pendingWithoutMonth: rows.filter((r) => r.dates?.keepEtlDates).length },
+    counts: { total: otRows.length, pending: count("Pending"), invoiced: count("Invoiced"), completed: count("Completed"), retention: otRows.filter((r) => r.retention === 1).length, pendingWithoutMonth: rows.filter((r) => r.dates?.legacyInvoiceDate).length },
   };
 }
 
@@ -492,14 +502,15 @@ export function buildOtRules(rows, { schedules = new Map(), referenceDate = null
   return result;
 }
 
-// Fila plana por OT para el CSV congelado `reglas_por_ot_v1.csv`.
-export const RULES_CSV_COLUMNS = Object.freeze(["cot", "base_currency", "target_currency", "currency_decision", "fee_target", "fee_source", "plan_rate", "fee_method", "fee_reachable_total", "fee_diff_cents", "fee_rounding_exception", "budget_reexpression", "payment_days", "payment_days_rule", "installments", "pending", "invoiced", "completed", "retention", "pending_without_month", "percentage_sum", "uses_usd_schedule", "issues", "notes"]);
+// Fila plana por OT para el CSV congelado de reglas (`reglas_por_ot_v4.csv`; v1 a v3 son historia).
+export const RULES_CSV_COLUMNS = Object.freeze(["cot", "base_currency", "target_currency", "currency_decision", "fee_target", "fee_source", "plan_rate", "fee_method", "fee_reachable_total", "fee_diff_cents", "fee_rounding_exception", "budget_reexpression", "payment_days", "payment_days_rule", "installments", "pending", "invoiced", "completed", "retention", "pending_without_month", "pending_without_month_dates", "percentage_sum", "uses_usd_schedule", "issues", "notes"]);
 function reexpressionLabel(rule) {
   const reexpress = BUDGET_REEXPRESSION_RATES[rule.cot];
   if (reexpress) return `USD->BOB@${reexpress.rate} (E-11)`;
   return BOB_TO_USD.includes(rule.cot) ? "BOB->USD@legacy" : "";
 }
 export function otRuleToCsvRow(rule) {
+  const noMonthNumbers = rule.rows.filter((r) => r.dates?.legacyInvoiceDate).map((r) => r.number);
   const decision = BOB_TO_USD.includes(rule.cot) ? "BOB->USD" : USD_TO_BOB.includes(rule.cot) ? "USD->BOB" : STAY_BOB.includes(rule.cot) ? "se_queda_BOB" : "segun_BASE";
   return {
     cot: rule.cot, base_currency: rule.baseCurrency, target_currency: rule.targetCurrency, currency_decision: decision,
@@ -508,6 +519,8 @@ export function otRuleToCsvRow(rule) {
     fee_rounding_exception: rule.roundingException ? "1" : "0", budget_reexpression: reexpressionLabel(rule),
     payment_days: String(rule.days.days), payment_days_rule: rule.days.rule,
     installments: String(rule.counts.total), pending: String(rule.counts.pending), invoiced: String(rule.counts.invoiced), completed: String(rule.counts.completed), retention: String(rule.counts.retention), pending_without_month: String(rule.counts.pendingWithoutMonth),
+    // v4 (E-26): qué se hace con las fechas de las pendientes sin mes (la facturación del Legacy no cambia; el pago acordado = facturación + plazo en calendario). Entra en el SHA.
+    pending_without_month_dates: noMonthNumbers.length ? `cuotas ${noMonthNumbers.join(", ")}: facturación = la del Legacy; pago acordado = facturación + ${rule.days.days} días calendario (E-26)` : "",
     percentage_sum: `${rule.plan.percentageSum / 1000000n}.${String(rule.plan.percentageSum % 1000000n).padStart(6, "0")}`,
     uses_usd_schedule: rule.usesSchedule ? "1" : "0",
     issues: rule.issues.join(" | "),

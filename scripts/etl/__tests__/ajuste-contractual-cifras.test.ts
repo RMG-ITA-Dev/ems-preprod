@@ -2,7 +2,7 @@
 //   214 cuotas · 80 / 11 / 123 · 28 OT en USD y 43 en BOB · Σ cuotas = honorario (±0,01 solo en 014, 139, 140, 141 y 006) · Σ % entre 99,99 y 100,01 ·
 //   TC de la BASE en las facturadas en USD · 20 pendientes sin mes · 10 cuotas facturadas o cobradas con fecha acordada vacía (E-03) · lotes por nivel (E-19).
 // Las mismas comprobaciones corren en tres niveles:
-//   1. MANIFIESTO versionado (scripts/etl/snapshots/ajuste_contractual_pelaez_v3.json): siempre. Son las cifras congeladas del paquete.
+//   1. MANIFIESTO versionado (scripts/etl/snapshots/ajuste_contractual_pelaez_v4.json): siempre. Son las cifras congeladas del paquete.
 //   2. FIXTURE sintética (versionada): siempre. Las invariantes por OT (Σ cuotas, Σ %, TC, plazo, estados) sobre el esperado que genera el código.
 //   3. DATOS REALES: solo si están en disco (la BASE de Contabilidad, la preimagen de la base reconstruida y la configuración privada de F3 viven en bugs/ y
 //      scripts/etl/*.config.json, ignorados por Git; en CI se omite como la prueba del libro real de T4). La preimagen se toma de ETL_AJUSTE_REAL_SNAPSHOT o, por
@@ -20,7 +20,7 @@ import { EXTRACTION_ROWS, buildFixture } from "./fixtures/ajuste-contractual-fix
 const ROOT = path.resolve(__dirname, "../../..");
 const cents = (value: unknown) => Math.round(Number(value) * 100);
 type Row = Record<string, string>;
-type Rule = { cot: string; targetCurrency: string; fee: { feeCents: bigint }; counts: { total: number; pendingWithoutMonth: number }; days: { days: number }; rows: Array<{ number: number; dates?: { keepEtlDates?: boolean } }> };
+type Rule = { cot: string; targetCurrency: string; fee: { feeCents: bigint }; counts: { total: number; pendingWithoutMonth: number }; days: { days: number }; rows: Array<{ number: number; dates?: { legacyInvoiceDate?: boolean } }> };
 type Extracted = { cot: string; installment_destination: number; status: string; invoice_tc: string };
 
 /** Comprobaciones por OT sobre las filas del esperado (parseadas del CSV) frente a las reglas y a la BASE. Devuelve problemas y estadísticas. */
@@ -60,13 +60,13 @@ export function verifyExpected({ rows, rules, extraction }: { rows: Row[]; rules
         }
       }
     }
-    stats.sinMes += rule.rows.filter((r) => r.dates?.keepEtlDates).length;
+    stats.sinMes += rule.rows.filter((r) => r.dates?.legacyInvoiceDate).length;
   }
   return { problems, stats };
 }
 
-describe("P-10(a) · cifras del paquete congelado (manifiesto v3, versionado)", () => {
-  const manifest = JSON.parse(readFileSync(path.join(ROOT, "scripts/etl/snapshots/ajuste_contractual_pelaez_v3.json"), "utf8"));
+describe("P-10(a) · cifras del paquete congelado (manifiesto v4, versionado)", () => {
+  const manifest = JSON.parse(readFileSync(path.join(ROOT, "scripts/etl/snapshots/ajuste_contractual_pelaez_v4.json"), "utf8"));
   it("214 cuotas en 71 OT: 80 cobradas (76 + 4 retenciones), 11 facturadas y 123 pendientes, 20 de ellas sin mes", () => {
     expect(manifest.counts).toMatchObject({ installments: 214, ots: 71, completed: 76, retention: 4, invoiced: 11, pending: 123, pendingWithoutMonth: 20 });
     expect(manifest.counts.completed + manifest.counts.retention).toBe(80);
@@ -78,10 +78,10 @@ describe("P-10(a) · cifras del paquete congelado (manifiesto v3, versionado)", 
     expect(manifest.exceptions.feeRoundingTolerance.map((e: { cot: string }) => e.cot).sort()).toEqual(["2026.11.139", "2026.11.140", "2026.11.141", "2027.21.006", "2027.21.014"]);
     expect([...ROUNDING_EXCEPTION_COTS].sort()).toEqual(manifest.exceptions.feeRoundingTolerance.map((e: { cot: string }) => e.cot).sort());
   });
-  it("el manifiesto v3 declara E-20 y reemplaza al v2 sin tocarlo", () => {
-    expect(manifest.version).toBe("v3"); expect(manifest.amendments).toContain("E-20");
-    expect(manifest.supersedes.manifest).toBe("scripts/etl/snapshots/ajuste_contractual_pelaez_v2.json");
-    expect(manifest.outputs.reglas.file).toMatch(/reglas_por_ot_v3\.csv$/);
+  it("el manifiesto v4 declara E-20 y E-26 y reemplaza al v3 sin tocarlo", () => {
+    expect(manifest.version).toBe("v4"); expect(manifest.amendments).toEqual(expect.arrayContaining(["E-20", "E-26"]));
+    expect(manifest.supersedes.manifest).toBe("scripts/etl/snapshots/ajuste_contractual_pelaez_v3.json");
+    expect(manifest.outputs.reglas.file).toMatch(/reglas_por_ot_v4\.csv$/);
     expect(manifest.outputs.extracto.file).toMatch(/extracto_contractual_v1\.csv$/);            // el extracto no cambió: no se escribió uno nuevo
   });
 });
@@ -119,15 +119,15 @@ const F3_CONFIG = process.env.ETL_AJUSTE_REAL_F3_CONFIG ?? path.join(ROOT, "scri
 const haveReal = existsSync(DEFAULTS.xlsx) && existsSync(DEFAULTS.schedule) && existsSync(SNAPSHOT_FILE) && existsSync(F3_CONFIG);
 
 describe.skipIf(!haveReal)("P-10(a) · cifras REALES: la BASE de Contabilidad frente a la preimagen de la base reconstruida", () => {
-  const manifest = JSON.parse(readFileSync(path.join(ROOT, "scripts/etl/snapshots/ajuste_contractual_pelaez_v3.json"), "utf8"));
+  const manifest = JSON.parse(readFileSync(path.join(ROOT, "scripts/etl/snapshots/ajuste_contractual_pelaez_v4.json"), "utf8"));
   const load = (() => {
-    let cache: Promise<{ expected: any; result: ReturnType<typeof verifyExpected>; rules: Rule[] }> | null = null;
+    let cache: Promise<{ expected: any; result: ReturnType<typeof verifyExpected>; rules: Rule[]; rows: Row[] }> | null = null;
     return () => (cache ??= (async () => {
       const pkg = await buildPackage({ xlsxSha256: manifest.sources.base.sha256, rowAnchors: manifest.rowAnchors, rowsPerOt: manifest.rowsPerOt });
       const raw = readFileSync(SNAPSHOT_FILE, "utf8").split(/\r?\n/).find((l) => l.trim().startsWith("{")) as string;
       const expected = buildExpectedPackage({ pkg, snapshot: JSON.parse(raw), budgetSource: loadBudgetSource(F3_CONFIG), referenceDate: DEFAULTS.referenceDate });
       const rows = parseExpectedCsv(expectedToCsv(expected.rows)) as Row[];
-      return { expected, rules: pkg.rules as unknown as Rule[], result: verifyExpected({ rows, rules: pkg.rules as unknown as Rule[], extraction: pkg.extraction.rows as unknown as Extracted[] }) };
+      return { expected, rows, rules: pkg.rules as unknown as Rule[], result: verifyExpected({ rows, rules: pkg.rules as unknown as Rule[], extraction: pkg.extraction.rows as unknown as Extracted[] }) };
     })());
   })();
 
@@ -146,9 +146,29 @@ describe.skipIf(!haveReal)("P-10(a) · cifras REALES: la BASE de Contabilidad fr
     const { result } = await load();
     expect(result.stats.sumTolerancia.sort()).toEqual(["2026.11.139", "2026.11.140", "2026.11.141", "2027.21.006", "2027.21.014"]);
   }, 120_000);
-  it("20 pendientes sin mes conservan las fechas del ETL", async () => {
-    const { result } = await load();
+  it("20 pendientes sin mes: conservan la facturación del Legacy y su pago acordado se recalcula como facturación + plazo en calendario (E-26)", async () => {
+    const { result, rows } = await load();
     expect(result.stats.sinMes).toBe(20);
+    // Pago acordado nuevo de las 20 (decisión E-26, 23/11) y facturación del Legacy sin tocar.
+    const E26: Array<[string, number, string, string]> = [
+      ["2026.21.043", 2, "2026-02-27", "2026-03-06"], ["2026.21.043", 3, "2026-02-28", "2026-03-07"],
+      ["2026.21.044", 2, "2026-02-26", "2026-03-05"], ["2026.21.044", 3, "2026-02-28", "2026-03-07"],
+      ["2026.21.045", 2, "2026-02-26", "2026-03-05"], ["2026.21.045", 3, "2026-02-28", "2026-03-07"],
+      ["2026.21.046", 2, "2026-02-26", "2026-03-05"], ["2026.21.046", 3, "2026-02-28", "2026-03-07"],
+      ["2026.21.047", 2, "2026-02-26", "2026-03-05"], ["2026.21.047", 3, "2026-02-28", "2026-03-07"],
+      ["2026.21.144", 1, "2026-09-14", "2026-10-14"], ["2026.21.144", 2, "2026-09-30", "2026-10-30"], ["2026.21.144", 3, "2026-10-16", "2026-11-15"],
+      ["2026.21.153", 1, "2026-06-22", "2026-07-22"],
+      ["2027.21.002", 2, "2027-03-30", "2027-04-06"], ["2027.21.003", 2, "2027-03-31", "2027-04-07"], ["2027.21.004", 2, "2027-03-31", "2027-04-07"],
+      ["2027.21.006", 2, "2027-03-31", "2027-04-07"], ["2027.21.021", 2, "2027-03-31", "2027-04-07"], ["2027.21.024", 2, "2027-02-28", "2027-03-07"],
+    ];
+    const cell = (cot: string, n: number, campo: string) => rows.find((r) => r.fase === "70" && r.cot === cot && r.clave === `cuota:${n}` && r.campo === campo);
+    for (const [cot, n, invoice, payment] of E26) {
+      expect(cell(cot, n, "fecha_acordada_facturacion"), `${cot} c${n} facturación`).toMatchObject({ antes: invoice, despues: invoice, accion: "igual" });
+      expect(cell(cot, n, "fecha_acordada_pago"), `${cot} c${n} pago`).toMatchObject({ despues: payment, accion: "update" });
+      expect(cell(cot, n, "fecha_acordada_pago")?.fuente, `${cot} c${n} fuente`).toMatch(/E-26/);
+    }
+    // 144 cuota 3 pasa a vencida: su pago acordado (15/11/2026) es anterior a la fecha de referencia del plan (20/11/2026).
+    expect(cell("2026.21.144", 3, "fecha_acordada_pago")!.despues < DEFAULTS.referenceDate).toBe(true);
   }, 120_000);
   it("10 cuotas facturadas o cobradas quedan con la fecha acordada vacía (E-03)", async () => {
     const { result } = await load();

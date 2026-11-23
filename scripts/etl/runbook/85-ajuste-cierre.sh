@@ -4,6 +4,9 @@
 #  1. `close`: relee las 71 OT, cruza los criterios de aceptación y deja cierre.json (exige TODOS los lotes no vacíos aplicados y conciliados: aprobados, con COMMIT, relectura conciliada y repetición sin cambios).
 #  2. `fase3 fingerprint`: huella L9 de la instalación ajustada (como el paso 50).
 #  3. `fingerprint-diff`: compara la línea base LEGACY (ETL_BASELINE_FINGERPRINT, obligatoria fuera de local) contra la huella contractual; solo pueden cambiar las 71 OT.
+#  4. E-33 (E-25): `fingerprint-diff --strict` entre la REFERENCIA CONTRACTUAL APROBADA (ETL_AJUSTE_CONTRACTUAL_BASELINE) y la huella de esta instalación: deben ser IDÉNTICAS.
+#     Obligatoria en Test y producción (sin ella, o si no existe o no coincide, el paso FALLA). En local es opcional: si se indica, se compara; si no, se avisa. La referencia NO la
+#     registra este agente ni el runbook por su cuenta: la registra Marcelo al cierre del ensayo local con --record-contractual-baseline.
 # La línea base legacy NUNCA se sobrescribe: este paso no escribe en esa ruta ni en el baseline por defecto.
 # --record-contractual-baseline (SOLO --env local): guarda la huella contractual como referencia NUEVA, solo si el cierre y la comparación pasaron. Exige
 # ETL_AJUSTE_BASELINE_OUT con una ruta explícita y nueva (nunca la legacy, ni el baseline por defecto, ni un archivo existente; se copia con `cp -n`).
@@ -42,6 +45,18 @@ if [[ "$RECORD" == "1" ]]; then
   [[ -f "$FP_LEGACY" ]] || rb_die "no se registra una referencia contractual sin compararla antes contra la línea base legacy: falta $(basename "$FP_LEGACY")"
 fi
 if [[ "$ENV_NAME" != "local" ]]; then [[ -f "$FP_LEGACY" ]] || rb_die "falta la línea base legacy ($(basename "$FP_LEGACY")) indicada en ETL_BASELINE_FINGERPRINT"; fi
+# Referencia contractual aprobada (E-25, E-33): obligatoria en Test y producción; se valida ANTES de cualquier trabajo, igual que la legacy.
+FP_CONTRACTUAL="${ETL_AJUSTE_CONTRACTUAL_BASELINE:-}"
+if [[ "$ENV_NAME" != "local" ]]; then
+  [[ -n "$FP_CONTRACTUAL" ]] || rb_die "ETL_AJUSTE_CONTRACTUAL_BASELINE es obligatoria fuera de local: es la huella L9 contractual (post-ajuste) que Marcelo aprobó al cierre del ensayo local (E-25, E-33); sin ella el cierre no puede darse por bueno"
+fi
+if [[ -n "$FP_CONTRACTUAL" ]]; then
+  [[ "$RECORD" != "1" ]] || rb_die "ETL_AJUSTE_CONTRACTUAL_BASELINE no se combina con --record-contractual-baseline: el registro crea la referencia y no hay otra contra la que compararla"
+  [[ -f "$FP_CONTRACTUAL" ]] || rb_die "falta la referencia contractual ($(basename "$FP_CONTRACTUAL")) indicada en ETL_AJUSTE_CONTRACTUAL_BASELINE"
+  [[ "$(canon "$FP_CONTRACTUAL")" != "$(canon "$FP_LEGACY")" ]] || rb_die "ETL_AJUSTE_CONTRACTUAL_BASELINE apunta a la línea base LEGACY (ETL_BASELINE_FINGERPRINT): la referencia contractual es la huella posterior al ajuste"
+  [[ "$(canon "$FP_CONTRACTUAL")" != "$(canon "$FP_DEFAULT")" ]] || rb_die "ETL_AJUSTE_CONTRACTUAL_BASELINE apunta al baseline por defecto del repositorio, que es legacy: indique la referencia contractual aprobada"
+  [[ ! -f "$FP_LEGACY" ]] || ! cmp -s "$FP_CONTRACTUAL" "$FP_LEGACY" || rb_die "la referencia contractual es idéntica a la línea base legacy: no puede ser la huella posterior al ajuste"
+fi
 [[ -f "$(rb_config_path 3)" ]] || rb_die "falta la configuración F3 de esta corrida: ejecute antes el paso 40"
 if [[ "$ENV_NAME" == "production" ]]; then rb_confirm_window; fi
 
@@ -61,6 +76,17 @@ elif [[ -f "$FP_LEGACY" ]]; then
   rb_ajuste_l9_diff "$FP_LEGACY" "$FP_NOW" declared
 else
   rb_warn "L9 legacy↔contractual NO SE COMPARÓ: no existe la línea base ${FP_LEGACY}. Queda pendiente, no aprobada (indique la ruta con ETL_BASELINE_FINGERPRINT)"
+fi
+
+rb_info "4. L9 referencia contractual aprobada ↔ esta instalación (estricto: idénticas)"
+if [[ -z "$FP_CONTRACTUAL" ]]; then
+  # Solo local (fuera de local la variable ya se exigió arriba). Con --record-contractual-baseline la referencia se está creando aquí; sin él, queda pendiente.
+  if [[ "$RECORD" == "1" ]]; then rb_info "se registrará la referencia contractual en esta corrida (no hay otra contra la que compararla)"; else rb_warn "L9 contra la referencia contractual NO SE COMPARÓ: no hay ETL_AJUSTE_CONTRACTUAL_BASELINE. En local queda pendiente hasta que Marcelo registre y apruebe la referencia; en Test y producción sería un bloqueo (E-33)"; fi
+elif [[ "$DRY_RUN" == "1" ]]; then
+  rb_info "DRY-RUN ajuste fingerprint-diff --strict --a <referencia contractual aprobada> --b <contractual>"
+else
+  [[ -f "$FP_NOW" ]] || rb_die "falta la huella contractual de esta corrida ($(basename "$FP_NOW"))"
+  rb_ajuste_l9_diff "$FP_CONTRACTUAL" "$FP_NOW" contractual
 fi
 
 if [[ "$RECORD" == "1" && "$DRY_RUN" != "1" ]]; then

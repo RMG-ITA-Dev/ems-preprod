@@ -533,16 +533,30 @@ describe.skipIf(!hasGitBash)("ajuste contractual: la ventana y el ref de local, 
     const ok = prod.run("60-ajuste-preflight.sh", { env: "production", run: "p001", input: `PRODUCCION ${REFS.production} ${today()} p001\n`, vars: { ETL_AJUSTE_WINDOW_CONFIRMED: REFS.production, ETL_BASELINE_FINGERPRINT: posix(legacyProd) } });
     expect(ok.code, ok.out).toBe(0);
     for (const call of prod.calls()) { expect(call.enable).toBe(`${REFS.production}|p001|${today()}`); expect(call.window).toBe(call.cmd.startsWith("fase3") ? REFS.production : null); }
-    // 85 en producción: misma regla, con la línea base legacy obligatoria
+    // 85 en producción: misma regla, con la línea base legacy y (E-33) la referencia contractual aprobada, ambas obligatorias
     const close = makeInstall(); close.writeF3Config("production", "p001");
     const legacy = path.join(close.root, "legacy.json"); writeFileSync(legacy, '{"environment":"local"}');
-    const noPhrase = close.run("85-ajuste-cierre.sh", { env: "production", run: "p001", input: "\n", vars: { ETL_BASELINE_FINGERPRINT: posix(legacy) } });
+    const contractual = path.join(close.root, "contractual-aprobada.json"); writeFileSync(contractual, '{"environment":"local","marker":"contractual-fixture"}');   // referencia DE PRUEBA: no es ninguna línea base real
+    const vars = { ETL_BASELINE_FINGERPRINT: posix(legacy), ETL_AJUSTE_CONTRACTUAL_BASELINE: posix(contractual) };
+    const noPhrase = close.run("85-ajuste-cierre.sh", { env: "production", run: "p001", input: "\n", vars });
     expect(noPhrase.code).not.toBe(0); expect(close.keys()).toEqual([]);
-    const closed = close.run("85-ajuste-cierre.sh", { env: "production", run: "p001", input: `PRODUCCION ${REFS.production} ${today()} p001\n`, vars: { ETL_BASELINE_FINGERPRINT: posix(legacy) } });
+    const closed = close.run("85-ajuste-cierre.sh", { env: "production", run: "p001", input: `PRODUCCION ${REFS.production} ${today()} p001\n`, vars });
     expect(closed.code, closed.out).toBe(0);
-    expect(close.keys()).toEqual(["close", "fase3 fingerprint", "fingerprint-diff"]);
+    expect(close.keys()).toEqual(["close", "fase3 fingerprint", "fingerprint-diff", "fingerprint-diff"]);                  // legacy (declarado) y contractual (estricto)
+    const strict = close.calls().filter((c) => c.cmd === "fingerprint-diff").map((c) => c.args.includes("--strict"));
+    expect(strict).toEqual([false, true]);
     for (const call of close.calls()) expect(call.enable).toBe(`${REFS.production}|p001|${today()}`);
-    expect(readFileSync(legacy, "utf8")).toBe('{"environment":"local"}');
+    expect(readFileSync(legacy, "utf8")).toBe('{"environment":"local"}'); expect(readFileSync(contractual, "utf8")).toBe('{"environment":"local","marker":"contractual-fixture"}');
+    // E-33: sin la referencia contractual, en producción el 85 no pasa de la validación inicial (antes de pedir la frase y de tocar la consola)
+    const noRef = makeInstall(); noRef.writeF3Config("production", "p001");
+    const legacy2 = path.join(noRef.root, "legacy.json"); writeFileSync(legacy2, '{"environment":"local"}');
+    const missing = noRef.run("85-ajuste-cierre.sh", { env: "production", run: "p001", input: `PRODUCCION ${REFS.production} ${today()} p001\n`, vars: { ETL_BASELINE_FINGERPRINT: posix(legacy2) } });
+    expect(missing.code).not.toBe(0); expect(missing.out).toMatch(/ETL_AJUSTE_CONTRACTUAL_BASELINE es obligatoria fuera de local/); expect(noRef.keys()).toEqual([]);
+    // y si no coincide, el 85 falla aunque el cierre y la comparación con la legacy hayan pasado
+    const mismatch = makeInstall(); mismatch.writeF3Config("production", "p001");
+    const legacy3 = path.join(mismatch.root, "legacy.json"); writeFileSync(legacy3, '{"environment":"local"}'); const ref3 = path.join(mismatch.root, "contractual-aprobada.json"); writeFileSync(ref3, '{"environment":"local","marker":"otra"}');
+    const bad = mismatch.run("85-ajuste-cierre.sh", { env: "production", run: "p001", input: `PRODUCCION ${REFS.production} ${today()} p001\n`, vars: { ETL_BASELINE_FINGERPRINT: posix(legacy3), ETL_AJUSTE_CONTRACTUAL_BASELINE: posix(ref3) }, behavior: { strictDiffCode: 2 } });
+    expect(bad.code).not.toBe(0); expect(bad.out).toMatch(/NO coincide con la referencia contractual aprobada/); expect(readFileSync(ref3, "utf8")).toBe('{"environment":"local","marker":"otra"}');
   }, 360_000);
 
   it("producción: el candado de la consola (journal.lock) tampoco se ignora ni se retira", () => {

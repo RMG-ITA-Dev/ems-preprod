@@ -2,7 +2,7 @@
 // Consola del ajuste contractual de las 71 OT de Pelaez (plan_v2.md §5).
 //
 // Insumos congelados (Bloque 1 y v2, sin base de datos):
-//   extract   Lee la hoja BASE, valida, aplica las reglas y congela extracto_contractual_v1.csv, reglas_por_ot_v2.csv y el manifiesto v2.
+//   extract   Lee la hoja BASE, valida, aplica las reglas y congela extracto_contractual_v1.csv, reglas_por_ot_v4.csv y el manifiesto v4.
 //   verify    Vuelve a leer el Excel y comprueba que lo congelado sigue siendo exactamente lo mismo.
 // Pasos del ajuste (Bloque 2; se invocan desde scripts/etl/runbook/60..85-ajuste-*.sh con --env, --run-id y --state-dir):
 //   snapshot  60 · SOLO LECTURA: preimagen de las 71 OT (antes.json, una sola vez por instalación).
@@ -38,17 +38,19 @@ const rel = (file) => path.relative(ROOT, file).split(path.sep).join("/");
 // v3 (Bloque 2b): aplica E-20 (las notas de retención dicen solo el importe retenido, sin porcentaje) y agrega la columna «notes» a las reglas, para que los textos de
 // las notas queden bajo el SHA (v1 y v2 no los cubrían). El extracto de la BASE NO cambia: se conserva extracto_contractual_v1.csv con su SHA; las reglas se
 // congelan como reglas_por_ot_v3.csv. v1 y v2 no se sobrescriben.
-export const PACKAGE_VERSION = "v3";
+// v4 (Bloque 2c): aplica E-26 (las 20 cuotas pendientes sin mes de proyección conservan la facturación del Legacy y su pago acordado = facturación + plazo de la OT en
+// días calendario) y agrega la columna «pending_without_month_dates» a las reglas. El extracto NO cambia. v1, v2 y v3 quedan como historia con sus SHA.
+export const PACKAGE_VERSION = "v4";
 export const EXTRACT_FILE = "extracto_contractual_v1.csv";
-export const RULES_FILE = "reglas_por_ot_v3.csv";
-export const PREVIOUS_MANIFEST = "scripts/etl/snapshots/ajuste_contractual_pelaez_v2.json";
+export const RULES_FILE = "reglas_por_ot_v4.csv";
+export const PREVIOUS_MANIFEST = "scripts/etl/snapshots/ajuste_contractual_pelaez_v3.json";
 export const DEFAULTS = Object.freeze({
   xlsx: path.join(ROOT, "bugs/plan_pagos/evidencia/Consulta_Contabilidad_Pelaez_JCA_1_respondida_20261119.xlsx"),
   // SHA-256 de la BASE actualizada, de bugs/plan_pagos/evidencia/SHA256.txt (19/11/2026).
   xlsxSha256: "e180a93b7773c5629bcc6e4788394976dd911fd729d21697774ecf9adca9bbb0",
   schedule: path.join(ROOT, "bugs/plan_pagos/extracto/cronograma_usd_contabilidad_20261120.csv"),
   outDir: path.join(ROOT, "bugs/plan_pagos/extracto"),
-  manifest: path.join(ROOT, "scripts/etl/snapshots/ajuste_contractual_pelaez_v3.json"),
+  manifest: path.join(ROOT, "scripts/etl/snapshots/ajuste_contractual_pelaez_v4.json"),
   f3Manifest: path.join(ROOT, "scripts/etl/snapshots/TimeControlDB_20261106_1600_d41_legacy_total_v2.json"),
   referenceDate: "2026-11-20",
   expectedRows: 214,
@@ -74,9 +76,9 @@ export async function buildPackage(options = {}) {
     package: "ajuste_contractual_pelaez",
     version: PACKAGE_VERSION,
     scope: "71 OT de Ruizmier Pelaez (bugs/plan_pagos/decisiones.md y plan_v2.md)",
-    note: "Insumos congelados (v3 = Bloque 1 + E-10, E-11 y E-20). No contiene SQL ni autoriza escribir en ningún ambiente: cada CSV de fase se aprueba en su compuerta.",
-    amendments: ["E-10", "E-11", "E-12", "E-20"],
-    supersedes: existsSync(path.join(ROOT, PREVIOUS_MANIFEST)) ? { manifest: PREVIOUS_MANIFEST, sha256: sha256Hex(readFileSync(path.join(ROOT, PREVIOUS_MANIFEST))), reason: "las notas de retención pasan a decir solo el importe retenido (E-20) y las notas entran en el SHA de las reglas (columna notes); el extracto de la BASE no cambia" } : null,
+    note: "Insumos congelados (v4 = Bloque 1 + E-10, E-11, E-20 y E-26). No contiene SQL ni autoriza escribir en ningún ambiente: cada CSV de fase se aprueba en su compuerta.",
+    amendments: ["E-10", "E-11", "E-12", "E-20", "E-26"],
+    supersedes: existsSync(path.join(ROOT, PREVIOUS_MANIFEST)) ? { manifest: PREVIOUS_MANIFEST, sha256: sha256Hex(readFileSync(path.join(ROOT, PREVIOUS_MANIFEST))), reason: "E-26: las 20 cuotas pendientes sin mes de proyección conservan la facturación del Legacy y su pago acordado pasa a ser facturación + plazo de la OT en días calendario (columna pending_without_month_dates); el extracto de la BASE no cambia" } : null,
     f3Snapshot: f3 ? { name: f3.snapshot, file: rel(o.f3Manifest), sha256: sha256Hex(readFileSync(o.f3Manifest)), executionDeadline: f3.preflight?.executionDeadline ?? null } : null,
     sources: {
       base: { file: rel(o.xlsx), sha256: baseSha, sheet: "BASE COBRANZAS FY24-FY27" },

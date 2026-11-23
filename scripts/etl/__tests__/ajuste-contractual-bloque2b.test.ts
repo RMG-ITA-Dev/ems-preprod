@@ -262,7 +262,8 @@ describe.skipIf(!hasBash)("E-21 · el paso 60 compara L9 contra la línea base S
     expect(inst.calls().find((c) => c.cmd === "fase3 fingerprint")!.window).toBe(REFS.test);
     expect(inst.calls().filter((c) => !c.cmd.startsWith("fase3")).every((c) => c.window === null)).toBe(true);        // la consola del ajuste NO recibe la ventana de escritura
     const closing = prepare("test", "t2"); closing.seed("test", "t2");
-    const c = closing.run("85-ajuste-cierre.sh", { env: "test", run: "t2", vars: { ETL_BASELINE_FINGERPRINT: baseline(closing) } });
+    const contractualRef = path.join(closing.root, "contractual-aprobada.json"); writeFileSync(contractualRef, JSON.stringify({ environment: "local", marker: "contractual-fixture" }));   // E-33: referencia DE PRUEBA (fixture), obligatoria en Test
+    const c = closing.run("85-ajuste-cierre.sh", { env: "test", run: "t2", vars: { ETL_BASELINE_FINGERPRINT: baseline(closing), ETL_AJUSTE_CONTRACTUAL_BASELINE: posix(contractualRef) } });
     expect(c.code, c.out).toBe(0); expect(closing.calls().find((x) => x.cmd === "fase3 fingerprint")!.window).toBe(REFS.test);
   }, 120_000);
   it("si la preimagen ya existe, L9 no se repite (después de los lotes la huella cambia por diseño): solo preflight y expected", () => {

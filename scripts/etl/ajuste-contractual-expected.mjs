@@ -11,7 +11,7 @@
 //   accion:  igual | update | insert | delete | info | hallazgo | sin_cambio
 // Un valor vacío es NULL. Los importes llevan dos decimales; los porcentajes, los que tenga la regla (hasta seis).
 import { grossCents, scaled } from "../../src/lib/paymentMath.mjs";
-import { BOB_TO_USD, MANAGER_CHANGES, REPROGRAMMING_CANDIDATES, ROUNDING_EXCEPTION_COTS, TAX_RATE, classifyCriticality, fitAdjustment, formatCents, formatBs } from "./ajuste-contractual-rules.mjs";
+import { BOB_TO_USD, MANAGER_CHANGES, REPROGRAMMING_CANDIDATES, ROUNDING_EXCEPTION_COTS, TAX_RATE, classifyCriticality, fitAdjustment, formatCents, formatBs, paymentFromInvoice } from "./ajuste-contractual-rules.mjs";
 import { MATRIX_PRACTICE, nameKey } from "./ajuste-contractual-budget.mjs";
 import { csvField } from "./ajuste-contractual-extract.mjs";
 
@@ -139,8 +139,16 @@ export function buildExpected({ rules, extractionRows, snapshot, budgetTargets, 
       const before = beforeByNumber.get(target.number); const key = `cuota:${target.number}`; const exists = Boolean(before);
       const billed = target.status !== "Pending";
       let agreedInvoice; let agreedPayment; let agreedSource;
-      if (!billed && !target.dates.keepEtlDates) { agreedInvoice = target.dates.agreedInvoiceDate; agreedPayment = target.dates.agreedPaymentDate; agreedSource = target.dates.rule; }
-      else if (exists) { agreedInvoice = dateOnly(before.agreedInvoice); agreedPayment = dateOnly(before.agreedPayment); agreedSource = billed ? "E-03: conserva la fecha acordada del Legacy" : "sin mes de proyección: conserva las fechas del ETL"; }
+      if (!billed && !target.dates.legacyInvoiceDate) { agreedInvoice = target.dates.agreedInvoiceDate; agreedPayment = target.dates.agreedPaymentDate; agreedSource = target.dates.rule; }
+      else if (!billed && exists) {
+        // E-26 (v4): sin mes de proyección, la facturación acordada es la que el ETL cargó del Legacy (no se toca) y el pago acordado = facturación + plazo de la OT
+        // (el de la BASE, que la fase 70 deja en el plan), en días calendario. El pago que cargó el ETL se calculó con 30 días hábiles y no era dato del Legacy.
+        agreedInvoice = dateOnly(before.agreedInvoice);
+        agreedPayment = paymentFromInvoice(agreedInvoice, target.dates.paymentFromInvoiceDays) ?? "";
+        agreedSource = `E-26: facturación del Legacy; pago acordado recalculado = facturación + ${target.dates.paymentFromInvoiceDays} días calendario (el pago del ETL era de 30 días hábiles)`;
+        if (!agreedInvoice) finding(`cuota ${target.number}: sin mes de proyección y sin fecha de facturación del Legacy en la preimagen: E-26 no puede calcular el pago acordado`);
+      }
+      else if (exists) { agreedInvoice = dateOnly(before.agreedInvoice); agreedPayment = dateOnly(before.agreedPayment); agreedSource = "E-03: conserva la fecha acordada del Legacy"; }
       else { agreedInvoice = ""; agreedPayment = ""; agreedSource = "E-03: cuota nueva sin fecha acordada en el Legacy ni en la BASE"; }
       const rateAfter = currencyTo === "USD" ? "" : planAfterRate;
       const amountAfter = centsToText(target.amountCents);

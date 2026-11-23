@@ -525,10 +525,21 @@ rb_ajuste_j() {   # rb_ajuste_j <lote|""> '<expresión>' → imprime el valor (v
 }
 # L9 con la consola del ajuste: rb_ajuste_l9_diff <línea base legacy> <huella del destino> <strict|declared>. «strict» (paso 60, E-21): el destino debe ser IDÉNTICO a la línea base
 # (sin cambios permitidos). «declared» (paso 85): solo pueden cambiar las 71 OT declaradas. La misma consola y los mismos códigos de salida en los dos pasos.
+#   «contractual» (paso 85 en Test y producción, E-25/E-33): la huella de ESTA instalación debe ser IDÉNTICA a la referencia contractual (post-ajuste) que Marcelo aprobó al cierre del local; mismo --strict.
 rb_ajuste_l9_diff() {
   local legacy="$1" now="$2" mode="$3" code=0 flag=""
   [[ "$mode" == "strict" ]] && flag="--strict"
+  [[ "$mode" == "contractual" ]] && flag="--strict"
   rb_ajuste_run fingerprint-diff --a "$(rb_win_path "$legacy")" --b "$(rb_win_path "$now")" $flag || code=$?
+  if [[ "$mode" == "contractual" ]]; then
+    case "$code" in
+      0) rb_pass "L9: la huella de esta instalación es idéntica a la referencia contractual aprobada ($(basename "$legacy"))" ;;
+      4) rb_die "L9: la referencia contractual INCOMPATIBLE ($(basename "$legacy")): es de otra versión de los datos o no declara su snapshot. No se compara ni se omite; la referencia no se modifica" ;;
+      2) rb_die "L9: la huella de esta instalación NO coincide con la referencia contractual aprobada ($(basename "$legacy")): el ajuste no dejó el mismo resultado que el ensayo local aprobado. Averigüe cada diferencia antes de dar por cerrado el ajuste. Revise ${RB_AJUSTE_LOG}" ;;
+      *) rb_ajuste_fail fingerprint-diff "$code" ;;
+    esac
+    return 0
+  fi
   case "$code" in
     0) if [[ "$mode" == "strict" ]]; then rb_pass "L9: el destino es idéntico a la línea base legacy (no cambió desde la carga)"; else rb_pass "L9: la huella contractual solo difiere de la legacy en las 71 OT declaradas"; fi ;;
     4) rb_die "L9: línea base legacy INCOMPATIBLE ($(basename "$legacy")): es de otra versión de los datos o no declara su snapshot. No se compara ni se omite; la línea base no se modifica" ;;
