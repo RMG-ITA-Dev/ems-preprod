@@ -1,9 +1,11 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { format } from "date-fns";
 import { parseDateLocal } from "@/lib/timesheetUtils";
 import { useTranslation } from "react-i18next";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { Badge } from "@/components/ui/badge";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useCurrentStaff } from "@/hooks/useCurrentStaff";
 
 import { useSocieties, Engagement } from "@/hooks/useEmsData";
 import { usePortfolioEngagements } from "@/hooks/usePortfolioEngagements";
@@ -11,13 +13,29 @@ import { distinctStaffOptions, staffDisplayLabel } from "@/lib/staffFilterOption
 import { DataTable, Column } from "@/components/data-table/DataTable";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useAuthorization } from "@/hooks/useAuthorization";
-import { isAdministrativeOnlyCreator } from "@/lib/engagementRoleAccess";
+import {
+  isAdministrativeOnlyCreator,
+  isMyClientEngagement,
+  isSqrOnlyEngagement,
+  isMySocietyEngagement,
+  engagementScopeTabs,
+  defaultEngagementScopeView,
+  matchesEngagementScopeView,
+  type EngagementScopeView,
+} from "@/lib/engagementRoleAccess";
 import {
   effectiveEngagementState,
   engagementStateI18nKey,
   engagementStateBadgeClass,
   ENGAGEMENT_STATES,
 } from "@/lib/engagementStatus";
+
+// 1116-239: etiqueta de cada pestaña de vista (Socio / Director).
+const SCOPE_TAB_LABEL_KEY: Record<EngagementScopeView, string> = {
+  mine: "engagement.scopeTabMine",
+  sqr: "engagement.scopeTabSqr",
+  society: "engagement.scopeTabSociety",
+};
 
 // FEAT 0602-135: fila con el estado efectivo precalculado (string) para el badge y el filtro.
 interface EngagementRow extends Engagement {
@@ -43,9 +61,46 @@ const Engagements = () => {
   // Administrativa, Capacitación y Calidad tienen su propio módulo. El listado
   // general queda reservado para Cliente. Las filas históricas sin función se
   // conservan aquí: antes de este módulo eran encargos de cliente.
-  const clientEngagements = useMemo(
+  const allClientEngagements = useMemo(
     () => (engagements || []).filter((e) => e.funcion == null || e.funcion === 1),
     [engagements],
+  );
+
+  // 1116-239: el Socio alterna entre "Mis encargos" (Socio/Gerente), "Como SQR" (si tiene) y "Encargos
+  // de mi sociedad"; el Director, entre "Mis encargos" y "Como SQR" (sin pestañas si no es SQR de nada).
+  // El RPC ya decidió qué filas llegan; aquí solo se reparten. Mientras carga la ficha la tabla queda
+  // cargando; si la ficha no llega (error de la consulta o usuario sin ficha) no hay pestañas y se
+  // muestra la lista completa del RPC: filtrar con una sociedad null dejaría "Sin resultados" falsos, y
+  // mostrar lo que el RPC ya autorizó no amplía nada.
+  const { staffRecord, isLoading: staffLoading } = useCurrentStaff();
+  const hasScopeTabsRole = engagementScopeTabs(roleKey, true) !== null;
+  const myStaffId = staffRecord?.staff_id ?? null;
+  const mySocietyId = staffRecord?.society_id ?? null;
+  // null = el usuario aún no eligió pestaña: manda la vista inicial del rol (que puede llegar tarde).
+  const [view, setView] = useState<EngagementScopeView | null>(null);
+  const scopeCounts = useMemo(() => {
+    const counts: Record<EngagementScopeView, number> = { mine: 0, sqr: 0, society: 0 };
+    allClientEngagements.forEach((e) => {
+      if (isMyClientEngagement(e, myStaffId)) counts.mine += 1;
+      else if (isSqrOnlyEngagement(e, myStaffId)) counts.sqr += 1;
+      if (isMySocietyEngagement(e, mySocietyId)) counts.society += 1;
+    });
+    return counts;
+  }, [allClientEngagements, myStaffId, mySocietyId]);
+  const scopeTabs = staffRecord ? engagementScopeTabs(roleKey, scopeCounts.sqr > 0) : null;
+  // Si la pestaña elegida deja de existir (p. ej. "Como SQR" sin filas tras un refetch) o el rol llegó
+  // después del primer render, se usa la vista inicial del rol.
+  const activeView: EngagementScopeView | null = scopeTabs
+    ? view && scopeTabs.includes(view)
+      ? view
+      : defaultEngagementScopeView(roleKey)
+    : null;
+  const clientEngagements = useMemo(
+    () =>
+      activeView
+        ? allClientEngagements.filter((e) => matchesEngagementScopeView(e, activeView, myStaffId, mySocietyId))
+        : allClientEngagements,
+    [allClientEngagements, activeView, myStaffId, mySocietyId],
   );
 
   const rows: EngagementRow[] = clientEngagements.map((e) => ({
@@ -191,12 +246,27 @@ const Engagements = () => {
 
   return (
     <AppLayout title={t("nav.engagements")}>
+      <div className="space-y-2">
+      {scopeTabs && activeView && (
+        <Tabs value={activeView} onValueChange={(v) => setView(v as EngagementScopeView)}>
+          <TabsList className="h-auto max-w-full flex-wrap justify-start">
+            {scopeTabs.map((tab) => (
+              <TabsTrigger key={tab} value={tab}>
+                {t(SCOPE_TAB_LABEL_KEY[tab])} ({scopeCounts[tab]})
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </Tabs>
+      )}
       <DataTable
+        // 1116-239: DataTable solo vuelve a la página 1 cuando cambian sus filtros, no los datos; al
+        // cambiar de vista se remonta para no quedar en una página que ya no existe.
+        key={activeView ?? "all"}
         data={rows}
         columns={columns}
         searchPlaceholder={t("engagement.searchPlaceholder")}
         searchKeys={["engagement_code", "engagement_name", "client.client_legal_name"]}
-        isLoading={isLoading}
+        isLoading={isLoading || (hasScopeTabsRole && staffLoading)}
         newButtonLabel={canCreate ? t("engagement.newEngagement") : undefined}
         onNewClick={canCreate ? () => navigate("/engagements/new") : undefined}
         onRowClick={(row) => navigate(`/engagements/${row.engagement_id}`)}
@@ -233,6 +303,7 @@ const Engagements = () => {
           society_id: searchParams.get("society") ?? "",
         }}
       />
+      </div>
     </AppLayout>
   );
 };

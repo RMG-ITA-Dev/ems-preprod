@@ -20,6 +20,11 @@ vi.mock("react-router-dom", async () => {
   return { ...actual, useNavigate: () => vi.fn() };
 });
 
+// 1116-239: Engagements.tsx lee la ficha del usuario para las pestañas de Socio/Director.
+vi.mock("@/hooks/useCurrentStaff", () => ({
+  useCurrentStaff: () => ({ staffRecord: null, isLoading: false }),
+}));
+
 vi.mock("@/hooks/useAuthorization", () => ({
   useAuthorization: () => ({ can: () => true, roleKey: "admin" }),
 }));

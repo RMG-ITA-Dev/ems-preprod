@@ -10,11 +10,12 @@
 --   1. Los 5 roles firm (admin, it_security_manager, senior_partner, risk_partner,
 --      risk_supervisor) ven TODOS los encargos del fixture, incluidos los de otra sociedad.
 --      risk_supervisor entra por engagement.read department (Carril B) + bucket firm (B3c-3).
---   2. partner (own_society) ve los encargos de SU sociedad incluidos los creados por otros,
---      y NO ve un encargo de otra sociedad aunque figure ahí como partner_id.
+--   2. partner (own_society) ve los encargos de SU sociedad incluidos los creados por otros;
+--      de OTRA sociedad ve solo los de Cliente donde figura como partner/manager/sqr (1116-239).
 --   3. sqr sintético (own_society, sin holder real hoy) se comporta igual que partner: ve su
 --      sociedad, no la otra.
---   4. director (own_society) ve el encargo de su sociedad — mismo bucket que partner/sqr.
+--   4. director (1116-239): solo encargos de Cliente donde figura como partner/manager/sqr, de
+--      cualquier sociedad; no por sociedad ni por haberlos creado. Sus no-Cliente siguen por sociedad.
 --   5. manager (own_management) ve SOLO donde es manager_id + lo que creó; asignado nada más
 --      que partner_id en un encargo ajeno NO le da visibilidad (la regresión exacta del bug).
 --   6. hr_analyst no ve ni lo que creó si es de Cliente (E7, funcion NULL legacy = Cliente): solo
@@ -67,7 +68,7 @@ END $$;
 -- 07 manager (sociedad Sur, own_management) · 08 hr_analyst (creó E7 de Cliente: no lo ve)
 -- 09 senior (sin engagement.read -> vacío) · 10 risk_supervisor (firm-wide, solo lectura)
 -- 11 third party (crea encargos que ningún caller bajo prueba debe heredar por asignación)
--- 12 director SINTÉTICO (sociedad Norte, mismo bucket que partner/sqr)
+-- 12 director SINTÉTICO (sociedad Norte; 1116-239: solo Cliente donde está asignado, ver D1..D7)
 INSERT INTO public.staff (staff_id, auth_user_id, first_name, last_name, is_active,
                           practica_id, society_id)
 SELECT ('50828185-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid,
@@ -171,6 +172,53 @@ INSERT INTO public.engagements (engagement_id, client_id, engagement_name, statu
    '5a828185-0000-4000-8000-000000000001', '50828185-0000-4000-8000-000000000005',
    NULL, NULL, NULL, NULL, NULL, NULL, '2026-08-01T00:00:00Z');
 
+-- 1116-239: matriz de responsabilidad del Director (12, Norte) y del Socio (05, Norte) en otra sociedad.
+-- D1 Norte Cliente, partner = director          · D2 Sur Cliente, manager = director (otra sociedad)
+-- D3 Norte NULL, partner = manager = director   · D4 Norte NULL, solo sqr = director
+-- D5 Norte Cliente, solo creado por el director · D6 Norte Calidad (3), sin equipo: no-Cliente por sociedad
+-- D7 Norte Cliente, director solo encargado/especialista · D8 Sur Cliente, solo sqr = partner (05)
+-- D6 (funcion 3) exige un cliente interno de la sociedad (enforce_administrative_engagement_rules,
+-- 0722-160); la visibilidad no depende del cliente, así que el trigger se apaga solo para este INSERT.
+ALTER TABLE public.engagements DISABLE TRIGGER trg_enforce_administrative_engagement_rules;
+INSERT INTO public.engagements (engagement_id, client_id, engagement_name, status, fecha_cierre,
+                                 society_id, created_by_staff_id, funcion,
+                                 partner_id, manager_id, sqr_id, encargado_id,
+                                 specialist_it_id, specialist_tax_id, created_at) VALUES
+  ('70828185-0000-4000-8000-000000000021', '60828185-0000-4000-8000-000000000001',
+   'PEP D1 Norte director socio', 'active', '2026-12-31',
+   '5a828185-0000-4000-8000-000000000001', '50828185-0000-4000-8000-000000000011', 1,
+   '50828185-0000-4000-8000-000000000012', NULL, NULL, NULL, NULL, NULL, now()),
+  ('70828185-0000-4000-8000-000000000022', '60828185-0000-4000-8000-000000000001',
+   'PEP D2 Sur director gerente', 'active', '2026-12-31',
+   '5a828185-0000-4000-8000-000000000002', '50828185-0000-4000-8000-000000000011', 1,
+   NULL, '50828185-0000-4000-8000-000000000012', NULL, NULL, NULL, NULL, now()),
+  ('70828185-0000-4000-8000-000000000023', '60828185-0000-4000-8000-000000000001',
+   'PEP D3 Norte director socio y gerente', 'active', '2026-12-31',
+   '5a828185-0000-4000-8000-000000000001', '50828185-0000-4000-8000-000000000011', NULL,
+   '50828185-0000-4000-8000-000000000012', '50828185-0000-4000-8000-000000000012', NULL, NULL, NULL, NULL, now()),
+  ('70828185-0000-4000-8000-000000000024', '60828185-0000-4000-8000-000000000001',
+   'PEP D4 Norte director solo sqr', 'active', '2026-12-31',
+   '5a828185-0000-4000-8000-000000000001', '50828185-0000-4000-8000-000000000011', NULL,
+   NULL, NULL, '50828185-0000-4000-8000-000000000012', NULL, NULL, NULL, now()),
+  ('70828185-0000-4000-8000-000000000025', '60828185-0000-4000-8000-000000000001',
+   'PEP D5 Norte creado por director', 'active', '2026-12-31',
+   '5a828185-0000-4000-8000-000000000001', '50828185-0000-4000-8000-000000000012', 1,
+   NULL, NULL, NULL, NULL, NULL, NULL, now()),
+  ('70828185-0000-4000-8000-000000000026', '60828185-0000-4000-8000-000000000001',
+   'PEP D6 Norte calidad sin equipo', 'active', '2026-12-31',
+   '5a828185-0000-4000-8000-000000000001', '50828185-0000-4000-8000-000000000011', 3,
+   NULL, NULL, NULL, NULL, NULL, NULL, now()),
+  ('70828185-0000-4000-8000-000000000027', '60828185-0000-4000-8000-000000000001',
+   'PEP D7 Norte director encargado y especialista', 'active', '2026-12-31',
+   '5a828185-0000-4000-8000-000000000001', '50828185-0000-4000-8000-000000000011', 1,
+   NULL, NULL, NULL, '50828185-0000-4000-8000-000000000012',
+   '50828185-0000-4000-8000-000000000012', '50828185-0000-4000-8000-000000000012', now()),
+  ('70828185-0000-4000-8000-000000000028', '60828185-0000-4000-8000-000000000001',
+   'PEP D8 Sur partner solo sqr', 'active', '2026-12-31',
+   '5a828185-0000-4000-8000-000000000002', '50828185-0000-4000-8000-000000000011', 1,
+   NULL, NULL, '50828185-0000-4000-8000-000000000005', NULL, NULL, NULL, now());
+ALTER TABLE public.engagements ENABLE TRIGGER trg_enforce_administrative_engagement_rules;
+
 ALTER TABLE public.engagements ENABLE TRIGGER trg_engagements_created_by;
 
 INSERT INTO public.work_orders (wo_id, engagement_id, currency, season_mode, approval_status,
@@ -203,7 +251,7 @@ $$;
 
 SET LOCAL ROLE authenticated;
 
--- ── 1. Roles firm ven TODOS los encargos (10 en total en este fixture) ──────────────────────
+-- ── 1. Roles firm ven TODOS los encargos (18 en total en este fixture; 1116-239 sumó D1..D8) ──────────────────────
 DO $$
 DECLARE
   v_result jsonb;
@@ -221,18 +269,18 @@ BEGIN
   LOOP
     PERFORM pg_temp.impersonate(v_uid);
     SELECT public.list_portfolio_engagements() INTO v_result;
-    IF jsonb_array_length(v_result) <> 10 THEN
-      RAISE EXCEPTION 'FAIL: role firm % debía ver los 10 encargos del fixture, vio %',
+    IF jsonb_array_length(v_result) <> 18 THEN
+      RAISE EXCEPTION 'FAIL: role firm % debía ver los 18 encargos del fixture, vio %',
         v_role, jsonb_array_length(v_result);
     END IF;
     IF NOT pg_temp.has_eng(v_result, pg_temp.s(2)) THEN
       RAISE EXCEPTION 'FAIL: role firm % no vio E2 (otra sociedad) -- debía verlo (firm-wide)', v_role;
     END IF;
   END LOOP;
-  RAISE NOTICE 'OK 1: admin/it_security_manager/senior_partner/risk_partner/risk_supervisor ven los 10 encargos, incluida otra sociedad';
+  RAISE NOTICE 'OK 1: admin/it_security_manager/senior_partner/risk_partner/risk_supervisor ven los 18 encargos, incluida otra sociedad';
 END $$;
 
--- ── 2. partner (own_society): su sociedad incluidos los creados por otros, NO la otra sociedad ─
+-- ── 2. partner (own_society + own_assignment): su sociedad, y de la otra solo donde está asignado ─
 DO $$
 DECLARE v_result jsonb;
 BEGIN
@@ -245,14 +293,21 @@ BEGIN
   IF NOT pg_temp.has_eng(v_result, pg_temp.s(7)) THEN
     RAISE EXCEPTION 'FAIL: partner debía ver E7 (su sociedad, creado por hr_analyst) vía own_society';
   END IF;
-  IF pg_temp.has_eng(v_result, pg_temp.s(2)) THEN
-    RAISE EXCEPTION 'FAIL: partner NO debía ver E2 (otra sociedad) pese a figurar como partner_id ahí';
+  -- 1116-239 (D4): invertido. Antes NO lo veía; ahora ve el de otra sociedad donde figura como Socio.
+  IF NOT pg_temp.has_eng(v_result, pg_temp.s(2)) THEN
+    RAISE EXCEPTION 'FAIL (1116-239): partner debía ver E2 (otra sociedad) por figurar como partner_id ahí';
   END IF;
-  IF jsonb_array_length(v_result) <> 6 THEN
-    RAISE EXCEPTION 'FAIL: partner debía ver 6 encargos (E1,E3,E7,O1,O2,O3 -- todos de su sociedad), vio %',
+  IF NOT pg_temp.has_eng(v_result, pg_temp.s(28)) THEN
+    RAISE EXCEPTION 'FAIL (1116-239): partner debía ver D8 (otra sociedad) por figurar como sqr_id ahí';
+  END IF;
+  IF pg_temp.has_eng(v_result, pg_temp.s(22)) OR pg_temp.has_eng(v_result, pg_temp.s(4)) THEN
+    RAISE EXCEPTION 'FAIL (1116-239): partner NO debía ver D2/E4 (otra sociedad, sin asignación suya)';
+  END IF;
+  IF jsonb_array_length(v_result) <> 14 THEN
+    RAISE EXCEPTION 'FAIL: partner debía ver 14 encargos (12 de su sociedad: E1,E3,E7,O1,O2,O3,D1,D3,D4,D5,D6,D7 + E2,D8 de otra donde está asignado), vio %',
       jsonb_array_length(v_result);
   END IF;
-  RAISE NOTICE 'OK 2: partner ve su sociedad (incl. creados por otros, incl. E7 creado por hr_analyst) y no la otra sociedad pese a estar asignado ahí';
+  RAISE NOTICE 'OK 2: partner ve su sociedad (incl. creados por otros) y, de otra sociedad, solo donde figura como partner/manager/sqr (1116-239)';
 END $$;
 
 -- ── 3. sqr SINTÉTICO: mismo bucket own_society que partner ──────────────────────────────────
@@ -271,17 +326,38 @@ BEGIN
   RAISE NOTICE 'OK 3: sqr sintético cubre own_society igual que partner (sin holder real hoy)';
 END $$;
 
--- ── 4. director: mismo bucket own_society ───────────────────────────────────────────────────
+-- ── 4. director (1116-239): solo Cliente donde es partner/manager/sqr, de cualquier sociedad ──
 DO $$
 DECLARE v_result jsonb;
 BEGIN
   PERFORM pg_temp.impersonate(pg_temp.u(12));
   SELECT public.list_portfolio_engagements() INTO v_result;
 
-  IF NOT pg_temp.has_eng(v_result, pg_temp.s(1)) THEN
-    RAISE EXCEPTION 'FAIL: director debía ver E1 (su sociedad) vía own_society';
+  -- La regresión exacta del bug: un encargo de Cliente de SU sociedad sin asignación suya.
+  IF pg_temp.has_eng(v_result, pg_temp.s(1)) THEN
+    RAISE EXCEPTION 'FAIL (1116-239): director NO debía ver E1 (su sociedad, sin asignación suya)';
   END IF;
-  RAISE NOTICE 'OK 4: director cubre own_society igual que partner/sqr';
+  IF NOT (pg_temp.has_eng(v_result, pg_temp.s(21)) AND pg_temp.has_eng(v_result, pg_temp.s(22))
+          AND pg_temp.has_eng(v_result, pg_temp.s(23)) AND pg_temp.has_eng(v_result, pg_temp.s(24))) THEN
+    RAISE EXCEPTION 'FAIL (1116-239): director debía ver D1 (socio), D2 (gerente, otra sociedad), D3 (ambos) y D4 (sqr)';
+  END IF;
+  IF NOT pg_temp.has_eng(v_result, pg_temp.s(26)) THEN
+    RAISE EXCEPTION 'FAIL (1116-239): director debía seguir viendo D6 (no-Cliente de su sociedad)';
+  END IF;
+  IF pg_temp.has_eng(v_result, pg_temp.s(25)) THEN
+    RAISE EXCEPTION 'FAIL (1116-239): director NO debía ver D5 (Cliente solo creado por él)';
+  END IF;
+  IF pg_temp.has_eng(v_result, pg_temp.s(27)) THEN
+    RAISE EXCEPTION 'FAIL (1116-239): director NO debía ver D7 (solo encargado/especialista)';
+  END IF;
+  IF (SELECT count(*) FROM jsonb_array_elements(v_result) x
+       WHERE (x->>'engagement_id')::uuid = pg_temp.s(23)) <> 1 THEN
+    RAISE EXCEPTION 'FAIL (1116-239): D3 (socio y gerente a la vez) debía salir exactamente una vez';
+  END IF;
+  IF jsonb_array_length(v_result) <> 5 THEN
+    RAISE EXCEPTION 'FAIL (1116-239): director debía ver 5 encargos (D1,D2,D3,D4,D6), vio %', jsonb_array_length(v_result);
+  END IF;
+  RAISE NOTICE 'OK 4: director ve solo encargos de Cliente donde es partner/manager/sqr (cualquier sociedad, sin creador); no-Cliente por sociedad';
 END $$;
 
 -- ── 5. manager (own_management): solo manager_id + lo creado -- la regresión exacta ─────────
