@@ -581,6 +581,18 @@ assert_suite supabase/tests/etl-f2-contracts.sql 'ETL F2 CONTRACTS: ALL CHECKS P
 assert_suite supabase/tests/etl-f3-contracts.sql 'ETL F3 CONTRACTS: ALL CHECKS PASSED'
 # ETL F3 · D41 Parte I (horas históricas aprobadas dentro de EMS): función de importación, privilegios, atomicidad, bloqueos existentes conservados y sin avisos.
 assert_suite supabase/tests/etl-f3-d41-history.sql 'ETL F3 D41 HISTORY: ALL CHECKS PASSED'
+# ETL ajuste contractual de las 71 OT de Pelaez (pasos 60 a 85): el SQL que genera el aplicador, sobre una fixture sintética de seis OT (ensayo con ROLLBACK, COMMIT,
+# repetición sin cambios, preimagen divergente, trigger ya desactivado, actor vacío, notas, reprogramación y cero avisos). Aplica y limpia su propia fixture con COMMIT.
+assert_suite supabase/tests/etl-ajuste-contractual.sql 'ETL AJUSTE CONTRACTUAL: ALL CHECKS PASSED'
+# Dos aplicadores concurrentes sobre esa misma fixture (dos conexiones reales: el segundo espera el candado y no cambia nada). Necesita node, npx y las dependencias del
+# repositorio: si faltan, la suite FALLA (P-10 c); antes se saltaba en silencio y una instalación sin node daba un verde que no probaba los candados. Tampoco se acepta que
+# vitest la omita: el resumen debe decir que la prueba pasó.
+command -v node >/dev/null 2>&1 || { echo "FAIL: falta node en el PATH: no se pueden ejecutar las pruebas de concurrencia del ajuste contractual (ya no se omiten en silencio)" >&2; exit 1; }
+command -v npx >/dev/null 2>&1 || { echo "FAIL: falta npx en el PATH: no se pueden ejecutar las pruebas de concurrencia del ajuste contractual (ya no se omiten en silencio)" >&2; exit 1; }
+[[ -d "${REPO_ROOT}/node_modules" ]] || { echo "FAIL: falta ${REPO_ROOT}/node_modules (npm ci): no se pueden ejecutar las pruebas de concurrencia del ajuste contractual (ya no se omiten en silencio)" >&2; exit 1; }
+AJUSTE_CONCURRENCY_OUT="$(cd "${REPO_ROOT}" && ETL_AJUSTE_TEST_DB="$DB" npx vitest run scripts/etl/__tests__/ajuste-contractual-db.test.ts 2>&1)" || { echo "$AJUSTE_CONCURRENCY_OUT"; echo "FAIL: dos aplicadores concurrentes del ajuste contractual" >&2; exit 1; }
+echo "$AJUSTE_CONCURRENCY_OUT"
+if ! grep -Eq 'Tests +[0-9]+ passed' <<<"$AJUSTE_CONCURRENCY_OUT" || grep -Eq 'Tests .*skipped' <<<"$AJUSTE_CONCURRENCY_OUT"; then echo "FAIL: la prueba de concurrencia del ajuste contractual no corrió (omitida o sin resultados)" >&2; exit 1; fi
 # Prueba de humo del adaptador SQL de la consola. Confirma su fixture (COMMIT) para que Node lo vea, por eso va el ÚLTIMO.
 assert_suite supabase/tests/etl-f3-d41-adapter.sql 'ETL F3 D41 ADAPTER: ALL CHECKS PASSED'
 

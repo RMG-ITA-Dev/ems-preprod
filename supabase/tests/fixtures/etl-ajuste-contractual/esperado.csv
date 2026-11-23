@@ -1,0 +1,264 @@
+fase;lote;cot;nivel;entidad;clave;campo;antes;despues;accion;fuente
+65;B3;2027.11.007;3;work_order;;moneda;BOB;BOB;igual;
+65;B3;2027.11.007;3;work_order;;ajuste;0.00;3400.00;update;honorario exact
+65;B3;2027.11.007;3;work_order;;honorario_con_iva_derivado;5952.39;10000.00;info;ceil((estándar + ajuste + gastos) ÷ 0,84)
+65;B3;2027.11.007;3;work_order;;honorario_con_iva_BASE;;10000.00;info;suma_celdas_bob
+65;B3;2027.11.007;3;work_order;;diferencia_centavos;;0;info;
+65;B3;2027.11.007;3;ot;;resultado;;cambia (1 campos);info;cambio de fondo sin nada facturado
+65;B4;2026.11.154;4;work_order;;moneda;BOB;USD;update;R-13/E-11
+65;B4;2026.11.154;4;budget_line;categoria:9|FIX AJUSTE Senior;tarifa;69.60;10.00;update;tarifa legacy reexpresada (CSV v3, D32)
+65;B4;2026.11.154;4;expense_budget;gasto:FIX AJUSTE Viaje;importe;696.00;100.00;update;gasto legacy reexpresado (CSV v3, D29)
+65;B4;2026.11.154;4;work_order;;ajuste;0.00;-100.00;update;honorario ceil
+65;B4;2026.11.154;4;work_order;;honorario_con_iva_derivado;9114.29;1190.48;info;ceil((estándar + ajuste + gastos) ÷ 0,84)
+65;B4;2026.11.154;4;work_order;;honorario_con_iva_BASE;;1190.48;info;formula_usd_por_tc
+65;B4;2026.11.154;4;work_order;;diferencia_centavos;;0;info;
+65;B4;2026.11.154;4;ot;;resultado;;cambia (4 campos);info;cambio de fondo con cuotas facturadas o cobradas
+65;B4;2026.11.162;4;work_order;;moneda;BOB;BOB;igual;
+65;B4;2026.11.162;4;work_order;;ajuste;30000.00;31387.20;update;honorario exact
+65;B4;2026.11.162;4;work_order;;honorario_con_iva_derivado;71428.58;73080.00;info;ceil((estándar + ajuste + gastos) ÷ 0,84)
+65;B4;2026.11.162;4;work_order;;honorario_con_iva_BASE;;73080.00;info;suma_celdas_bob
+65;B4;2026.11.162;4;work_order;;diferencia_centavos;;0;info;
+65;B4;2026.11.162;4;ot;;resultado;;cambia (1 campos);info;cambio de fondo con cuotas facturadas o cobradas
+65;B4;2026.21.089;4;work_order;;moneda;BOB;BOB;igual;
+65;B4;2026.21.089;4;work_order;;ajuste;5000.00;5800.00;update;honorario exact
+65;B4;2026.21.089;4;work_order;;honorario_con_iva_derivado;19047.62;20000.00;info;ceil((estándar + ajuste + gastos) ÷ 0,84)
+65;B4;2026.21.089;4;work_order;;honorario_con_iva_BASE;;20000.00;info;suma_celdas_bob
+65;B4;2026.21.089;4;work_order;;diferencia_centavos;;0;info;
+65;B4;2026.21.089;4;ot;;resultado;;cambia (1 campos);info;caso especial
+65;B4;2026.21.098;4;engagement;;gerente;ajfix_m1;cmunoz;update;R-20 (Marcelo, 20/11): BASE y titular del contrato
+65;B4;2026.21.098;4;work_order;;moneda;BOB;BOB;igual;
+65;B4;2026.21.098;4;work_order;;ajuste;18000.00;18400.00;update;honorario exact
+65;B4;2026.21.098;4;work_order;;honorario_con_iva_derivado;59523.81;60000.00;info;ceil((estándar + ajuste + gastos) ÷ 0,84)
+65;B4;2026.21.098;4;work_order;;honorario_con_iva_BASE;;60000.00;info;suma_celdas_bob
+65;B4;2026.21.098;4;work_order;;diferencia_centavos;;0;info;
+65;B4;2026.21.098;4;ot;;resultado;;cambia (2 campos);info;caso especial
+65;B4;2026.21.103;4;work_order;;moneda;USD;BOB;update;R-13/E-11
+65;B4;2026.21.103;4;budget_line;categoria:9|FIX AJUSTE Senior;tarifa;8.00;55.68;update;tarifa legacy reexpresada (CSV v3, D32)
+65;B4;2026.21.103;4;expense_budget;gasto:FIX AJUSTE Viaje;importe;50.00;348.00;update;gasto legacy reexpresado (CSV v3, D29)
+65;B4;2026.21.103;4;work_order;;ajuste;-17927.00;96536.42;update;honorario ceil
+65;B4;2026.21.103;4;work_order;;honorario_con_iva_derivado;-20329.76;121967.17;info;ceil((estándar + ajuste + gastos) ÷ 0,84)
+65;B4;2026.21.103;4;work_order;;honorario_con_iva_BASE;;121967.17;info;suma_celdas_bob
+65;B4;2026.21.103;4;work_order;;diferencia_centavos;;0;info;
+65;B4;2026.21.103;4;ot;;resultado;;cambia (4 campos);info;caso especial
+70;B3;2027.11.007;3;plan;;dias_de_pago;30;15;update;base_calendario
+70;B3;2027.11.007;3;plan;;modo_tc;fijo;fijo;igual;
+70;B3;2027.11.007;3;plan;;tc_referencia;10.99;10.99;igual;
+70;B3;2027.11.007;3;installment;cuota:1;porcentaje;40;25;update;100 × monto ÷ honorario
+70;B3;2027.11.007;3;installment;cuota:1;importe;2380.96;2500.00;update;última cuota absorbe el residuo
+70;B3;2027.11.007;3;installment;cuota:1;moneda;BOB;BOB;igual;
+70;B3;2027.11.007;3;installment;cuota:1;fecha_acordada_facturacion;2026-12-01;2027-01-31;update;dia_15_menos_plazo
+70;B3;2027.11.007;3;installment;cuota:1;fecha_acordada_pago;2027-01-12;2027-02-15;update;dia_15_menos_plazo
+70;B3;2027.11.007;3;installment;cuota:1;tc_facturacion;10.99;10.99;igual;fijo: el del plan
+70;B3;2027.11.007;3;installment;cuota:1;tc_pago;10.99;10.99;igual;fijo: el del plan
+70;B3;2027.11.007;3;installment;cuota:2;porcentaje;30;25;update;100 × monto ÷ honorario
+70;B3;2027.11.007;3;installment;cuota:2;importe;1785.72;2500.00;update;última cuota absorbe el residuo
+70;B3;2027.11.007;3;installment;cuota:2;moneda;BOB;BOB;igual;
+70;B3;2027.11.007;3;installment;cuota:2;fecha_acordada_facturacion;2027-01-01;2027-02-28;update;dia_15_menos_plazo
+70;B3;2027.11.007;3;installment;cuota:2;fecha_acordada_pago;2027-02-12;2027-03-15;update;dia_15_menos_plazo
+70;B3;2027.11.007;3;installment;cuota:2;tc_facturacion;10.99;10.99;igual;fijo: el del plan
+70;B3;2027.11.007;3;installment;cuota:2;tc_pago;10.99;10.99;igual;fijo: el del plan
+70;B3;2027.11.007;3;installment;cuota:3;porcentaje;30;25;update;100 × monto ÷ honorario
+70;B3;2027.11.007;3;installment;cuota:3;importe;1785.71;2500.00;update;última cuota absorbe el residuo
+70;B3;2027.11.007;3;installment;cuota:3;moneda;BOB;BOB;igual;
+70;B3;2027.11.007;3;installment;cuota:3;fecha_acordada_facturacion;2027-02-01;2027-03-31;update;dia_15_menos_plazo
+70;B3;2027.11.007;3;installment;cuota:3;fecha_acordada_pago;2027-03-12;2027-04-15;update;dia_15_menos_plazo
+70;B3;2027.11.007;3;installment;cuota:3;tc_facturacion;10.99;10.99;igual;fijo: el del plan
+70;B3;2027.11.007;3;installment;cuota:3;tc_pago;10.99;10.99;igual;fijo: el del plan
+70;B3;2027.11.007;3;installment;cuota:4;porcentaje;;25;insert;100 × monto ÷ honorario
+70;B3;2027.11.007;3;installment;cuota:4;importe;;2500.00;insert;última cuota absorbe el residuo
+70;B3;2027.11.007;3;installment;cuota:4;moneda;;BOB;insert;
+70;B3;2027.11.007;3;installment;cuota:4;fecha_acordada_facturacion;;2027-04-30;insert;dia_15_menos_plazo
+70;B3;2027.11.007;3;installment;cuota:4;fecha_acordada_pago;;2027-05-15;insert;dia_15_menos_plazo
+70;B3;2027.11.007;3;installment;cuota:4;tc_facturacion;;10.99;insert;fijo: el del plan
+70;B3;2027.11.007;3;installment;cuota:4;tc_pago;;10.99;insert;fijo: el del plan
+70;B3;2027.11.007;3;ot;;resultado;;cambia (20 campos);info;cambio de fondo sin nada facturado
+70;B4;2026.11.154;4;plan;;dias_de_pago;30;7;update;base_calendario
+70;B4;2026.11.154;4;plan;;modo_tc;fijo;variable;update;todo USD va a TC variable
+70;B4;2026.11.154;4;plan;;tc_referencia;10.99;10;update;formula_usd_por_tc
+70;B4;2026.11.154;4;installment;cuota:1;porcentaje;50;50;igual;100 × monto ÷ honorario
+70;B4;2026.11.154;4;installment;cuota:1;importe;4557.15;595.24;update;última cuota absorbe el residuo
+70;B4;2026.11.154;4;installment;cuota:1;moneda;BOB;USD;update;
+70;B4;2026.11.154;4;installment;cuota:1;fecha_acordada_facturacion;2026-06-30;2026-06-30;igual;E-03: conserva la fecha acordada del Legacy
+70;B4;2026.11.154;4;installment;cuota:1;fecha_acordada_pago;2026-08-11;2026-08-11;igual;E-03: conserva la fecha acordada del Legacy
+70;B4;2026.11.154;4;installment;cuota:1;tc_facturacion;10.99;;update;variable: se captura al facturar
+70;B4;2026.11.154;4;installment;cuota:1;tc_pago;10.99;;update;variable: se captura al cobrar
+70;B4;2026.11.154;4;installment;cuota:2;porcentaje;30;30;igual;100 × monto ÷ honorario
+70;B4;2026.11.154;4;installment;cuota:2;importe;2734.29;357.14;update;última cuota absorbe el residuo
+70;B4;2026.11.154;4;installment;cuota:2;moneda;BOB;USD;update;
+70;B4;2026.11.154;4;installment;cuota:2;fecha_acordada_facturacion;2026-08-31;2026-08-31;igual;E-03: conserva la fecha acordada del Legacy
+70;B4;2026.11.154;4;installment;cuota:2;fecha_acordada_pago;2026-10-12;2026-10-12;igual;E-03: conserva la fecha acordada del Legacy
+70;B4;2026.11.154;4;installment;cuota:2;tc_facturacion;10.99;;update;variable: se captura al facturar
+70;B4;2026.11.154;4;installment;cuota:2;tc_pago;10.99;;update;variable: se captura al cobrar
+70;B4;2026.11.154;4;installment;cuota:3;porcentaje;20;20;igual;100 × monto ÷ honorario
+70;B4;2026.11.154;4;installment;cuota:3;importe;1822.85;238.10;update;última cuota absorbe el residuo
+70;B4;2026.11.154;4;installment;cuota:3;moneda;BOB;USD;update;
+70;B4;2026.11.154;4;installment;cuota:3;fecha_acordada_facturacion;2026-12-01;2027-01-08;update;dia_15_menos_plazo
+70;B4;2026.11.154;4;installment;cuota:3;fecha_acordada_pago;2027-01-12;2027-01-15;update;dia_15_menos_plazo
+70;B4;2026.11.154;4;installment;cuota:3;tc_facturacion;10.99;;update;variable: se captura al facturar
+70;B4;2026.11.154;4;installment;cuota:3;tc_pago;10.99;;update;variable: se captura al cobrar
+70;B4;2026.11.154;4;ot;;resultado;;cambia (17 campos);info;cambio de fondo con cuotas facturadas o cobradas
+70;B4;2026.11.162;4;plan;;dias_de_pago;30;30;igual;base_calendario
+70;B4;2026.11.162;4;plan;;modo_tc;fijo;fijo;igual;
+70;B4;2026.11.162;4;plan;;tc_referencia;10.99;10.99;igual;
+70;B4;2026.11.162;4;installment;cuota:1;porcentaje;50;50;igual;100 × monto ÷ honorario
+70;B4;2026.11.162;4;installment;cuota:1;importe;36540.00;36540.00;igual;última cuota absorbe el residuo
+70;B4;2026.11.162;4;installment;cuota:1;moneda;BOB;BOB;igual;
+70;B4;2026.11.162;4;installment;cuota:1;fecha_acordada_facturacion;2026-07-01;2026-07-01;igual;E-03: conserva la fecha acordada del Legacy
+70;B4;2026.11.162;4;installment;cuota:1;fecha_acordada_pago;2026-08-12;2026-08-12;igual;E-03: conserva la fecha acordada del Legacy
+70;B4;2026.11.162;4;installment;cuota:1;tc_facturacion;10.99;10.99;igual;fijo: el del plan
+70;B4;2026.11.162;4;installment;cuota:1;tc_pago;10.99;10.99;igual;fijo: el del plan
+70;B4;2026.11.162;4;installment;cuota:2;porcentaje;40;40;igual;100 × monto ÷ honorario
+70;B4;2026.11.162;4;installment;cuota:2;importe;29232.00;29232.00;igual;última cuota absorbe el residuo
+70;B4;2026.11.162;4;installment;cuota:2;moneda;BOB;BOB;igual;
+70;B4;2026.11.162;4;installment;cuota:2;fecha_acordada_facturacion;2026-12-01;2026-12-21;update;fecha_del_contrato_R-22
+70;B4;2026.11.162;4;installment;cuota:2;fecha_acordada_pago;2027-01-12;2027-01-20;update;fecha_del_contrato_R-22
+70;B4;2026.11.162;4;installment;cuota:2;tc_facturacion;10.99;10.99;igual;fijo: el del plan
+70;B4;2026.11.162;4;installment;cuota:2;tc_pago;10.99;10.99;igual;fijo: el del plan
+70;B4;2026.11.162;4;installment;cuota:3;porcentaje;10;10;igual;100 × monto ÷ honorario
+70;B4;2026.11.162;4;installment;cuota:3;importe;7308.00;7308.00;igual;última cuota absorbe el residuo
+70;B4;2026.11.162;4;installment;cuota:3;moneda;BOB;BOB;igual;
+70;B4;2026.11.162;4;installment;cuota:3;fecha_acordada_facturacion;2027-02-01;2027-02-19;update;fecha_del_contrato_R-22
+70;B4;2026.11.162;4;installment;cuota:3;fecha_acordada_pago;2027-03-12;2027-03-21;update;fecha_del_contrato_R-22
+70;B4;2026.11.162;4;installment;cuota:3;tc_facturacion;10.99;10.99;igual;fijo: el del plan
+70;B4;2026.11.162;4;installment;cuota:3;tc_pago;10.99;10.99;igual;fijo: el del plan
+70;B4;2026.11.162;4;ot;;resultado;;cambia (4 campos);info;cambio de fondo con cuotas facturadas o cobradas
+70;B4;2026.21.089;4;plan;;dias_de_pago;30;30;igual;sin_dato_30
+70;B4;2026.21.089;4;plan;;modo_tc;fijo;fijo;igual;
+70;B4;2026.21.089;4;plan;;tc_referencia;10.99;10.99;igual;
+70;B4;2026.21.089;4;installment;cuota:1;porcentaje;50;60;update;100 × monto ÷ honorario
+70;B4;2026.21.089;4;installment;cuota:1;importe;9523.81;12000.00;update;última cuota absorbe el residuo
+70;B4;2026.21.089;4;installment;cuota:1;moneda;BOB;BOB;igual;
+70;B4;2026.21.089;4;installment;cuota:1;fecha_acordada_facturacion;2026-04-01;2026-04-01;igual;E-03: conserva la fecha acordada del Legacy
+70;B4;2026.21.089;4;installment;cuota:1;fecha_acordada_pago;2026-05-13;2026-05-13;igual;E-03: conserva la fecha acordada del Legacy
+70;B4;2026.21.089;4;installment;cuota:1;tc_facturacion;10.99;10.99;igual;fijo: el del plan
+70;B4;2026.21.089;4;installment;cuota:1;tc_pago;10.99;10.99;igual;fijo: el del plan
+70;B4;2026.21.089;4;installment;cuota:2;porcentaje;30;40;update;100 × monto ÷ honorario
+70;B4;2026.21.089;4;installment;cuota:2;importe;5714.29;8000.00;update;última cuota absorbe el residuo
+70;B4;2026.21.089;4;installment;cuota:2;moneda;BOB;BOB;igual;
+70;B4;2026.21.089;4;installment;cuota:2;fecha_acordada_facturacion;2026-05-01;2026-05-01;igual;E-03: conserva la fecha acordada del Legacy
+70;B4;2026.21.089;4;installment;cuota:2;fecha_acordada_pago;2026-06-12;2026-06-12;igual;E-03: conserva la fecha acordada del Legacy
+70;B4;2026.21.089;4;installment;cuota:2;tc_facturacion;10.99;10.99;igual;fijo: el del plan
+70;B4;2026.21.089;4;installment;cuota:2;tc_pago;10.99;10.99;igual;fijo: el del plan
+70;B4;2026.21.089;4;installment;cuota:3;baja;presente;;delete;cuota sobrante (solo pendiente sin vínculos)
+70;B4;2026.21.089;4;ot;;resultado;;cambia (5 campos);info;caso especial
+70;B4;2026.21.098;4;plan;;dias_de_pago;30;30;igual;base_calendario
+70;B4;2026.21.098;4;plan;;modo_tc;fijo;fijo;igual;
+70;B4;2026.21.098;4;plan;;tc_referencia;10.99;10.99;igual;
+70;B4;2026.21.098;4;installment;cuota:1;porcentaje;60;60;igual;100 × monto ÷ honorario
+70;B4;2026.21.098;4;installment;cuota:1;importe;40000.00;36000.00;update;última cuota absorbe el residuo
+70;B4;2026.21.098;4;installment;cuota:1;moneda;BOB;BOB;igual;
+70;B4;2026.21.098;4;installment;cuota:1;fecha_acordada_facturacion;2026-03-01;2026-03-01;igual;E-03: conserva la fecha acordada del Legacy
+70;B4;2026.21.098;4;installment;cuota:1;fecha_acordada_pago;2026-04-12;2026-04-12;igual;E-03: conserva la fecha acordada del Legacy
+70;B4;2026.21.098;4;installment;cuota:1;tc_facturacion;10.99;10.99;igual;fijo: el del plan
+70;B4;2026.21.098;4;installment;cuota:1;tc_pago;10.99;10.99;igual;fijo: el del plan
+70;B4;2026.21.098;4;installment;cuota:2;porcentaje;20;20;igual;100 × monto ÷ honorario
+70;B4;2026.21.098;4;installment;cuota:2;importe;13333.33;12000.00;update;última cuota absorbe el residuo
+70;B4;2026.21.098;4;installment;cuota:2;moneda;BOB;BOB;igual;
+70;B4;2026.21.098;4;installment;cuota:2;fecha_acordada_facturacion;2026-06-01;2026-06-01;igual;E-03: conserva la fecha acordada del Legacy
+70;B4;2026.21.098;4;installment;cuota:2;fecha_acordada_pago;2026-07-13;2026-07-13;igual;E-03: conserva la fecha acordada del Legacy
+70;B4;2026.21.098;4;installment;cuota:2;tc_facturacion;10.99;10.99;igual;fijo: el del plan
+70;B4;2026.21.098;4;installment;cuota:2;tc_pago;10.99;10.99;igual;fijo: el del plan
+70;B4;2026.21.098;4;installment;cuota:3;porcentaje;20;20;igual;100 × monto ÷ honorario
+70;B4;2026.21.098;4;installment;cuota:3;importe;13333.33;12000.00;update;última cuota absorbe el residuo
+70;B4;2026.21.098;4;installment;cuota:3;moneda;BOB;BOB;igual;
+70;B4;2026.21.098;4;installment;cuota:3;fecha_acordada_facturacion;2026-09-01;2026-11-15;update;dia_15_menos_plazo
+70;B4;2026.21.098;4;installment;cuota:3;fecha_acordada_pago;2026-10-13;2026-12-15;update;dia_15_menos_plazo
+70;B4;2026.21.098;4;installment;cuota:3;tc_facturacion;10.99;10.99;igual;fijo: el del plan
+70;B4;2026.21.098;4;installment;cuota:3;tc_pago;10.99;10.99;igual;fijo: el del plan
+70;B4;2026.21.098;4;ot;;resultado;;cambia (5 campos);info;caso especial
+70;B4;2026.21.103;4;plan;;dias_de_pago;30;30;igual;sin_dato_30
+70;B4;2026.21.103;4;plan;;modo_tc;fijo;fijo;igual;
+70;B4;2026.21.103;4;plan;;tc_referencia;6.96;6.96;igual;
+70;B4;2026.21.103;4;installment;cuota:1;porcentaje;50;36.589707;update;100 × monto ÷ honorario
+70;B4;2026.21.103;4;installment;cuota:1;importe;10000.00;44627.43;update;última cuota absorbe el residuo
+70;B4;2026.21.103;4;installment;cuota:1;moneda;USD;BOB;update;
+70;B4;2026.21.103;4;installment;cuota:1;fecha_acordada_facturacion;2026-07-01;2026-07-01;igual;E-03: conserva la fecha acordada del Legacy
+70;B4;2026.21.103;4;installment;cuota:1;fecha_acordada_pago;2026-08-12;2026-08-12;igual;E-03: conserva la fecha acordada del Legacy
+70;B4;2026.21.103;4;installment;cuota:1;tc_facturacion;6.96;6.96;igual;fijo: el del plan
+70;B4;2026.21.103;4;installment;cuota:1;tc_pago;6.96;6.96;igual;fijo: el del plan
+70;B4;2026.21.103;4;installment;cuota:2;porcentaje;50;63.410293;update;100 × monto ÷ honorario
+70;B4;2026.21.103;4;installment;cuota:2;importe;10000.00;77339.74;update;última cuota absorbe el residuo
+70;B4;2026.21.103;4;installment;cuota:2;moneda;USD;BOB;update;
+70;B4;2026.21.103;4;installment;cuota:2;fecha_acordada_facturacion;2026-10-01;2026-10-01;igual;E-03: conserva la fecha acordada del Legacy
+70;B4;2026.21.103;4;installment;cuota:2;fecha_acordada_pago;2026-11-12;2026-11-12;igual;E-03: conserva la fecha acordada del Legacy
+70;B4;2026.21.103;4;installment;cuota:2;tc_facturacion;6.96;6.96;igual;fijo: el del plan
+70;B4;2026.21.103;4;installment;cuota:2;tc_pago;6.96;6.96;igual;fijo: el del plan
+70;B4;2026.21.103;4;ot;;resultado;;cambia (6 campos);info;caso especial
+75;B3;2027.11.007;3;ot;;resultado;;sin_cambios;sin_cambio;cambio de fondo sin nada facturado
+75;B4;2026.11.154;4;installment;cuota:1;estado;Pending;Completed;update;transiciones: Invoiced → Completed
+75;B4;2026.11.154;4;installment;cuota:1;fecha_facturacion;;2026-07-10;update;fecha real de emisión (BASE)
+75;B4;2026.11.154;4;installment;cuota:1;fecha_vencimiento_pago;;2026-07-17;update;emisión + plazo en días calendario
+75;B4;2026.11.154;4;installment;cuota:1;fecha_pago_real;;2026-07-20;update;fecha real de cobro (BASE)
+75;B4;2026.11.154;4;installment;cuota:1;tc_facturacion;;10;update;base: T/C FECHA EMISION de la BASE
+75;B4;2026.11.154;4;installment;cuota:1;tc_pago;;10;update;TC de cobro = TC de facturación (R-07)
+75;B4;2026.11.154;4;installment;cuota:1;control_CA6_centavos;;0;info;
+75;B4;2026.11.154;4;installment;cuota:2;estado;Pending;Invoiced;update;transiciones: Invoiced
+75;B4;2026.11.154;4;installment;cuota:2;fecha_facturacion;;2026-09-02;update;fecha real de emisión (BASE)
+75;B4;2026.11.154;4;installment;cuota:2;fecha_vencimiento_pago;;2026-09-09;update;emisión + plazo en días calendario
+75;B4;2026.11.154;4;installment;cuota:2;fecha_pago_real;;;igual;fecha real de cobro (BASE)
+75;B4;2026.11.154;4;installment;cuota:2;tc_facturacion;;10;update;base: T/C FECHA EMISION de la BASE
+75;B4;2026.11.154;4;installment;cuota:2;tc_pago;;;igual;TC de cobro = TC de facturación (R-07)
+75;B4;2026.11.154;4;installment;cuota:2;control_CA6_centavos;;0;info;
+75;B4;2026.11.154;4;ot;;resultado;;cambia (10 campos);info;cambio de fondo con cuotas facturadas o cobradas
+75;B4;2026.11.162;4;installment;cuota:1;estado;Pending;Completed;update;transiciones: Invoiced → Completed
+75;B4;2026.11.162;4;installment;cuota:1;fecha_facturacion;;2026-07-27;update;fecha real de emisión (BASE)
+75;B4;2026.11.162;4;installment;cuota:1;fecha_vencimiento_pago;;2026-08-26;update;emisión + plazo en días calendario
+75;B4;2026.11.162;4;installment;cuota:1;fecha_pago_real;;2026-07-31;update;fecha real de cobro (BASE)
+75;B4;2026.11.162;4;installment;cuota:1;tc_facturacion;10.99;10.99;igual;OT en BOB: el del plan
+75;B4;2026.11.162;4;installment;cuota:1;tc_pago;10.99;10.99;igual;TC de cobro = TC de facturación (R-07)
+75;B4;2026.11.162;4;ot;;resultado;;cambia (4 campos);info;cambio de fondo con cuotas facturadas o cobradas
+75;B4;2026.21.089;4;installment;cuota:1;estado;Pending;Completed;update;transiciones: Invoiced → Completed
+75;B4;2026.21.089;4;installment;cuota:1;fecha_facturacion;;2026-04-08;update;fecha real de emisión (BASE)
+75;B4;2026.21.089;4;installment;cuota:1;fecha_vencimiento_pago;;2026-05-08;update;emisión + plazo en días calendario
+75;B4;2026.21.089;4;installment;cuota:1;fecha_pago_real;;2026-02-26;update;fecha real de cobro (BASE)
+75;B4;2026.21.089;4;installment;cuota:1;tc_facturacion;10.99;10.99;igual;OT en BOB: el del plan
+75;B4;2026.21.089;4;installment;cuota:1;tc_pago;10.99;10.99;igual;TC de cobro = TC de facturación (R-07)
+75;B4;2026.21.089;4;installment;cuota:2;estado;Pending;Completed;update;transiciones: Invoiced → Completed
+75;B4;2026.21.089;4;installment;cuota:2;fecha_facturacion;;2026-04-08;update;fecha real de emisión (BASE)
+75;B4;2026.21.089;4;installment;cuota:2;fecha_vencimiento_pago;;2026-05-08;update;emisión + plazo en días calendario
+75;B4;2026.21.089;4;installment;cuota:2;fecha_pago_real;;2026-02-26;update;fecha real de cobro (BASE)
+75;B4;2026.21.089;4;installment;cuota:2;tc_facturacion;10.99;10.99;igual;OT en BOB: el del plan
+75;B4;2026.21.089;4;installment;cuota:2;tc_pago;10.99;10.99;igual;TC de cobro = TC de facturación (R-07)
+75;B4;2026.21.089;4;installment;cuota:2;fechas_heredadas;;1;info;R-21: toma las fechas de la primera fila de la OT
+75;B4;2026.21.089;4;ot;;resultado;;cambia (8 campos);info;caso especial
+75;B4;2026.21.098;4;installment;cuota:1;estado;Pending;Completed;update;transiciones: Invoiced → Completed
+75;B4;2026.21.098;4;installment;cuota:1;fecha_facturacion;;2026-03-20;update;fecha real de emisión (BASE)
+75;B4;2026.21.098;4;installment;cuota:1;fecha_vencimiento_pago;;2026-04-19;update;emisión + plazo en días calendario
+75;B4;2026.21.098;4;installment;cuota:1;fecha_pago_real;;2026-03-20;update;fecha real de cobro (BASE)
+75;B4;2026.21.098;4;installment;cuota:1;tc_facturacion;10.99;10.99;igual;OT en BOB: el del plan
+75;B4;2026.21.098;4;installment;cuota:1;tc_pago;10.99;10.99;igual;TC de cobro = TC de facturación (R-07)
+75;B4;2026.21.098;4;installment;cuota:2;estado;Pending;Completed;update;transiciones: Invoiced → Completed
+75;B4;2026.21.098;4;installment;cuota:2;fecha_facturacion;;2026-03-20;update;fecha real de emisión (BASE)
+75;B4;2026.21.098;4;installment;cuota:2;fecha_vencimiento_pago;;2026-04-19;update;emisión + plazo en días calendario
+75;B4;2026.21.098;4;installment;cuota:2;fecha_pago_real;;2026-03-20;update;fecha real de cobro (BASE)
+75;B4;2026.21.098;4;installment;cuota:2;tc_facturacion;10.99;10.99;igual;OT en BOB: el del plan
+75;B4;2026.21.098;4;installment;cuota:2;tc_pago;10.99;10.99;igual;TC de cobro = TC de facturación (R-07)
+75;B4;2026.21.098;4;note;cuota:3|servicio_no_terminara;texto;;El servicio no se terminará según Contabilidad (19/11/2026).;insert;R-19
+75;B4;2026.21.098;4;ot;;resultado;;cambia (9 campos);info;caso especial
+75;B4;2026.21.103;4;installment;cuota:1;estado;Pending;Completed;update;transiciones: Invoiced → Completed
+75;B4;2026.21.103;4;installment;cuota:1;fecha_facturacion;;2026-07-20;update;fecha real de emisión (BASE)
+75;B4;2026.21.103;4;installment;cuota:1;fecha_vencimiento_pago;;2026-08-19;update;emisión + plazo en días calendario
+75;B4;2026.21.103;4;installment;cuota:1;fecha_pago_real;;2026-08-28;update;fecha real de cobro (BASE)
+75;B4;2026.21.103;4;installment;cuota:1;tc_facturacion;6.96;6.96;igual;OT en BOB: el del plan
+75;B4;2026.21.103;4;installment;cuota:1;tc_pago;6.96;6.96;igual;TC de cobro = TC de facturación (R-07)
+75;B4;2026.21.103;4;installment;cuota:2;estado;Pending;Completed;update;transiciones: Invoiced → Completed
+75;B4;2026.21.103;4;installment;cuota:2;fecha_facturacion;;2026-10-12;update;fecha real de emisión (BASE)
+75;B4;2026.21.103;4;installment;cuota:2;fecha_vencimiento_pago;;2026-11-11;update;emisión + plazo en días calendario
+75;B4;2026.21.103;4;installment;cuota:2;fecha_pago_real;;2026-11-06;update;fecha real de cobro (BASE)
+75;B4;2026.21.103;4;installment;cuota:2;tc_facturacion;6.96;6.96;igual;OT en BOB: el del plan
+75;B4;2026.21.103;4;installment;cuota:2;tc_pago;6.96;6.96;igual;TC de cobro = TC de facturación (R-07)
+75;B4;2026.21.103;4;note;cuota:1|contrato_eur;texto;;"Contrato en EUR 11.300; factura en bolivianos con el T/C InforEuro del euro de 20/07/2026: 7,89866.";insert;E-11
+75;B4;2026.21.103;4;note;cuota:2|contrato_eur;texto;;"Contrato en EUR 11.300; factura en bolivianos con el T/C InforEuro del euro de 12/10/2026: 13,68845.";insert;E-11
+75;B4;2026.21.103;4;ot;;resultado;;cambia (10 campos);info;caso especial
+80;B3;2027.11.007;3;ot;;resultado;;sin_cambios;sin_cambio;cambio de fondo sin nada facturado
+80;B4;2026.11.154;4;ot;;resultado;;sin_cambios;sin_cambio;cambio de fondo con cuotas facturadas o cobradas
+80;B4;2026.11.162;4;reschedule;cuota:2;fecha_vigente_facturacion;;2027-02-13;update;"el contrato fija el 21/12/2026; Contabilidad proyecta marzo de 2027"
+80;B4;2026.11.162;4;reschedule;cuota:2;fecha_vigente_pago;;2027-03-15;update;"el contrato fija el 21/12/2026; Contabilidad proyecta marzo de 2027"
+80;B4;2026.11.162;4;reschedule;cuota:2;motivo;;Según proyección de Contabilidad (BASE 18/11/2026).;insert;R-22
+80;B4;2026.11.162;4;reschedule;cuota:3;fecha_vigente_facturacion;;2027-03-16;update;"el contrato fija el 19/02/2027; Contabilidad proyecta abril de 2027"
+80;B4;2026.11.162;4;reschedule;cuota:3;fecha_vigente_pago;;2027-04-15;update;"el contrato fija el 19/02/2027; Contabilidad proyecta abril de 2027"
+80;B4;2026.11.162;4;reschedule;cuota:3;motivo;;Según proyección de Contabilidad (BASE 18/11/2026).;insert;R-22
+80;B4;2026.11.162;4;ot;;resultado;;cambia (6 campos);info;cambio de fondo con cuotas facturadas o cobradas
+80;B4;2026.21.089;4;ot;;resultado;;sin_cambios;sin_cambio;caso especial
+80;B4;2026.21.098;4;ot;;resultado;;sin_cambios;sin_cambio;caso especial
+80;B4;2026.21.103;4;ot;;resultado;;sin_cambios;sin_cambio;caso especial

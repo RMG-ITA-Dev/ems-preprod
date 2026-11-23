@@ -1,18 +1,22 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { KNOWN_REFS, localIsoDate } from "../fase1-db.mjs";
+import { LOT_IDS, LOT_LETTERS, PHASES, REFS, STEP_NAMES, hasBash as hasGitBash, lotPhrases, makeInstall, posix } from "./ajuste-runbook-harness";
 
 const dir = path.resolve(__dirname, "../runbook");
 const scripts = readdirSync(dir).filter((name) => name.endsWith(".sh")).sort();
 const read = (name: string) => readFileSync(path.join(dir, name), "utf8");
+// Texto de una función de lib.sh (desde «nombre() {» hasta su «}» en la columna 0): sirve para probar lo que ahora vive en la biblioteca y no en el paso.
+const fnText = (fn: string) => { const lib = read("lib.sh").replace(/\r\n/g, "\n"); const start = lib.indexOf(`${fn}() {`); return start < 0 ? "" : lib.slice(start, lib.indexOf("\n}\n", start) + 3); };
 const hasBash = (() => { try { execFileSync("bash", ["-c", "true"], { stdio: "ignore" }); return true; } catch { return false; } })();
 
 describe("runbook ETL F1→F3: guardas estáticas", () => {
-  it("existen los pasos 00–50, la biblioteca y el orquestador", () => {
-    expect(scripts).toEqual(["00-preflight.sh", "10-reset.sh", "11-recover-reset.sh", "15-crones.sh", "20-f1.sh", "30-f2.sh", "35-bajas.sh", "40-f3.sh", "50-reconcile.sh", "lib.sh", "run.sh"]);
+  it("existen los pasos 00–50 y 60–85 del ajuste, la biblioteca y el orquestador", () => {
+    expect(scripts).toEqual(["00-preflight.sh", "10-reset.sh", "11-recover-reset.sh", "15-crones.sh", "20-f1.sh", "30-f2.sh", "35-bajas.sh", "40-f3.sh", "50-reconcile.sh",
+      "60-ajuste-preflight.sh", "65-ajuste-honorarios.sh", "70-ajuste-plan.sh", "75-ajuste-cobranza.sh", "80-ajuste-reprogramacion.sh", "85-ajuste-cierre.sh", "lib.sh", "run.sh"]);
   });
   it.skipIf(!hasBash)("todos los scripts pasan bash -n", () => {
     for (const name of scripts) expect(() => execFileSync("bash", ["-n", path.join(dir, name)], { stdio: "pipe" }), name).not.toThrow();
@@ -41,7 +45,7 @@ describe("runbook ETL F1→F3: guardas estáticas", () => {
     expect(read("11-recover-reset.sh")).toContain('drop_phrase="DROP fund_request_number_seq ${PROJECT_REF}"');
     expect(read("11-recover-reset.sh")).toContain('rb_confirm "BORRAR CUENTAS AUTH ${PROJECT_REF}"');
     // Contrato: todo paso que se conecta al destino pide la frase de la ventana (la que exporta ETL_PRODUCTION_ENABLE) antes de tocar nada; solo el preflight es de solo lectura.
-    for (const step of ["10-reset.sh", "11-recover-reset.sh", "15-crones.sh", "20-f1.sh", "30-f2.sh", "35-bajas.sh", "40-f3.sh", "50-reconcile.sh"]) {
+    for (const step of ["10-reset.sh", "11-recover-reset.sh", "15-crones.sh", "20-f1.sh", "30-f2.sh", "35-bajas.sh", "40-f3.sh", "50-reconcile.sh", "65-ajuste-honorarios.sh", "70-ajuste-plan.sh", "75-ajuste-cobranza.sh", "80-ajuste-reprogramacion.sh"]) {
       expect(read(step), step).toMatch(/^rb_confirm_window\s*$/m);
     }
     expect(read("run.sh")).toMatch(/\[\[ "\$ENV_NAME" != "local" && "\$n" != "00" \]\]/);
@@ -51,14 +55,16 @@ describe("runbook ETL F1→F3: guardas estáticas", () => {
   // Reviews de Codex y Greptile (PR #428): producción debe poder correr desde la rama de referencia; por política (docs/operations.md) esa rama es main, y development
   // solo vale como EXCEPCIÓN declarada de forma explícita (ETL_PRODUCTION_BASE_BRANCH=development) mientras main esté protegido. Local y Test siguen exigiendo feat/ETL.
   it("el pre-vuelo acepta feat/ETL en todos los destinos y la rama de referencia solo en producción (main por defecto)", () => {
-    const pre = read("00-preflight.sh");
+    const pre = read("00-preflight.sh"); const guards = fnText("rb_repo_guards");
     expect(pre).toContain('PROD_BASE="${ETL_PRODUCTION_BASE_BRANCH:-main}"');
-    expect(pre).toContain('if [[ "$branch" == "feat/ETL" || ( "$ENV_NAME" == "production" && "$branch" == "$PROD_BASE" ) ]]');
-    expect(pre).toContain('[[ "$PROD_BASE" == "main" || "$PROD_BASE" == "development" ]]');
-    expect(pre).toContain("EXCEPCIÓN DECLARADA");
+    expect(pre).toContain("rb_repo_guards;");                                       // el 00 usa la función compartida, no su propia copia
+    expect(pre).not.toContain('git rev-parse --abbrev-ref HEAD');
+    expect(guards).toContain('if [[ "$branch" == "feat/ETL" || ( "$ENV_NAME" == "production" && "$branch" == "$PROD_BASE" ) ]]');
+    expect(guards).toContain('[[ "$PROD_BASE" == "main" || "$PROD_BASE" == "development" ]]');
+    expect(guards).toContain("EXCEPCIÓN DECLARADA");
   });
   it.skipIf(!hasBash)("la regla de rama del pre-vuelo: main por defecto; development solo con la excepción declarada; nunca en Test ni en local", () => {
-    const line = read("00-preflight.sh").split(/\r?\n/).find((l) => l.startsWith('if [[ "$branch" == "feat/ETL"')) ?? "";
+    const line = fnText("rb_repo_guards").split(/\r?\n/).map((l) => l.trim()).find((l) => l.startsWith('if [[ "$branch" == "feat/ETL"')) ?? "";
     const cond = line.replace(/^if /, "").replace(/; then[\s\S]*$/, "");
     expect(cond).toMatch(/^\[\[ .* \]\]$/);
     const accepts = (env: string, branch: string, base = "main") => {
@@ -141,8 +147,7 @@ describe("runbook ETL F1→F3: guardas estáticas", () => {
   });
   // Review de Codex (PR #428): `HEAD == origin/<rama>` comparaba contra una referencia local vieja; ahora se hace `git fetch` antes de comparar.
   it.skipIf(!hasBash)("el pre-vuelo actualiza origin antes de comparar HEAD: un origin local viejo no hace pasar código desactualizado", () => {
-    const pre = read("00-preflight.sh");
-    const section = pre.slice(pre.indexOf('branch="$(git rev-parse --abbrev-ref HEAD)"'), pre.indexOf('migs="$(ls supabase/migrations'));
+    const section = fnText("rb_repo_guards");                                    // la misma función que usan el 00 y los pasos 60–85 fuera de local
     expect(section).toContain('git fetch -q origin "$branch"');
     expect(section.indexOf("git fetch -q origin")).toBeLessThan(section.indexOf('git rev-parse --verify -q "origin/${branch}"'));
     const tmp = mkdtempSync(path.join(os.tmpdir(), "etl-git-"));
@@ -150,7 +155,7 @@ describe("runbook ETL F1→F3: guardas estáticas", () => {
     const g = "git -c user.name=t -c user.email=t@t";
     sh(`git init -q --bare remote.git && git clone -q remote.git a 2>/dev/null && cd a && git checkout -q -b feat/ETL && echo 1 > f && git add f && ${g} commit -qm 1 && git push -q origin feat/ETL && git push -q origin HEAD:main && git push -q origin HEAD:development`);
     sh(`git clone -q remote.git b 2>/dev/null && cd b && git checkout -q feat/ETL && echo 2 >> f && ${g} commit -qam 2 && git push -q origin feat/ETL`);
-    const run = (env: string, extra = "") => sh(`rb_pass() { echo "PASS $*"; }; rb_warn() { echo "WARN $*"; }; rb_info() { :; }; ${extra ? `${extra}; ` : ""}ENV_NAME=${env}; fail=0; ${section}\necho "FAIL=$fail"`, path.join(tmp, "a"));
+    const run = (env: string, extra = "") => sh(`rb_pass() { echo "PASS $*"; }; rb_warn() { echo "WARN $*"; }; rb_info() { :; }; ${section}\n${extra ? `${extra}; ` : ""}ENV_NAME=${env}; rb_repo_guards; echo "FAIL=$RB_GUARD_FAIL"`, path.join(tmp, "a"));
     // El remoto avanzó (commit 2) y el origin/feat/ETL de «a» sigue en el commit 1: sin fetch, HEAD == origin/feat/ETL pasaría.
     const stale = run("production");
     expect(stale).toContain("FAIL=1");
@@ -348,7 +353,8 @@ describe("runbook ETL F1→F3: guardas estáticas", () => {
   // A-03 (12/11/2026): `run.sh` no encadenaba la pausa de crones; tras el reset (10) los `notif-%` vuelven a nacer activos.
   it("run.sh encadena la pausa de crones (15) después del reset (10) y antes de F1 (20)", () => {
     const steps = /steps=\(([^)]*)\)/.exec(read("run.sh"))?.[1].trim().split(/\s+/) ?? [];
-    expect(steps).toEqual(["00-preflight", "10-reset", "15-crones", "20-f1", "30-f2", "35-bajas", "40-f3", "50-reconcile"]);
+    expect(steps).toEqual(STEP_NAMES);
+    expect(steps.slice(0, 8)).toEqual(["00-preflight", "10-reset", "15-crones", "20-f1", "30-f2", "35-bajas", "40-f3", "50-reconcile"]);
     for (const step of steps) expect(scripts, step).toContain(`${step}.sh`);
   });
   // R403-02: F2 y F3 verifican (solo lectura) que los crones notif-% estén pausados aunque el paso se reanude o se ejecute suelto, sin pausarlos ni reactivarlos ellos.
@@ -414,4 +420,381 @@ describe("runbook ETL F1→F3: guardas estáticas", () => {
     expect(read("lib.sh")).toContain("EXPECTED_MIGRATIONS=61");
     for (const name of scripts) expect(read(name), name).not.toMatch(/supabase\/migrations\/[^\s"']*\.sql["']?\s*>/);
   });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+// Ajuste contractual de las 71 OT de Pelaez (pasos 60–85; bugs/plan_pagos/plan_v2.md §4 y T8 de §9). Las guardas estáticas leen los scripts; las dinámicas ejecutan los
+// scripts REALES (lib.sh incluido) con dobles de las consolas, de psql y de supabase (ajuste-runbook-harness.ts): nada toca una base ni la red.
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+const writerSteps = [["65", "65-ajuste-honorarios.sh"], ["70", "70-ajuste-plan.sh"], ["75", "75-ajuste-cobranza.sh"], ["80", "80-ajuste-reprogramacion.sh"]] as const;
+const stepCode = (name: string) => read(name).split(/\r?\n/).filter((line) => !/^\s*#/.test(line)).join("\n");
+
+describe("ajuste contractual: guardas estáticas de los pasos 60–85", () => {
+  it("run.sh registra 60–85 después del 50 y conserva TO=\"50\" como fin predeterminado", () => {
+    const run = read("run.sh");
+    expect(run).toContain('TO="50"');
+    expect(run).toMatch(/steps=\(00-preflight 10-reset 15-crones 20-f1 30-f2 35-bajas 40-f3 50-reconcile 60-ajuste-preflight 65-ajuste-honorarios 70-ajuste-plan 75-ajuste-cobranza 80-ajuste-reprogramacion 85-ajuste-cierre\)/);
+    // sin --to la corrida termina en 50; solo un --from posterior al 50 la extiende hasta 85
+    expect(run).toContain('if [[ "$TO_GIVEN" == "0" && "$FROM" > "50" ]]; then TO="85"; fi');
+    expect(run).toMatch(/\[--to 50\|85\]/);
+  });
+
+  it("lib.sh crea el estado privado del ajuste, exporta su entorno y nunca exporta la ventana del ajuste", () => {
+    const lib = read("lib.sh");
+    expect(lib).toContain('mkdir -p "$STATE_BASE_POSIX"/{f1,f2,f3,logs,ajuste}');
+    expect(lib).toContain('export ETL_AJUSTE_STATE_DIR="$(rb_win_path "$STATE_BASE_POSIX/ajuste")" ETL_AJUSTE_ENV="$ENV_NAME" ETL_AJUSTE_RUN_ID="$RUN_ID"');
+    // lo heredado de otra terminal no cuenta: la ventana y los refs de la consola se borran al preparar el destino
+    expect(lib).toContain("unset ETL_AJUSTE_WINDOW_CONFIRMED ETL_AJUSTE_REF_TEST ETL_AJUSTE_REF_PRODUCTION");
+    expect(lib).not.toMatch(/export [^\n]*ETL_AJUSTE_WINDOW_CONFIRMED/);
+    // helpers: mismo mapeo de códigos que rb_etl y --dry-run como rb_etl_mut
+    expect(lib).toContain('node scripts/etl/ajuste-contractual.mjs "$cmd" "$@"');
+    expect(lib).toContain("BLOQUEADO (exit 2)"); expect(lib).toContain("RECONCILIACION_REQUERIDA (exit 3)");
+    expect(lib).toMatch(/rb_ajuste_mut\(\) \{ if \[\[ "\$DRY_RUN" == "1" \]\]; then rb_info "DRY-RUN ajuste \$\*"; else rb_ajuste "\$@"; fi; \}/);
+    // la consola escribe sus artefactos fuera del repositorio: el estado del ajuste cuelga del mismo directorio protegido de F1–F3
+    expect(lib).toMatch(/case "\$resolved" in "\$REPO_ROOT"\*\) rb_die "el directorio de estado no puede estar dentro del repositorio"/);
+  });
+
+  it("65, 70, 75 y 80 (escriben): argumentos, ventana, ref exportado solo después de la frase, crones pausados y la fase del lote; sin reintentos del COMMIT", () => {
+    for (const [phase, name] of writerSteps) {
+      const code = stepCode(name);
+      const at = (needle: string) => code.indexOf(needle);
+      const confirm = code.search(/^rb_confirm_window\s*$/m);
+      expect(confirm, name).toBeGreaterThan(-1);
+      expect(at("rb_ajuste_phase_args"), name).toBeGreaterThan(-1);
+      expect(at("rb_ajuste_phase_args"), `${name}: valida los argumentos antes de pedir la frase`).toBeLessThan(confirm);
+      expect(at('export ETL_AJUSTE_WINDOW_CONFIRMED="$PROJECT_REF"'), name).toBeGreaterThan(confirm);
+      expect(at("rb_require_crons_paused"), name).toBeGreaterThan(at('export ETL_AJUSTE_WINDOW_CONFIRMED="$PROJECT_REF"'));
+      expect(at(`rb_ajuste_phase ${phase}`), name).toBeGreaterThan(at("rb_require_crons_paused"));
+      expect(code, name).toContain("RB_NEED_AUTH=0");
+      expect(code, name).not.toMatch(/--force|retry|reintent/i);
+    }
+    const lib = read("lib.sh");
+    // las frases de aprobación y de COMMIT ligan la orden al SHA exacto del archivo revisado
+    expect(lib).toContain('rb_confirm "APRUEBO ${lot} ${sha:0:12}"');
+    expect(lib).toContain('rb_confirm "COMMIT ${lot} ${sqlsha:0:12}"');
+    // la consola concilia la relectura al terminar el COMMIT; un exit 3 no se reintenta y manda a --resolve
+    const commit = lib.slice(lib.indexOf('rb_ajuste_run apply --lot "$lot" --mode commit'), lib.indexOf("# 4. Relectura conciliada"));
+    expect(commit.match(/--mode commit/g)).toHaveLength(1);
+    expect(commit).toMatch(/3\) rb_die [^\n]*NO se reintenta[^\n]*--resolve/);
+    expect(lib.indexOf('rb_confirm "COMMIT ${lot}')).toBeLessThan(lib.indexOf('rb_ajuste_run apply --lot "$lot" --mode commit'));
+    expect(lib.indexOf('rb_ajuste apply --lot "$lot" --mode rollback')).toBeLessThan(lib.indexOf('rb_confirm "COMMIT ${lot}'));
+  });
+
+  it("60 y 85 son de solo lectura: no aceptan, no generan SQL ni aplican, no exportan la ventana del ajuste y solo producción pide la frase (la consola la exige para conectar)", () => {
+    for (const name of ["60-ajuste-preflight.sh", "85-ajuste-cierre.sh"]) {
+      const code = stepCode(name);
+      expect(code, name).not.toMatch(/\b(accept|sql|apply)\b/);
+      expect(code, name).not.toContain("ETL_AJUSTE_WINDOW_CONFIRMED");
+      expect(code, name).toContain('if [[ "$ENV_NAME" == "production" ]]; then rb_confirm_window; fi');
+      expect(code, name).not.toMatch(/^rb_confirm_window\s*$/m);
+      const confirm = code.indexOf("then rb_confirm_window; fi");
+      const firstUse = code.search(/\brb_(ajuste_mut|etl_mut|require_crons_paused|psql|scalar)\b/);
+      expect(confirm, `${name}: usa el destino antes de la frase de producción`).toBeLessThan(firstUse);
+    }
+    const sixty = stepCode("60-ajuste-preflight.sh");
+    expect(sixty).toContain("rb_require_crons_paused");
+    expect(sixty).toContain('[[ -f "$F3_CONFIG" ]] || rb_die');
+    expect(sixty).toContain('rb_ajuste_mut expected --f3-config "$(rb_win_path "$F3_CONFIG")"');
+    expect(sixty.indexOf("rb_ajuste_mut snapshot")).toBeLessThan(sixty.indexOf("rb_ajuste_mut preflight"));
+    expect(sixty.indexOf("rb_ajuste_mut preflight")).toBeLessThan(sixty.indexOf("rb_ajuste_mut expected"));
+    expect(sixty).toContain('[[ -f "$AJUSTE_DIR/antes.json" ]]');   // la preimagen es única: si existe no se pide otra
+  });
+
+  it("85 nunca escribe sobre la línea base legacy: referencia obligatoria fuera de local, registro solo en local, ruta explícita, nueva y copia con cp -n", () => {
+    const code = stepCode("85-ajuste-cierre.sh");
+    expect(code).toContain('[[ -n "${ETL_BASELINE_FINGERPRINT:-}" ]] || rb_die "ETL_BASELINE_FINGERPRINT es obligatoria fuera de local');
+    expect(code).toContain('[[ "$RECORD" != "1" || "$ENV_NAME" == "local" ]] || rb_die');
+    expect(code).toContain('cp -n "$FP_NOW" "$OUT"');
+    expect(code).not.toMatch(/\bcp (?!-n)/);
+    expect(code).not.toMatch(/\b(mv|rm|ln|tee)\b[^\n]*(FP_LEGACY|ETL_BASELINE_FINGERPRINT|FP_DEFAULT)/);
+    expect(code).not.toMatch(/ETL_BASELINE_FINGERPRINT=/);       // el paso lee la referencia; nunca la asigna
+    expect(code).not.toMatch(/>\s*"?\$\{?(FP_LEGACY|FP_DEFAULT|ETL_BASELINE_FINGERPRINT)/);
+    expect(code).toContain("ETL_AJUSTE_BASELINE_OUT");
+    // las protecciones corren antes de cualquier orden de la consola
+    expect(code.indexOf('[[ ! -e "$OUT" ]]')).toBeLessThan(code.indexOf("rb_ajuste_mut close"));
+    expect(code.indexOf("--record-contractual-baseline solo se admite con --env local")).toBeLessThan(code.indexOf("rb_ajuste_mut close"));
+    expect(code.indexOf("rb_ajuste_mut close")).toBeLessThan(code.indexOf("rb_etl_mut 3 fingerprint"));
+    expect(code.indexOf("rb_etl_mut 3 fingerprint")).toBeLessThan(code.indexOf("fingerprint-diff"));
+    expect(read("lib.sh")).toMatch(/4[)] rb_die "L9: línea base legacy INCOMPATIBLE/); expect(code).toContain("rb_ajuste_l9_diff \"$FP_LEGACY\" \"$FP_NOW\" declared");
+  });
+
+  it("50 se niega a repetirse sobre una instalación ajustada o con un COMMIT sin resolver, antes de toda conciliación, leyendo el journal con node", () => {
+    const code = stepCode("50-reconcile.sh");
+    const guard = code.indexOf('AJUSTE_JOURNAL="$STATE_BASE_POSIX/ajuste/journal.json"');
+    expect(guard).toBeGreaterThan(code.indexOf("rb_confirm_window"));
+    expect(guard).toBeLessThan(code.indexOf("rb_etl 3 reconcile-legacy"));
+    expect(guard).toBeLessThan(code.indexOf("2. Segunda pasada de F3"));
+    expect(guard).toBeLessThan(code.indexOf("rb_etl 3 fingerprint"));
+    const block = code.slice(guard, code.indexOf('rb_info "1. Conciliación'));
+    expect(block).toContain("steps?.commit"); expect(block).toContain("commitIntent");
+    expect(block).toContain("reiniciar desde el paso 00 con un run-id nuevo"); expect(block).toContain("línea base legacy");
+    expect(block).not.toMatch(/\bgrep\b|\bsed\b|\bawk\b/);
+  });
+});
+
+describe.skipIf(!hasGitBash)("ajuste contractual: orquestación de los pasos 60–85 con dobles (sin base de datos)", () => {
+  // Cada lote cerrado emite estas cinco órdenes, en este orden; los lotes de una fase van A → B2 → B3 → B4 (E-19).
+  const lotSteps = (lot: string) => [`accept:${lot}`, `sql:${lot}`, `apply:rollback:${lot}`, `apply:commit:${lot}`, `apply:repeat:${lot}`];
+  const lotsOf = (phase: string, letters: readonly string[] = LOT_LETTERS) => letters.map((letter) => `${phase}-${letter}`);
+  const withConfig = (inst: ReturnType<typeof makeInstall>, env = "local", run = "e1") => { inst.writeF3Config(env, run); };
+  const bashExe = process.platform === "win32" ? "C:/Program Files/Git/bin/bash.exe" : "bash";
+
+  it("run.sh: sin --to termina en 50; 60–85 solo corren con --to 85 o --from 60", () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), "ajuste-run-"));
+    const log = path.join(tmp, "pasos.log").replace(/\\/g, "/");
+    writeFileSync(path.join(tmp, "run.sh"), read("run.sh"));
+    for (const step of STEP_NAMES) writeFileSync(path.join(tmp, `${step}.sh`), `#!/usr/bin/env bash\necho "${step}" >> "${log}"\n`);
+    const ran = (...args: string[]) => {
+      writeFileSync(log, "");
+      execFileSync(bashExe, [path.join(tmp, "run.sh"), "--env", "local", ...args], { stdio: "pipe" });
+      return readFileSync(log, "utf8").split("\n").filter(Boolean);
+    };
+    const firstEight = STEP_NAMES.slice(0, 8); const ajuste = STEP_NAMES.slice(8);
+    expect(ran()).toEqual(firstEight);                                                  // fin predeterminado: 50
+    expect(ran("--from", "40")).toEqual(["40-f3", "50-reconcile"]);                     // desde un paso ≤ 50 sigue terminando en 50
+    expect(ran("--to", "50")).toEqual(firstEight);
+    expect(ran("--to", "85")).toEqual(STEP_NAMES);
+    expect(ran("--from", "60", "--to", "85")).toEqual(ajuste);
+    expect(ran("--from", "60")).toEqual(ajuste);                                        // desde 60, sin --to, llega hasta 85
+    expect(ran("--from", "65", "--to", "70")).toEqual(["65-ajuste-honorarios", "70-ajuste-plan"]);
+    expect(ran("--from", "50", "--to", "60")).toEqual(["50-reconcile", "60-ajuste-preflight"]);
+    for (const step of ajuste) expect(ran("--from", step.slice(0, 2), "--to", step.slice(0, 2))).toEqual([step]);
+  }, 120_000);
+
+  it("60: snapshot, preflight y expected --f3-config en ese orden; si antes.json ya existe lo conserva y sigue", () => {
+    const inst = makeInstall(); withConfig(inst);
+    const first = inst.run("60-ajuste-preflight.sh");
+    expect(first.code, first.out).toBe(0);
+    expect(inst.keys()).toEqual(["snapshot", "preflight", "expected"]);
+    const expected = inst.calls()[2];
+    expect(expected.args[0]).toBe("--f3-config"); expect(path.basename(expected.args[1])).toBe("fase3.local-e1.config.json");
+    for (const lot of LOT_IDS) expect(first.out).toMatch(new RegExp(`${lot}: 1 OT, 1 filas, 1 escrituras · sha256 [0-9a-f]{12}`));
+    expect(first.out).toContain("APRUEBO <lote> <12 primeros hex del SHA>");
+    expect(first.out).toContain("no escribe sin esa frase");
+    // segunda vez: la preimagen es única (la consola la rechazaría): no se vuelve a pedir
+    inst.resetCalls();
+    const second = inst.run("60-ajuste-preflight.sh");
+    expect(second.code, second.out).toBe(0);
+    expect(second.out).toContain("antes.json ya existe");
+    expect(inst.keys()).toEqual(["preflight", "expected"]);
+  }, 120_000);
+
+  it("60 falla (exit ≠ 0) si falta la configuración F3, si el preflight o el esperado fallan, o si hay crones notif-% activos; y no acepta argumentos ajenos", () => {
+    const missing = makeInstall();
+    const noConfig = missing.run("60-ajuste-preflight.sh");
+    expect(noConfig.code).not.toBe(0); expect(noConfig.out).toMatch(/falta la configuración F3/); expect(missing.keys()).toEqual([]);
+
+    const pre = makeInstall(); withConfig(pre);
+    const badPre = pre.run("60-ajuste-preflight.sh", { behavior: { preflightOk: false } });
+    expect(badPre.code).not.toBe(0); expect(badPre.out).toMatch(/BLOQUEADO \(exit 2\)/);
+    expect(pre.keys()).toEqual(["snapshot", "preflight"]);                               // expected no corre sobre un preflight en rojo
+
+    const exp = makeInstall(); withConfig(exp);
+    const badExp = exp.run("60-ajuste-preflight.sh", { behavior: { findings: 2 } });
+    expect(badExp.code).not.toBe(0); expect(badExp.out).toMatch(/BLOQUEADO \(exit 2\)/);
+    expect(exp.keys()).toEqual(["snapshot", "preflight", "expected"]);
+
+    const crons = makeInstall(); withConfig(crons);
+    const active = crons.run("60-ajuste-preflight.sh", { vars: { FAKE_CRON_ACTIVE: "3" } });
+    expect(active.code).not.toBe(0); expect(active.out).toMatch(/quedan 3 crones notif-% activos/); expect(crons.keys()).toEqual([]);
+
+    const extra = makeInstall(); withConfig(extra);
+    const unknown = extra.run("60-ajuste-preflight.sh", { args: ["--lot", "A"] });
+    expect(unknown.code).not.toBe(0); expect(unknown.out).toMatch(/argumento desconocido/); expect(extra.keys()).toEqual([]);
+  }, 180_000);
+
+  it("60 con --dry-run solo muestra las órdenes de la consola", () => {
+    const inst = makeInstall(); withConfig(inst);
+    const r = inst.run("60-ajuste-preflight.sh", { args: ["--dry-run"] });
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain("DRY-RUN ajuste snapshot"); expect(r.out).toContain("DRY-RUN ajuste preflight"); expect(r.out).toContain("DRY-RUN ajuste expected --f3-config");
+    expect(inst.keys()).toEqual([]);
+  }, 60_000);
+
+  it("65 (local, --yes-local): lotes A, B2, B3 y B4 en ese orden, cada uno con aprobación, SQL, ROLLBACK, COMMIT y repetición; un segundo intento no repite nada", () => {
+    const inst = makeInstall(); inst.seed("local", "e1");
+    const r = inst.run("65-ajuste-honorarios.sh", { args: ["--yes-local"] });
+    expect(r.code, r.out).toBe(0);
+    expect(inst.keys()).toEqual(lotsOf("65").flatMap(lotSteps));
+    const accept = inst.calls()[0];
+    expect(accept.args[accept.args.indexOf("--by") + 1]).toMatch(/\S/);                // quién aprueba, tomado del usuario del SO
+    for (const call of inst.calls()) { expect(call.env).toBe("local"); expect(call.run).toBe("e1"); expect(call.window).toBe("local"); expect(call.state).toMatch(/local-e1[\\/]ajuste$/); }
+    const journal = inst.journal("local", "e1");
+    for (const lot of lotsOf("65")) expect(journal.lots[lot].steps.repeticion_sin_cambios).toBeTruthy();
+    expect(r.out).toContain("lote 65-B4 cerrado");
+    inst.resetCalls();
+    const again = inst.run("65-ajuste-honorarios.sh", { args: ["--yes-local"] });
+    expect(again.code, again.out).toBe(0);
+    expect(inst.keys()).toEqual([]);                                                    // reanudable: lo ya cerrado se omite
+    expect(again.out).toContain("lote 65-A ya cerrado, se omite");
+  }, 180_000);
+
+  it("70, 75 y 80 usan sus propios lotes y exigen los anteriores cerrados (la consola bloquea y el script se detiene)", () => {
+    const inst = makeInstall(); inst.seed("local", "e1");
+    const blocked = inst.run("70-ajuste-plan.sh", { args: ["--yes-local"] });          // 65 sigue sin cerrarse
+    expect(blocked.code).not.toBe(0); expect(blocked.out).toMatch(/BLOQUEADO \(exit 2\)/);
+    expect(inst.keys()).toEqual(["accept:70-A", "sql:70-A", "apply:rollback:70-A"]);
+    // con los lotes de 65 cerrados, 70 → 75 → 80 recorren sus propios lotes
+    const all = makeInstall(); all.seed("local", "e1");
+    for (const [phase, name] of writerSteps) {
+      const r = all.run(name, { args: ["--yes-local"] });
+      expect(r.code, `${phase}: ${r.out}`).toBe(0);
+    }
+    expect(all.keys().filter((k) => k.startsWith("apply:commit:"))).toEqual(LOT_IDS.map((lot) => `apply:commit:${lot}`));
+  }, 360_000);
+
+  it("--stop-after rollback detiene la fase tras el primer ensayo: no se aplica nada; --lot B2 no se salta al A", () => {
+    const inst = makeInstall(); inst.seed("local", "e1");
+    const r = inst.run("65-ajuste-honorarios.sh", { args: ["--yes-local", "--stop-after", "rollback"] });
+    expect(r.code, r.out).toBe(0);
+    expect(inst.keys()).toEqual(["accept:65-A", "sql:65-A", "apply:rollback:65-A"]);
+    expect(r.out).toContain("terminado en ROLLBACK");
+    expect(inst.keys().some((k) => k.startsWith("apply:commit"))).toBe(false);
+    const b = makeInstall(); b.seed("local", "e1");
+    const only = b.run("65-ajuste-honorarios.sh", { args: ["--yes-local", "--lot", "B2"] });
+    expect(only.code).not.toBe(0);                                                      // 65-A no está cerrado: la consola lo rechaza
+    expect(b.keys().some((k) => k.startsWith("apply:commit"))).toBe(false);
+  }, 120_000);
+
+  it("rechaza argumentos inválidos antes de tocar nada y --dry-run solo muestra las órdenes", () => {
+    const inst = makeInstall(); inst.seed("local", "e1");
+    for (const args of [["--lot", "C"], ["--lot", "B"], ["--lot", "B5"], ["--lot", "b2"], ["--stop-after", "commit"], ["--bogus"], ["--resolve"], ["--lot", "A", "--resolve", "--stop-after", "rollback"], ["--lot"]]) {
+      const r = inst.run("65-ajuste-honorarios.sh", { args: ["--yes-local", ...args] });
+      expect(r.code, args.join(" ")).not.toBe(0);
+    }
+    expect(inst.keys()).toEqual([]);
+    const dry = inst.run("65-ajuste-honorarios.sh", { args: ["--yes-local", "--dry-run"] });
+    expect(dry.code, dry.out).toBe(0); expect(dry.out).toContain("DRY-RUN ajuste accept --lot 65-A"); expect(dry.out).toContain("DRY-RUN ajuste apply --lot 65-B2 --mode commit"); expect(dry.out).toContain("DRY-RUN ajuste apply --lot 65-B4 --mode commit");
+    expect(inst.keys()).toEqual([]);
+  }, 180_000);
+
+  it("aprobación ausente: sin la frase APRUEBO <lote> <12 hex del SHA del esperado.csv> el paso no acepta, no genera SQL y no aplica; sin COMMIT <lote> <12 hex del SHA del SQL> tampoco aplica", () => {
+    const inst = makeInstall(); inst.seed("test", "t1");
+    const win = `VENTANA ${REFS.test}`; const [approve, commit] = lotPhrases(inst, "test", "t1", "65-A");
+    const run = (input: string) => inst.run("65-ajuste-honorarios.sh", { env: "test", run: "t1", input });
+    const sha65A = inst.csvSha12("test", "t1", "65-A");
+    for (const wrong of ["", "APRUEBO 65-A 000000000000", `APRUEBO 65-B ${sha65A}`, `APRUEBO 65-A ${sha65A.slice(0, 8)}`, approve.toLowerCase(), approve.replace(" ", "  "), "SIGUE", "SI"]) {
+      const r = run(`${win}\n${wrong}\n`);
+      expect(r.code, JSON.stringify(wrong)).not.toBe(0);
+      expect(r.out).toContain(`Escriba exactamente: ${approve}`);
+    }
+    expect(inst.keys()).toEqual([]);                                                    // ni accept, ni sql, ni apply
+    // aprobado pero sin frase de COMMIT (o con una equivocada): llega al ensayo y se detiene antes del COMMIT
+    for (const wrong of ["", "COMMIT 65-A 000000000000", commit.toLowerCase(), "COMMIT 65-A"]) {
+      inst.resetCalls();
+      const r = run(`${win}\n${approve}\n${wrong}\n`);
+      expect(r.code, JSON.stringify(wrong)).not.toBe(0);
+      expect(r.out).toContain(`Escriba exactamente: ${commit}`);
+      expect(inst.keys().some((k) => k.startsWith("apply:commit"))).toBe(false);
+    }
+    // la aprobación quedó ligada al SHA y el segundo intento no la pide otra vez (reanuda sin repetir accept, sql ni ensayo); con las frases correctas termina
+    inst.resetCalls();
+    const others = lotsOf("65", LOT_LETTERS.slice(1)).flatMap((lot) => lotPhrases(inst, "test", "t1", lot));          // B2, B3 y B4: aprobación y COMMIT de cada uno
+    const ok = run(`${win}\n${commit}\n${others.join("\n")}\n`);
+    expect(ok.code, ok.out).toBe(0);
+    expect(inst.keys()).toEqual(["apply:commit:65-A", "apply:repeat:65-A", ...lotsOf("65", LOT_LETTERS.slice(1)).flatMap(lotSteps)]);
+    expect(inst.journal("test", "t1").lots["65-A"].approval?.csvSha256.startsWith(sha65A)).toBe(true);
+  }, 360_000);
+
+  it("fallo de fase: cualquier orden de la consola que falle detiene la corrida (ni el siguiente paso del lote ni el lote siguiente)", () => {
+    for (const [key, code, message] of [["accept:65-A", 2, /BLOQUEADO \(exit 2\)/], ["sql:65-A", 1, /error \(exit 1\)/], ["apply:rollback:65-A", 2, /BLOQUEADO \(exit 2\)/], ["apply:commit:65-A", 2, /BLOQUEADO \(exit 2\)/], ["apply:repeat:65-A", 3, /RECONCILIACION_REQUERIDA \(exit 3\)/]] as const) {
+      const inst = makeInstall(); inst.seed("local", "e1");
+      const r = inst.run("65-ajuste-honorarios.sh", { args: ["--yes-local"], behavior: { fail: { [key]: code } } });
+      expect(r.code, key).not.toBe(0);
+      expect(r.out, key).toMatch(message);
+      const keys = inst.keys();
+      expect(keys.at(-1), key).toBe(key);                                              // la última orden es la que falló: nada corrió después
+      expect(keys.some((k) => k.endsWith("65-B2")), key).toBe(false);
+    }
+  }, 360_000);
+
+  it("fallo y reanudación: tras un fallo en la repetición, el siguiente intento no repite aprobación, SQL, ensayo ni COMMIT del lote A", () => {
+    const inst = makeInstall(); inst.seed("local", "e1");
+    const failed = inst.run("65-ajuste-honorarios.sh", { args: ["--yes-local"], behavior: { fail: { "apply:repeat:65-A": 1 } } });
+    expect(failed.code).not.toBe(0);
+    inst.resetCalls();
+    const resumed = inst.run("65-ajuste-honorarios.sh", { args: ["--yes-local"] });
+    expect(resumed.code, resumed.out).toBe(0);
+    expect(inst.keys()).toEqual(["apply:repeat:65-A", ...lotsOf("65", LOT_LETTERS.slice(1)).flatMap(lotSteps)]);
+  }, 300_000);
+
+  it("pérdida de respuesta tras el COMMIT (exit 3): no se reintenta, pide «reconcile --lot <lote> --resolve» y bloquea hasta resolverlo", () => {
+    const inst = makeInstall(); inst.seed("local", "e1");
+    const lost = inst.run("65-ajuste-honorarios.sh", { args: ["--yes-local"], behavior: { commitLost: ["65-A"] } });
+    expect(lost.code).not.toBe(0);
+    expect(inst.keys()).toEqual(["accept:65-A", "sql:65-A", "apply:rollback:65-A", "apply:commit:65-A"]);   // un solo COMMIT, sin reintento ni repetición
+    expect(lost.out).toMatch(/NO se reintenta/); expect(lost.out).toContain("--lot A --resolve"); expect(lost.out).toContain("reconcile --lot 65-A --resolve");
+    expect(inst.journal("local", "e1").lots["65-A"].commitIntent).toBeTruthy();
+    // el siguiente intento ni siquiera toca la consola mientras el COMMIT siga sin resolver
+    inst.resetCalls();
+    const blocked = inst.run("65-ajuste-honorarios.sh", { args: ["--yes-local"] });
+    expect(blocked.code).not.toBe(0); expect(blocked.out).toMatch(/COMMIT sin resolver/); expect(inst.keys()).toEqual([]);
+    // --resolve decide el lote indicado (reconcile --resolve) y después el paso continúa con la repetición sin volver a hacer COMMIT
+    const resolve = inst.run("65-ajuste-honorarios.sh", { args: ["--yes-local", "--lot", "A", "--resolve"] });
+    expect(resolve.code, resolve.out).toBe(0);
+    expect(inst.keys()).toEqual(["reconcile:65-A"]); expect(inst.calls()[0].args).toContain("--resolve");
+    inst.resetCalls();
+    const resumed = inst.run("65-ajuste-honorarios.sh", { args: ["--yes-local"] });
+    expect(resumed.code, resumed.out).toBe(0);
+    expect(inst.keys()).toEqual(["apply:repeat:65-A", ...lotsOf("65", LOT_LETTERS.slice(1)).flatMap(lotSteps)]);
+  }, 420_000);
+
+  it("dos aplicadores: mientras uno tiene el candado de la consola (journal.lock) el segundo es rechazado, no lo retira y no emite ninguna orden", async () => {
+    const inst = makeInstall(); inst.seed("local", "e1");
+    const hold = path.join(inst.root, "liberar"); const lock = path.join(inst.ajusteOf("local", "e1"), "journal.lock");
+    const first = inst.runAsync("65-ajuste-honorarios.sh", { args: ["--yes-local", "--lot", "A", "--stop-after", "rollback"], behavior: { holdFile: posix(hold) } });
+    const deadline = Date.now() + 60_000;
+    while (!(existsSync(lock) && inst.keys().includes("apply:rollback:65-A")) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+    expect(existsSync(lock)).toBe(true);
+    const before = inst.keys().length;
+    const second = inst.run("65-ajuste-honorarios.sh", { args: ["--yes-local", "--lot", "A"] });
+    expect(second.code).not.toBe(0);
+    expect(second.out).toMatch(/otro aplicador del ajuste en curso/);
+    expect(inst.keys().length).toBe(before);                                            // el segundo no llegó a la consola
+    expect(existsSync(lock)).toBe(true);                                                // y no retiró el candado del primero
+    writeFileSync(hold, "ok");
+    const done = await first;
+    expect(done.code, done.out).toBe(0);
+    expect(inst.keys().filter((k) => k.startsWith("apply:"))).toEqual(["apply:rollback:65-A"]);
+    expect(existsSync(lock)).toBe(false);                                               // el candado lo libera quien lo tomó
+  }, 240_000);
+
+  it("un candado huérfano (journal.lock de un proceso caído) detiene el paso sin retirarlo y sin emitir órdenes", () => {
+    const inst = makeInstall(); inst.seed("local", "e1");
+    const lock = path.join(inst.ajusteOf("local", "e1"), "journal.lock"); writeFileSync(lock, "apply pid 1 2026-11-21T00:00:00.000Z");
+    const r = inst.run("65-ajuste-honorarios.sh", { args: ["--yes-local"] });
+    expect(r.code).not.toBe(0); expect(r.out).toMatch(/otro aplicador del ajuste en curso o uno terminó mal/); expect(r.out).toContain("apply pid 1");
+    expect(inst.keys()).toEqual([]); expect(readFileSync(lock, "utf8")).toBe("apply pid 1 2026-11-21T00:00:00.000Z");
+  }, 60_000);
+
+  it("un lote vacío queda verificado (se aprueba su esperado.csv) y el paso sigue sin SQL ni aplicación", () => {
+    const inst = makeInstall(); inst.seed("local", "e1", { emptyLots: ["65-B2"] });
+    const r = inst.run("65-ajuste-honorarios.sh", { args: ["--yes-local"] });
+    expect(r.code, r.out).toBe(0);
+    expect(inst.keys()).toEqual([...lotSteps("65-A"), "accept:65-B2", ...lotSteps("65-B3"), ...lotSteps("65-B4")]);
+    expect(r.out).toContain("lote 65-B2 vacío: verificado");
+    expect(inst.journal("local", "e1").lots["65-B2"].empty).toBe(true);
+    inst.resetCalls();
+    const again = inst.run("65-ajuste-honorarios.sh", { args: ["--yes-local"] });
+    expect(again.code, again.out).toBe(0);
+    expect(inst.keys()).toEqual([]);                                                    // el lote vacío ya aprobado no vuelve a tocar la consola
+  }, 420_000);
+
+  it("una marca «vacío» que contradice al esperado vigente (que trae escrituras) no omite el lote: falla cerrado sin SQL ni aplicación", () => {
+    const inst = makeInstall(); inst.seed("local", "e1");
+    const file = path.join(inst.ajusteOf("local", "e1"), "journal.json");
+    const journal = JSON.parse(readFileSync(file, "utf8")); journal.lots = { "65-A": { steps: {}, empty: true } }; writeFileSync(file, JSON.stringify(journal));
+    const r = inst.run("65-ajuste-honorarios.sh", { args: ["--yes-local", "--lot", "A"] });
+    expect(r.code).not.toBe(0); expect(r.out).toMatch(/inconsistencia del journal/);
+    expect(inst.keys()).toEqual(["accept:65-A"]);
+  }, 60_000);
+
+  it("65 sin el paso 60 (sin journal) se detiene antes de la consola; con crones activos tampoco avanza", () => {
+    const none = makeInstall(); none.writeF3Config("local", "e1");
+    const noJournal = none.run("65-ajuste-honorarios.sh", { args: ["--yes-local"] });
+    expect(noJournal.code).not.toBe(0); expect(noJournal.out).toMatch(/no existe el journal del ajuste/); expect(none.keys()).toEqual([]);
+    const crons = makeInstall(); crons.seed("local", "e1");
+    const active = crons.run("65-ajuste-honorarios.sh", { args: ["--yes-local"], vars: { FAKE_CRON_ACTIVE: "2" } });
+    expect(active.code).not.toBe(0); expect(active.out).toMatch(/quedan 2 crones notif-% activos/); expect(crons.keys()).toEqual([]);
+  }, 120_000);
 });

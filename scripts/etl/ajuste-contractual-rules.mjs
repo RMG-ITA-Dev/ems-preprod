@@ -37,7 +37,26 @@ export const FEE_USD_OVERRIDES = Object.freeze({
 });
 
 // E-01: la 019 cuota 1 admite Bs 0,01 de diferencia (USD 12.937,55 × 9,80 = 126.787,99 frente a 126.788).
-export const AMOUNT_TOLERANCE_CENTS = Object.freeze({ "2027.21.019|1": 1n });
+// E-10: la 135 cuota 1 admite Bs 0,04 (USD 24.048,63 × 12,06 = 290.026,48 frente a los 290.026,44 facturados); lo ya facturado y cobrado manda.
+export const AMOUNT_TOLERANCE_CENTS = Object.freeze({ "2027.21.019|1": 1n, "2026.11.135|1": 4n });
+
+// CA-2 (E-10): las cinco OT cuyo honorario de la BASE no se puede alcanzar exacto con la regla `ceil` (84·T mod 100 ≥ 84). Cualquier otra con
+// método `tolerance` detiene la aprobación de datos. Con el empate de redondeo se elige el centavo MENOR (T−1) mientras el total quede dentro
+// de ±0,01 de la BASE.
+export const ROUNDING_EXCEPTION_COTS = Object.freeze(["2026.11.139", "2026.11.140", "2026.11.141", "2027.21.006", "2027.21.014"]);
+export const FEE_ROUNDING_TOLERANCE_CENTS = 1n;
+
+// E-11: el presupuesto USD de la 103 pasa a BOB con TC 6,96 (TC en USD anterior a la firma del 21/05/2026 y el del plan de la 103 en el Legacy).
+// Las cuotas quedan en BOB con los Bs de la BASE; los TC del euro (InforEuro) y el contrato en EUR 11.300 van en la nota de cada cuota.
+export const BUDGET_REEXPRESSION_RATES = Object.freeze({
+  "2026.21.103": { rate: "6.96", source: "E-11 (Marcelo, 20/11): TC 6,96 en USD, anterior a la firma del 21/05/2026" },
+});
+export const CONTRACT_CURRENCY_NOTES = Object.freeze({
+  "2026.21.103": { contract: "EUR 11.300", eurRates: { 1: { rate: "7,89866", date: "20/07/2026" }, 2: { rate: "13,68845", date: "12/10/2026" } } },
+});
+// Retención de garantía documentada por Contabilidad (20/11): OT 125 (3 cuotas) y 013 (1 cuota). El importe retenido es facturado − recibido de cada fila.
+// E-20 (23/11): la nota dice SOLO el importe retenido, sin porcentaje (en la 125 lo retenido es 12,5 %, 10,38 % y 14,04 % de cada factura, no 10 %).
+export const RETENTION_COTS = Object.freeze(["2026.11.125", "2027.11.013"]);
 
 // E-08 y R-16: cuotas pendientes sin mes en la BASE a las que Contabilidad/Marcelo dieron mes.
 export const PROJECTION_OVERRIDES = Object.freeze({
@@ -47,6 +66,10 @@ export const PROJECTION_OVERRIDES = Object.freeze({
 
 // R-21: cuotas 2 y 3 de 089 y 010 sin fecha propia toman las de la primera fila.
 export const DATE_INHERITANCE_COTS = Object.freeze(["2026.21.089", "2027.11.010"]);
+
+// R-20: el gerente de la 098 pasa a Candelaria Muñoz (BASE y titular del contrato). Se resuelve por el alias único del personal (staff.short_name).
+// Cualquier otra diferencia entre el gerente de la BASE y el de EMS NO se aplica: se informa como hallazgo.
+export const MANAGER_CHANGES = Object.freeze({ "2026.21.098": { shortName: "cmunoz", name: "Candelaria Muñoz", source: "R-20 (Marcelo, 20/11): BASE y titular del contrato" } });
 
 // Casos que siempre son de nivel 4 (decisiones.md §4.2).
 export const LEVEL4_COTS = Object.freeze(["2026.11.135", "2026.11.136", "2026.11.137", "2026.11.138", "2026.11.139", "2026.11.140", "2026.11.141", "2026.11.125", "2027.11.013", "2026.21.098", "2026.21.103", "2027.21.019", "2026.21.089", "2027.11.010"]);
@@ -326,6 +349,57 @@ export function transitionsTo(status) {
 export const isPastDue = (isoDate, referenceDate) => Boolean(isoDate) && isoDate < referenceDate;
 
 // ---------------------------------------------------------------------------------------------
+// Notas de cuota (CA-9) y reprogramación (R-22)
+// ---------------------------------------------------------------------------------------------
+
+// Importe en bolivianos al estilo del texto contractual: 2.625,00.
+export function formatBs(cents) {
+  const negative = cents < 0n; const abs = negative ? -cents : cents;
+  const whole = String(abs / 100n).replace(/\B(?=(\d{3})+(?!\d))/g, "."); return `${negative ? "-" : ""}${whole},${String(abs % 100n).padStart(2, "0")}`;
+}
+export const NOTE_TEXTS = Object.freeze({
+  retention: (retainedCents) => `retenido Bs ${formatBs(retainedCents)} como garantía. Se paga al terminar el servicio.`,
+  serviceNotFinished: "El servicio no se terminará según Contabilidad (19/11/2026).",
+  scheduleShare: (share) => `Equivale a ${share} del honorario según el cronograma del contrato.`,
+  scheduleUsd: "Importe según el cronograma en USD de Contabilidad (20/11/2026).",
+  contractEuro: ({ contract, rate, date }) => `Contrato en ${contract}; factura en bolivianos con el T/C InforEuro del euro de ${date}: ${rate}.`,
+  reschedule: "Según proyección de Contabilidad (BASE 18/11/2026).",
+});
+// Cuotas de 136–138 con peso distinto del contrato: la 1 es 2/13 y la 4 es 3/13; el resto 1/13 (sin nota).
+const SCHEDULE_SHARE_COTS = Object.freeze({ "2026.11.136": true, "2026.11.137": true, "2026.11.138": true });
+const SCHEDULE_USD_NOTE_COTS = Object.freeze({ "2026.11.135": [1, 2] });
+// Notas de cuota que debe llevar una OT según CA-9 (texto ya expandido; Marcelo lo aprueba en la compuerta de la fase 75).
+export function buildInstallmentNotes(cot, otRows) {
+  const notes = [];
+  const push = (number, kind, text, source) => notes.push({ cot, number, kind, text, source });
+  for (const row of otRows) {
+    const number = row.installment_destination;
+    if (row.retention === 1) {
+      if (!RETENTION_COTS.includes(cot)) throw new Error(`${cot} cuota ${number}: retención en una OT sin retención documentada por Contabilidad`);
+      if (row.invoice_amount === "" || row.received_amount === "") throw new Error(`${cot} cuota ${number}: retención sin importe facturado o recibido`);
+      push(number, "retencion", NOTE_TEXTS.retention(centsFromText(row.invoice_amount) - centsFromText(row.received_amount)), `R-18; retenido = facturado − recibido de la fila ${row.source_row}`);
+    }
+    if (cot === "2026.21.098" && number === 3) push(number, "servicio_no_terminara", NOTE_TEXTS.serviceNotFinished, "R-19");
+    if (SCHEDULE_SHARE_COTS[cot] && (number === 1 || number === 4)) push(number, "cronograma", NOTE_TEXTS.scheduleShare(number === 1 ? "2/13" : "3/13"), "cronograma USD de Contabilidad (20/11)");
+    if (SCHEDULE_USD_NOTE_COTS[cot]?.includes(number)) push(number, "cronograma_usd", NOTE_TEXTS.scheduleUsd, "cronograma USD de Contabilidad (20/11)");
+    const euro = CONTRACT_CURRENCY_NOTES[cot];
+    if (euro && euro.eurRates[number]) push(number, "contrato_eur", NOTE_TEXTS.contractEuro({ contract: euro.contract, ...euro.eurRates[number] }), "E-11");
+  }
+  return notes;
+}
+
+// R-22: candidatos a reprogramar y su disposición. Solo se reprograma una cuota PENDIENTE cuyo contrato trae una fecha CONCRETA distinta de la
+// proyectada. `contractInvoiceDate` es la fecha de facturación del contrato (la de pago agregando el plazo): pasa a ser la fecha ACORDADA en la
+// fase 70; la fase 80 mueve solo las fechas VIGENTES a lo que Contabilidad proyecta y registra el motivo.
+export const REPROGRAMMING_CANDIDATES = Object.freeze({
+  "2026.11.128|6": { sourceRow: 24, disposition: "excluida", why: "el texto dice «hasta el mes de septiembre»: no es una fecha concreta" },
+  "2026.11.162|2": { sourceRow: 33, disposition: "reprogramar", contractInvoiceDate: "2026-12-21", why: "el contrato fija el 21/12/2026; Contabilidad proyecta marzo de 2027" },
+  "2026.11.162|3": { sourceRow: 34, disposition: "reprogramar", contractInvoiceDate: "2027-02-19", why: "el contrato fija el 19/02/2027; Contabilidad proyecta abril de 2027" },
+  "2027.11.017|1": { sourceRow: 85, disposition: "excluida", why: "la cuota ya está facturada (POR COBRAR): la reprogramación ordinaria solo existe para cuotas pendientes" },
+  "2027.11.025|3": { sourceRow: 97, disposition: "excluida", why: "el texto dice «la primera semana de diciembre»: no es una fecha concreta" },
+});
+
+// ---------------------------------------------------------------------------------------------
 // Agregado por OT
 // ---------------------------------------------------------------------------------------------
 
@@ -347,6 +421,10 @@ export function buildOtRule(cot, rawRows, { schedule = null, referenceDate = nul
   const days = paymentDaysFor(cot, otRows);
   const fee = contractFee(otRows, { target, derivedRate: target === "USD" ? derivedRateFor(otRows) : null });
   const fit = fitAdjustment({ standardCents: 0n, expensesCents: 0n, targetCents: fee.feeCents });
+  const roundingException = fit.method === "tolerance";
+  if (roundingException && !ROUNDING_EXCEPTION_COTS.includes(cot)) issues.push(`${cot}: honorario ${formatCents(fee.feeCents)} no alcanzable con ceil y no figura entre las cinco excepciones de redondeo de CA-2 (E-10)`);
+  if (!roundingException && ROUNDING_EXCEPTION_COTS.includes(cot)) issues.push(`${cot}: figura entre las excepciones de redondeo de CA-2 pero su honorario sí es alcanzable (${fit.method})`);
+  if (fit.diffCents < -FEE_ROUNDING_TOLERANCE_CENTS || fit.diffCents > FEE_ROUNDING_TOLERANCE_CENTS) issues.push(`${cot}: honorario alcanzable ${formatCents(fit.achievedCents)} a más de ±0,01 de la BASE ${formatCents(fee.feeCents)}`);
   const plan = planInstallments({ cot, otRows, feeCents: fee.feeCents, bobCents: fee.bobCents, planRate: fee.planRate, currency: fee.currency, schedule });
   issues.push(...plan.issues);
 
@@ -360,9 +438,23 @@ export function buildOtRule(cot, rawRows, { schedule = null, referenceDate = nul
     const out = { cot, number, sourceRow: row.source_row, status: row.status, retention: row.retention === 1, percentage: item?.percentage ?? null, amountCents: item?.amountCents ?? null, inherited: row.inherited };
     if (row.status === "Pending") {
       out.dates = pendingDates({ cot, number, projectionMonth: row.projection_month, paymentDays: days.days });
+      const candidate = REPROGRAMMING_CANDIDATES[otKey(cot, number)];
+      if (candidate) {
+        out.candidate = { disposition: candidate.disposition, why: candidate.why };
+        if (candidate.disposition === "reprogramar") {
+          if (out.dates.keepEtlDates) issues.push(`${cot} cuota ${number}: candidata a reprogramar sin mes de proyección`);
+          else {
+            // acordada = contrato; vigente = lo que Contabilidad proyecta (día 15 del mes menos el plazo).
+            out.reschedule = { currentInvoiceDate: out.dates.agreedInvoiceDate, currentPaymentDate: out.dates.agreedPaymentDate, reason: NOTE_TEXTS.reschedule };
+            out.dates = { ...out.dates, agreedInvoiceDate: candidate.contractInvoiceDate, agreedPaymentDate: addCalendarDays(candidate.contractInvoiceDate, days.days), rule: "fecha_del_contrato_R-22" };
+          }
+        }
+      }
       // «Vencida»: el día 15 del mes proyectado (pago acordado) ya pasó (025 fila 95 y 014 fila 188).
       out.pastDue = referenceDate && out.dates.agreedPaymentDate ? isPastDue(out.dates.agreedPaymentDate, referenceDate) : null;
     } else {
+      const billedCandidate = REPROGRAMMING_CANDIDATES[otKey(cot, number)];
+      if (billedCandidate) out.candidate = { disposition: billedCandidate.disposition, why: billedCandidate.why };
       try { out.collection = collectionDates({ status: row.status, invoiceDate: row.invoice_date, paymentDate: row.payment_date, paymentDays: days.days }); } catch (error) { issues.push(`${cot} cuota ${number}: ${error.message}`); }
       out.transitions = transitionsTo(row.status);
       if (fee.currency === "USD" && item) {
@@ -386,8 +478,10 @@ export function buildOtRule(cot, rawRows, { schedule = null, referenceDate = nul
     issues.push(`${cot}: facturado total Bs ${formatCents(aggregatedInvoiced)} y USD de las cuotas facturadas × TC = Bs ${formatCents(aggregatedExpected)} (control agregado)`);
   }
   const count = (status) => otRows.filter((r) => r.status === status).length;
+  let notes = [];
+  try { notes = buildInstallmentNotes(cot, otRows); } catch (error) { issues.push(error.message); }
   return {
-    cot, baseCurrency, targetCurrency: target, fee, fit, days, plan, rows, issues, usesSchedule: Boolean(schedule),
+    cot, baseCurrency, targetCurrency: target, fee, fit, roundingException, days, plan, rows, notes, issues, usesSchedule: Boolean(schedule),
     counts: { total: otRows.length, pending: count("Pending"), invoiced: count("Invoiced"), completed: count("Completed"), retention: otRows.filter((r) => r.retention === 1).length, pendingWithoutMonth: rows.filter((r) => r.dates?.keepEtlDates).length },
   };
 }
@@ -399,18 +493,26 @@ export function buildOtRules(rows, { schedules = new Map(), referenceDate = null
 }
 
 // Fila plana por OT para el CSV congelado `reglas_por_ot_v1.csv`.
-export const RULES_CSV_COLUMNS = Object.freeze(["cot", "base_currency", "target_currency", "currency_decision", "fee_target", "fee_source", "plan_rate", "fee_method", "fee_reachable_total", "fee_diff_cents", "payment_days", "payment_days_rule", "installments", "pending", "invoiced", "completed", "retention", "pending_without_month", "percentage_sum", "uses_usd_schedule", "issues"]);
+export const RULES_CSV_COLUMNS = Object.freeze(["cot", "base_currency", "target_currency", "currency_decision", "fee_target", "fee_source", "plan_rate", "fee_method", "fee_reachable_total", "fee_diff_cents", "fee_rounding_exception", "budget_reexpression", "payment_days", "payment_days_rule", "installments", "pending", "invoiced", "completed", "retention", "pending_without_month", "percentage_sum", "uses_usd_schedule", "issues", "notes"]);
+function reexpressionLabel(rule) {
+  const reexpress = BUDGET_REEXPRESSION_RATES[rule.cot];
+  if (reexpress) return `USD->BOB@${reexpress.rate} (E-11)`;
+  return BOB_TO_USD.includes(rule.cot) ? "BOB->USD@legacy" : "";
+}
 export function otRuleToCsvRow(rule) {
   const decision = BOB_TO_USD.includes(rule.cot) ? "BOB->USD" : USD_TO_BOB.includes(rule.cot) ? "USD->BOB" : STAY_BOB.includes(rule.cot) ? "se_queda_BOB" : "segun_BASE";
   return {
     cot: rule.cot, base_currency: rule.baseCurrency, target_currency: rule.targetCurrency, currency_decision: decision,
     fee_target: formatCents(rule.fee.feeCents), fee_source: rule.fee.source, plan_rate: rule.fee.planRate ?? "",
     fee_method: rule.fit.method, fee_reachable_total: formatCents(rule.fit.achievedCents), fee_diff_cents: String(rule.fit.diffCents),
+    fee_rounding_exception: rule.roundingException ? "1" : "0", budget_reexpression: reexpressionLabel(rule),
     payment_days: String(rule.days.days), payment_days_rule: rule.days.rule,
     installments: String(rule.counts.total), pending: String(rule.counts.pending), invoiced: String(rule.counts.invoiced), completed: String(rule.counts.completed), retention: String(rule.counts.retention), pending_without_month: String(rule.counts.pendingWithoutMonth),
     percentage_sum: `${rule.plan.percentageSum / 1000000n}.${String(rule.plan.percentageSum % 1000000n).padStart(6, "0")}`,
     uses_usd_schedule: rule.usesSchedule ? "1" : "0",
     issues: rule.issues.join(" | "),
+    // v3 (E-20): los textos de las notas ya expandidos entran en el CSV de reglas y, por tanto, en su SHA (en v1 y v2 ningún SHA los cubría).
+    notes: rule.notes.map((n) => `cuota ${n.number} · ${n.kind}: ${n.text}`).join(" | "),
   };
 }
 

@@ -12,7 +12,8 @@ import {
   BOB_TO_USD, PAYMENT_DAYS_EXCEPTIONS, STAY_BOB, USD_TO_BOB, addCalendarDays, buildOtRule, buildOtRules, centsFromText, checkInvoicedAmount,
   classifyCriticality, collectionDates, contractFee, currencyChange, fitAdjustment, formatCents, groupByOt, inheritCollectionDates, isPastDue,
   paymentDaysFor, pendingDates, percentageText, planInstallments, reexpressEngagementRow, resolveInvoiceRate, targetCurrency, transitionsTo,
-  validateCurrencyDecisions,
+  validateCurrencyDecisions, AMOUNT_TOLERANCE_CENTS, BUDGET_REEXPRESSION_RATES, CONTRACT_CURRENCY_NOTES, MANAGER_CHANGES, NOTE_TEXTS, REPROGRAMMING_CANDIDATES,
+  ROUNDING_EXCEPTION_COTS, RETENTION_COTS, RULES_CSV_COLUMNS, buildInstallmentNotes, formatBs, otRuleToCsvRow,
 } from "../ajuste-contractual-rules.mjs";
 
 // Fila con la forma del extractor (solo lo que usan las reglas).
@@ -349,9 +350,9 @@ describe("T4 · CA-6 y la tolerancia E-01 de la 019", () => {
     expect(checkInvoicedAmount({ cot: "2027.21.024", number: 1, installmentUsdCents: usd("17472"), rate: "12.06", invoicedBobCents: usd("210712.32") })).toMatchObject({ ok: true, diffCents: 0n });
   });
 
-  it("HALLAZGO: 135 cuota 1 (USD 24.048,63 × 12,06 = Bs 290.026,48 vs Bs 290.026,44 facturados) difiere 0,04 y E-01 no lo cubre", () => {
+  it("E-10: 135 cuota 1 (USD 24.048,63 × 12,06 = Bs 290.026,48 vs Bs 290.026,44 facturados) difiere 0,04 y se acepta SOLO en esa cuota (amplía E-01)", () => {
     const check = checkInvoicedAmount({ cot: "2026.11.135", number: 1, installmentUsdCents: usd("24048.63"), rate: "12.06", invoicedBobCents: usd("290026.44") });
-    expect(check).toMatchObject({ ok: false, diffCents: 4n, toleranceCents: 0n });
+    expect(check).toMatchObject({ ok: true, diffCents: 4n, toleranceCents: 4n });
   });
 });
 
@@ -556,11 +557,59 @@ describe.skipIf(!existsSync(REAL) || !existsSync(SCHEDULE))("T4 · reglas aplica
     expect([rateOf("2027.21.015", 1), rateOf("2027.21.015", 2), rateOf("2027.21.020", 1), rateOf("2027.21.024", 1), rateOf("2026.11.135", 1), rateOf("2027.21.019", 1)]).toEqual(["10.01", "10.01", "9.83", "12.06", "12.06", "9.80"]);
   });
 
-  it("la única OT con hallazgos es la 135 (cuota 1, Bs 0,04): todo lo demás cuadra con la BASE, incluidos 019 (±0,01), 010 (control agregado) y 135 a 141", async () => {
+  it("E-10: sin hallazgos en las 71 OT: la 135 cuota 1 acepta Bs 0,04 y la 014 es la quinta excepción de redondeo (019 ±0,01 y 010 con control agregado)", async () => {
     const { rules } = await load();
-    const withIssues = rules.filter((r) => r.issues.length);
-    expect(withIssues.map((r) => r.cot)).toEqual(["2026.11.135"]);
-    expect(withIssues[0].issues[0]).toMatch(/cuota 1: USD 24048\.63 × TC 12\.06 = Bs 290026\.48 y la BASE facturó Bs 290026\.44 \(dif\. 0\.04\)/);
+    expect(rules.filter((r) => r.issues.length).map((r) => `${r.cot}: ${r.issues[0]}`)).toEqual([]);
+    const r135 = rules.find((r) => r.cot === "2026.11.135")!.rows.find((x: { number: number }) => x.number === 1)!;
+    expect(r135.rateCheck).toMatchObject({ ok: true, diffCents: 4n, toleranceCents: 4n });
+    expect(rules.find((r) => r.cot === "2027.21.014")).toMatchObject({ roundingException: true });
+    expect(rules.filter((r) => r.roundingException).map((r) => r.cot).sort()).toEqual([...ROUNDING_EXCEPTION_COTS].sort());
+  });
+
+  it("E-11: la 103 queda en BOB con los Bs de la BASE (suma 121.967,17), sin TC por cuota y con una nota por cuota (contrato EUR 11.300 y TC del euro)", async () => {
+    const { rules } = await load();
+    const r103 = rules.find((r) => r.cot === "2026.21.103")!;
+    expect(r103.targetCurrency).toBe("BOB");
+    expect(formatCents(r103.fee.feeCents)).toBe("121967.17");
+    expect(r103.notes.map((n: { number: number; text: string }) => n.text)).toEqual([
+      "Contrato en EUR 11.300; factura en bolivianos con el T/C InforEuro del euro de 20/07/2026: 7,89866.",
+      "Contrato en EUR 11.300; factura en bolivianos con el T/C InforEuro del euro de 12/10/2026: 13,68845.",
+    ]);
+    expect(r103.rows.every((x: { rate?: unknown }) => x.rate === undefined)).toBe(true);
+  });
+
+  it("notas CA-9: 4 de retención (125 ×3 y 013), 1 de la 098, las de 135 a 138 y las 2 de la 103", async () => {
+    const { rules } = await load();
+    const notes = rules.flatMap((r) => r.notes.map((n: { kind: string }) => `${r.cot}:${n.kind}`));
+    const kinds = (kind: string) => notes.filter((n) => n.endsWith(`:${kind}`)).length;
+    expect([kinds("retencion"), kinds("servicio_no_terminara"), kinds("contrato_eur"), kinds("cronograma_usd")]).toEqual([4, 1, 2, 2]);
+    expect(kinds("cronograma")).toBe(6);
+    expect(rules.find((r) => r.cot === "2026.21.098")!.notes[0].text).toBe("El servicio no se terminará según Contabilidad (19/11/2026).");
+    expect(rules.find((r) => r.cot === "2027.11.013")!.notes[0].text).toBe("retenido Bs 3.879,75 como garantía. Se paga al terminar el servicio.");
+  });
+
+  it("E-20: las notas de retención dicen SOLO el importe retenido (sin porcentaje) en todas las OT con retención: 013 y 125; nada más en el libro real tiene retención", async () => {
+    const { rules } = await load();
+    const withRetention = rules.filter((r) => r.counts.retention > 0).map((r) => r.cot).sort();
+    expect(withRetention).toEqual([...RETENTION_COTS].sort());                                   // la lista documentada cubre TODAS las OT con retención del libro
+    const retention = rules.flatMap((r) => r.notes.filter((n: { kind: string }) => n.kind === "retencion").map((n: { number: number; text: string }) => ({ cot: r.cot, number: n.number, text: n.text })));
+    expect(retention).toEqual([
+      { cot: "2026.11.125", number: 1, text: "retenido Bs 2.625,00 como garantía. Se paga al terminar el servicio." },
+      { cot: "2026.11.125", number: 2, text: "retenido Bs 25.743,50 como garantía. Se paga al terminar el servicio." },
+      { cot: "2026.11.125", number: 3, text: "retenido Bs 41.927,00 como garantía. Se paga al terminar el servicio." },
+      { cot: "2027.11.013", number: 1, text: "retenido Bs 3.879,75 como garantía. Se paga al terminar el servicio." },
+    ]);
+    for (const n of retention) expect(n.text, `${n.cot}#${n.number}`).not.toMatch(/%|por ciento|porcentaje/i);
+  });
+
+  it("R-22: de los 5 candidatos solo 162 cuotas 2 y 3 se reprograman (acordada = contrato, vigente = proyección); 017 queda excluida por estado", async () => {
+    const { rules } = await load();
+    const candidate = (cot: string, n: number) => rules.find((r) => r.cot === cot)!.rows.find((x: { number: number }) => x.number === n)!;
+    expect(candidate("2026.11.162", 2)).toMatchObject({ candidate: { disposition: "reprogramar" }, dates: { agreedInvoiceDate: "2026-12-21", agreedPaymentDate: "2027-01-20" }, reschedule: { currentInvoiceDate: "2027-02-13", currentPaymentDate: "2027-03-15", reason: "Según proyección de Contabilidad (BASE 18/11/2026)." } });
+    expect(candidate("2026.11.162", 3)).toMatchObject({ dates: { agreedInvoiceDate: "2027-02-19" }, reschedule: { currentPaymentDate: "2027-04-15" } });
+    expect(candidate("2027.11.017", 1)).toMatchObject({ candidate: { disposition: "excluida" } });
+    for (const [cot, n] of [["2026.11.128", 6], ["2027.11.025", 3]] as const) expect(candidate(cot, n).reschedule, `${cot}#${n}`).toBeUndefined();
+    expect(Object.keys(REPROGRAMMING_CANDIDATES)).toHaveLength(5);
   });
 
   it("fechas: 025 cuota 1 y 014 cuota 1 quedan vencidas el 20/11/2026; la 020 cuota 3 va a abril de 2027", async () => {
@@ -576,5 +625,78 @@ describe.skipIf(!existsSync(REAL) || !existsSync(SCHEDULE))("T4 · reglas aplica
     const grouped = groupByOt(extraction.rows);
     expect(grouped.size).toBe(71);
     expect(grouped.get("2027.21.020")!.map((r: { installment_destination: number }) => r.installment_destination)).toEqual([1, 2, 3]);
+  });
+});
+
+describe("T4 · E-10 y E-11 (decididas tras el Bloque 1)", () => {
+  it("E-10: la 135 cuota 1 acepta Bs 0,04 y ninguna otra cuota hereda esa tolerancia (la 019 conserva ±0,01)", () => {
+    expect(AMOUNT_TOLERANCE_CENTS).toEqual({ "2027.21.019|1": 1n, "2026.11.135|1": 4n });
+    const ok = checkInvoicedAmount({ cot: "2026.11.135", number: 1, installmentUsdCents: usd("24048.63"), rate: "12.06", invoicedBobCents: usd("290026.44") });
+    expect(ok).toMatchObject({ ok: true, diffCents: 4n });
+    expect(checkInvoicedAmount({ cot: "2026.11.135", number: 2, installmentUsdCents: usd("24048.63"), rate: "12.06", invoicedBobCents: usd("290026.44") }).ok).toBe(false);
+    expect(checkInvoicedAmount({ cot: "2026.11.135", number: 1, installmentUsdCents: usd("24048.63"), rate: "12.06", invoicedBobCents: usd("290026.43") }).ok).toBe(false);
+  });
+
+  it("E-10: una excepción de redondeo fuera de las cinco detiene la aprobación y el empate elige el centavo MENOR", () => {
+    expect(ROUNDING_EXCEPTION_COTS).toHaveLength(5);
+    // 453.311,76: 84 × T mod 100 = 84 → no existe ajuste exacto; el alcanzable es T−1 (453.311,75), a un centavo.
+    const fit = fitAdjustment({ standardCents: 0n, expensesCents: 0n, targetCents: usd("453311.76") });
+    expect(fit).toMatchObject({ method: "tolerance", diffCents: -1n, reachable: false });
+    expect(formatCents(fit.achievedCents)).toBe("453311.75");
+    const rows = [row("2026.11.901", 1, { status: "Pending", fee_cell: "N2", fee_value: "453311.76", installment_amount: "453311.76", projection_month: "2027-03" })];
+    const rule = buildOtRule("2026.11.901", rows as never, { referenceDate: "2026-11-20" });
+    expect(rule.roundingException).toBe(true);
+    expect(rule.issues.join("\n")).toMatch(/no figura entre las cinco excepciones de redondeo de CA-2/);
+    expect(buildOtRule("2027.21.014", rows.map((r) => ({ ...r, cot: "2027.21.014" })) as never, { referenceDate: "2026-11-20" }).issues).toEqual([]);
+  });
+
+  it("E-11: el presupuesto USD de la 103 se reexpresa a BOB con TC 6,96 con las funciones reales del ETL (sin ida y vuelta por el TC)", () => {
+    expect(BUDGET_REEXPRESSION_RATES["2026.21.103"].rate).toBe("6.96");
+    const engagement = { legacy_cot: "2026.21.103", legacy_currency_raw: "1", legacy_exchange_rate: "", legacy_fee_with_tax: "1000" };
+    const bob = reexpressEngagementRow(engagement, "BOB", { rate: BUDGET_REEXPRESSION_RATES["2026.21.103"].rate, rateSource: BUDGET_REEXPRESSION_RATES["2026.21.103"].source });
+    expect(bob).toMatchObject({ legacy_currency_raw: "0", legacy_exchange_rate: "6.96" });
+    expect(budgetInOtCurrency(bob)).toBe("6960");
+    expect(expensePayload(reexpressEngagementRow({ legacy_expense_budget_id: "1", legacy_cot: "2026.21.103", legacy_currency_raw: "1", legacy_exchange_rate: "", legacy_amount_usd: "100", legacy_expense_type_id: "2" }, "BOB", { rate: "6.96", rateSource: "E-11" })).amount).toBe("696");
+  });
+
+  it("R-20: solo el gerente de la 098 cambia (Candelaria Muñoz, alias cmunoz)", () => {
+    expect(Object.keys(MANAGER_CHANGES)).toEqual(["2026.21.098"]);
+    expect(MANAGER_CHANGES["2026.21.098"].shortName).toBe("cmunoz");
+  });
+});
+
+describe("T4 · textos de las notas (plan_v2.md §8) y su formato en bolivianos", () => {
+  it("formatBs usa punto de miles y coma decimal", () => {
+    expect(formatBs(262500n)).toBe("2.625,00");
+    expect(formatBs(12345678n)).toBe("123.456,78");
+    expect(formatBs(5n)).toBe("0,05");
+    expect(formatBs(-100n)).toBe("-1,00");
+  });
+  it("retención (E-20): solo el importe retenido = facturado − recibido de la fila, sin porcentaje, y solo en las OT con retención documentada", () => {
+    expect(RETENTION_COTS).toEqual(["2026.11.125", "2027.11.013"]);
+    const rows = [row("2026.11.125", 1, { status: "Completed", retention: 1, invoice_amount: "21000", received_amount: "18375" })];
+    expect(buildInstallmentNotes("2026.11.125", rows as never)).toEqual([{ cot: "2026.11.125", number: 1, kind: "retencion", text: "retenido Bs 2.625,00 como garantía. Se paga al terminar el servicio.", source: "R-18; retenido = facturado − recibido de la fila " + rows[0].source_row }]);
+    // el mismo importe en la 125 es 12,5 % de 21.000, pero la nota no lo dice: en las otras dos cuotas sería 10,38 % y 14,04 %
+    expect(NOTE_TEXTS.retention(262500n)).not.toMatch(/%/);
+    expect(() => buildInstallmentNotes("2026.11.999", rows.map((r) => ({ ...r, cot: "2026.11.999" })) as never)).toThrow(/sin retención documentada/);
+    expect(() => buildInstallmentNotes("2026.11.125", [row("2026.11.125", 1, { status: "Completed", retention: 1 })] as never)).toThrow(/sin importe facturado o recibido/);
+  });
+  it("textos fijos", () => {
+    expect(NOTE_TEXTS.scheduleShare("2/13")).toBe("Equivale a 2/13 del honorario según el cronograma del contrato.");
+    expect(NOTE_TEXTS.scheduleUsd).toBe("Importe según el cronograma en USD de Contabilidad (20/11/2026).");
+    expect(NOTE_TEXTS.reschedule).toBe("Según proyección de Contabilidad (BASE 18/11/2026).");
+    expect(CONTRACT_CURRENCY_NOTES["2026.21.103"].contract).toBe("EUR 11.300");
+  });
+  it("v3 (E-20): el CSV de reglas lleva la columna «notes» con los textos ya expandidos, para que un cambio de redacción cambie el SHA del paquete", () => {
+    expect(RULES_CSV_COLUMNS.at(-1)).toBe("notes");
+    const rows = [row("2026.11.125", 1, { status: "Completed", retention: 1, invoice_amount: "21000", received_amount: "18375", payment_days_raw: "30", fee_cell: "N2", fee_value: "21000", installment_amount: "21000", invoice_date: "2026-07-10", payment_date: "2026-08-09" })];
+    const rule = buildOtRule("2026.11.125", rows as never, { referenceDate: "2026-11-20" });
+    expect(otRuleToCsvRow(rule).notes).toBe("cuota 1 · retencion: retenido Bs 2.625,00 como garantía. Se paga al terminar el servicio.");
+    const other = { ...rule, notes: rule.notes.map((n: { text: string }) => ({ ...n, text: n.text.replace("2.625,00", "2.625,01") })) };
+    expect(otRuleToCsvRow(other).notes).not.toBe(otRuleToCsvRow(rule).notes);
+  });
+  it("el CSV de reglas v2 declara las excepciones de redondeo y la reexpresión del presupuesto", () => {
+    const rule = buildOtRule("2027.21.014", [row("2027.21.014", 1, { fee_cell: "N2", fee_value: "453311.76", installment_amount: "453311.76", projection_month: "2027-03" })] as never, { referenceDate: "2026-11-20" });
+    expect(otRuleToCsvRow(rule)).toMatchObject({ fee_rounding_exception: "1", budget_reexpression: "", fee_method: "tolerance", fee_diff_cents: "-1" });
   });
 });

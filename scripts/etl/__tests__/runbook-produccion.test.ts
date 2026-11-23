@@ -6,7 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import http from "node:http";
 import { describe, expect, it } from "vitest";
-import { KNOWN_REFS } from "../fase1-db.mjs";
+import { KNOWN_REFS, localIsoDate } from "../fase1-db.mjs";
+import { REFS, hasBash as hasGitBash, lotPhrases, makeInstall } from "./ajuste-runbook-harness";
 
 const dir = path.resolve(__dirname, "../runbook");
 const posix = (p: string) => p.replace(/\\/g, "/");
@@ -80,7 +81,7 @@ describe("producción: la guarda de código se repite en cada paso (rb_productio
   });
 
   it("contrato: todo paso que se conecta pide la frase de ventana (y con ella la guarda) antes de la primera orden que toca el destino", () => {
-    const steps = ["10-reset.sh", "11-recover-reset.sh", "15-crones.sh", "20-f1.sh", "30-f2.sh", "35-bajas.sh", "40-f3.sh", "50-reconcile.sh"];
+    const steps = ["10-reset.sh", "11-recover-reset.sh", "15-crones.sh", "20-f1.sh", "30-f2.sh", "35-bajas.sh", "40-f3.sh", "50-reconcile.sh", "65-ajuste-honorarios.sh", "70-ajuste-plan.sh", "75-ajuste-cobranza.sh", "80-ajuste-reprogramacion.sh"];
     for (const step of steps) {
       let code = read(step).split(/\r?\n/).filter((line) => !/^\s*#/.test(line)).join("\n");
       if (step === "10-reset.sh") code = code.replace(/if \[\[ "\$ENV_NAME" == "local" \]\]; then[\s\S]*?\nfi\n/, ""); // la rama local no es de producción
@@ -269,8 +270,9 @@ describe("producción: archivos sin versionar que el reset aplicaría", () => {
 
   it("el pre-vuelo de producción avisa de lo mismo antes del paso 10", () => {
     const pre = read("00-preflight.sh");
-    expect(pre).toContain("git ls-files --others --exclude-standard -- scripts/etl supabase");
+    expect(pre).toContain("rb_untracked_code_guard");                                                    // el 00 usa la función compartida (E-22), que contiene la misma comprobación
     expect(read("lib.sh")).toContain('git ls-files --others --exclude-standard -- scripts/etl supabase');
+    expect(read("lib.sh").match(/git ls-files --others --exclude-standard -- scripts\/etl supabase/g)).toHaveLength(2);   // la guarda de código de producción y la compartida
   });
 });
 
@@ -433,4 +435,121 @@ describe("producción: los pasos que borran exigen la evidencia del respaldo", (
     expect(destructive.sort()).toEqual(["10-reset.sh", "11-recover-reset.sh"]);
     for (const step of destructive) expect(code(step), step).toContain("rb_require_prod_dump");
   });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+// Ajuste contractual (pasos 60–85, plan_v2.md §9 T8): ventana y ref de los tres ambientes. Se ejecutan los scripts REALES con dobles de las consolas (ajuste-runbook-harness.ts):
+// la consola doble registra qué ventana, qué ref y qué habilitación de producción recibió cada orden. La guarda de código y la verificación de la anon key de producción se
+// sustituyen en el arnés (tienen sus propias pruebas arriba); la frase de ventana y el resto de rb_setup_env son los reales.
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+describe.skipIf(!hasGitBash)("ajuste contractual: la ventana y el ref de local, Test y producción en los pasos que escriben", () => {
+  const today = () => localIsoDate();
+  const apply = (inst: ReturnType<typeof makeInstall>) => inst.calls().filter((c) => c.cmd === "apply" && c.args.includes("commit"));
+
+  it("Test: sin «VENTANA <ref de Test>» ningún paso que escribe toca la consola; con ella, la consola recibe el ref de Test y no la habilitación de producción", () => {
+    const inst = makeInstall(); inst.seed("test", "t1");
+    const [approve, commit] = lotPhrases(inst, "test", "t1", "65-A");
+    const run = (input: string, extra: { args?: string[]; vars?: Record<string, string> } = {}) => inst.run("65-ajuste-honorarios.sh", { env: "test", run: "t1", args: ["--lot", "A", ...(extra.args ?? [])], input, vars: extra.vars });
+    for (const wrong of ["", `VENTANA ${REFS.production}`, `PRODUCCION ${REFS.production} ${today()} t1`, "VENTANA", `VENTANA  ${REFS.test}`, `ventana ${REFS.test}`, "SIGUE"]) {
+      const r = run(`${wrong}\n${approve}\n${commit}\n`);
+      expect(r.code, JSON.stringify(wrong)).not.toBe(0);
+      expect(r.out).toContain(`Escriba exactamente: VENTANA ${REFS.test}`);
+    }
+    expect(inst.keys()).toEqual([]);
+    // una ventana de otra terminal (variable heredada) no sustituye a la frase
+    const inherited = run("\n", { vars: { ETL_AJUSTE_WINDOW_CONFIRMED: REFS.test, ETL_F3_WINDOW_CONFIRMED: REFS.test } });
+    expect(inherited.code).not.toBe(0); expect(inst.keys()).toEqual([]);
+    const ok = run(`VENTANA ${REFS.test}\n${approve}\n${commit}\n`);
+    expect(ok.code, ok.out).toBe(0);
+    expect(inst.keys()).toEqual(["accept:65-A", "sql:65-A", "apply:rollback:65-A", "apply:commit:65-A", "apply:repeat:65-A"]);
+    for (const call of inst.calls()) { expect(call.env).toBe("test"); expect(call.run).toBe("t1"); expect(call.enable).toBeNull(); expect(call.state).toMatch(/test-t1[\\/]ajuste$/); }
+    expect(apply(inst)[0].window).toBe(REFS.test);
+    expect(inst.readLog("gate.log")).not.toContain("GATE");                           // la guarda de código es solo de producción
+  }, 300_000);
+
+  it("producción: «PRODUCCION <ref> <AAAA-MM-DD> <run-id>» exacta y, antes de pedirla, la guarda de código; la consola recibe el ref de producción y la habilitación", () => {
+    const inst = makeInstall(); inst.seed("production", "p001");
+    const [approve, commit] = lotPhrases(inst, "production", "p001", "65-A");
+    const phrase = `PRODUCCION ${REFS.production} ${today()} p001`;
+    const run = (input: string, extra: { vars?: Record<string, string> } = {}) => inst.run("65-ajuste-honorarios.sh", { env: "production", run: "p001", args: ["--lot", "A"], input, vars: extra.vars });
+    for (const wrong of ["", `VENTANA ${REFS.production}`, `PRODUCCION ${REFS.production} 2020-01-01 p001`, `PRODUCCION ${REFS.production} ${today()} p002`, `PRODUCCION ${REFS.test} ${today()} p001`, `PRODUCCION ${REFS.production} ${today()}`, phrase.toLowerCase(), "SIGUE"]) {
+      const r = run(`${wrong}\n${approve}\n${commit}\n`);
+      expect(r.code, JSON.stringify(wrong)).not.toBe(0);
+      expect(r.out).toContain(`Escriba exactamente: ${phrase}`);
+    }
+    expect(inst.keys()).toEqual([]);
+    expect(inst.readLog("gate.log")).toContain("GATE");                              // la guarda de código corre antes de la frase, aunque la frase sea equivocada
+    // ni la habilitación ni la ventana heredadas de otra terminal habilitan nada sin la frase
+    const inherited = run("\n", { vars: { ETL_PRODUCTION_ENABLE: `${REFS.production}|p001|${today()}`, ETL_AJUSTE_WINDOW_CONFIRMED: REFS.production } });
+    expect(inherited.code).not.toBe(0); expect(inst.keys()).toEqual([]);
+    const ok = run(`${phrase}\n${approve}\n${commit}\n`);
+    expect(ok.code, ok.out).toBe(0);
+    expect(inst.keys()).toEqual(["accept:65-A", "sql:65-A", "apply:rollback:65-A", "apply:commit:65-A", "apply:repeat:65-A"]);
+    for (const call of inst.calls()) { expect(call.env).toBe("production"); expect(call.run).toBe("p001"); expect(call.enable).toBe(`${REFS.production}|p001|${today()}`); expect(call.state).toMatch(/production-p001[\\/]ajuste$/); }
+    expect(apply(inst)[0].window).toBe(REFS.production);
+  }, 300_000);
+
+  it("local: no pide frase, no ejecuta la guarda de código y la consola recibe el ref «local» sin habilitación de producción", () => {
+    const inst = makeInstall(); inst.seed("local", "e1");
+    const r = inst.run("65-ajuste-honorarios.sh", { env: "local", run: "e1", args: ["--yes-local", "--lot", "A"] });
+    expect(r.code, r.out).toBe(0);
+    for (const call of inst.calls()) { expect(call.env).toBe("local"); expect(call.enable).toBeNull(); }
+    expect(apply(inst)[0].window).toBe("local");
+    expect(inst.readLog("gate.log")).toBe("");
+  }, 120_000);
+
+  it("ref vetado o cruzado: la connection string o el archivo de claves de otro ambiente detienen el paso antes de la guarda y de cualquier orden", () => {
+    // Test con la connection string de producción (y al revés): el ref de la cadena debe ser el del destino
+    for (const [env, run, dbRef, expected] of [["test", "t1", REFS.production, /no contiene el ref de test/], ["production", "p001", REFS.test, /no contiene el ref de production/]] as const) {
+      const inst = makeInstall(); inst.seed(env, run);
+      const r = inst.run("65-ajuste-honorarios.sh", { env, run, dbRef, input: "x\n" });
+      expect(r.code, env).not.toBe(0); expect(r.out, env).toMatch(expected);
+      expect(inst.keys(), env).toEqual([]); expect(inst.readLog("gate.log"), env).not.toContain("GATE");
+    }
+    // El archivo de claves de producción que nombra el ref de Test apunta a otro proyecto
+    const inst = makeInstall(); inst.seed("production", "p001");
+    const crossed = path.join(inst.root, ".env.production.cruzado"); writeFileSync(crossed, `VITE_SUPABASE_URL=https://${REFS.test}.supabase.co\nVITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_prueba\n`);
+    const r = inst.run("60-ajuste-preflight.sh", { env: "production", run: "p001", vars: { ETL_PROD_ENV_FILE: crossed }, input: "x\n" });
+    expect(r.code).not.toBe(0); expect(r.out).toMatch(/contiene el ref de Test/); expect(inst.keys()).toEqual([]);
+    // Un ref de Lovable o de producción en --env test queda vetado por rb_setup_env (el ref del destino es fijo en lib.sh)
+    const lib = readFileSync(path.join(dir, "lib.sh"), "utf8");
+    expect(lib).toContain('VETOED_REFS=("$PROD_REF" "$LOVABLE_REF")'); expect(lib).toContain('PROD_VETOED_REFS=("$TEST_REF" "$LOVABLE_REF")');
+  }, 240_000);
+
+  it("60 y 85: Test y local no piden frase; producción pide la de ventana (y su guarda) porque la consola exige la habilitación hasta para leer", () => {
+    const inst = makeInstall(); inst.writeF3Config("test", "t1");
+    const legacyTest = path.join(inst.root, "legacy-test.json"); writeFileSync(legacyTest, '{"environment":"local"}');           // E-21: fuera de local la línea base legacy es obligatoria en el 60
+    const testRun = inst.run("60-ajuste-preflight.sh", { env: "test", run: "t1", input: "", vars: { ETL_BASELINE_FINGERPRINT: posix(legacyTest) } });
+    expect(testRun.code, testRun.out).toBe(0);
+    expect(inst.keys()).toEqual(["fase3 fingerprint", "fingerprint-diff", "snapshot", "preflight", "expected"]);
+    for (const call of inst.calls()) { expect(call.enable).toBeNull(); expect(call.window).toBe(call.cmd.startsWith("fase3") ? REFS.test : null); }   // lectura: no se exporta la ventana del ajuste (la huella de F3 declara la suya solo para esa orden)
+    expect(inst.readLog("gate.log")).not.toContain("GATE");
+    // producción sin frase: la consola no se toca
+    const prod = makeInstall(); prod.writeF3Config("production", "p001");
+    const legacyProd = path.join(prod.root, "legacy-prod.json"); writeFileSync(legacyProd, '{"environment":"local"}');
+    const denied = prod.run("60-ajuste-preflight.sh", { env: "production", run: "p001", input: "\n", vars: { ETL_BASELINE_FINGERPRINT: posix(legacyProd) } });
+    expect(denied.code).not.toBe(0); expect(prod.keys()).toEqual([]); expect(prod.readLog("gate.log")).toContain("GATE");
+    // producción con la frase: la consola recibe la habilitación y NO la ventana del ajuste (60 no escribe)
+    const ok = prod.run("60-ajuste-preflight.sh", { env: "production", run: "p001", input: `PRODUCCION ${REFS.production} ${today()} p001\n`, vars: { ETL_AJUSTE_WINDOW_CONFIRMED: REFS.production, ETL_BASELINE_FINGERPRINT: posix(legacyProd) } });
+    expect(ok.code, ok.out).toBe(0);
+    for (const call of prod.calls()) { expect(call.enable).toBe(`${REFS.production}|p001|${today()}`); expect(call.window).toBe(call.cmd.startsWith("fase3") ? REFS.production : null); }
+    // 85 en producción: misma regla, con la línea base legacy obligatoria
+    const close = makeInstall(); close.writeF3Config("production", "p001");
+    const legacy = path.join(close.root, "legacy.json"); writeFileSync(legacy, '{"environment":"local"}');
+    const noPhrase = close.run("85-ajuste-cierre.sh", { env: "production", run: "p001", input: "\n", vars: { ETL_BASELINE_FINGERPRINT: posix(legacy) } });
+    expect(noPhrase.code).not.toBe(0); expect(close.keys()).toEqual([]);
+    const closed = close.run("85-ajuste-cierre.sh", { env: "production", run: "p001", input: `PRODUCCION ${REFS.production} ${today()} p001\n`, vars: { ETL_BASELINE_FINGERPRINT: posix(legacy) } });
+    expect(closed.code, closed.out).toBe(0);
+    expect(close.keys()).toEqual(["close", "fase3 fingerprint", "fingerprint-diff"]);
+    for (const call of close.calls()) expect(call.enable).toBe(`${REFS.production}|p001|${today()}`);
+    expect(readFileSync(legacy, "utf8")).toBe('{"environment":"local"}');
+  }, 360_000);
+
+  it("producción: el candado de la consola (journal.lock) tampoco se ignora ni se retira", () => {
+    const inst = makeInstall(); inst.seed("production", "p001");
+    const lock = path.join(inst.ajusteOf("production", "p001"), "journal.lock"); writeFileSync(lock, "apply pid 7 2026-11-21T00:00:00.000Z");
+    const r = inst.run("65-ajuste-honorarios.sh", { env: "production", run: "p001", args: ["--lot", "A"], input: `PRODUCCION ${REFS.production} ${today()} p001\n` });
+    expect(r.code).not.toBe(0); expect(r.out).toMatch(/otro aplicador del ajuste en curso o uno terminó mal/);
+    expect(inst.keys()).toEqual([]); expect(readFileSync(lock, "utf8")).toBe("apply pid 7 2026-11-21T00:00:00.000Z");
+  }, 120_000);
 });
