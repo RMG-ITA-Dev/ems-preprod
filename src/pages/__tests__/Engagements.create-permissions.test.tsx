@@ -18,6 +18,11 @@ vi.mock("react-router-dom", async () => {
 // la creación por ruta (<PermissionRoute>). EngagementNew ya no redirige in-page.
 let mockCan: (perm: string) => boolean = () => false;
 let mockRoleKey: string | null = null;
+// 1116-239: Engagements.tsx lee la ficha del usuario para las pestañas de Socio/Director.
+vi.mock("@/hooks/useCurrentStaff", () => ({
+  useCurrentStaff: () => ({ staffRecord: null, isLoading: false }),
+}));
+
 vi.mock("@/hooks/useAuthorization", () => ({
   useAuthorization: () => ({ can: mockCan, roleKey: mockRoleKey }),
 }));

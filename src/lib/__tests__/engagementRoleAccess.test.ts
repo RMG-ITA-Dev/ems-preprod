@@ -9,8 +9,14 @@ import {
   canEditEngagement,
   canOverrideProfileScopeOnCreate,
   canWriteAdministrativeWork,
+  defaultEngagementScopeView,
+  engagementScopeTabs,
   isAdministrativeCreator,
   isAdministrativeOnlyCreator,
+  isMyClientEngagement,
+  isMySocietyEngagement,
+  isSqrOnlyEngagement,
+  matchesEngagementScopeView,
   showsWorkMatrixAndOrdersMenus,
   type EngagementEditTarget,
 } from "@/lib/engagementRoleAccess";
@@ -255,5 +261,67 @@ describe("showsWorkMatrixAndOrdersMenus", () => {
     for (const role of ["admin", "risk_partner", "partner", "manager", "hr_manager", "accounting_manager", null, undefined]) {
       expect(showsWorkMatrixAndOrdersMenus(role)).toBe(true);
     }
+  });
+});
+
+describe("1116-239 — vistas del listado de Encargos (Socio / Director)", () => {
+  const asPartner = { partner_id: ME, manager_id: OTHER, sqr_id: null };
+  const asManager = { partner_id: OTHER, manager_id: ME, sqr_id: null };
+  const sqrOnly = { partner_id: OTHER, manager_id: OTHER, sqr_id: ME };
+  const partnerAndSqr = { partner_id: ME, manager_id: OTHER, sqr_id: ME };
+  const unrelated = { partner_id: OTHER, manager_id: OTHER, sqr_id: OTHER };
+  const MY_SOC = "soc-pelaez";
+  const OTHER_SOC = "soc-jauregui";
+
+  it("isMyClientEngagement: solo Socio o Gerente; SQR no cuenta; sin ficha, nada", () => {
+    expect(isMyClientEngagement(asPartner, ME)).toBe(true);
+    expect(isMyClientEngagement(asManager, ME)).toBe(true);
+    expect(isMyClientEngagement(sqrOnly, ME)).toBe(false);
+    expect(isMyClientEngagement(unrelated, ME)).toBe(false);
+    expect(isMyClientEngagement(asPartner, null)).toBe(false);
+    expect(isMyClientEngagement(asPartner, undefined)).toBe(false);
+  });
+
+  it("isSqrOnlyEngagement: SQR sin ser Socio ni Gerente (una fila nunca en dos pestañas)", () => {
+    expect(isSqrOnlyEngagement(sqrOnly, ME)).toBe(true);
+    expect(isSqrOnlyEngagement(partnerAndSqr, ME)).toBe(false);
+    expect(isSqrOnlyEngagement(asPartner, ME)).toBe(false);
+    expect(isSqrOnlyEngagement(unrelated, ME)).toBe(false);
+    expect(isSqrOnlyEngagement(sqrOnly, null)).toBe(false);
+  });
+
+  it("engagementScopeTabs: Socio siempre con su sociedad; Director sin pestañas salvo que sea SQR", () => {
+    expect(engagementScopeTabs("partner", false)).toEqual(["mine", "society"]);
+    expect(engagementScopeTabs("partner", true)).toEqual(["mine", "sqr", "society"]);
+    expect(engagementScopeTabs("director", false)).toBeNull();
+    expect(engagementScopeTabs("director", true)).toEqual(["mine", "sqr"]);
+    for (const role of ["admin", "manager", "senior_partner", "risk_partner", "sqr", null, undefined]) {
+      expect(engagementScopeTabs(role, true)).toBeNull();
+    }
+  });
+
+  it("defaultEngagementScopeView: Socio abre en su sociedad, Director en lo suyo", () => {
+    expect(defaultEngagementScopeView("partner")).toBe("society");
+    expect(defaultEngagementScopeView("director")).toBe("mine");
+  });
+
+  it("isMySocietyEngagement: solo la sociedad de la ficha; sin sociedad, nada", () => {
+    expect(isMySocietyEngagement({ ...unrelated, society_id: MY_SOC }, MY_SOC)).toBe(true);
+    expect(isMySocietyEngagement({ ...asPartner, society_id: OTHER_SOC }, MY_SOC)).toBe(false);
+    expect(isMySocietyEngagement({ ...unrelated, society_id: null }, MY_SOC)).toBe(false);
+    expect(isMySocietyEngagement({ ...unrelated, society_id: MY_SOC }, null)).toBe(false);
+  });
+
+  it("matchesEngagementScopeView reparte cada fila en su vista", () => {
+    expect(matchesEngagementScopeView({ ...unrelated, society_id: MY_SOC }, "society", ME, MY_SOC)).toBe(true);
+    // Encargo de OTRA sociedad donde soy Socio (bucket 2b del RPC): "Mis encargos", no "de mi sociedad".
+    const otherSocietyMine = { ...asPartner, society_id: OTHER_SOC };
+    expect(matchesEngagementScopeView(otherSocietyMine, "society", ME, MY_SOC)).toBe(false);
+    expect(matchesEngagementScopeView(otherSocietyMine, "mine", ME, MY_SOC)).toBe(true);
+    expect(matchesEngagementScopeView(asPartner, "mine", ME, MY_SOC)).toBe(true);
+    expect(matchesEngagementScopeView(sqrOnly, "mine", ME, MY_SOC)).toBe(false);
+    expect(matchesEngagementScopeView(sqrOnly, "sqr", ME, MY_SOC)).toBe(true);
+    expect(matchesEngagementScopeView(partnerAndSqr, "sqr", ME, MY_SOC)).toBe(false);
+    expect(matchesEngagementScopeView(unrelated, "sqr", ME, MY_SOC)).toBe(false);
   });
 });

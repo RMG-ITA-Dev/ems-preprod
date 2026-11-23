@@ -31,6 +31,12 @@
 -- hardcodeados por el mismo motivo que allí (sin nuevo permission_key/scope_key). Se evalúa una vez por consulta
 -- ((SELECT ...)), no por fila. Las políticas son permisivas: se suman a las existentes, no las reemplazan.
 -- Fuera de alcance: las OT de estos encargos (work_orders) y su equipo de asignaciones siguen con sus reglas.
+--
+-- 1116-239 (decisiones del operador 2026-11-20, bugs/1116-239/plan_v2.md): el Director deja de ver por sociedad los
+-- encargos de Cliente y solo ve aquellos donde figura como Socio, Gerente o SQR (bucket 2b), de cualquier sociedad; el
+-- bucket creator ya no se los abre. Sus no-Cliente siguen por sociedad. El Socio conserva su sociedad y suma, por el
+-- mismo bucket 2b, los de Cliente de OTRA sociedad donde está asignado. La pantalla de Encargos separa las vistas
+-- ("Mis encargos" / "Como SQR" / "Encargos de mi sociedad"). Ningún flujo de aprobación lee esta función.
 
 DROP POLICY IF EXISTS "engagements hr administrative read" ON public.engagements;
 CREATE POLICY "engagements hr administrative read" ON public.engagements
@@ -146,9 +152,19 @@ CREATE FUNCTION public.list_portfolio_engagements() RETURNS jsonb
        -- 1. firm: ve todos los encargos. risk_supervisor lee todos y no edita (1110-220 plan_v3: sin engagement.update).
        caller.role_key IN ('admin', 'it_security_manager', 'senior_partner', 'risk_partner', 'risk_supervisor')
        -- 2. own_society: mismos encargos de SU sociedad, incluidos los creados por otros.
-       OR (caller.role_key IN ('partner', 'sqr', 'director')
-           AND e.society_id IS NOT NULL
-           AND e.society_id = cs.society_id)
+       --    1116-239: el Director ya no entra por sociedad a los encargos de Cliente (funcion 1/NULL);
+       --    conserva la sociedad solo para los no-Cliente (sin cambio de alcance).
+       OR (e.society_id IS NOT NULL
+           AND e.society_id = cs.society_id
+           AND (caller.role_key IN ('partner', 'sqr')
+                OR (caller.role_key = 'director' AND COALESCE(e.funcion, 1) <> 1)))
+       -- 2b. own_assignment (1116-239): Socio y Director ven los encargos de Cliente donde figuran
+       --     como Socio, Gerente o SQR, de cualquier sociedad. La pantalla de Encargos separa los de
+       --     SQR en su propia pestaña ("Como SQR"); ser SQR no da edición (canEditEngagement).
+       OR (caller.role_key IN ('partner', 'director')
+           AND COALESCE(e.funcion, 1) = 1
+           AND caller.staff_id IS NOT NULL
+           AND caller.staff_id IN (e.partner_id, e.manager_id, e.sqr_id))
        -- 3. own_management: donde figura como manager_id, incluidos los creados por otros.
        OR (caller.role_key IN ('manager', 'ita_manager', 'tax_manager', 'hr_manager', 'secretariat_head')
            AND caller.staff_id IS NOT NULL
@@ -165,7 +181,9 @@ CREATE FUNCTION public.list_portfolio_engagements() RETURNS jsonb
        --     update" y desde plan_v3 no edita encargos no-Cliente (can_write_administrative_work). La sociedad la recorta el filtro is_society_scoped_role() de abajo.
        OR (caller.role_key = 'accounting_manager' AND e.funcion IN (0, 2))  -- N19: sin Control de Calidad
        -- 4. creator: cualquier rol ve lo que creó (paridad con la policy "engagements creator read").
-       OR (caller.staff_id IS NOT NULL AND e.created_by_staff_id = caller.staff_id)
+       --    1116-239: salvo el Director en encargos de Cliente, que solo ve donde está asignado.
+       OR (caller.staff_id IS NOT NULL AND e.created_by_staff_id = caller.staff_id
+           AND NOT (caller.role_key = 'director' AND COALESCE(e.funcion, 1) = 1))
      ))
        -- 3d. hours_approver (1110-220 plan_v5): el Aprobador de horas ve su no-Cliente aunque su rol no tenga
        --     engagement.read (senior, ita_senior, tax_senior), sin lista de roles. Paridad con la política "engagements
@@ -185,7 +203,7 @@ CREATE FUNCTION public.list_portfolio_engagements() RETURNS jsonb
      AND (NOT public.is_society_scoped_role() OR e.society_id = cs.society_id)
 $$;
 
-COMMENT ON FUNCTION public.list_portfolio_engagements() IS 'BUG 0828-185 + B3c-3: encargos visibles en Encargos.tsx/EngagementEdit.tsx/ClientEngagementsTable.tsx bajo la regla "por ahora, solo lo que creé", salvo los roles firm-wide (todos; risk_supervisor incluido, solo lectura), own_society/own_management (partner/sqr/director por sociedad; manager/ita_manager/tax_manager/hr_manager/secretariat_head por manager_id) y hr_administrative (hr_manager/hr_analyst: todos los encargos con funcion <> 1, espejo de la politica "engagements hr administrative read"; solo lectura: cada uno edita lo que creo o gerencia; secretariat_head ve solo lo que gerencia, 1110-220 plan_v3), accounting_administrative (accounting_manager: encargos con funcion <> 1 de su sociedad, solo lectura; 1110-220). hr_analyst y hr_manager nunca ven encargos de Cliente (funcion 1/NULL), ni los que crearon. Buckets HARDCODEADOS por role_key, sin nuevo permission_key/scope_key. NO reemplaza is_assigned_to_engagement()/is_assigned_to_client() ni la policy "engagements read": nunca debe ampliarse a firm-wide sin pasar por la RLS real.';
+COMMENT ON FUNCTION public.list_portfolio_engagements() IS 'BUG 0828-185 + B3c-3: encargos visibles en Encargos.tsx/EngagementEdit.tsx/ClientEngagementsTable.tsx bajo la regla "por ahora, solo lo que creé", salvo los roles firm-wide (todos; risk_supervisor incluido, solo lectura), own_society/own_management (partner/sqr/director por sociedad; manager/ita_manager/tax_manager/hr_manager/secretariat_head por manager_id) y hr_administrative (hr_manager/hr_analyst: todos los encargos con funcion <> 1, espejo de la politica "engagements hr administrative read"; solo lectura: cada uno edita lo que creo o gerencia; secretariat_head ve solo lo que gerencia, 1110-220 plan_v3), accounting_administrative (accounting_manager: encargos con funcion <> 1 de su sociedad, solo lectura; 1110-220). hr_analyst y hr_manager nunca ven encargos de Cliente (funcion 1/NULL), ni los que crearon. 1116-239: partner y director ven además los encargos de Cliente donde figuran como partner_id, manager_id o sqr_id, de cualquier sociedad; el director ya no ve por sociedad los de Cliente ni los que solo creó; sus no-Cliente siguen por sociedad. Buckets HARDCODEADOS por role_key, sin nuevo permission_key/scope_key. NO reemplaza is_assigned_to_engagement()/is_assigned_to_client() ni la policy "engagements read": nunca debe ampliarse a firm-wide sin pasar por la RLS real.';
 
 -- anon: el DROP + CREATE devuelve los privilegios por defecto de Supabase (EXECUTE a anon); la función no tiene uso
 -- sin sesión (sin auth.uid() no devuelve filas), así que se retira aquí en vez de esperar a B5.

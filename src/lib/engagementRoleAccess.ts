@@ -169,3 +169,70 @@ export function canCreateWorkOrderFor({ roleKey, myStaffId, engagement }: WorkOr
   if (isAdministrativeOnlyCreator(roleKey)) return engagement.created_by_staff_id === myStaffId;
   return false;
 }
+
+// ── 1116-239: vistas del listado de Encargos para Socio y Director ──────────────────────────────
+// list_portfolio_engagements() ya decide QUÉ filas llegan (Director: solo donde figura como Socio,
+// Gerente o SQR; Socio: su sociedad + donde figura en otra). Estas funciones solo reparten esas filas
+// en pestañas; no amplían ni recortan el acceso.
+
+export type EngagementScopeView = "mine" | "sqr" | "society";
+
+type EngagementScopeRow = {
+  partner_id: string | null;
+  manager_id: string | null;
+  sqr_id?: string | null;
+  society_id?: string | null;
+};
+
+/**
+ * "Encargos de mi sociedad": el encargo es de la sociedad de la ficha del usuario. El RPC también le
+ * devuelve al Socio los de OTRA sociedad donde está asignado (bucket 2b); esos van en "Mis encargos" o
+ * "Como SQR", nunca aquí. Sin sociedad resuelta, nada (fail-closed; la tabla está cargando).
+ */
+export function isMySocietyEngagement(row: EngagementScopeRow, mySocietyId: string | null | undefined): boolean {
+  if (!mySocietyId) return false;
+  return row.society_id === mySocietyId;
+}
+
+/** "Mis encargos": figura como Socio o Gerente. Ni el SQR ni el creador cuentan. */
+export function isMyClientEngagement(row: EngagementScopeRow, myStaffId: string | null | undefined): boolean {
+  if (!myStaffId) return false;
+  return row.partner_id === myStaffId || row.manager_id === myStaffId;
+}
+
+/** "Como SQR": figura como SQR y NO como Socio ni Gerente, para que una fila nunca salga en dos pestañas. */
+export function isSqrOnlyEngagement(row: EngagementScopeRow, myStaffId: string | null | undefined): boolean {
+  if (!myStaffId) return false;
+  return row.sqr_id === myStaffId && !isMyClientEngagement(row, myStaffId);
+}
+
+/**
+ * Pestañas visibles, en orden; null = sin pestañas (lista completa del RPC).
+ * Socio: Mis encargos | Como SQR (solo si tiene alguno) | Encargos de mi sociedad.
+ * Director: Mis encargos | Como SQR, solo si tiene alguno como SQR; si no, sin pestañas.
+ */
+export function engagementScopeTabs(
+  roleKey: string | null | undefined,
+  hasSqrRows: boolean,
+): EngagementScopeView[] | null {
+  if (roleKey === "partner") return hasSqrRows ? ["mine", "sqr", "society"] : ["mine", "society"];
+  if (roleKey === "director") return hasSqrRows ? ["mine", "sqr"] : null;
+  return null;
+}
+
+/** Vista inicial: el Socio abre en su sociedad (lo mismo que veía antes); el Director en lo suyo. */
+export function defaultEngagementScopeView(roleKey: string | null | undefined): EngagementScopeView {
+  return roleKey === "partner" ? "society" : "mine";
+}
+
+/** ¿La fila entra en la vista? */
+export function matchesEngagementScopeView(
+  row: EngagementScopeRow,
+  view: EngagementScopeView,
+  myStaffId: string | null | undefined,
+  mySocietyId: string | null | undefined,
+): boolean {
+  if (view === "society") return isMySocietyEngagement(row, mySocietyId);
+  if (view === "sqr") return isSqrOnlyEngagement(row, myStaffId);
+  return isMyClientEngagement(row, myStaffId);
+}

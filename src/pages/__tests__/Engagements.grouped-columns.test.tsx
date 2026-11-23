@@ -25,6 +25,11 @@ vi.mock("@/components/layout/AppLayout", () => ({
   AppLayout: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }));
 
+// 1116-239: Engagements.tsx lee la ficha del usuario para las pestañas de Socio/Director.
+vi.mock("@/hooks/useCurrentStaff", () => ({
+  useCurrentStaff: () => ({ staffRecord: null, isLoading: false }),
+}));
+
 vi.mock("@/hooks/useAuthorization", () => ({
   useAuthorization: () => ({ can: () => true, scope: () => null, isLoading: false }),
 }));
