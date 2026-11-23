@@ -343,7 +343,10 @@ export async function opPreflight({ db, pkg, stateDir, journal, manifest, repoRo
   checks.push(check("triggers_nominales", badTriggers.length === 0, badTriggers.length ? `ausentes o no activos: ${badTriggers.join(", ")}` : `${needed.size} triggers nombrados presentes y activos`));
   checks.push(check("administrador_tecnico", facts.technicalAdmins === 1, `${facts.technicalAdmins} administrador(es) bootstrap`));
   checks.push(check("crones_notif_pausados", facts.crons.active === 0 && (facts.crons.total > 0 || environment === "local" || facts.crons.sinPgCron), `${facts.crons.active} activos de ${facts.crons.total}`));
-  checks.push(check("sin_correos_en_curso", facts.pendingEmails === 0, `${facts.pendingEmails} correos pendientes o en envío`));
+  // E-51 (review greptile, 23/11): fuera de local se tolera SOLO el correo pending `engagement.staffing.changed` que encolan las asignaciones del paso 55 (E-49); con los crones notif-% pausados
+  // no sale. Cualquier otro tipo de correo pendiente y cualquier correo «sending» siguen bloqueando. En local nada se tolera (misma regla que `--allow-drift` de la comparación L9).
+  const tolerated = environment === "local" ? 0 : Math.min(Number(facts.staffingPendingEmails ?? 0), Number(facts.pendingEmails));
+  checks.push(check("sin_correos_en_curso", facts.pendingEmails - tolerated === 0, tolerated ? `${facts.pendingEmails - tolerated} correos pendientes o en envío (más ${tolerated} aviso(s) pending de asignaciones tolerado(s), E-51)` : `${facts.pendingEmails} correos pendientes o en envío`));
   if (managerAlias) checks.push(check("gerente_098", facts.manager.matches === 1 && facts.manager.active === 1 && facts.manager.withRole === 1, `alias ${managerAlias}: ${facts.manager.matches} ficha(s), ${facts.manager.active} activa(s), ${facts.manager.withRole} con rol`));
   checks.push(check("una_ot_por_encargo", facts.multiWorkOrderEngagements === 0, `${facts.multiWorkOrderEngagements} encargos con más de una OT`));
   checks.push(check("sin_cuotas_de_reembolso", facts.feeInstallmentsOtherTypes === 0, `${facts.feeInstallmentsOtherTypes} cuotas que no son de honorarios`));

@@ -221,10 +221,10 @@ describe("P-12 · el preflight verifica work_orders.tax_rate = 0,16 en las 71 OT
   const needed = [...new Set(Object.values(PHASE_TRIGGERS).flatMap((p) => [...p.disable, ...p.keep]).map(([t, n]) => `${t}|${n}`))].map((k) => ({ table: k.split("|")[0], name: k.split("|")[1], enabled: "O" }));
   const facts = { ownsTables: true, currentUser: "postgres", triggers: needed, technicalAdmins: 1, crons: { active: 0, total: 8 }, pendingEmails: 0, manager: { matches: 1, active: 1, withRole: 1 }, multiWorkOrderEngagements: 0, feeInstallmentsOtherTypes: 0 };
   const manifest = { sources: { base: { sha256: "a".repeat(64) }, usdSchedule: {} }, outputs: { extracto: { sha256: "b".repeat(64) } }, f3Snapshot: { name: "snap", executionDeadline: "2026-11-30" } };
-  const run = async (mutate: (snap: Record<string, any>) => void = () => {}, environment = "local") => {
+  const run = async (mutate: (snap: Record<string, any>) => void = () => {}, environment = "local", factsExtra: Record<string, unknown> = {}) => {
     const snapshot = JSON.parse(JSON.stringify({ ...SNAPSHOT, fingerprints: {} })); mutate(snapshot);
     const journal = { lots: {}, preflight: null, manifestSha256: "m" } as any;
-    const out = await opPreflight({ db: { readFacts: async () => facts } as never, pkg: { rules: fixture.rules } as never, stateDir: dir, journal, manifest, repoRoot: dir, environment, snapshot, managerAlias: "cmunoz" });
+    const out = await opPreflight({ db: { readFacts: async () => ({ ...facts, ...factsExtra }) } as never, pkg: { rules: fixture.rules } as never, stateDir: dir, journal, manifest, repoRoot: dir, environment, snapshot, managerAlias: "cmunoz" });
     return { out, check: (id: string) => out.checks.find((c: { id: string }) => c.id === id) };
   };
   it("las 6 OT al 16 % pasan; una con otra tasa bloquea el preflight y nombra cuántas fallan", async () => {
@@ -232,6 +232,15 @@ describe("P-12 · el preflight verifica work_orders.tax_rate = 0,16 en las 71 OT
     const bad = await run((s) => { s.ots[2].workOrder.taxRate = "0.13"; s.ots[4].workOrder.taxRate = "0"; });
     expect(bad.check("tasa_iva_16")).toMatchObject({ ok: false }); expect(bad.check("tasa_iva_16").detail).toContain("4 de 6 OT"); expect(bad.out.ok).toBe(false);
     expect((await run((s) => { s.ots[0].workOrder.taxRate = "0.1600"; })).check("tasa_iva_16").ok).toBe(true);     // 0,1600 y 0,16 son el mismo número
+  });
+  it("E-51 (review greptile): fuera de local el correo pending de asignaciones NO bloquea el preflight; en local, otro tipo de correo o un «sending» sí", async () => {
+    const mail = (pending: number, staffing: number) => ({ pendingEmails: pending, staffingPendingEmails: staffing });
+    expect((await run(() => {}, "test", mail(0, 0))).check("sin_correos_en_curso")).toMatchObject({ ok: true });
+    const tolerated = await run(() => {}, "test", mail(1, 1)); expect(tolerated.check("sin_correos_en_curso")).toMatchObject({ ok: true }); expect(tolerated.check("sin_correos_en_curso").detail).toContain("tolerado");
+    expect((await run(() => {}, "production", mail(3, 3))).check("sin_correos_en_curso").ok).toBe(true);                       // varios avisos de asignaciones
+    expect((await run(() => {}, "local", mail(1, 1))).check("sin_correos_en_curso")).toMatchObject({ ok: false });             // local: nada se tolera
+    expect((await run(() => {}, "test", mail(2, 1))).check("sin_correos_en_curso")).toMatchObject({ ok: false });              // además hay otro correo (otro tipo o «sending»)
+    expect((await run(() => {}, "test", mail(1, 0))).check("sin_correos_en_curso")).toMatchObject({ ok: false });              // uno pendiente que NO es de asignaciones
   });
   it("código versionado: en local no bloquea; fuera de local, una carpeta sin git (revisión desconocida) sí", async () => {
     expect((await run(() => {}, "local")).check("codigo_versionado").ok).toBe(true);

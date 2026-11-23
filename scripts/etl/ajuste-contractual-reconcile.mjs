@@ -29,6 +29,10 @@ const INSTALLMENT_FIELDS = Object.freeze({
 });
 // Todo lo que la imagen captura de una cuota y puede cambiar sin que el esperado lo diga (se compara contra la preimagen).
 const INSTALLMENT_KEYS = Object.freeze(["id", "number", "type", "status", "currency", "percentage", "amount", "agreedInvoice", "agreedPayment", "currentInvoice", "currentPayment", "collectionInvoice", "collectionPayment", "paymentActual", "invoiceRate", "paymentRate", "invoiceRateDate", "paymentRateDate", "confirmation", "confirmedFor", "updatedAt"]);
+// Cuota nueva (review codex 23/11): identidad y marcas que fija el disparador al insertar (no se pueden comparar con una preimagen que no existe).
+const NEW_INSTALLMENT_EXEMPT = Object.freeze(new Set(["id", "number", "type", "updatedAt", "invoiceRateDate", "paymentRateDate"]));
+// Valor que el INSERT deja en una columna que el esperado NO fija (leído en el ensayo local `ajc2`, 44 cuotas nuevas: confirmación «sin_gestionar», sin fecha confirmada, estado Pending, 0 eventos; el resto vacío).
+const NEW_INSTALLMENT_DEFAULTS = Object.freeze({ confirmation: "sin_gestionar", status: "Pending", events: "0" });
 const KIND = Object.freeze({ percentage: "num", amount: "num", invoiceRate: "num", paymentRate: "num", agreedInvoice: "date", agreedPayment: "date", currentInvoice: "date", currentPayment: "date", collectionInvoice: "date", collectionPayment: "date", paymentActual: "date", invoiceRateDate: "date", paymentRateDate: "date", confirmedFor: "date" });
 
 // Aplana una imagen de OT a un Map<ruta, valor canónico>. Las rutas usan las claves naturales (cuota:N, categoría, tipo de gasto), nunca UUID de fila.
@@ -121,8 +125,16 @@ export function reconcileOt({ cot, before, after, expectations }) {
     if (key.endsWith("|updatedAt") && touchedRow(key)) continue;       // el trigger de updated_at de una fila que el lote sí modificó
     if (key.endsWith("|events")) { const cuota = key.split("|")[1].split(":")[1]; if (x.transitions.has(cuota) || x.rescheduled.has(cuota)) continue; }
     if (key.startsWith("engagement|managerId") && x.managerChanged) continue;
-    if (key.startsWith("installment|fee:") && (key.endsWith("|id") || key.endsWith("|number") || key.endsWith("|type")) && before1 === undefined && x.inserted.has(key.split(":")[1].split("|")[0])) continue; // cuota nueva
-    if (before1 === undefined && key.startsWith("installment|fee:") && x.inserted.has(key.split(":")[1].split("|")[0])) continue;
+    // Cuota nueva (INSERT del lote 70): no tiene preimagen, así que no hay con qué comparar. Review codex 23/11 (iteración 3): ya NO se exime toda la cuota. Solo se exime su identidad y lo que
+    // fija el disparador (NEW_INSTALLMENT_EXEMPT); lo que el esperado modela se verificó arriba (x.values) y cualquier otra columna debe valer lo que el INSERT deja por defecto (NEW_INSTALLMENT_DEFAULTS).
+    if (before1 === undefined && key.startsWith("installment|fee:") && x.inserted.has(key.split(":")[1].split("|")[0])) {
+      const field = key.split("|")[2];
+      if (NEW_INSTALLMENT_EXEMPT.has(field)) continue;
+      const wanted = field in NEW_INSTALLMENT_DEFAULTS ? NEW_INSTALLMENT_DEFAULTS[field] : "";
+      if (after1 === wanted) continue;
+      unexplained.push(`${cot}: ${key}: la cuota nueva trae «${after1 ?? "(ausente)"}» y el INSERT debía dejar «${wanted === "" ? "(vacío)" : wanted}» sin una fila del esperado que lo explique`);
+      continue;
+    }
     if (key.startsWith("note|") && after1 !== undefined && before1 === undefined) { const [, c, text] = key.split("|"); if (key.endsWith("|count") || key.endsWith("|author")) { const cuota = c.split(":")[1]; if (x.notes.has(`${cuota}|${text}`)) { if (key.endsWith("|author") && after1 !== "/") unexplained.push(`${cot}: nota nueva con autor ${after1} (debe ser vacío)`); continue; } } }
     if (key.startsWith("installment|fee:") && after1 === undefined && x.deletes.has(key.split(":")[1].split("|")[0])) continue; // baja esperada
     unexplained.push(`${cot}: ${key}: antes «${before1 ?? "(ausente)"}» y ahora «${after1 ?? "(ausente)"}» sin una fila del esperado que lo explique`);

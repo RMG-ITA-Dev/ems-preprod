@@ -111,6 +111,7 @@ export const factsSql = (managerAlias, { hasCron = true } = {}) => `SELECT json_
   'technicalAdmins', (SELECT count(*) FROM public.staff s JOIN public.user_roles ur ON ur.user_id = s.auth_user_id WHERE lower(s.email) = 'admin@ruizmier.com' AND ur.role = 'admin' AND ur.role_key = 'admin'),
   'crons', ${hasCron ? "(SELECT json_build_object('total', count(*), 'active', count(*) FILTER (WHERE active)) FROM cron.job WHERE jobname LIKE 'notif-%')" : "json_build_object('total', 0, 'active', 0, 'sinPgCron', true)"},
   'pendingEmails', (SELECT count(*) FROM public.notification_emails WHERE status IN ('pending', 'sending')),
+  'staffingPendingEmails', (SELECT count(*) FROM public.notification_emails WHERE status = 'pending' AND type_key = 'engagement.staffing.changed'),
   'manager', (SELECT json_build_object('matches', count(*), 'active', count(*) FILTER (WHERE s.is_active AND s.deleted_at IS NULL), 'withRole', count(*) FILTER (WHERE EXISTS (SELECT 1 FROM public.user_roles ur WHERE ur.user_id = s.auth_user_id)), 'societyId', max(s.society_id::text)) FROM public.staff s WHERE s.short_name = ${managerAlias ? `'${String(managerAlias).replace(/[^a-z0-9_]/g, "")}'` : "NULL"}),
   'multiWorkOrderEngagements', (SELECT count(*) FROM (SELECT engagement_id FROM public.work_orders GROUP BY engagement_id HAVING count(*) > 1) q),
   'feeInstallmentsOtherTypes', (SELECT count(*) FROM public.wo_payment_installments WHERE installment_type <> 'fee')

@@ -144,6 +144,23 @@ describe("T6 · cambios que NO están permitidos", () => {
     const extra = result((a) => { const ot = a.ots.find((o) => o.cot === "2027.11.007")!; ot.installments.push({ ...ot.installments[0], id: "x", number: 9 }); });
     expect(extra.ok).toBe(false);
   });
+  it("review codex (iteración 3): en una cuota NUEVA solo se exime la identidad y lo que fija el disparador; una columna no modelada alterada se señala", () => {
+    const base = simulate(before());
+    const withNew = base.ots.map((o) => ({ cot: o.cot, n: o.installments.filter((i: any) => String(i.id).startsWith("new-")).map((i: any) => i.number) })).find((x) => x.n.length > 0)!;
+    expect(withNew, "la fixture debe traer al menos una cuota insertada").toBeTruthy();
+    const check = (mutate: (row: any) => void) => {
+      const after = JSON.parse(JSON.stringify(base)) as Snap; const row = after.ots.find((o) => o.cot === withNew.cot)!.installments.find((i: any) => i.number === withNew.n[0]); mutate(row);
+      return reconcileAll({ beforeSnapshot: before(), afterSnapshot: after, expectedRows, appliedLots: ALL });
+    };
+    expect(check(() => {}).problems).toEqual([]);                                                                                            // lo que deja el INSERT pasa
+    expect(check((r) => { r.updatedAt = "2026-11-22T10:00:00+00:00"; r.invoiceRateDate = "2026-11-20"; r.paymentRateDate = "2026-11-20"; }).problems).toEqual([]);   // marcas del disparador
+    for (const [field, value] of [["confirmation", "confirmada"], ["confirmedFor", "2026-12-01"], ["currentPayment", "2026-12-31"], ["paymentActual", "2026-12-31"], ["collectionPayment", "2026-12-31"]] as const) {
+      const r = check((row) => { row[field] = value; });
+      expect(r.ok, field).toBe(false);
+      expect(r.problems.join("\n"), field).toMatch(new RegExp(`installment\\|fee:${withNew.n[0]}\\|${field}.*la cuota nueva trae «${value}»`));
+    }
+    expect(check((row) => { row.events += 1; }).ok).toBe(false);                                                                             // un evento de más en la cuota nueva
+  });
   it("una OT ausente en la relectura o una OT nueva en ella", () => {
     const missing = simulate(before()); missing.ots.pop();
     expect(reconcileAll({ beforeSnapshot: before(), afterSnapshot: missing, expectedRows, appliedLots: ALL }).problems.join("\n")).toMatch(/no está en la relectura/);
