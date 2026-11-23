@@ -262,7 +262,8 @@ describe.skipIf(!hasGitBash)("ajuste contractual: el paso 85 conserva la línea 
     const cases: Array<[string, string | undefined, RegExp]> = [
       ["sin ruta", undefined, /exige una ruta explícita y nueva/],
       ["la propia legacy", legacy, /LEGACY|ya existe/],
-      ["la legacy con barras de Windows y otras mayúsculas", legacy.replace(/\//g, "\\").toUpperCase(), /LEGACY|ya existe/],
+      // Solo en Windows: allí «\» separa carpetas y el sistema de archivos no distingue mayúsculas, así que es el MISMO archivo. En Linux (CI) `\TMP\…\LEGACY.JSON` es otro nombre: no hay nada que proteger.
+      ...(process.platform === "win32" ? [["la legacy con barras de Windows y otras mayúsculas", legacy.replace(/\//g, "\\").toUpperCase(), /LEGACY|ya existe/] as [string, string, RegExp]] : []),
       ["la legacy por una ruta con ..", `${path.dirname(legacy)}/../base/legacy.json`, /LEGACY|ya existe/],
       ["un archivo existente", posix(path.join(inst.root, ".env.test.local")), /ya existe/],
     ];
