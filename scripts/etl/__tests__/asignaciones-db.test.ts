@@ -147,7 +147,7 @@ describe("asignaciones: adaptador", () => {
 
 // La suite SQL (supabase/tests/etl-asignaciones-contracts.sql) ejecuta COPIAS de estos bloques: deben ser idénticas al SQL que corre la consola.
 describe("asignaciones: la suite SQL prueba el SQL real", () => {
-  const suite = readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "supabase", "tests", "etl-asignaciones-contracts.sql"), "utf8");
+  const suite = readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "supabase", "tests", "etl-asignaciones-contracts.sql"), "utf8").replace(/\r\n/g, "\n"); // un checkout de Windows con autocrlf trae CRLF: los marcadores se buscan con \n
   const block = (name: string) => { const match = new RegExp(String.raw`-- BEGIN-ASIG-${name}\n([\s\S]*?)\n-- END-ASIG-${name}`).exec(suite); if (!match) throw new Error(`falta el bloque ${name} en la suite SQL`); return match[1]; };
   const doBlock = (sql: string) => sql.slice(sql.indexOf("DO $asig$"), sql.lastIndexOf("$asig$;") + "$asig$;".length);
   it.each([

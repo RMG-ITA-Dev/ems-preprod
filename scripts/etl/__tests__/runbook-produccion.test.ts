@@ -80,7 +80,7 @@ describe("producción: la guarda de código se repite en cada paso (rb_productio
   });
 
   it("contrato: todo paso que se conecta pide la frase de ventana (y con ella la guarda) antes de la primera orden que toca el destino", () => {
-    const steps = ["10-reset.sh", "11-recover-reset.sh", "15-crones.sh", "20-f1.sh", "30-f2.sh", "35-bajas.sh", "40-f3.sh", "50-reconcile.sh"];
+    const steps = ["10-reset.sh", "11-recover-reset.sh", "15-crones.sh", "20-f1.sh", "30-f2.sh", "35-bajas.sh", "40-f3.sh", "50-reconcile.sh", "55-asignaciones.sh"];
     for (const step of steps) {
       let code = read(step).split(/\r?\n/).filter((line) => !/^\s*#/.test(line)).join("\n");
       if (step === "10-reset.sh") code = code.replace(/if \[\[ "\$ENV_NAME" == "local" \]\]; then[\s\S]*?\nfi\n/, ""); // la rama local no es de producción
