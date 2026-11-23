@@ -583,6 +583,10 @@ assert_suite supabase/tests/etl-f2-contracts.sql 'ETL F2 CONTRACTS: ALL CHECKS P
 assert_suite supabase/tests/etl-f3-contracts.sql 'ETL F3 CONTRACTS: ALL CHECKS PASSED'
 # ETL F3 · D41 Parte I (horas históricas aprobadas dentro de EMS): función de importación, privilegios, atomicidad, bloqueos existentes conservados y sin avisos.
 assert_suite supabase/tests/etl-f3-d41-history.sql 'ETL F3 D41 HISTORY: ALL CHECKS PASSED'
+# ETL asignaciones (bugs/ETL/asignaciones/plan_v2.md §9): el SQL real de apply/restore de la consola scripts/etl/asignaciones.mjs
+# (lote todo o nada, avisos suprimidos y restaurados, fallo inyectado, lo ajeno intacto). Todo en una transacción con ROLLBACK;
+# va antes de la prueba de humo del adaptador, que debe seguir siendo la última.
+assert_suite supabase/tests/etl-asignaciones-contracts.sql 'ETL ASIGNACIONES CONTRACTS: ALL CHECKS PASSED'
 # Prueba de humo del adaptador SQL de la consola. Confirma su fixture (COMMIT) para que Node lo vea, por eso va el ÚLTIMO.
 assert_suite supabase/tests/etl-f3-d41-adapter.sql 'ETL F3 D41 ADAPTER: ALL CHECKS PASSED'
 
