@@ -54,7 +54,7 @@ const rec = (j, lot) => (j.lots[lot] ??= { steps: {} });
 const key = [cmd, opt("mode"), opt("lot")].filter(Boolean).join(":");
 if (behavior.fail && behavior.fail[key] !== undefined) fail(behavior.fail[key], "fallo simulado en " + key);
 // Un solo aplicador por instalación (mismo contrato que acquireLock de la consola real: archivo con O_EXCL).
-if (["apply", "snapshot", "expected", "reconcile", "accept", "sql"].includes(cmd)) {
+if (["apply", "snapshot", "preflight", "expected", "reconcile", "accept", "sql", "close"].includes(cmd)) {
   let fd; try { fd = fs.openSync(lockFile, "wx"); } catch (error) { if (error.code === "EEXIST") fail(2, "ERROR [BLOQUEADO]: otro aplicador del ajuste está en curso o terminó mal (journal.lock)"); throw error; }
   fs.writeSync(fd, cmd + " pid " + process.pid); fs.closeSync(fd);
   process.on("exit", () => { try { fs.unlinkSync(lockFile); } catch {} });

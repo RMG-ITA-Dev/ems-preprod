@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { main } from "../ajuste-contractual.mjs";
+import { DEFAULTS, main } from "../ajuste-contractual.mjs";
 import { LOT_ORDER, assertCodeRevision, codeRevision, opPreflight } from "../ajuste-contractual-ops.mjs";
 import { PHASE_TRIGGERS } from "../ajuste-contractual-sql.mjs";
 import { KNOWN_REFS } from "../fase1-db.mjs";
@@ -177,6 +177,32 @@ describe("E-22 · codeRevision y assertCodeRevision: «+sin-commit» falla fuera
       await expect(main(args("local"), { codeRevision: () => `${"b".repeat(40)}+sin-commit` })).rejects.toMatchObject({ message: expect.stringMatching(/no tiene aprobación/) });
       expect(errors.join("\n")).toMatch(/AVISO — el código tiene cambios sin commit/);
     });
+    // Review de bot (23/11): preflight y close guardaban el journal completo sin candado y el journal se leía ANTES del candado.
+    it("el candado se toma ANTES de leer o crear el journal: con journal.lock presente se rechaza sin crear journal.json ni retirar el candado", async () => {
+      writeFileSync(path.join(state, "journal.lock"), "apply pid 7 2026-11-23T00:00:00.000Z");
+      await expect(main(args("local"), { codeRevision: () => "a".repeat(40) })).rejects.toMatchObject({ code: "BLOQUEADO", message: expect.stringMatching(/otro aplicador del ajuste está en curso/) });
+      expect(existsSync(path.join(state, "journal.json"))).toBe(false);
+      expect(readFileSync(path.join(state, "journal.lock"), "utf8")).toBe("apply pid 7 2026-11-23T00:00:00.000Z");
+    });
+    it("si la carga del journal falla (journal de otra instalación) el candado se libera, no queda un journal.lock colgado", async () => {
+      await expect(main(args("local"), { codeRevision: () => "a".repeat(40) })).rejects.toBeTruthy();   // crea el journal de t1 (el lote no está aprobado) y libera
+      expect(existsSync(path.join(state, "journal.json"))).toBe(true);
+      const other = ["sql", "--lot", "65-B4", "--env", "local", "--run-id", "t2", "--state-dir", state];
+      await expect(main(other, { codeRevision: () => "a".repeat(40) })).rejects.toMatchObject({ code: "BLOQUEADO", message: expect.stringMatching(/otra instalación/) });
+      expect(existsSync(path.join(state, "journal.lock"))).toBe(false);
+    });
+    // preflight y close necesitan el paquete congelado (BASE de Contabilidad en bugs/, fuera de git): solo corren donde esos datos están en disco.
+    it.skipIf(!existsSync(DEFAULTS.xlsx) || !existsSync(DEFAULTS.schedule))("preflight y close también respetan el candado: BLOQUEADO y el journal queda intacto", async () => {
+      mkdirSync(state, { recursive: true });
+      const journalFile = path.join(state, "journal.json");
+      const seed = { version: 1, environment: "local", installationId: "ajuste-local-t1", projectRef: null, codeRevision: "a".repeat(40), manifestSha256: null, antes: null, expected: null, lots: {}, preflight: null, close: null };
+      writeFileSync(journalFile, JSON.stringify(seed, null, 2)); const before = readFileSync(journalFile, "utf8");
+      writeFileSync(path.join(state, "journal.lock"), "apply pid 7 2026-11-23T00:00:00.000Z");
+      for (const command of ["preflight", "close"]) {   // cada una carga la BASE real (xlsx): lento
+        await expect(main([command, "--env", "local", "--run-id", "t1", "--state-dir", state], { codeRevision: () => "a".repeat(40) })).rejects.toMatchObject({ code: "BLOQUEADO", message: expect.stringMatching(/otro aplicador del ajuste está en curso/) });
+        expect(readFileSync(journalFile, "utf8")).toBe(before);
+      }
+    }, 180_000);
     it("el journal que se crea en local registra la revisión con «+sin-commit» (trazabilidad)", async () => {
       await expect(main(args("local"), { codeRevision: () => `${"c".repeat(40)}+sin-commit` })).rejects.toBeTruthy();
       expect(JSON.parse(readFileSync(path.join(state, "journal.json"), "utf8")).codeRevision).toBe(`${"c".repeat(40)}+sin-commit`);

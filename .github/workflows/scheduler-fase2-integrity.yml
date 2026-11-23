@@ -78,6 +78,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # run-rls-tests.sh ejecuta la prueba de concurrencia del ajuste contractual (vitest) y FALLA si no hay node_modules
+      # (ya no se omite en silencio): este job necesita las dependencias reproducibles, igual que consolidated-replay y test.yml.
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Use pinned npm
+        run: npm install --global npm@11.21.1
+
+      - name: Install dependencies (reproducible)
+        run: npm ci
+
       - name: Runner db-name validator self-test (hostile names rejected)
         run: bash supabase/tests/local/run-rls-tests.sh --self-test
 

@@ -221,11 +221,14 @@ export async function main(argv, deps = {}) {   // deps.codeRevision: solo para 
   const needsPackage = ["snapshot", "preflight", "expected", "close", "reconcile"].includes(command);
   const pkg = needsPackage ? await loadFrozenPackage(manifestFile, options) : null;
   const revision = assertCodeRevision({ revision: (deps.codeRevision ?? codeRevision)(ROOT), environment, warn: (text) => console.error(`AVISO — ${text}`) });   // E-22: fuera de local, sin cambios sin commit
-  const journal = loadJournal(stateDir, { create: { environment, installationId, projectRef: config.expectedProjectRef, codeRevision: revision, manifestSha256: pkg?.manifestSha256 ?? null } });
-  if (pkg && journal.manifestSha256 && journal.manifestSha256 !== pkg.manifestSha256) throw new Fase1Error("BLOQUEADO", "el manifiesto congelado cambió desde que se creó el journal: use un run-id nuevo o invalide las aprobaciones");
-  if (pkg && !journal.manifestSha256) { journal.manifestSha256 = pkg.manifestSha256; saveJournal(stateDir, journal); }
-  const release = ["apply", "snapshot", "expected", "reconcile", "accept", "sql"].includes(command) ? acquireLock(stateDir, command) : () => {};
+  // Revisión de review (greptile, 23/11): TODO comando que llega aquí guarda el journal completo (preflight y close también), así que todos toman el candado, y lo toman
+  // ANTES de leer el journal: si se cargara antes, otro aplicador podría terminar entre la carga y el candado y esta orden reescribiría una copia vieja
+  // (perdiendo un commitIntent o un commit confirmado). El candado se libera siempre, también si la carga o la validación del manifiesto fallan.
+  const release = acquireLock(stateDir, command);
   try {
+    const journal = loadJournal(stateDir, { create: { environment, installationId, projectRef: config.expectedProjectRef, codeRevision: revision, manifestSha256: pkg?.manifestSha256 ?? null } });
+    if (pkg && journal.manifestSha256 && journal.manifestSha256 !== pkg.manifestSha256) throw new Fase1Error("BLOQUEADO", "el manifiesto congelado cambió desde que se creó el journal: use un run-id nuevo o invalide las aprobaciones");
+    if (pkg && !journal.manifestSha256) { journal.manifestSha256 = pkg.manifestSha256; saveJournal(stateDir, journal); }
     if (command === "snapshot") { const r = await opSnapshot({ db, pkg, stateDir, journal, replace: values.replace }); console.log(`preimagen de ${r.ots} OT escrita en ${r.file} (sha256 ${r.sha256.slice(0, 16)}…)`); return 0; }
     if (command === "preflight") {
       const f3Journal = path.join(process.env.ETL_F3_STATE_DIR ?? "", `fase3-f3-${environment}-${runId}.journal.json`);
