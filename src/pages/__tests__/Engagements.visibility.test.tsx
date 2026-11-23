@@ -227,6 +227,14 @@ describe("Encargos — pestañas del Socio (1116-239)", () => {
     expect(screen.queryByText("common.noResults")).not.toBeInTheDocument();
     expect(visibleIds()).toHaveLength(0);
   });
+
+  it("si la ficha no llega (error o usuario sin ficha): sin pestañas y la lista completa del RPC, no 'Sin resultados'", () => {
+    mockStaff = { staffRecord: null, isLoading: false };
+    renderPage();
+    expect(screen.queryAllByRole("tab")).toHaveLength(0);
+    expect(screen.queryByText("common.noResults")).not.toBeInTheDocument();
+    expect(visibleIds()).toHaveLength(20); // 26 filas de Cliente, página 1
+  });
 });
 
 describe("Encargos — pestañas del Director (1116-239)", () => {

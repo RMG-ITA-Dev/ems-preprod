@@ -68,9 +68,12 @@ const Engagements = () => {
 
   // 1116-239: el Socio alterna entre "Mis encargos" (Socio/Gerente), "Como SQR" (si tiene) y "Encargos
   // de mi sociedad"; el Director, entre "Mis encargos" y "Como SQR" (sin pestañas si no es SQR de nada).
-  // El RPC ya decidió qué filas llegan; aquí solo se reparten. Sin ficha resuelta, "mine"/"sqr" quedan
-  // vacías (fail-closed) y la tabla se muestra cargando mientras tanto.
+  // El RPC ya decidió qué filas llegan; aquí solo se reparten. Mientras carga la ficha la tabla queda
+  // cargando; si la ficha no llega (error de la consulta o usuario sin ficha) no hay pestañas y se
+  // muestra la lista completa del RPC: filtrar con una sociedad null dejaría "Sin resultados" falsos, y
+  // mostrar lo que el RPC ya autorizó no amplía nada.
   const { staffRecord, isLoading: staffLoading } = useCurrentStaff();
+  const hasScopeTabsRole = engagementScopeTabs(roleKey, true) !== null;
   const myStaffId = staffRecord?.staff_id ?? null;
   const mySocietyId = staffRecord?.society_id ?? null;
   // null = el usuario aún no eligió pestaña: manda la vista inicial del rol (que puede llegar tarde).
@@ -84,7 +87,7 @@ const Engagements = () => {
     });
     return counts;
   }, [allClientEngagements, myStaffId, mySocietyId]);
-  const scopeTabs = engagementScopeTabs(roleKey, scopeCounts.sqr > 0);
+  const scopeTabs = staffRecord ? engagementScopeTabs(roleKey, scopeCounts.sqr > 0) : null;
   // Si la pestaña elegida deja de existir (p. ej. "Como SQR" sin filas tras un refetch) o el rol llegó
   // después del primer render, se usa la vista inicial del rol.
   const activeView: EngagementScopeView | null = scopeTabs
@@ -263,7 +266,7 @@ const Engagements = () => {
         columns={columns}
         searchPlaceholder={t("engagement.searchPlaceholder")}
         searchKeys={["engagement_code", "engagement_name", "client.client_legal_name"]}
-        isLoading={isLoading || (scopeTabs !== null && staffLoading)}
+        isLoading={isLoading || (hasScopeTabsRole && staffLoading)}
         newButtonLabel={canCreate ? t("engagement.newEngagement") : undefined}
         onNewClick={canCreate ? () => navigate("/engagements/new") : undefined}
         onRowClick={(row) => navigate(`/engagements/${row.engagement_id}`)}
