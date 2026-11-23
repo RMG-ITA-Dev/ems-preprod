@@ -2,7 +2,7 @@
 // SQL determinista desde el CSV aprobado, rechazo de un SHA distinto, claves naturales, DML condicional, restauración nominal de triggers,
 // fallo ante preimagen divergente, tratamiento de una cuota ya aplicada y el MISMO cuerpo para el ensayo y la aplicación.
 // La ejecución real del SQL (ROLLBACK, COMMIT, repetición, fallos) la prueba T7 sobre una base desechable.
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -511,5 +511,59 @@ describe("E-13 y E-14 · desactivación explícita de triggers (P-10 b): 65 susp
   it("E-13/E-14 · el guard de TC por cuota sigue ACTIVO (exigido en 'O') durante la cobranza, donde sí protege", () => {
     expect(PHASE_TRIGGERS["75"].keep).toEqual(expect.arrayContaining([["wo_payment_installments", "trg_wo_payment_installments_guard_exchange_rate"]]));
     expect(body("75-B4")).toContain("'trg_wo_payment_installments_guard_exchange_rate'");
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Review codex (iteración 4): el rename del journal se vuelve durable (fsync del directorio) antes de devolver
+// ---------------------------------------------------------------------------------------------
+describe("writeAtomic es durable: fsync del archivo, rename y fsync del directorio, en ese orden", () => {
+  const fakeIo = (opts: { dirOpenCode?: string; dirFsyncCode?: string; renameFailures?: string[] } = {}) => {
+    const calls: string[] = []; let fdCounter = 10; const fds = new Map<number, string>(); const renames = [...(opts.renameFailures ?? [])];
+    const err = (code: string) => Object.assign(new Error(code), { code });
+    const io = {
+      mkdirSync: () => { calls.push("mkdir"); },
+      openSync: (p: string, flag: string) => { const fd = fdCounter++; fds.set(fd, flag === "r" ? "dir" : "tmp"); calls.push(flag === "r" ? "open-dir" : "open-tmp"); if (flag === "r" && opts.dirOpenCode) throw err(opts.dirOpenCode); return fd; },
+      writeSync: () => { calls.push("write"); return 0; },
+      fsyncSync: (fd: number) => { calls.push(`fsync-${fds.get(fd)}`); if (fds.get(fd) === "dir" && opts.dirFsyncCode) throw err(opts.dirFsyncCode); },
+      closeSync: (fd: number) => { calls.push(`close-${fds.get(fd)}`); },
+      renameSync: () => { const code = renames.shift(); if (code) { calls.push(`rename-fallo-${code}`); throw err(code); } calls.push("rename"); },
+      unlinkSync: () => { calls.push("unlink"); },
+    };
+    return { io, calls };
+  };
+  const file = path.join(tmpdir(), "ajuste-durable", "journal.json");
+
+  it("orden: fsync del temporal → rename → fsync del directorio, y solo entonces devuelve", () => {
+    const { io, calls } = fakeIo(); writeAtomic(file, "x", io as never);
+    expect(calls.indexOf("fsync-tmp")).toBeLessThan(calls.indexOf("rename"));
+    expect(calls.indexOf("rename")).toBeLessThan(calls.indexOf("open-dir"));
+    expect(calls.indexOf("open-dir")).toBeLessThan(calls.indexOf("fsync-dir"));
+    expect(calls.at(-1)).toBe("close-dir");
+  });
+  it("tras reintentos del rename (EPERM/EBUSY, p. ej. antivirus en Windows) también sincroniza el directorio, una sola vez", () => {
+    const { io, calls } = fakeIo({ renameFailures: ["EPERM", "EBUSY"] }); writeAtomic(file, "x", io as never);
+    expect(calls.filter((c) => c === "rename")).toHaveLength(1); expect(calls.filter((c) => c === "fsync-dir")).toHaveLength(1);
+  });
+  it("Windows/NTFS: si el sistema no deja abrir o sincronizar el directorio (EISDIR, EPERM, EACCES, EINVAL, ENOTSUP, EBADF) se ignora y el archivo ya quedó escrito", () => {
+    for (const code of ["EISDIR", "EPERM", "EACCES", "EINVAL", "ENOTSUP", "EBADF"]) {
+      expect(() => writeAtomic(file, "x", fakeIo({ dirOpenCode: code }).io as never), `abrir ${code}`).not.toThrow();
+      expect(() => writeAtomic(file, "x", fakeIo({ dirFsyncCode: code }).io as never), `fsync ${code}`).not.toThrow();
+    }
+  });
+  it("un fallo real al sincronizar el directorio (EIO, ENOSPC…) se PROPAGA: no se informa un journal durable que no lo es, y el descriptor se cierra", () => {
+    const failing = fakeIo({ dirFsyncCode: "EIO" });
+    expect(() => writeAtomic(file, "x", failing.io as never)).toThrow(/EIO/); expect(failing.calls.at(-1)).toBe("close-dir");
+    expect(() => writeAtomic(file, "x", fakeIo({ dirOpenCode: "ENOSPC" }).io as never)).toThrow(/ENOSPC/);
+  });
+  it("un rename que falla con un error no transitorio borra el temporal y NO llega a sincronizar el directorio", () => {
+    const { io, calls } = fakeIo({ renameFailures: ["EIO"] });
+    expect(() => writeAtomic(file, "x", io as never)).toThrow(/EIO/); expect(calls).toContain("unlink"); expect(calls).not.toContain("open-dir");
+  });
+  it("con el sistema de archivos real escribe el contenido completo y no deja temporales", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "ajuste-wa-")); try {
+      const f = path.join(dir, "sub", "journal.json"); writeAtomic(f, "uno"); writeAtomic(f, "dos");
+      expect(readFileSync(f, "utf8")).toBe("dos"); expect(readdirSync(path.dirname(f))).toEqual(["journal.json"]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

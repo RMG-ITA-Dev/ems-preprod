@@ -25,15 +25,23 @@ export const LOT_STEPS = Object.freeze(["aprobado", "sql_generado", "rollback_co
 // ---------------------------------------------------------------------------------------------
 // Archivos y journal
 // ---------------------------------------------------------------------------------------------
-export function writeAtomic(file, text) {
-  mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`; const fd = openSync(tmp, "w", 0o600);
-  try { writeSync(fd, text, undefined, "utf8"); fsyncSync(fd); } finally { closeSync(fd); }
+const FS = Object.freeze({ mkdirSync, openSync, writeSync, fsyncSync, closeSync, renameSync, unlinkSync });
+// Errores que SOLO significan «este sistema no deja abrir o sincronizar un directorio» (Windows/NTFS): los mismos que ignora asignaciones.mjs. Cualquier otro (EIO…) se propaga.
+const DIRECTORY_SYNC_UNSUPPORTED = new Set(["EISDIR", "EPERM", "EACCES", "EINVAL", "ENOTSUP", "EBADF"]);
+// Escritura atómica y DURABLE: archivo temporal con fsync → rename → fsync del directorio contenedor. Revisión de review (codex, 23/11, iteración 4): sin el último paso un corte de energía
+// justo después del rename podía devolver el journal anterior (sin el `commitIntent` guardado antes de un COMMIT). `io` solo se inyecta en pruebas.
+export function writeAtomic(file, text, io = FS) {
+  io.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`; const fd = io.openSync(tmp, "w", 0o600);
+  try { io.writeSync(fd, text, undefined, "utf8"); io.fsyncSync(fd); } finally { io.closeSync(fd); }
   for (let attempt = 0; attempt < 8; attempt += 1) {
-    try { renameSync(tmp, file); return; } catch (error) {
-      if (!["EPERM", "EACCES", "EBUSY"].includes(error?.code) || attempt === 7) { try { unlinkSync(tmp); } catch { /* ya no existe */ } throw error; }
+    try { io.renameSync(tmp, file); break; } catch (error) {
+      if (!["EPERM", "EACCES", "EBUSY"].includes(error?.code) || attempt === 7) { try { io.unlinkSync(tmp); } catch { /* ya no existe */ } throw error; }
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * (attempt + 1));
     }
+  }
+  try { const dirFd = io.openSync(path.dirname(file), "r"); try { io.fsyncSync(dirFd); } finally { io.closeSync(dirFd); } } catch (error) {
+    if (!DIRECTORY_SYNC_UNSUPPORTED.has(error?.code)) throw error;
   }
 }
 export const writeJson = (file, value) => writeAtomic(file, `${JSON.stringify(value, null, 2)}\n`);
