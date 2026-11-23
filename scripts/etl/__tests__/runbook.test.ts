@@ -448,7 +448,8 @@ describe("paso 55: asignaciones iniciales", () => {
   it("run.sh lo encadena después del 50 y solo admite --apply desde el 55", () => {
     const run = read("run.sh");
     expect(run).toContain('[[ "$TO_GIVEN" == "1" || ! "$FROM" > "50" ]] || TO="55"');
-    expect(run).toMatch(/--apply solo se admite con --from 55/);
+    expect(run).toMatch(/"\$a" != "--apply" && "\$a" != "--resoluciones"/);
+    expect(run).toMatch(/\$a solo se admite con --from 55/);
   });
   it.skipIf(!hasBash)("run.sh rechaza --apply si la corrida parte de un paso anterior al 55, antes de ejecutar ningún paso", () => {
     let stderr = ""; let status = 0;
@@ -456,5 +457,13 @@ describe("paso 55: asignaciones iniciales", () => {
     expect(status).not.toBe(0);
     expect(stderr).toMatch(/--apply solo se admite con --from 55/);
     expect(stderr).not.toMatch(/PASO 50/);
+  });
+  // R-24 (review del PR #439): --resoluciones es del paso 55; 30 y 40 lo rechazan y 10/20 lo ignoran, así que una corrida desde un paso anterior ya habría reseteado antes de fallar.
+  it.skipIf(!hasBash)("run.sh rechaza --resoluciones si la corrida parte de un paso anterior al 55, antes de ejecutar ningún paso", () => {
+    let stderr = ""; let status = 0;
+    try { execFileSync("bash", [path.join(dir, "run.sh"), "--env", "local", "--from", "10", "--to", "55", "--resoluciones", "x.json"], { stdio: "pipe", encoding: "utf8" }); } catch (error) { const e = error as { stderr?: string; status?: number }; stderr = String(e.stderr ?? ""); status = e.status ?? 1; }
+    expect(status).not.toBe(0);
+    expect(stderr).toMatch(/--resoluciones solo se admite con --from 55/);
+    expect(stderr).not.toMatch(/PASO /);
   });
 });

@@ -26,8 +26,8 @@ done
 [[ "$ENV_NAME" == "test" || "$ENV_NAME" == "local" || "$ENV_NAME" == "production" ]] || { echo "FATAL: --env debe ser local, test o production" >&2; exit 1; }
 # Sin --to la corrida termina en 50; si se parte de un paso posterior al 50 (--from 55), sin --to llega hasta 55.
 [[ "$TO_GIVEN" == "1" || ! "$FROM" > "50" ]] || TO="55"
-# --apply es del paso 55: los anteriores no lo conocen y morirían con «argumento desconocido» a mitad de una corrida que ya escribió.
-for a in "${PASS_ARGS[@]:-}"; do [[ "$a" != "--apply" || ! "$FROM" < "55" ]] || { echo "FATAL: --apply solo se admite con --from 55 (aprueba el plan ya congelado del paso 55)" >&2; exit 1; }; done
+# --apply y --resoluciones son del paso 55: los anteriores no los conocen (30 y 40 mueren con «argumento desconocido», 10/15/20/35 los ignoran) y la corrida ya habría reseteado o escrito.
+for a in "${PASS_ARGS[@]:-}"; do [[ ( "$a" != "--apply" && "$a" != "--resoluciones" ) || ! "$FROM" < "55" ]] || { echo "FATAL: $a solo se admite con --from 55 (es del paso 55 de asignaciones; los pasos anteriores no lo reconocen y la corrida ya habría escrito)" >&2; exit 1; }; done
 steps=(00-preflight 10-reset 15-crones 20-f1 30-f2 35-bajas 40-f3 50-reconcile 55-asignaciones)
 for step in "${steps[@]}"; do
   n="${step%%-*}"
