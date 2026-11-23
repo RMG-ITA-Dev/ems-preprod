@@ -530,6 +530,8 @@ rb_ajuste_l9_diff() {
   local legacy="$1" now="$2" mode="$3" code=0 flag=""
   [[ "$mode" == "strict" ]] && flag="--strict"
   [[ "$mode" == "contractual" ]] && flag="--strict"
+  # E-51: fuera de local se toleran SOLO períodos nuevos (inicios de sesión) y el correo pending `engagement.staffing.changed` de las asignaciones (paso 55); en local todo sigue estricto.
+  [[ "$ENV_NAME" != "local" ]] && flag="$flag --allow-drift"
   rb_ajuste_run fingerprint-diff --a "$(rb_win_path "$legacy")" --b "$(rb_win_path "$now")" $flag || code=$?
   if [[ "$mode" == "contractual" ]]; then
     case "$code" in

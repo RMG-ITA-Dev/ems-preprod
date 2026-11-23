@@ -283,6 +283,33 @@ describe("E-21 · L9 estricto del paso 60: ningún cambio permitido (ni siquiera
     expect(strict.ok).toBe(false);
     expect(strict.problems).toEqual(["engagements: cambió 2026.11.154 (la comparación estricta del paso 60 no admite ningún cambio)"]);
   });
+  it("E-51 · con tolerateDrift (Test y producción) se admiten períodos NUEVOS y el correo pending de asignaciones; sin la opción (local) nada de eso pasa", () => {
+    const withDrift = fingerprint();
+    for (const k of ["nuevo1|2026-11-16", "nuevo2|2026-11-23"]) withDrift.sets.periods.keys[k] = "h";
+    withDrift.sets.periods.count += 2; withDrift.sets.periods.sha256 = "otro";
+    withDrift.sets.emailQueue.keys["engagement.staffing.changed|pending|-"] = "h"; withDrift.sets.emailQueue.count += 1; withDrift.sets.emailQueue.sha256 = "otro";
+    expect(explainFingerprintDiff(fingerprint() as never, withDrift as never, [])).toMatchObject({ ok: false });                       // local: estricto
+    expect(explainFingerprintDiff(fingerprint() as never, withDrift as never, [], { tolerateDrift: true })).toMatchObject({ ok: true, problems: [], drift: { periods: 2, emailQueue: 1 } });
+    // también si el correo ya existía con otra cantidad (producción con asignaciones previas)
+    const a = fingerprint(); a.sets.emailQueue.keys["engagement.staffing.changed|pending|-"] = "h1";
+    const b = fingerprint(); b.sets.emailQueue.keys["engagement.staffing.changed|pending|-"] = "h2"; b.sets.emailQueue.sha256 = "otro";
+    expect(explainFingerprintDiff(a as never, b as never, [], { tolerateDrift: true })).toMatchObject({ ok: true, drift: { emailQueue: 1 } });
+  });
+  it("E-51 · la deriva tolerada es ESTRECHA: un período de la carga que cambia o desaparece, otro tipo de correo, otro estado o un conjunto distinto siguen bloqueando", () => {
+    const tol = { tolerateDrift: true };
+    const changedPeriod = fingerprint(); changedPeriod.sets.periods.keys.k0 = "x"; changedPeriod.sets.periods.sha256 = "otro";
+    expect(explainFingerprintDiff(fingerprint() as never, changedPeriod as never, [], tol)).toMatchObject({ ok: false, problems: ["el conjunto periods cambió y no está declarado"] });
+    const lostPeriod = fingerprint(); delete lostPeriod.sets.periods.keys.k0; lostPeriod.sets.periods.count -= 1; lostPeriod.sets.periods.sha256 = "otro";
+    expect(explainFingerprintDiff(fingerprint() as never, lostPeriod as never, [], tol).ok).toBe(false);
+    for (const key of ["engagement.created|pending|-", "engagement.staffing.changed|sent|-", "otro.tipo|pending|-"]) {
+      const mail = fingerprint(); mail.sets.emailQueue.keys[key] = "h"; mail.sets.emailQueue.count += 1; mail.sets.emailQueue.sha256 = "otro";
+      expect(explainFingerprintDiff(fingerprint() as never, mail as never, [], tol), key).toMatchObject({ ok: false, problems: ["el conjunto emailQueue cambió y no está declarado"] });
+    }
+    const lostMail = fingerprint(); delete lostMail.sets.emailQueue.keys.k0; lostMail.sets.emailQueue.count -= 1; lostMail.sets.emailQueue.sha256 = "otro";
+    expect(explainFingerprintDiff(fingerprint() as never, lostMail as never, [], tol).ok).toBe(false);
+    const clients = fingerprint(); clients.sets.clients.keys.k9 = "h"; clients.sets.clients.sha256 = "otro";
+    expect(explainFingerprintDiff(fingerprint() as never, clients as never, [], tol).ok).toBe(false);
+  });
   it("un cambio en otro conjunto (horas, clientes…) también bloquea el modo estricto, y una línea base de otro snapshot sigue siendo incompatible", () => {
     const other = fingerprint(); other.sets.clients.sha256 = "otro"; other.sets.clients.keys.k0 = "x";
     expect(explainFingerprintDiff(fingerprint() as never, other as never, [])).toMatchObject({ ok: false, problems: ["el conjunto clients cambió y no está declarado"] });

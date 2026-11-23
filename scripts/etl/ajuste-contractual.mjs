@@ -141,21 +141,39 @@ async function loadFrozenPackage(manifestFile, options) {
 }
 
 // L9 legacy ↔ contractual: solo puede cambiar el conjunto «engagements» y solo en las claves de las 71 OT; todo lo demás debe ser idéntico.
-export function explainFingerprintDiff(a, b, cots) {
+// E-51: deriva tolerada DESPUÉS de la carga, solo con `tolerateDrift` (la consola lo activa con --allow-drift y el runbook SOLO fuera de local). Es lo que ocurre en un ambiente
+// real entre la carga y el ajuste sin tocar las 155 OT: (1) «periods»: alguien inició sesión y la app creó el período de su semana (solo claves NUEVAS; ningún período de la carga
+// puede cambiar ni desaparecer); (2) «emailQueue»: las asignaciones iniciales (paso 55) encolan `engagement.staffing.changed` en estado pending (solo ese tipo y estado; los correos
+// de la carga no pueden cambiar ni desaparecer). Cualquier otra diferencia sigue bloqueando.
+const DRIFT_EMAIL_PREFIX = "engagement.staffing.changed|pending|";
+function toleratedDrift(row) {
+  if (row.name === "periods") return !row.changed.length && !row.missingInB.length && row.missingInA.length ? row.missingInA.length : 0;
+  if (row.name === "emailQueue") {
+    const keys = [...row.changed, ...row.missingInA];
+    return !row.missingInB.length && keys.length && keys.every((key) => key.startsWith(DRIFT_EMAIL_PREFIX)) ? keys.length : 0;
+  }
+  return 0;
+}
+
+export function explainFingerprintDiff(a, b, cots, { tolerateDrift = false } = {}) {
   assertComparableFingerprints(a, b, { labelA: "A (legacy)", labelB: "B (contractual)" });
-  const result = compareFingerprints(a, b, { limit: 100000 }); const allowed = new Set(cots); const problems = [];
+  const result = compareFingerprints(a, b, { limit: 100000 }); const allowed = new Set(cots); const problems = []; const drift = new Map();
   for (const row of result.rows) {
     if (row.ok) continue;
-    if (row.name !== "engagements") { problems.push(`el conjunto ${row.name} cambió y no está declarado`); continue; }
+    if (row.name !== "engagements") {
+      const tolerated = tolerateDrift ? toleratedDrift(row) : 0;
+      if (tolerated) drift.set(row.name, tolerated); else problems.push(`el conjunto ${row.name} cambió y no está declarado`);
+      continue;
+    }
     if (row.countA !== row.countB) problems.push(`engagements: cambió la cantidad (${row.countA} → ${row.countB})`);
     for (const key of [...row.changed, ...row.missingInA, ...row.missingInB]) if (!allowed.has(key.replace(/#\d+$/, ""))) problems.push(allowed.size === 0 ? `engagements: cambió ${key} (la comparación estricta del paso 60 no admite ningún cambio)` : `engagements: cambió ${key}, que no es una de las 71 OT`);
   }
-  return { ok: problems.length === 0, problems, rows: result.rows.map((r) => ({ name: r.name, ok: r.ok, changed: r.totals?.changed ?? r.changed?.length ?? 0 })) };
+  return { ok: problems.length === 0, problems, drift: Object.fromEntries(drift), rows: result.rows.map((r) => ({ name: r.name, ok: r.ok, drift: drift.get(r.name) ?? 0, changed: r.totals?.changed ?? r.changed?.length ?? 0 })) };
 }
 
 const VALUE_OPTIONS = { xlsx: { type: "string" }, schedule: { type: "string" }, "out-dir": { type: "string" }, manifest: { type: "string" }, "date-overrides": { type: "string" },
   env: { type: "string" }, "run-id": { type: "string" }, "state-dir": { type: "string" }, "f3-config": { type: "string" }, lot: { type: "string" }, mode: { type: "string" }, by: { type: "string" }, a: { type: "string" }, b: { type: "string" }, "reference-date": { type: "string" } };
-const FLAG_OPTIONS = { strict: { type: "boolean", default: false }, write: { type: "boolean", default: false }, "replace-frozen": { type: "boolean", default: false }, replace: { type: "boolean", default: false }, resolve: { type: "boolean", default: false } };
+const FLAG_OPTIONS = { strict: { type: "boolean", default: false }, "allow-drift": { type: "boolean", default: false },write: { type: "boolean", default: false }, "replace-frozen": { type: "boolean", default: false }, replace: { type: "boolean", default: false }, resolve: { type: "boolean", default: false } };
 
 export async function main(argv, deps = {}) {   // deps.codeRevision: solo para las pruebas (la revisión del código se lee de git)
   const [command, ...rest] = argv;
@@ -197,17 +215,17 @@ export async function main(argv, deps = {}) {   // deps.codeRevision: solo para 
 
   // ---- pasos del ajuste ----
   if (command === "fingerprint-diff") {
-    if (!values.a || !values.b) { console.error("uso: fingerprint-diff --a <huella legacy L9> --b <huella del destino> [--strict]"); return 2; }
+    if (!values.a || !values.b) { console.error("uso: fingerprint-diff --a <huella legacy L9> --b <huella del destino> [--strict] [--allow-drift]"); return 2; }
     // --strict (paso 60, E-21): el destino debe ser IDÉNTICO a la línea base legacy (ningún cambio permitido, ni siquiera en las 71 OT).
     const cots = values.strict ? [] : (await loadFrozenPackage(manifestFile, options)).rules.map((r) => r.cot);
     let report;
-    try { report = explainFingerprintDiff(readJson(path.resolve(values.a)), readJson(path.resolve(values.b)), cots); } catch (error) {
+    try { report = explainFingerprintDiff(readJson(path.resolve(values.a)), readJson(path.resolve(values.b)), cots, { tolerateDrift: Boolean(values["allow-drift"]) }); } catch (error) {
       if (error instanceof FingerprintIncompatibleError) { console.error(`ERROR [BASELINE_INCOMPATIBLE]: ${error.message}`); return 4; }
       throw error;
     }
-    for (const row of report.rows) console.log(`${row.ok ? "OK  " : "DIFF"} ${row.name.padEnd(15)}${row.ok ? "" : ` ${row.changed} cambiadas`}`);
+    for (const row of report.rows) console.log(row.drift ? `TOL  ${row.name.padEnd(15)} ${row.drift} claves de deriva tolerada (E-51)` : `${row.ok ? "OK  " : "DIFF"} ${row.name.padEnd(15)}${row.ok ? "" : ` ${row.changed} cambiadas`}`);
     for (const p of report.problems) console.error(`✗ ${p}`);
-    console.log(report.ok ? (values.strict ? "PASS — la huella del destino es idéntica a la línea base legacy (sin cambios permitidos)" : "PASS — la huella contractual solo difiere de la legacy en las 71 OT declaradas") : (values.strict ? "ERROR — el destino cambió desde la carga de la línea base" : "ERROR — hay diferencias fuera de lo declarado"));
+    console.log(report.ok ? (values.strict ? (Object.keys(report.drift).length ? "PASS — la huella del destino es idéntica a la línea base salvo la deriva tolerada posterior a la carga (E-51: períodos nuevos y correo pending de asignaciones)" : "PASS — la huella del destino es idéntica a la línea base legacy (sin cambios permitidos)") : "PASS — la huella contractual solo difiere de la legacy en las 71 OT declaradas") : (values.strict ? "ERROR — el destino cambió desde la carga de la línea base" : "ERROR — hay diferencias fuera de lo declarado"));
     return report.ok ? 0 : 2;
   }
 

@@ -252,7 +252,7 @@ describe.skipIf(!hasBash)("E-21 · el paso 60 compara L9 contra la línea base S
     expect(r.code, r.out).toBe(0);
     expect(inst.keys()).toEqual(["fase3 fingerprint", "fingerprint-diff", "snapshot", "preflight", "expected"]);
     const diff = inst.calls()[1];
-    expect(diff.args).toContain("--strict"); expect(diff.args[diff.args.indexOf("--a") + 1]).toMatch(/baseline\.json$/); expect(diff.args[diff.args.indexOf("--b") + 1]).toMatch(/fase3-f3-local-e1\.fingerprint\.json$/);
+    expect(diff.args).toContain("--strict"); expect(diff.args).not.toContain("--allow-drift"); expect(diff.args[diff.args.indexOf("--a") + 1]).toMatch(/baseline\.json$/);   // E-51: en local, sin deriva tolerada expect(diff.args[diff.args.indexOf("--b") + 1]).toMatch(/fase3-f3-local-e1\.fingerprint\.json$/);
     expect(r.out).toContain("el destino es idéntico a la línea base legacy (no cambió desde la carga)");
   }, 120_000);
   it("si el destino cambió desde la carga (exit 2) el paso se DETIENE con un mensaje claro y NO toma la preimagen ni nada más", () => {
@@ -279,6 +279,7 @@ describe.skipIf(!hasBash)("E-21 · el paso 60 compara L9 contra la línea base S
     const inst = prepare("test", "t1"); const base = baseline(inst);
     const r = inst.run("60-ajuste-preflight.sh", { env: "test", run: "t1", vars: { ETL_BASELINE_FINGERPRINT: base } });
     expect(r.code, r.out).toBe(0); expect(inst.keys()).toEqual(["fase3 fingerprint", "fingerprint-diff", "snapshot", "preflight", "expected"]);
+    expect(inst.calls().find((c) => c.cmd === "fingerprint-diff")!.args).toEqual(expect.arrayContaining(["--strict", "--allow-drift"]));   // E-51: Test y producción toleran la deriva posterior a la carga
     expect(r.out).toMatch(/Confirmaciones humanas del ajuste[\s\S]*Frontend con plazo en días calendario \(Bloque 1\) desplegado en test/);
   }, 120_000);
   it("fuera de local la huella (solo lectura) lleva ETL_F3_WINDOW_CONFIRMED=<ref> solo para esa orden: sin ella la consola de F3 rechazaría el paso 60 y el 85 en Test", () => {

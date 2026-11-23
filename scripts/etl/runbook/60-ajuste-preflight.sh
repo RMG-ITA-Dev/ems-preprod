@@ -4,7 +4,7 @@
 # Los pasos 60 a 85 están reservados al ajuste contractual (E-24): la consola de asignaciones iniciales usa otro número y corre DESPUÉS del 85.
 # Fuera de local, ANTES de pedir credenciales exige las mismas guardas de código que el paso 00 (E-22): rama, árbol sin cambios, sin archivos nuevos sin versionar, HEAD == origin.
 # Requiere la instalación cargada y conciliada (pasos 00 a 50) y el config privado de F3 de esta corrida. Hace, en este orden:
-#   0. L9 (E-21): la huella de L9 del destino debe ser IDÉNTICA a la línea base legacy (ETL_BASELINE_FINGERPRINT), SIN cambios permitidos: la misma maquinaria del paso 85
+#   0. L9 (E-21): la huella de L9 del destino debe ser IDÉNTICA a la línea base legacy (ETL_BASELINE_FINGERPRINT), SIN cambios permitidos (salvo, fuera de local, la deriva estrecha de E-51: períodos nuevos y el correo pending de asignaciones): la misma maquinaria del paso 85
 #      (`fase3 fingerprint` + `fingerprint-diff --strict`). Si el destino cambió desde la carga, se detiene y NO toma la preimagen. Solo se hace al tomar la preimagen:
 #      después de los lotes la huella cambia por diseño.
 #   1. `snapshot`: preimagen de las 71 OT (antes.json, UNA sola vez por instalación: si ya existe se conserva y se sigue).
