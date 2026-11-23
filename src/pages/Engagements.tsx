@@ -243,7 +243,7 @@ const Engagements = () => {
 
   return (
     <AppLayout title={t("nav.engagements")}>
-      <div className="space-y-4">
+      <div className="space-y-2">
       {scopeTabs && activeView && (
         <Tabs value={activeView} onValueChange={(v) => setView(v as EngagementScopeView)}>
           <TabsList className="h-auto max-w-full flex-wrap justify-start">
