@@ -287,6 +287,8 @@ node scripts/etl/asignaciones.mjs verify    --config <file> --intent <plan.json>
 node scripts/etl/asignaciones.mjs restore   --config <file> --intent <plan.json> --approve <backup-sha> --write
 ```
 
+In production (and in the Test runs) the console runs through **runbook step 55** (`bash scripts/etl/runbook/55-asignaciones.sh --env <env> --run-id <id>` for plan + preflight, then the same command with `--apply` after reviewing the plan): the step asks for the window phrase (it is what sets `ETL_PRODUCTION_ENABLE`, without which the console refuses to connect to production), applies the production code gate and the paused-crons check, and asks for `APRUEBO asignaciones <12 hex of the plan SHA>` before writing. `restore` stays manual.
+
 SQL goes through `psql` (remote = the Supabase pooler, user `postgres.<ref>`) and Auth through the Admin
 API. Credentials come only from the environment (`PG*`, `SUPABASE_SERVICE_ROLE_KEY`,
 `SUPABASE_ANON_KEY`, `ADMIN_TEMP_PASSWORD`, `ETL_F1_STATE_DIR`); the durable journal lives outside Git.

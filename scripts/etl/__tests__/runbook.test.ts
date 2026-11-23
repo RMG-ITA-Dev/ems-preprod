@@ -11,8 +11,8 @@ const read = (name: string) => readFileSync(path.join(dir, name), "utf8");
 const hasBash = (() => { try { execFileSync("bash", ["-c", "true"], { stdio: "ignore" }); return true; } catch { return false; } })();
 
 describe("runbook ETL F1→F3: guardas estáticas", () => {
-  it("existen los pasos 00–50, la biblioteca y el orquestador", () => {
-    expect(scripts).toEqual(["00-preflight.sh", "10-reset.sh", "11-recover-reset.sh", "15-crones.sh", "20-f1.sh", "30-f2.sh", "35-bajas.sh", "40-f3.sh", "50-reconcile.sh", "lib.sh", "run.sh"]);
+  it("existen los pasos 00–55, la biblioteca y el orquestador", () => {
+    expect(scripts).toEqual(["00-preflight.sh", "10-reset.sh", "11-recover-reset.sh", "15-crones.sh", "20-f1.sh", "30-f2.sh", "35-bajas.sh", "40-f3.sh", "50-reconcile.sh", "55-asignaciones.sh", "lib.sh", "run.sh"]);
   });
   it.skipIf(!hasBash)("todos los scripts pasan bash -n", () => {
     for (const name of scripts) expect(() => execFileSync("bash", ["-n", path.join(dir, name)], { stdio: "pipe" }), name).not.toThrow();
@@ -41,7 +41,7 @@ describe("runbook ETL F1→F3: guardas estáticas", () => {
     expect(read("11-recover-reset.sh")).toContain('drop_phrase="DROP fund_request_number_seq ${PROJECT_REF}"');
     expect(read("11-recover-reset.sh")).toContain('rb_confirm "BORRAR CUENTAS AUTH ${PROJECT_REF}"');
     // Contrato: todo paso que se conecta al destino pide la frase de la ventana (la que exporta ETL_PRODUCTION_ENABLE) antes de tocar nada; solo el preflight es de solo lectura.
-    for (const step of ["10-reset.sh", "11-recover-reset.sh", "15-crones.sh", "20-f1.sh", "30-f2.sh", "35-bajas.sh", "40-f3.sh", "50-reconcile.sh"]) {
+    for (const step of ["10-reset.sh", "11-recover-reset.sh", "15-crones.sh", "20-f1.sh", "30-f2.sh", "35-bajas.sh", "40-f3.sh", "50-reconcile.sh", "55-asignaciones.sh"]) {
       expect(read(step), step).toMatch(/^rb_confirm_window\s*$/m);
     }
     expect(read("run.sh")).toMatch(/\[\[ "\$ENV_NAME" != "local" && "\$n" != "00" \]\]/);
@@ -348,7 +348,7 @@ describe("runbook ETL F1→F3: guardas estáticas", () => {
   // A-03 (12/11/2026): `run.sh` no encadenaba la pausa de crones; tras el reset (10) los `notif-%` vuelven a nacer activos.
   it("run.sh encadena la pausa de crones (15) después del reset (10) y antes de F1 (20)", () => {
     const steps = /steps=\(([^)]*)\)/.exec(read("run.sh"))?.[1].trim().split(/\s+/) ?? [];
-    expect(steps).toEqual(["00-preflight", "10-reset", "15-crones", "20-f1", "30-f2", "35-bajas", "40-f3", "50-reconcile"]);
+    expect(steps).toEqual(["00-preflight", "10-reset", "15-crones", "20-f1", "30-f2", "35-bajas", "40-f3", "50-reconcile", "55-asignaciones"]);
     for (const step of steps) expect(scripts, step).toContain(`${step}.sh`);
   });
   // R403-02: F2 y F3 verifican (solo lectura) que los crones notif-% estén pausados aunque el paso se reanude o se ejecute suelto, sin pausarlos ni reactivarlos ellos.
@@ -413,5 +413,48 @@ describe("runbook ETL F1→F3: guardas estáticas", () => {
   it("el pre-vuelo exige 61 migraciones y no crea archivos de migración", () => {
     expect(read("lib.sh")).toContain("EXPECTED_MIGRATIONS=61");
     for (const name of scripts) expect(read(name), name).not.toMatch(/supabase\/migrations\/[^\s"']*\.sql["']?\s*>/);
+  });
+});
+
+// Paso 55 (23/11/2026): las asignaciones iniciales entran al runbook, con la ventana y la guarda de código de producción que la consola exige (ETL_PRODUCTION_ENABLE).
+describe("paso 55: asignaciones iniciales", () => {
+  const code = () => read("55-asignaciones.sh").split(/\r?\n/).filter((line) => !/^\s*#/.test(line)).join("\n");
+  it("pide la frase de ventana antes de usar el destino y exporta la ventana de la consola solo después", () => {
+    const c = code();
+    const confirm = c.search(/^rb_confirm_window\s*$/m);
+    expect(confirm).toBeGreaterThan(-1);
+    expect(c.indexOf('export ETL_ASIG_WINDOW_CONFIRMED="$PROJECT_REF"')).toBeGreaterThan(confirm);
+    expect(c.search(/\brb_require_crons_paused\b/)).toBeGreaterThan(confirm);
+    expect(c.search(/\basig_mut (plan|preflight|apply|verify)\b/)).toBeGreaterThan(confirm);
+  });
+  it("solo escribe con --apply: el --write va después de la frase APRUEBO con el SHA del plan, y la rama --apply no re-planea", () => {
+    const c = code();
+    expect(c.match(/--write/g)).toHaveLength(1);
+    const phrase = c.indexOf('rb_confirm "APRUEBO asignaciones ${SHA:0:12}"');
+    expect(phrase).toBeGreaterThan(-1);
+    expect(c.indexOf('--approve "$SHA" --write')).toBeGreaterThan(phrase);
+    const applyBranch = c.slice(c.indexOf("PREFLIGHT_VALIDADO|RESPALDADO|RECONCILIACION_REQUERIDA) ;;"));
+    expect(applyBranch.length).toBeGreaterThan(0);
+    expect(applyBranch).not.toMatch(/asig_mut plan\b/);
+    expect(c).toMatch(/--resoluciones se usa al planear/);
+  });
+  it("retoma un apply a medias sin re-planear, repite verify si ya está aplicado y no incluye restore ni el ref de producción", () => {
+    const c = code();
+    expect(c).toMatch(/"\$STATE" == "APLICADO" \|\| "\$STATE" == "VERIFICADO"/);
+    expect(c).toMatch(/RESPALDADO\|RECONCILIACION_REQUERIDA\) rb_die/);
+    expect(c).not.toMatch(/asig(_mut)? restore/);
+    expect(c).not.toContain(KNOWN_REFS.production);
+  });
+  it("run.sh lo encadena después del 50 y solo admite --apply desde el 55", () => {
+    const run = read("run.sh");
+    expect(run).toContain('[[ "$TO_GIVEN" == "1" || ! "$FROM" > "50" ]] || TO="55"');
+    expect(run).toMatch(/--apply solo se admite con --from 55/);
+  });
+  it.skipIf(!hasBash)("run.sh rechaza --apply si la corrida parte de un paso anterior al 55, antes de ejecutar ningún paso", () => {
+    let stderr = ""; let status = 0;
+    try { execFileSync("bash", [path.join(dir, "run.sh"), "--env", "local", "--from", "50", "--apply"], { stdio: "pipe", encoding: "utf8" }); } catch (error) { const e = error as { stderr?: string; status?: number }; stderr = String(e.stderr ?? ""); status = e.status ?? 1; }
+    expect(status).not.toBe(0);
+    expect(stderr).toMatch(/--apply solo se admite con --from 55/);
+    expect(stderr).not.toMatch(/PASO 50/);
   });
 });
