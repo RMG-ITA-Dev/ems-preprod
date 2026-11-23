@@ -1,0 +1,7 @@
+fase;lote;cot;nivel;entidad;clave;campo;antes;despues;accion;fuente
+65;B3;2027.11.007;3;work_order;;moneda;BOB;BOB;igual;
+65;B3;2027.11.007;3;work_order;;ajuste;0.00;3400.00;update;honorario exact
+65;B3;2027.11.007;3;work_order;;honorario_con_iva_derivado;5952.39;10000.00;info;ceil((estándar + ajuste + gastos) ÷ 0,84)
+65;B3;2027.11.007;3;work_order;;honorario_con_iva_BASE;;10000.00;info;suma_celdas_bob
+65;B3;2027.11.007;3;work_order;;diferencia_centavos;;0;info;
+65;B3;2027.11.007;3;ot;;resultado;;cambia (1 campos);info;cambio de fondo sin nada facturado

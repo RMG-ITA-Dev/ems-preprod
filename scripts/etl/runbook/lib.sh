@@ -200,11 +200,15 @@ rb_setup_env() {
   rb_require_tools
   # libpq da prioridad al servicio (PGSERVICE) y a PGHOSTADDR sobre PGHOST/PGUSER: una terminal con ellos de otro proyecto haría que psql conecte a otro lado aunque la guarda pase.
   unset PGSERVICE PGSERVICEFILE PGHOSTADDR
+  # Ajuste contractual (pasos 60–85): la ventana la declara cada paso que ESCRIBE después de rb_confirm_window (nunca se hereda de otra terminal) y la consola usa los refs fijos de
+  # este archivo (los ETL_AJUSTE_REF_* existen solo para las pruebas de la consola: un valor heredado cambiaría el destino esperado).
+  unset ETL_AJUSTE_WINDOW_CONFIRMED ETL_AJUSTE_REF_TEST ETL_AJUSTE_REF_PRODUCTION
   STATE_BASE_POSIX="${ETL_STATE_BASE:-/c/ems-etl-state}/${ENV_NAME}-${RUN_ID}"
-  mkdir -p "$STATE_BASE_POSIX"/{f1,f2,f3,logs}
+  mkdir -p "$STATE_BASE_POSIX"/{f1,f2,f3,logs,ajuste}
   local resolved; resolved="$(cd "$STATE_BASE_POSIX" && pwd -P)"
   case "$resolved" in "$REPO_ROOT"*) rb_die "el directorio de estado no puede estar dentro del repositorio" ;; esac
   export ETL_F1_STATE_DIR="$(rb_win_path "$STATE_BASE_POSIX/f1")" ETL_F2_STATE_DIR="$(rb_win_path "$STATE_BASE_POSIX/f2")" ETL_F3_STATE_DIR="$(rb_win_path "$STATE_BASE_POSIX/f3")"
+  export ETL_AJUSTE_STATE_DIR="$(rb_win_path "$STATE_BASE_POSIX/ajuste")" ETL_AJUSTE_ENV="$ENV_NAME" ETL_AJUSTE_RUN_ID="$RUN_ID"
   LOG_DIR="$STATE_BASE_POSIX/logs"
   export PGCLIENTENCODING=UTF8 PGCONNECT_TIMEOUT="${PGCONNECT_TIMEOUT:-15}"
 
@@ -296,6 +300,54 @@ rb_production_code_gate() {
   for dep in scripts/etl supabase package.json package-lock.json; do
     git diff --quiet "origin/${base}" -- "$dep" || rb_die "${dep} difiere de origin/${base}: producción debe ejecutarse con el código de ${base} (¿falta el merge del PR?)"
   done
+}
+
+# Guardas de CÓDIGO compartidas: las usa el pre-vuelo (00) y, fuera de local, cada paso del ajuste contractual (60 a 85; E-22, revisión independiente P-03). Dejan RB_GUARD_FAIL=1 ante cualquier hallazgo.
+# Rama de referencia de producción: la política del repositorio (docs/operations.md) dice «main is production; development reaching main is a separate, deliberate promotion step»,
+# así que por defecto es main. Mientras main esté protegido y no se pueda promover desde development, el operador declara la EXCEPCIÓN de forma explícita con
+# ETL_PRODUCTION_BASE_BRANCH=development (nunca implícita; se avisa siempre y debe estar aprobada por el responsable del repositorio). Cualquier otro valor se rechaza.
+rb_repo_guards() {
+  RB_GUARD_FAIL=0
+  local branch head remote tracked_dirty
+  PROD_BASE="${ETL_PRODUCTION_BASE_BRANCH:-main}"
+  if [[ "$ENV_NAME" == "production" ]]; then
+    [[ "$PROD_BASE" == "main" || "$PROD_BASE" == "development" ]] || { rb_warn "ETL_PRODUCTION_BASE_BRANCH debe ser main o development (valor actual: ${PROD_BASE})"; RB_GUARD_FAIL=1; }
+    [[ "$PROD_BASE" == "main" ]] || rb_warn "EXCEPCIÓN DECLARADA: producción se compara con ${PROD_BASE} y no con main (docs/operations.md: main es producción). Debe estar aprobada por el responsable del repositorio."
+  fi
+  branch="$(git rev-parse --abbrev-ref HEAD)"
+  # Local y Test corren desde feat/ETL. Producción admite además la rama de referencia (main por defecto). Cualquier otra rama se rechaza.
+  if [[ "$branch" == "feat/ETL" || ( "$ENV_NAME" == "production" && "$branch" == "$PROD_BASE" ) ]]; then rb_pass "rama ${branch}"; else rb_warn "rama actual: $branch (se esperaba feat/ETL$( [[ "$ENV_NAME" == "production" ]] && printf ' o %s' "$PROD_BASE"))"; RB_GUARD_FAIL=1; fi
+  # Las comparaciones con origin deben hacerse contra el estado ACTUAL del remoto: una referencia origin/<rama> vieja haría pasar el «HEAD == origin»
+  # con código desactualizado (review de Codex, PR #428). Se actualiza antes de comparar; si no se puede, no se puede verificar y es un hallazgo.
+  if [[ "$ENV_NAME" != "local" ]]; then
+    if git fetch -q origin "$branch" 2>/dev/null; then rb_pass "origin/${branch} actualizado (git fetch)"; else rb_warn "no se pudo actualizar origin/${branch} (git fetch falló): no se puede verificar HEAD == origin"; RB_GUARD_FAIL=1; fi
+    if [[ "$ENV_NAME" == "production" && "$branch" != "$PROD_BASE" ]]; then git fetch -q origin "$PROD_BASE" 2>/dev/null || { rb_warn "no se pudo actualizar origin/${PROD_BASE} (git fetch falló)"; RB_GUARD_FAIL=1; }; fi
+  fi
+  tracked_dirty="$(git status --porcelain --untracked-files=no | wc -l | tr -d ' ')"
+  if [[ "$tracked_dirty" == "0" ]]; then rb_pass "sin cambios sin commit en archivos versionados"; else rb_warn "$tracked_dirty archivos versionados con cambios sin commit"; [[ "$ENV_NAME" != "local" ]] && RB_GUARD_FAIL=1; fi
+  head="$(git rev-parse HEAD)"; remote="$(git rev-parse --verify -q "origin/${branch}" || true)"
+  if [[ -n "$remote" && "$remote" == "$head" ]]; then rb_pass "HEAD ${head:0:8} == origin/${branch}"; else rb_warn "HEAD ${head:0:8} no coincide con origin/${branch} (${ENV_NAME} ejecuta un commit subido y con CI en verde)"; [[ "$ENV_NAME" != "local" ]] && RB_GUARD_FAIL=1; fi
+  return 0
+}
+# Archivos nuevos sin versionar en scripts/etl o supabase/ (una migración o un helper nuevos que ninguna rama tiene): producción los rechaza en cada paso y el ajuste fuera de local también.
+rb_untracked_code_guard() {
+  RB_GUARD_FAIL=0
+  local untracked_code
+  untracked_code="$(git ls-files --others --exclude-standard -- scripts/etl supabase | wc -l | tr -d ' ')"
+  if [[ "$untracked_code" == "0" ]]; then rb_pass "ningún archivo sin versionar en scripts/etl ni supabase/"; else rb_warn "$untracked_code archivos sin versionar en scripts/etl o supabase/: la guarda de producción los rechazaría"; RB_GUARD_FAIL=1; fi
+  return 0
+}
+# Guarda de código de los pasos 60 a 85 (E-22): fuera de local exige lo mismo que el 00 (rama, árbol sin cambios, sin archivos nuevos sin versionar en scripts/etl y supabase, HEAD == origin/<rama>)
+# ANTES de pedir credenciales o ventana. En local no hace nada (el ensayo local sigue como antes). La consola del ajuste repite la comprobación de «+sin-commit» al abrir el journal.
+rb_ajuste_code_gate() {
+  [[ "$ENV_NAME" == "local" ]] && return 0
+  local failed=0
+  rb_info "Guardas de código del ajuste en ${ENV_NAME} (las mismas del paso 00)"
+  git rev-parse --git-dir >/dev/null 2>&1 || rb_die "esto no es un repositorio git: no se puede verificar el código del ajuste"
+  rb_repo_guards; [[ "$RB_GUARD_FAIL" == "0" ]] || failed=1
+  rb_untracked_code_guard; [[ "$RB_GUARD_FAIL" == "0" ]] || failed=1
+  [[ "$failed" == "0" ]] || rb_die "guardas de código del ajuste con hallazgos: ${ENV_NAME} solo se opera desde la rama integrada, sin cambios sin commit, con HEAD == origin y sin archivos nuevos sin versionar (suba el commit y espere el CI)"
+  rb_pass "código verificado para operar en ${ENV_NAME}"
 }
 
 # Evidencia técnica del pg_dump antes del reset de producción (que es irreversible): la ruta sale de ETL_PROD_DUMP o se pregunta; debe existir, no estar vacío, ser de las últimas 48 h
@@ -417,6 +469,188 @@ rb_etl() {
 }
 rb_etl_mut() { if [[ "$DRY_RUN" == "1" ]]; then rb_info "DRY-RUN fase$1 $2 ${*:3}"; else rb_etl "$@"; fi; }
 
+# --- Ajuste contractual de las 71 OT de Pelaez (pasos 60–85; bugs/plan_pagos/plan_v2.md §4) -----------
+# La consola es scripts/etl/ajuste-contractual.mjs; su estado privado vive en ${STATE_BASE_POSIX}/ajuste (journal.json, antes.json, <lote>/…) y es de ESTA instalación (env + run-id).
+# Códigos de salida de la consola: 0 ok · 2 BLOQUEADO/CONFIG · 3 RECONCILIACION_REQUERIDA o SQL_INCIERTO (COMMIT con respuesta perdida) · 1 otro error.
+RB_AJUSTE_SEQ=0
+RB_AJUSTE_LOG=""
+rb_ajuste_dir() { printf '%s/ajuste' "$STATE_BASE_POSIX"; }
+
+# Ejecuta una orden de la consola con registro en logs/ y DEVUELVE su código de salida sin abortar (el llamador decide: p. ej. el COMMIT con respuesta perdida no se reintenta).
+rb_ajuste_run() {   # rb_ajuste_run <comando> [args…]
+  local cmd="$1" code=0; shift
+  RB_AJUSTE_SEQ=$((RB_AJUSTE_SEQ + 1))
+  RB_AJUSTE_LOG="$LOG_DIR/ajuste-${cmd}-$(date +%Y%m%d-%H%M%S)-${RB_AJUSTE_SEQ}.log"
+  rb_info "ajuste ${cmd} $*"
+  set +e
+  node scripts/etl/ajuste-contractual.mjs "$cmd" "$@" 2>&1 | tee "$RB_AJUSTE_LOG"
+  code="${PIPESTATUS[0]}"
+  set -e
+  return "$code"
+}
+rb_ajuste_fail() {   # rb_ajuste_fail <comando> <código>: mismo mapeo de códigos que rb_etl
+  case "$2" in
+    2) rb_die "ajuste $1: BLOQUEADO (exit 2). Revise ${RB_AJUSTE_LOG}; no se reintenta a ciegas." ;;
+    3) rb_die "ajuste $1: RECONCILIACION_REQUERIDA (exit 3). Revise ${RB_AJUSTE_LOG} y use reconcile; nada se escribe sin resolver." ;;
+    *) rb_die "ajuste $1: error (exit $2). Revise ${RB_AJUSTE_LOG}." ;;
+  esac
+}
+rb_ajuste() {   # rb_ajuste <comando> [args…]: aborta con rb_die si la consola no sale con 0
+  local code=0
+  rb_ajuste_run "$@" || code=$?
+  [[ "$code" == "0" ]] || rb_ajuste_fail "$1" "$code"
+  rb_pass "ajuste $1"
+}
+# Con --dry-run solo muestra la orden: toda orden de la consola escribe estado privado (journal, antes.json, cierre.json) y las de lote, además, la base.
+rb_ajuste_mut() { if [[ "$DRY_RUN" == "1" ]]; then rb_info "DRY-RUN ajuste $*"; else rb_ajuste "$@"; fi; }
+
+# Lectura del journal del ajuste con node (nunca con grep). La expresión recibe `j` (el journal) y `lot` (el lote, si se pasó).
+rb_ajuste_mark() {   # rb_ajuste_mark <lote|""> '<expresión>' → 0 si es verdadera, 1 si es falsa o aún no hay journal
+  local file rc=0; file="$(rb_ajuste_dir)/journal.json"
+  [[ -f "$file" ]] || return 1
+  JOURNAL="$(rb_win_path "$file")" LOT="$1" EXPR="$2" node -e '
+    let ok = false;
+    try { const j = JSON.parse(require("fs").readFileSync(process.env.JOURNAL, "utf8")); ok = Boolean(new Function("j", "lot", "return Boolean(" + process.env.EXPR + ")")(j, process.env.LOT)); }
+    catch (error) { console.error("journal del ajuste ilegible: " + error.message); process.exit(2); }
+    process.exitCode = ok ? 0 : 1;' || rc=$?
+  case "$rc" in 0) return 0 ;; 1) return 1 ;; *) rb_die "no se pudo leer el journal del ajuste (${file})" ;; esac
+}
+rb_ajuste_j() {   # rb_ajuste_j <lote|""> '<expresión>' → imprime el valor (vacío si no hay journal o es null)
+  local file; file="$(rb_ajuste_dir)/journal.json"
+  [[ -f "$file" ]] || return 0
+  JOURNAL="$(rb_win_path "$file")" LOT="$1" EXPR="$2" node -e '
+    const j = JSON.parse(require("fs").readFileSync(process.env.JOURNAL, "utf8"));
+    const v = new Function("j", "lot", "return (" + process.env.EXPR + ")")(j, process.env.LOT);
+    process.stdout.write(v === undefined || v === null ? "" : (typeof v === "object" ? JSON.stringify(v) : String(v)));' || rb_die "no se pudo leer el journal del ajuste (${file})"
+}
+# L9 con la consola del ajuste: rb_ajuste_l9_diff <línea base legacy> <huella del destino> <strict|declared>. «strict» (paso 60, E-21): el destino debe ser IDÉNTICO a la línea base
+# (sin cambios permitidos). «declared» (paso 85): solo pueden cambiar las 71 OT declaradas. La misma consola y los mismos códigos de salida en los dos pasos.
+#   «contractual» (paso 85 en Test y producción, E-25/E-33): la huella de ESTA instalación debe ser IDÉNTICA a la referencia contractual (post-ajuste) que Marcelo aprobó al cierre del local; mismo --strict.
+rb_ajuste_l9_diff() {
+  local legacy="$1" now="$2" mode="$3" code=0 flag=""
+  [[ "$mode" == "strict" ]] && flag="--strict"
+  [[ "$mode" == "contractual" ]] && flag="--strict"
+  rb_ajuste_run fingerprint-diff --a "$(rb_win_path "$legacy")" --b "$(rb_win_path "$now")" $flag || code=$?
+  if [[ "$mode" == "contractual" ]]; then
+    case "$code" in
+      0) rb_pass "L9: la huella de esta instalación es idéntica a la referencia contractual aprobada ($(basename "$legacy"))" ;;
+      4) rb_die "L9: la referencia contractual INCOMPATIBLE ($(basename "$legacy")): es de otra versión de los datos o no declara su snapshot. No se compara ni se omite; la referencia no se modifica" ;;
+      2) rb_die "L9: la huella de esta instalación NO coincide con la referencia contractual aprobada ($(basename "$legacy")): el ajuste no dejó el mismo resultado que el ensayo local aprobado. Averigüe cada diferencia antes de dar por cerrado el ajuste. Revise ${RB_AJUSTE_LOG}" ;;
+      *) rb_ajuste_fail fingerprint-diff "$code" ;;
+    esac
+    return 0
+  fi
+  case "$code" in
+    0) if [[ "$mode" == "strict" ]]; then rb_pass "L9: el destino es idéntico a la línea base legacy (no cambió desde la carga)"; else rb_pass "L9: la huella contractual solo difiere de la legacy en las 71 OT declaradas"; fi ;;
+    4) rb_die "L9: línea base legacy INCOMPATIBLE ($(basename "$legacy")): es de otra versión de los datos o no declara su snapshot. No se compara ni se omite; la línea base no se modifica" ;;
+    2) if [[ "$mode" == "strict" ]]; then rb_die "L9: el destino CAMBIÓ desde la carga (su huella difiere de la línea base legacy $(basename "$legacy")): no se toma la preimagen. Averigüe qué cambió (una edición, un usuario o una recarga) y resuélvalo antes de continuar. Revise ${RB_AJUSTE_LOG}"; else rb_die "L9: la huella contractual difiere de la legacy fuera de las 71 OT declaradas: cada diferencia se explica o se corrige, no se acepta. Revise ${RB_AJUSTE_LOG}"; fi ;;
+    *) rb_ajuste_fail fingerprint-diff "$code" ;;
+  esac
+}
+rb_operator() { local who="${USERNAME:-${USER:-}}"; [[ -n "$who" ]] || who="$(id -un 2>/dev/null || true)"; printf '%s' "${who:-operador}"; }
+
+# Lotes por nivel de criticidad (E-19), en orden creciente: A (niveles 0 y 1), B2, B3 y B4. Un lote sin OT (hoy el A) no se aplica.
+RB_AJUSTE_LOT_LETTERS=(A B2 B3 B4)
+# Argumentos de los pasos 65/70/75/80: --lot A|B2|B3|B4|all (por defecto all = A, B2, B3 y B4 en ese orden), --stop-after rollback (ensayo) y --resolve (decide un COMMIT incierto de UN lote).
+rb_ajuste_phase_args() {
+  AJ_LOT="all"; AJ_STOP_AFTER=""; AJ_RESOLVE=0; AJ_STOP=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --lot) [[ $# -ge 2 ]] || rb_die "--lot exige A, B2, B3, B4 o all"; AJ_LOT="$2"; shift 2 ;;
+      --stop-after) [[ $# -ge 2 ]] || rb_die "--stop-after exige rollback"; AJ_STOP_AFTER="$2"; shift 2 ;;
+      --resolve) AJ_RESOLVE=1; shift ;;
+      *) rb_die "argumento desconocido: $1" ;;
+    esac
+  done
+  [[ "$AJ_LOT" == "A" || "$AJ_LOT" == "B2" || "$AJ_LOT" == "B3" || "$AJ_LOT" == "B4" || "$AJ_LOT" == "all" ]] || rb_die "--lot debe ser A, B2, B3, B4 o all (valor: ${AJ_LOT})"
+  [[ -z "$AJ_STOP_AFTER" || "$AJ_STOP_AFTER" == "rollback" ]] || rb_die "--stop-after solo admite rollback (valor: ${AJ_STOP_AFTER})"
+  [[ "$AJ_RESOLVE" == "0" || ( "$AJ_LOT" != "all" && -z "$AJ_STOP_AFTER" ) ]] || rb_die "--resolve exige --lot A, B2, B3 o B4 (un solo lote) y no se combina con --stop-after"
+}
+
+# Un lote <fase>-<A|B2|B3|B4>: aprobación → SQL → ROLLBACK → COMMIT (la consola concilia al terminar) → repetición sin cambios. Reanudable por las marcas del journal; cualquier fallo detiene la fase.
+rb_ajuste_lot() {   # rb_ajuste_lot <lote>
+  local lot="$1" dir sha sqlsha rc=0
+  dir="$(rb_ajuste_dir)/$lot"
+  rb_info "lote ${lot}"
+  if [[ "$DRY_RUN" == "1" ]]; then
+    rb_ajuste_mut accept --lot "$lot" --by "$(rb_operator)"
+    rb_ajuste_mut sql --lot "$lot"
+    rb_ajuste_mut apply --lot "$lot" --mode rollback
+    if [[ "$AJ_STOP_AFTER" == "rollback" ]]; then AJ_STOP=1; return 0; fi
+    rb_ajuste_mut apply --lot "$lot" --mode commit
+    rb_ajuste_mut apply --lot "$lot" --mode repeat
+    return 0
+  fi
+  if rb_ajuste_mark "$lot" 'j.lots?.[lot]?.steps?.repeticion_sin_cambios'; then rb_pass "lote ${lot} ya cerrado, se omite"; return 0; fi
+  if rb_ajuste_mark "$lot" 'j.lots?.[lot]?.commitIntent && !j.lots?.[lot]?.steps?.commit'; then
+    rb_die "el lote ${lot} tiene un COMMIT sin resolver (intención escrita sin confirmación): no se reintenta. Decida con --lot ${lot##*-} --resolve en este mismo paso (equivale a «reconcile --lot ${lot} --resolve»: todo aplicado, nada aplicado o mezcla)"
+  fi
+
+  # Un lote SIN filas (ninguna OT de ese nivel) no se aplica ni pide aprobación: la consola lo dejó verificado al generar el esperado.
+  if rb_ajuste_mark "$lot" 'j.lots?.[lot]?.noRows === true && j.expected?.lots?.[lot]?.rows === 0'; then rb_pass "lote ${lot} sin filas (ninguna OT de ese nivel): no se aplica"; return 0; fi
+
+  # 1. Aprobación del esperado.csv: la frase liga la aprobación de Marcelo al SHA exacto del archivo que revisó.
+  [[ -f "$dir/esperado.csv" ]] || rb_die "falta ${lot}/esperado.csv: ejecute antes el paso 60 (expected)"
+  sha="$(sha256sum "$dir/esperado.csv" | cut -d' ' -f1)"
+  if rb_ajuste_mark "$lot" "j.lots?.[lot]?.approval?.csvSha256 === '${sha}'"; then
+    rb_pass "lote ${lot} ya aprobado (esperado.csv ${sha:0:12}…)"
+  else
+    rb_info "$(rb_ajuste_j "$lot" '(l => l ? l.ots + " OT, " + l.rows + " filas, " + l.writes + " escrituras" : "sin datos del paso 60")(j.expected?.lots?.[lot])')"
+    rb_confirm "APRUEBO ${lot} ${sha:0:12}" "Aprobación del esperado.csv del lote ${lot} (sha256 ${sha}): revisó $(rb_win_path "$dir/esperado.csv") y el resumen del paso 60."
+    rb_ajuste accept --lot "$lot" --by "$(rb_operator)"
+  fi
+  # Un lote vacío (sin escrituras) queda verificado. Falla cerrado si la marca «empty» contradice al esperado vigente (no se omite un lote con escrituras).
+  if rb_ajuste_mark "$lot" 'j.lots?.[lot]?.empty === true && (j.expected?.lots?.[lot]?.writes ?? 0) > 0'; then
+    rb_die "inconsistencia del journal: el lote ${lot} figura como vacío pero el esperado vigente trae escrituras: no se omite; revise journal.json y regenere con «expected --replace-frozen» solo con orden de Marcelo"
+  fi
+  if rb_ajuste_mark "$lot" 'j.lots?.[lot]?.empty === true'; then rb_pass "lote ${lot} vacío: verificado, sin SQL ni escrituras"; return 0; fi
+
+  # 2. SQL determinista y ensayo con ROLLBACK (la consola exige los lotes anteriores cerrados y el preflight en verde).
+  if ! rb_ajuste_mark "$lot" 'j.lots?.[lot]?.steps?.commit'; then
+    if ! rb_ajuste_mark "$lot" 'j.lots?.[lot]?.steps?.sql_generado'; then rb_ajuste sql --lot "$lot"; fi
+    if rb_ajuste_mark "$lot" 'j.lots?.[lot]?.empty === true'; then rb_pass "lote ${lot} vacío: verificado, sin SQL ni escrituras"; return 0; fi
+    [[ -f "$dir/ajuste.sql" ]] || rb_die "falta ${lot}/ajuste.sql: ejecute sql --lot ${lot}"
+    sqlsha="$(sha256sum "$dir/ajuste.sql" | cut -d' ' -f1)"
+    if rb_ajuste_mark "$lot" 'j.lots?.[lot]?.steps?.rollback_conciliado?.sqlSha256 && j.lots[lot].steps.rollback_conciliado.sqlSha256 === j.lots[lot].sql?.sha256'; then
+      rb_pass "el ensayo con ROLLBACK de ${lot} ya está conciliado con este SQL (${dir}/rollback.json)"
+    else
+      rb_ajuste apply --lot "$lot" --mode rollback
+    fi
+    if [[ "$AJ_STOP_AFTER" == "rollback" ]]; then rb_pass "ensayo de ${lot} terminado en ROLLBACK (--stop-after rollback): no se aplicó nada"; AJ_STOP=1; return 0; fi
+
+    # 3. COMMIT: la frase liga la orden al SHA exacto del SQL que se ensayó. Una respuesta perdida NO se reintenta.
+    rb_confirm "COMMIT ${lot} ${sqlsha:0:12}" "Aplicación (COMMIT) del lote ${lot} sobre ${ENV_NAME} (${PROJECT_REF}): ajuste.sql sha256 ${sqlsha}, el mismo del ensayo con ROLLBACK de arriba."
+    rb_ajuste_run apply --lot "$lot" --mode commit || rc=$?
+    case "$rc" in
+      0) rb_pass "ajuste apply ${lot} commit (relectura conciliada por la consola)" ;;
+      3) rb_die "lote ${lot}: el COMMIT quedó INCIERTO o la relectura no concilia (exit 3). NO se reintenta. Decida con --lot ${lot##*-} --resolve en este mismo paso (equivale a «reconcile --lot ${lot} --resolve»). Revise ${RB_AJUSTE_LOG}" ;;
+      *) rb_ajuste_fail "apply ${lot} commit" "$rc" ;;
+    esac
+  fi
+
+  # 4. Relectura conciliada (si el COMMIT se hizo en una corrida anterior) y repetición sin cambios.
+  if ! rb_ajuste_mark "$lot" 'j.lots?.[lot]?.steps?.relectura_conciliada'; then rb_ajuste reconcile --lot "$lot"; fi
+  if ! rb_ajuste_mark "$lot" 'j.lots?.[lot]?.steps?.repeticion_sin_cambios'; then rb_ajuste apply --lot "$lot" --mode repeat; fi
+  rb_pass "lote ${lot} cerrado (commit, relectura conciliada y repetición sin cambios)"
+}
+
+rb_ajuste_phase() {   # rb_ajuste_phase <65|70|75|80>: usa AJ_LOT, AJ_STOP_AFTER y AJ_RESOLVE de rb_ajuste_phase_args
+  local phase="$1" aj lots=() l
+  aj="$(rb_ajuste_dir)"
+  if [[ "$AJ_LOT" == "all" ]]; then lots=("${RB_AJUSTE_LOT_LETTERS[@]}"); else lots=("$AJ_LOT"); fi
+  if [[ "$DRY_RUN" != "1" ]]; then
+    [[ -f "$aj/journal.json" ]] || rb_die "no existe el journal del ajuste (${aj}): ejecute antes el paso 60"
+    # El candado de la consola (journal.lock) es de UN aplicador a la vez; el runbook no lo ignora ni lo retira: si ningún proceso sigue en curso, decide la persona.
+    [[ ! -e "$aj/journal.lock" ]] || rb_die "hay otro aplicador del ajuste en curso o uno terminó mal ($(tr -d '\r\n' < "$aj/journal.lock")): no se inicia otro. Si ningún proceso sigue activo, revise el estado y retire ${aj}/journal.lock a mano"
+  fi
+  if [[ "$AJ_RESOLVE" == "1" ]]; then rb_ajuste_mut reconcile --lot "${phase}-${lots[0]}" --resolve; return 0; fi
+  for l in "${lots[@]}"; do
+    rb_ajuste_lot "${phase}-${l}"
+    if [[ "$AJ_STOP" != "0" ]]; then break; fi
+  done
+  rb_pass "paso ${phase} del ajuste: lote(s) ${lots[*]} procesado(s)"
+}
+
 rb_psql() { psql -X -At -v ON_ERROR_STOP=1 "$@"; }
 rb_scalar() { rb_psql -c "$1"; }
 
@@ -458,4 +692,7 @@ rb_counts() {
   rb_psql -F ' | ' -c "select 'clientes', count(*) from public.clients union all select 'contactos', count(*) from public.client_contacts union all select 'staff', count(*) from public.staff union all select 'auth.users', count(*) from auth.users union all select 'encargos', count(*) from public.engagements union all select 'matrices', count(*) from public.activity_worksheets union all select 'ordenes_trabajo', count(*) from public.work_orders union all select 'planes_pago', count(*) from public.wo_payment_plan union all select 'cuotas', count(*) from public.wo_payment_installments union all select 'gastos_presupuestados', count(*) from public.wo_expense_budget union all select 'time_entries', count(*) from public.time_entries union all select 'periodos', count(*) from public.timesheet_periods union all select 'aprobaciones_linea', count(*) from public.timesheet_line_approvals union all select 'correos_pendientes', count(*) from public.notification_emails where status in ('pending','sending') union all select 'correos_enviados', count(*) from public.notification_emails where status='sent'" >&2
 }
 
-rb_init() { rb_parse_args "$@"; rb_setup_env; rb_info "destino: ${ENV_NAME} (${PROJECT_REF}) · corrida ${RUN_ID} · estado en ${STATE_BASE_POSIX}"; [[ "$DRY_RUN" == "1" ]] && rb_warn "DRY-RUN: no se escribe nada" || true; }
+rb_init_banner() { rb_info "destino: ${ENV_NAME} (${PROJECT_REF}) · corrida ${RUN_ID} · estado en ${STATE_BASE_POSIX}"; [[ "$DRY_RUN" == "1" ]] && rb_warn "DRY-RUN: no se escribe nada" || true; }
+rb_init() { rb_parse_args "$@"; rb_setup_env; rb_init_banner; }
+# Inicio de los pasos 60 a 85: las guardas de código (fuera de local) van ANTES de preparar el destino, para no pedir credenciales a un código que no se puede operar.
+rb_init_ajuste() { rb_parse_args "$@"; rb_ajuste_code_gate; rb_setup_env; rb_init_banner; }

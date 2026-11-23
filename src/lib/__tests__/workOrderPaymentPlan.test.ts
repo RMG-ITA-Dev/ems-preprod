@@ -1,6 +1,5 @@
 import { describe, it, expect } from "vitest";
 import {
-  addBusinessDays,
   distributePercentages,
   computeAmount,
   allocateInstallmentAmounts,
@@ -22,18 +21,6 @@ import {
 import type { PaymentInstallmentInput, PaymentPlanInput } from "@/types/workOrderPaymentPlan";
 import { grossCents } from "../paymentMath.mjs";
 import { feeWithTax, paymentArtifacts } from "../../../scripts/etl/fase3-transform.mjs";
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-function utcDate(iso: string): Date {
-  return new Date(`${iso}T00:00:00Z`);
-}
-
-function isoDate(d: Date): string {
-  return d.toISOString().slice(0, 10);
-}
 
 describe("paridad monetaria del plan", () => {
   it("redondea el total hacia arriba con tasa cero y 16 %", () => {
@@ -126,78 +113,6 @@ function baseInstallment(overrides: Partial<PaymentInstallmentInput> = {}): Paym
 }
 
 // ---------------------------------------------------------------------------
-// addBusinessDays
-// ---------------------------------------------------------------------------
-
-describe("addBusinessDays — basic", () => {
-  it("0 days returns same date", () => {
-    expect(isoDate(addBusinessDays(utcDate("2026-08-03"), 0))).toBe("2026-08-03");
-  });
-
-  it("1 business day after a Monday = Tuesday (no holiday)", () => {
-    // 2026-08-03 = Monday
-    expect(isoDate(addBusinessDays(utcDate("2026-08-03"), 1))).toBe("2026-08-04");
-  });
-
-  it("1 business day after a Friday skips the weekend", () => {
-    // 2026-07-31 = Friday → next BD = Monday 2026-08-03
-    expect(isoDate(addBusinessDays(utcDate("2026-07-31"), 1))).toBe("2026-08-03");
-  });
-
-  it("5 business days after a Monday", () => {
-    // 2026-08-03 (Mon) + 5 BD, skipping Aug 6 (Día de la Independencia):
-    // +1=Tue 04, +2=Wed 05, +3=Fri 07 (skip holiday Thu 06), +4=Mon 10, +5=Tue 11
-    expect(isoDate(addBusinessDays(utcDate("2026-08-03"), 5))).toBe("2026-08-11");
-  });
-});
-
-describe("addBusinessDays — Bolivia national holidays", () => {
-  it("skips Día de la Independencia (Aug 6) when it falls mid-week", () => {
-    // 2026-08-05 = Wednesday; +1 BD should skip Thu Aug 6 (holiday) → Fri Aug 7
-    expect(isoDate(addBusinessDays(utcDate("2026-08-05"), 1))).toBe("2026-08-07");
-  });
-
-  it("skips Navidad (Dec 25) when it falls on a Friday", () => {
-    // 2026-12-24 = Thursday; +1 BD should skip Fri Dec 25 (holiday) + weekend → Mon Dec 28
-    expect(isoDate(addBusinessDays(utcDate("2026-12-24"), 1))).toBe("2026-12-28");
-  });
-
-  it("skips Día del Trabajo (May 1) when it falls on a Friday", () => {
-    // 2026-04-30 = Thursday; +1 BD should skip Fri May 1 (holiday) + weekend → Mon May 4
-    expect(isoDate(addBusinessDays(utcDate("2026-04-30"), 1))).toBe("2026-05-04");
-  });
-});
-
-describe("addBusinessDays — departmental holidays (BUG 0526-122) do not apply globally", () => {
-  it("does NOT skip 16-jul (La Paz-only holiday)", () => {
-    // 2026-07-15 = Wednesday; +1 BD must land on Thu 2026-07-16 -- this is a
-    // global/office-agnostic business-day calendar, so the La Paz-only
-    // holiday must not be treated as a holiday here.
-    expect(isoDate(addBusinessDays(utcDate("2026-07-15"), 1))).toBe("2026-07-16");
-  });
-
-  it("does NOT skip 24-sep (Santa Cruz-only holiday)", () => {
-    // 2026-09-23 = Wednesday; +1 BD must land on Thu 2026-09-24, same reason.
-    expect(isoDate(addBusinessDays(utcDate("2026-09-23"), 1))).toBe("2026-09-24");
-  });
-});
-
-describe("addBusinessDays — Dec→Jan boundary", () => {
-  it("crosses New Year correctly, skipping Jan 1 holiday", () => {
-    // 2026-12-30 = Wednesday
-    // +1 BD: Thu Dec 31
-    // +2 BD: skip Fri Jan 1 (holiday) + Sat + Sun → Mon Jan 4
-    // +3 BD: Tue Jan 5
-    expect(isoDate(addBusinessDays(utcDate("2026-12-30"), 3))).toBe("2027-01-05");
-  });
-
-  it("1 business day after Dec 31 skips New Year", () => {
-    // 2026-12-31 = Thursday; +1 BD → skip Fri Jan 1 (holiday) + weekend → Mon Jan 4
-    expect(isoDate(addBusinessDays(utcDate("2026-12-31"), 1))).toBe("2027-01-04");
-  });
-});
-
-// ---------------------------------------------------------------------------
 // distributePercentages
 // ---------------------------------------------------------------------------
 
@@ -272,23 +187,59 @@ describe("computeAmount", () => {
 });
 
 // ---------------------------------------------------------------------------
-// computePaymentDate
+// computePaymentDate — días de pago en CALENDARIO (E-07, diseño B)
 // ---------------------------------------------------------------------------
 
-describe("computePaymentDate", () => {
+describe("computePaymentDate (días calendario)", () => {
   it("returns null when invoiceDate is null", () => {
     expect(computePaymentDate(null, 30)).toBeNull();
+    expect(computePaymentDate(null, 0)).toBeNull();
   });
 
-  it("1 business day after 2026-08-05 skips Aug 6 holiday → 2026-08-07", () => {
-    expect(computePaymentDate("2026-08-05", 1)).toBe("2026-08-07");
+  it("1 día después de un viernes es sábado (no salta el fin de semana)", () => {
+    // 2026-07-31 = viernes
+    expect(computePaymentDate("2026-07-31", 1)).toBe("2026-08-01");
   });
 
-  it("30 business days after 2026-08-03 (Monday)", () => {
-    // Spot-check: result should be a valid date string further in the future
-    const result = computePaymentDate("2026-08-03", 30);
-    expect(result).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-    expect(result! > "2026-08-03").toBe(true);
+  it("no salta feriados: 05/08/2026 + 1 = 06/08/2026 (Día de la Independencia)", () => {
+    expect(computePaymentDate("2026-08-05", 1)).toBe("2026-08-06");
+  });
+
+  it("cruza el cambio de año: 30/12/2026 + 3 = 02/01/2027", () => {
+    expect(computePaymentDate("2026-12-30", 3)).toBe("2027-01-02");
+  });
+
+  it("año bisiesto: 28/02/2028 + 1 = 29/02/2028 y + 2 = 01/03/2028", () => {
+    expect(computePaymentDate("2028-02-28", 1)).toBe("2028-02-29");
+    expect(computePaymentDate("2028-02-28", 2)).toBe("2028-03-01");
+  });
+
+  it("plazos contractuales del ajuste de Pelaez: +7, +15, +30 y +240", () => {
+    expect(computePaymentDate("2026-09-18", 7)).toBe("2026-09-25");
+    expect(computePaymentDate("2026-09-18", 15)).toBe("2026-10-03");
+    expect(computePaymentDate("2026-09-18", 30)).toBe("2026-10-18");
+    // Ejemplo de aceptación del plan (§8): 18/09/2026 + 240 días = 16/05/2027.
+    expect(computePaymentDate("2026-09-18", 240)).toBe("2027-05-16");
+  });
+
+  it("plazo cero (o inválido) deja la misma fecha", () => {
+    expect(computePaymentDate("2026-08-03", 0)).toBe("2026-08-03");
+    expect(computePaymentDate("2026-08-03", -5)).toBe("2026-08-03");
+    expect(computePaymentDate("2026-08-03", Number.NaN)).toBe("2026-08-03");
+  });
+
+  it("es estable respecto de la zona horaria del proceso (UTC y La Paz)", () => {
+    const original = process.env.TZ;
+    try {
+      for (const tz of ["UTC", "America/La_Paz", "Pacific/Auckland"]) {
+        process.env.TZ = tz;
+        expect(computePaymentDate("2026-03-28", 2)).toBe("2026-03-30");
+        expect(computePaymentDate("2026-10-31", 1)).toBe("2026-11-01");
+      }
+    } finally {
+      if (original === undefined) delete process.env.TZ;
+      else process.env.TZ = original;
+    }
   });
 });
 

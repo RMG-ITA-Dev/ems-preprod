@@ -2055,7 +2055,7 @@
       "validationExchangeRateRequired": "El TC inicial es obligatorio cuando existen cuotas.",
       "exchangeRateRequiredHint": "Obligatorio",
       "validationCannotRemoveInvoiced": "Esta cuota ya fue facturada y no puede modificarse ni eliminarse.",
-      "paymentDays": "Días Hábiles de Pago",
+      "paymentDays": "Días de pago (calendario)",
       "numInstallments": "Número de Cuotas",
       "installmentNumber": "N°",
       "agreedInvoiceDate": "Fecha acord. Facturación",

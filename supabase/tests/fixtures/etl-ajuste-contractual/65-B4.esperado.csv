@@ -1,0 +1,36 @@
+fase;lote;cot;nivel;entidad;clave;campo;antes;despues;accion;fuente
+65;B4;2026.11.154;4;work_order;;moneda;BOB;USD;update;R-13/E-11
+65;B4;2026.11.154;4;budget_line;categoria:9|FIX AJUSTE Senior;tarifa;69.60;10.00;update;tarifa legacy reexpresada (CSV v3, D32)
+65;B4;2026.11.154;4;expense_budget;gasto:FIX AJUSTE Viaje;importe;696.00;100.00;update;gasto legacy reexpresado (CSV v3, D29)
+65;B4;2026.11.154;4;work_order;;ajuste;0.00;-100.00;update;honorario ceil
+65;B4;2026.11.154;4;work_order;;honorario_con_iva_derivado;9114.29;1190.48;info;ceil((estándar + ajuste + gastos) ÷ 0,84)
+65;B4;2026.11.154;4;work_order;;honorario_con_iva_BASE;;1190.48;info;formula_usd_por_tc
+65;B4;2026.11.154;4;work_order;;diferencia_centavos;;0;info;
+65;B4;2026.11.154;4;ot;;resultado;;cambia (4 campos);info;cambio de fondo con cuotas facturadas o cobradas
+65;B4;2026.11.162;4;work_order;;moneda;BOB;BOB;igual;
+65;B4;2026.11.162;4;work_order;;ajuste;30000.00;31387.20;update;honorario exact
+65;B4;2026.11.162;4;work_order;;honorario_con_iva_derivado;71428.58;73080.00;info;ceil((estándar + ajuste + gastos) ÷ 0,84)
+65;B4;2026.11.162;4;work_order;;honorario_con_iva_BASE;;73080.00;info;suma_celdas_bob
+65;B4;2026.11.162;4;work_order;;diferencia_centavos;;0;info;
+65;B4;2026.11.162;4;ot;;resultado;;cambia (1 campos);info;cambio de fondo con cuotas facturadas o cobradas
+65;B4;2026.21.089;4;work_order;;moneda;BOB;BOB;igual;
+65;B4;2026.21.089;4;work_order;;ajuste;5000.00;5800.00;update;honorario exact
+65;B4;2026.21.089;4;work_order;;honorario_con_iva_derivado;19047.62;20000.00;info;ceil((estándar + ajuste + gastos) ÷ 0,84)
+65;B4;2026.21.089;4;work_order;;honorario_con_iva_BASE;;20000.00;info;suma_celdas_bob
+65;B4;2026.21.089;4;work_order;;diferencia_centavos;;0;info;
+65;B4;2026.21.089;4;ot;;resultado;;cambia (1 campos);info;caso especial
+65;B4;2026.21.098;4;engagement;;gerente;ajfix_m1;cmunoz;update;R-20 (Marcelo, 20/11): BASE y titular del contrato
+65;B4;2026.21.098;4;work_order;;moneda;BOB;BOB;igual;
+65;B4;2026.21.098;4;work_order;;ajuste;18000.00;18400.00;update;honorario exact
+65;B4;2026.21.098;4;work_order;;honorario_con_iva_derivado;59523.81;60000.00;info;ceil((estándar + ajuste + gastos) ÷ 0,84)
+65;B4;2026.21.098;4;work_order;;honorario_con_iva_BASE;;60000.00;info;suma_celdas_bob
+65;B4;2026.21.098;4;work_order;;diferencia_centavos;;0;info;
+65;B4;2026.21.098;4;ot;;resultado;;cambia (2 campos);info;caso especial
+65;B4;2026.21.103;4;work_order;;moneda;USD;BOB;update;R-13/E-11
+65;B4;2026.21.103;4;budget_line;categoria:9|FIX AJUSTE Senior;tarifa;8.00;55.68;update;tarifa legacy reexpresada (CSV v3, D32)
+65;B4;2026.21.103;4;expense_budget;gasto:FIX AJUSTE Viaje;importe;50.00;348.00;update;gasto legacy reexpresado (CSV v3, D29)
+65;B4;2026.21.103;4;work_order;;ajuste;-17927.00;96536.42;update;honorario ceil
+65;B4;2026.21.103;4;work_order;;honorario_con_iva_derivado;-20329.76;121967.17;info;ceil((estándar + ajuste + gastos) ÷ 0,84)
+65;B4;2026.21.103;4;work_order;;honorario_con_iva_BASE;;121967.17;info;suma_celdas_bob
+65;B4;2026.21.103;4;work_order;;diferencia_centavos;;0;info;
+65;B4;2026.21.103;4;ot;;resultado;;cambia (4 campos);info;caso especial
