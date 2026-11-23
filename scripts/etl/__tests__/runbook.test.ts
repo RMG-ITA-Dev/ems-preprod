@@ -1,5 +1,5 @@
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -457,6 +457,71 @@ describe("paso 55: asignaciones iniciales", () => {
     expect(status).not.toBe(0);
     expect(stderr).toMatch(/--apply solo se admite con --from 55/);
     expect(stderr).not.toMatch(/PASO 50/);
+  });
+  // R-25 (review del PR #439): --dry-run omite lo que cambia estado (plan, apply y el verify posterior) pero preflight y el verify del atajo siguen leyendo el destino real.
+  it("solo plan, apply y el verify posterior a un apply se omiten en --dry-run; preflight y el verify del atajo APLICADO no usan asig_mut", () => {
+    const c = code();
+    expect(c).not.toMatch(/asig_mut preflight\b/);
+    expect(c.match(/\basig preflight --intent/g)).toHaveLength(2);
+    const shortcut = c.slice(c.indexOf('"$STATE" == "APLICADO"'), c.indexOf('if [[ "$APPLY" == "0" ]]'));
+    expect(shortcut).toMatch(/\basig verify\b/);
+    expect(shortcut).not.toMatch(/asig_mut/);
+    expect(c).toMatch(/asig_mut plan\b/);
+    expect(c).toMatch(/asig_mut apply\b/);
+  });
+  describe.skipIf(!hasBash)("--dry-run ejecutado con una consola simulada", () => {
+    const posix = (p: string) => p.replace(/\\/g, "/");
+    const SHA = "a".repeat(64);
+    const run = (journal: Record<string, unknown> | null, plan: Record<string, unknown> | null, args: string[]) => {
+      const tmp = mkdtempSync(path.join(os.tmpdir(), "etl-asig-dry-"));
+      const runbook = path.join(tmp, "runbook"); const bin = path.join(tmp, "bin"); const state = posix(path.join(tmp, "state"));
+      mkdirSync(runbook); mkdirSync(bin); mkdirSync(path.join(tmp, "state", "f3"), { recursive: true });
+      copyFileSync(path.join(dir, "55-asignaciones.sh"), path.join(runbook, "55-asignaciones.sh"));
+      writeFileSync(path.join(runbook, "lib.sh"), [
+        'rb_info() { echo "INFO $*" >&2; }; rb_pass() { echo "PASS $*" >&2; }; rb_warn() { echo "WARN $*" >&2; }; rb_die() { echo "DIE $*" >&2; exit 1; }',
+        'rb_win_path() { printf "%s" "$1"; }; rb_confirm_window() { :; }; rb_require_crons_paused() { :; }; rb_confirm() { :; }',
+        'rb_config_path() { echo "$FAKE_STATE/cfg.json"; }',
+        'rb_init() { RB_EXTRA_ARGS=(); DRY_RUN=0; ENV_NAME=local; RUN_ID=t; PROJECT_REF=local',
+        '  while [[ $# -gt 0 ]]; do case "$1" in --dry-run) DRY_RUN=1; shift ;; --env|--run-id) shift 2 ;; *) RB_EXTRA_ARGS+=("$1"); shift ;; esac; done',
+        '  STATE_BASE_POSIX="$FAKE_STATE"; LOG_DIR="$FAKE_STATE/logs"; mkdir -p "$LOG_DIR"; }',
+      ].join("\n") + "\n");
+      writeFileSync(path.join(bin, "node"), '#!/usr/bin/env bash\nif [[ "$1" == "-e" ]]; then exec "$REAL_NODE" "$@"; fi\necho "$2" >> "$CALLS"\nexit 0\n');
+      chmodSync(path.join(bin, "node"), 0o755);
+      writeFileSync(path.join(tmp, "state", "cfg.json"), JSON.stringify({ installationId: "f3-test" }));
+      if (journal) writeFileSync(path.join(tmp, "state", "f3", "asignaciones-f3-test.journal.json"), JSON.stringify(journal));
+      if (plan) writeFileSync(path.join(tmp, "state", "f3", "asignaciones-f3-test.plan.json"), JSON.stringify(plan));
+      const calls = path.join(tmp, "calls.txt"); writeFileSync(calls, "");
+      const r = spawnSync("bash", [posix(path.join(runbook, "55-asignaciones.sh")), "--dry-run", ...args], {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${posix(bin)}:${process.env.PATH}`, FAKE_STATE: state, CALLS: posix(calls), REAL_NODE: posix(process.execPath) },
+      });
+      const stderr = String(r.stderr ?? ""); const status = r.status ?? 1;
+      return { calls: readFileSync(calls, "utf8").split(/\r?\n/).filter(Boolean), stderr, status };
+    };
+    const plan = { sha256: SHA, summary: { people: 130, inserts: 875, updates: 0, deletes: 0, existingRows: 0 }, universe: { count: 155 }, targets: [] };
+
+    it("con el journal en APLICADO consulta el destino (verify) y no re-planea ni aplica", () => {
+      const r = run({ state: "APLICADO", planSha256: SHA }, plan, []);
+      expect(r.status).toBe(0);
+      expect(r.calls).toEqual(["verify"]);
+    });
+    it("sin --apply ejecuta preflight sobre el plan existente pero no re-planea (plan re-congelaría el SHA)", () => {
+      const r = run({ state: "PREFLIGHT_VALIDADO", planSha256: SHA }, plan, []);
+      expect(r.status).toBe(0);
+      expect(r.calls).toEqual(["preflight"]);
+    });
+    it("sin plan previo no ejecuta preflight y lo informa en vez de morir por archivo ausente", () => {
+      const r = run(null, null, []);
+      expect(r.status).toBe(0);
+      expect(r.calls).toEqual([]);
+      expect(r.stderr).toMatch(/no hay plan que validar/);
+    });
+    it("con --apply revalida con preflight pero no aplica ni verifica un apply omitido", () => {
+      const r = run({ state: "PREFLIGHT_VALIDADO", planSha256: SHA }, plan, ["--apply"]);
+      expect(r.status).toBe(0);
+      expect(r.calls).toEqual(["preflight"]);
+      expect(r.stderr).toMatch(/DRY-RUN: aprobación y apply del plan aaaaaaaaaaaa/);
+    });
   });
   // R-24 (review del PR #439): --resoluciones es del paso 55; 30 y 40 lo rechazan y 10/20 lo ignoran, así que una corrida desde un paso anterior ya habría reseteado antes de fallar.
   it.skipIf(!hasBash)("run.sh rechaza --resoluciones si la corrida parte de un paso anterior al 55, antes de ejecutar ningún paso", () => {

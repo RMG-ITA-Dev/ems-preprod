@@ -57,6 +57,8 @@ asig() {   # asig <orden> [argumentos…]: lo mismo que rb_etl pero para la cons
     *) rb_die "asignaciones ${cmd}: error (exit ${code}). Revise ${log}." ;;
   esac
 }
+# asig_mut: solo lo que cambia el estado de la corrida (plan: re-congela el SHA y borra aplicado/verificado; apply; y el verify que sigue a un apply). Con --dry-run se omite.
+# preflight y el verify del atajo APLICADO/VERIFICADO son lecturas del destino y usan `asig`: corren también en --dry-run (contrato del README).
 asig_mut() { if [[ "$DRY_RUN" == "1" ]]; then rb_info "DRY-RUN asignaciones $1 ${*:2}"; else asig "$@"; fi; }
 
 STATE="$(journal_state)"
@@ -65,7 +67,7 @@ rb_info "estado del journal de asignaciones (${INSTALLATION_ID}): ${STATE}"
 # Un lote ya aplicado solo se verifica, con o sin --apply.
 if [[ "$STATE" == "APLICADO" || "$STATE" == "VERIFICADO" ]]; then
   [[ -f "$PLAN_FILE" ]] || rb_die "el journal está en ${STATE} pero falta ${PLAN_FILE}"
-  asig_mut verify --intent "$(rb_win_path "$PLAN_FILE")"
+  asig verify --intent "$(rb_win_path "$PLAN_FILE")"
   rb_pass "las asignaciones ya estaban aplicadas en ${ENV_NAME}; verify repetido. Respaldo en ${F3_DIR}/asignaciones-${INSTALLATION_ID}.respaldo.json"
   exit 0
 fi
@@ -74,7 +76,8 @@ if [[ "$APPLY" == "0" ]]; then
   case "$STATE" in RESPALDADO|RECONCILIACION_REQUERIDA) rb_die "el journal está en ${STATE} (un apply quedó a medias): no se re-planea; repita con --apply para conciliar o retomar" ;; esac
   plan_args=(); [[ -z "$RESOLUCIONES" ]] || plan_args=(--resoluciones "$(rb_win_path "$RESOLUCIONES")")
   asig_mut plan ${plan_args[@]+"${plan_args[@]}"}
-  asig_mut preflight --intent "$(rb_win_path "$PLAN_FILE")"
+  if [[ "$DRY_RUN" == "1" && ! -f "$PLAN_FILE" ]]; then rb_info "DRY-RUN: no hay plan que validar (lo crearía plan); preflight no se ejecuta"
+  else asig preflight --intent "$(rb_win_path "$PLAN_FILE")"; fi
   if [[ "$DRY_RUN" != "1" ]]; then
     SHA="$(json_field "$PLAN_FILE" "j.sha256")"
     rb_pass "plan y preflight listos en ${ENV_NAME}. SHA-256: ${SHA}"
@@ -93,7 +96,7 @@ SHA="$(json_field "$PLAN_FILE" "j.sha256")"
 [[ "$SHA" =~ ^[a-f0-9]{64}$ ]] || rb_die "el plan no trae un SHA-256 válido"
 [[ "$(json_field "$JOURNAL_FILE" "j.planSha256")" == "$SHA" ]] || rb_die "el plan en disco no es el congelado en el journal: repita el paso sin --apply"
 # Aquí solo se retoma o se revalida: el SHA del plan sale del journal y la consola lo compara; nada se recalcula.
-if [[ "$STATE" == "PREFLIGHT_VALIDADO" ]]; then asig_mut preflight --intent "$(rb_win_path "$PLAN_FILE")"; fi
+if [[ "$STATE" == "PREFLIGHT_VALIDADO" ]]; then asig preflight --intent "$(rb_win_path "$PLAN_FILE")"; fi
 SUMMARY="$(json_field "$PLAN_FILE" '[j.summary.people + " personas", j.universe.count + " encargos", j.targets.length + " asignaciones", j.summary.inserts + " insertar", j.summary.updates + " actualizar", j.summary.deletes + " borrar", j.summary.existingRows + " existentes en el universo"].join(" · ")')"
 EXISTING="$(json_field "$PLAN_FILE" "j.summary.existingRows")"
 if [[ "$ENV_NAME" == "production" && "$EXISTING" != "0" ]]; then
