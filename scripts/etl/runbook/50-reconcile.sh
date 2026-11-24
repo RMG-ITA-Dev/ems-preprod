@@ -21,6 +21,26 @@ if [[ "$RECORD_FP" == "1" ]]; then
 fi
 [[ -f "$(rb_config_path 3)" ]] || rb_die "falta la configuración F3 de esta corrida: ejecute antes el paso 40"
 
+# Guarda del ajuste contractual (pasos 60–85): una instalación ya ajustada (algún lote con COMMIT) o con un COMMIT sin resolver ya no es la carga legacy que este paso concilia
+# (L1–L8, la segunda pasada de F3 y L9 compararían las 71 OT ajustadas contra el legacy). Corre ANTES de cualquier conciliación, también con --skip-second-pass (L9).
+# Se lee el journal con node, nunca con grep; un journal ilegible falla cerrado.
+AJUSTE_JOURNAL="$STATE_BASE_POSIX/ajuste/journal.json"
+if [[ -f "$AJUSTE_JOURNAL" ]]; then
+  ajuste_state="$(JOURNAL="$(rb_win_path "$AJUSTE_JOURNAL")" node -e '
+    const j = JSON.parse(require("fs").readFileSync(process.env.JOURNAL, "utf8"));
+    const lots = Object.entries(j.lots ?? {});
+    const committed = lots.filter(([, r]) => r?.steps?.commit).map(([id]) => id);
+    const unresolved = lots.filter(([, r]) => r?.commitIntent && !r?.steps?.commit).map(([id]) => id);
+    process.stdout.write(unresolved.length ? "UNRESOLVED " + unresolved.join(",") : committed.length ? "ADJUSTED " + committed.join(",") : "CLEAN");
+  ')" || rb_die "no se pudo leer el journal del ajuste contractual ($AJUSTE_JOURNAL): este paso no continúa sin saber si la instalación ya fue ajustada"
+  case "$ajuste_state" in
+    CLEAN) ;;
+    UNRESOLVED*) rb_die "el ajuste contractual tiene un COMMIT sin resolver (lote ${ajuste_state#UNRESOLVED }): el paso 50 no se puede repetir mientras tanto. Resuélvalo con el paso del lote (--resolve). Para volver a conciliar contra el legacy hay que reiniciar desde el paso 00 con un run-id nuevo; la línea base legacy (ETL_BASELINE_FINGERPRINT) se conserva y este paso no la sobrescribe" ;;
+    ADJUSTED*) rb_die "la instalación ya fue ajustada por el ajuste contractual (lotes con COMMIT: ${ajuste_state#ADJUSTED }): el paso 50 no se puede repetir sobre una instalación ajustada. Para volver a conciliar contra el legacy hay que reiniciar desde el paso 00 con un run-id nuevo; la línea base legacy (ETL_BASELINE_FINGERPRINT) se conserva y este paso no la sobrescribe" ;;
+    *) rb_die "estado del journal del ajuste no reconocido («${ajuste_state}»): no se continúa" ;;
+  esac
+fi
+
 fingerprint() {
   rb_scalar "select md5(concat_ws('|',
     (select md5(coalesce(string_agg(t::text,'|' order by t::text),'')) from public.clients t),

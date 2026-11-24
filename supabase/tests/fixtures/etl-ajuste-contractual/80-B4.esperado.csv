@@ -1,0 +1,12 @@
+fase;lote;cot;nivel;entidad;clave;campo;antes;despues;accion;fuente
+80;B4;2026.11.154;4;ot;;resultado;;sin_cambios;sin_cambio;cambio de fondo con cuotas facturadas o cobradas
+80;B4;2026.11.162;4;reschedule;cuota:2;fecha_vigente_facturacion;;2027-02-13;update;"el contrato fija el 21/12/2026; Contabilidad proyecta marzo de 2027"
+80;B4;2026.11.162;4;reschedule;cuota:2;fecha_vigente_pago;;2027-03-15;update;"el contrato fija el 21/12/2026; Contabilidad proyecta marzo de 2027"
+80;B4;2026.11.162;4;reschedule;cuota:2;motivo;;Según proyección de Contabilidad (BASE 18/11/2026).;insert;R-22
+80;B4;2026.11.162;4;reschedule;cuota:3;fecha_vigente_facturacion;;2027-03-16;update;"el contrato fija el 19/02/2027; Contabilidad proyecta abril de 2027"
+80;B4;2026.11.162;4;reschedule;cuota:3;fecha_vigente_pago;;2027-04-15;update;"el contrato fija el 19/02/2027; Contabilidad proyecta abril de 2027"
+80;B4;2026.11.162;4;reschedule;cuota:3;motivo;;Según proyección de Contabilidad (BASE 18/11/2026).;insert;R-22
+80;B4;2026.11.162;4;ot;;resultado;;cambia (6 campos);info;cambio de fondo con cuotas facturadas o cobradas
+80;B4;2026.21.089;4;ot;;resultado;;sin_cambios;sin_cambio;caso especial
+80;B4;2026.21.098;4;ot;;resultado;;sin_cambios;sin_cambio;caso especial
+80;B4;2026.21.103;4;ot;;resultado;;sin_cambios;sin_cambio;caso especial

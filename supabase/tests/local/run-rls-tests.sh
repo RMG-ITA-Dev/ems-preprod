@@ -587,6 +587,21 @@ assert_suite supabase/tests/etl-f3-d41-history.sql 'ETL F3 D41 HISTORY: ALL CHEC
 # (lote todo o nada, avisos suprimidos y restaurados, fallo inyectado, lo ajeno intacto). Todo en una transacción con ROLLBACK;
 # va antes de la prueba de humo del adaptador, que debe seguir siendo la última.
 assert_suite supabase/tests/etl-asignaciones-contracts.sql 'ETL ASIGNACIONES CONTRACTS: ALL CHECKS PASSED'
+# ETL ajuste contractual de las 71 OT de Pelaez (pasos 60 a 85): el SQL que genera el aplicador, sobre una fixture sintética de seis OT (ensayo con ROLLBACK, COMMIT,
+# repetición sin cambios, preimagen divergente, trigger ya desactivado, actor vacío, notas, reprogramación y cero avisos). Aplica y limpia su propia fixture con COMMIT.
+assert_suite supabase/tests/etl-ajuste-contractual.sql 'ETL AJUSTE CONTRACTUAL: ALL CHECKS PASSED'
+# Dos aplicadores concurrentes sobre esa misma fixture (dos conexiones reales: el segundo espera el candado y no cambia nada). Necesita node, npx y las dependencias del
+# repositorio: si faltan, la suite FALLA (P-10 c); antes se saltaba en silencio y una instalación sin node daba un verde que no probaba los candados. Tampoco se acepta que
+# vitest la omita: el resumen debe decir que la prueba pasó.
+command -v node >/dev/null 2>&1 || { echo "FAIL: falta node en el PATH: no se pueden ejecutar las pruebas de concurrencia del ajuste contractual (ya no se omiten en silencio)" >&2; exit 1; }
+command -v npx >/dev/null 2>&1 || { echo "FAIL: falta npx en el PATH: no se pueden ejecutar las pruebas de concurrencia del ajuste contractual (ya no se omiten en silencio)" >&2; exit 1; }
+[[ -d "${REPO_ROOT}/node_modules" ]] || { echo "FAIL: falta ${REPO_ROOT}/node_modules (npm ci): no se pueden ejecutar las pruebas de concurrencia del ajuste contractual (ya no se omiten en silencio)" >&2; exit 1; }
+AJUSTE_CONCURRENCY_OUT="$(cd "${REPO_ROOT}" && NO_COLOR=1 ETL_AJUSTE_TEST_DB="$DB" npx vitest run scripts/etl/__tests__/ajuste-contractual-db.test.ts 2>&1)" || { echo "$AJUSTE_CONCURRENCY_OUT"; echo "FAIL: dos aplicadores concurrentes del ajuste contractual" >&2; exit 1; }
+echo "$AJUSTE_CONCURRENCY_OUT"
+# Con CI=true (GitHub Actions) vitest pinta el resumen con códigos ANSI («Tests», dos espacios, «1 passed» con escapes entre medias) y el grep no lo encontraba aunque la prueba pasó (CI, 23/11):
+# NO_COLOR=1 arriba lo evita y aquí además se quitan los escapes por si otra herramienta los reinyecta (FORCE_COLOR).
+AJUSTE_CONCURRENCY_PLAIN="$(sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' <<<"$AJUSTE_CONCURRENCY_OUT")"
+if ! grep -Eq 'Tests +[0-9]+ passed' <<<"$AJUSTE_CONCURRENCY_PLAIN" || grep -Eq 'Tests .*skipped' <<<"$AJUSTE_CONCURRENCY_PLAIN"; then echo "FAIL: la prueba de concurrencia del ajuste contractual no corrió (omitida o sin resultados)" >&2; exit 1; fi
 # Prueba de humo del adaptador SQL de la consola. Confirma su fixture (COMMIT) para que Node lo vea, por eso va el ÚLTIMO.
 assert_suite supabase/tests/etl-f3-d41-adapter.sql 'ETL F3 D41 ADAPTER: ALL CHECKS PASSED'
 

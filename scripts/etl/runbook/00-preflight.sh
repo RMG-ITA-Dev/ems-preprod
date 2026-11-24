@@ -9,35 +9,16 @@ BASELINE="${INPUTS_BASELINE:-$REPO_ROOT/bugs/ETL/carga/fase4/inputs.sha256}"    
 fail=0
 
 rb_info "1. Repositorio"
-branch="$(git rev-parse --abbrev-ref HEAD)"
-# Rama de referencia de producción. La política del repositorio (docs/operations.md) dice «main is production; development reaching main is a separate, deliberate promotion step»,
-# así que por defecto es main. Mientras main esté protegido y no se pueda promover desde development, el operador declara la EXCEPCIÓN de forma explícita con
-# ETL_PRODUCTION_BASE_BRANCH=development (nunca implícita; se avisa en cada pre-vuelo y debe estar aprobada por el responsable del repositorio). Cualquier otro valor se rechaza.
-PROD_BASE="${ETL_PRODUCTION_BASE_BRANCH:-main}"
-if [[ "$ENV_NAME" == "production" ]]; then
-  [[ "$PROD_BASE" == "main" || "$PROD_BASE" == "development" ]] || { rb_warn "ETL_PRODUCTION_BASE_BRANCH debe ser main o development (valor actual: ${PROD_BASE})"; fail=1; }
-  [[ "$PROD_BASE" == "main" ]] || rb_warn "EXCEPCIÓN DECLARADA: producción se compara con ${PROD_BASE} y no con main (docs/operations.md: main es producción). Debe estar aprobada por el responsable del repositorio."
-fi
-# Local y Test corren desde feat/ETL. Producción admite además la rama de referencia (main por defecto). Cualquier otra rama se rechaza.
-if [[ "$branch" == "feat/ETL" || ( "$ENV_NAME" == "production" && "$branch" == "$PROD_BASE" ) ]]; then rb_pass "rama ${branch}"; else rb_warn "rama actual: $branch (se esperaba feat/ETL$( [[ "$ENV_NAME" == "production" ]] && printf ' o %s' "$PROD_BASE"))"; fail=1; fi
-# Las comparaciones con origin deben hacerse contra el estado ACTUAL del remoto: una referencia origin/<rama> vieja haría pasar el «HEAD == origin»
-# con código desactualizado (review de Codex, PR #428). Se actualiza antes de comparar; si no se puede, no se puede verificar y es un hallazgo.
-if [[ "$ENV_NAME" != "local" ]]; then
-  if git fetch -q origin "$branch" 2>/dev/null; then rb_pass "origin/${branch} actualizado (git fetch)"; else rb_warn "no se pudo actualizar origin/${branch} (git fetch falló): no se puede verificar HEAD == origin"; fail=1; fi
-  if [[ "$ENV_NAME" == "production" && "$branch" != "$PROD_BASE" ]]; then git fetch -q origin "$PROD_BASE" 2>/dev/null || { rb_warn "no se pudo actualizar origin/${PROD_BASE} (git fetch falló)"; fail=1; }; fi
-fi
-tracked_dirty="$(git status --porcelain --untracked-files=no | wc -l | tr -d ' ')"
-if [[ "$tracked_dirty" == "0" ]]; then rb_pass "sin cambios sin commit en archivos versionados"; else rb_warn "$tracked_dirty archivos versionados con cambios sin commit"; [[ "$ENV_NAME" != "local" ]] && fail=1; fi
-head="$(git rev-parse HEAD)"; remote="$(git rev-parse --verify -q "origin/${branch}" || true)"
-if [[ -n "$remote" && "$remote" == "$head" ]]; then rb_pass "HEAD ${head:0:8} == origin/${branch}"; else rb_warn "HEAD ${head:0:8} no coincide con origin/${branch} (${ENV_NAME} ejecuta un commit subido y con CI en verde)"; [[ "$ENV_NAME" != "local" ]] && fail=1; fi
+# Rama, árbol, origin y HEAD: la misma función que usan los pasos 60 a 85 del ajuste fuera de local (E-22; rb_repo_guards está en lib.sh y no se duplica).
+PROD_BASE="${ETL_PRODUCTION_BASE_BRANCH:-main}"   # rama de referencia de producción (la política y la excepción declarada las valida rb_repo_guards)
+rb_repo_guards; [[ "$RB_GUARD_FAIL" == "0" ]] || fail=1
 migs="$(ls supabase/migrations/*.sql | wc -l | tr -d ' ')"
 if [[ "$migs" == "$EXPECTED_MIGRATIONS" ]]; then rb_pass "$migs migraciones en el árbol"; else rb_warn "$migs migraciones (se esperaban $EXPECTED_MIGRATIONS: la Fase 4 no crea archivos de migración nuevos; AVISE a Marcelo)"; fail=1; fi
 untracked_mig="$(git ls-files --others --exclude-standard supabase/migrations | wc -l | tr -d ' ')"
 [[ "$untracked_mig" == "0" ]] && rb_pass "ninguna migración sin versionar" || { rb_warn "$untracked_mig migraciones sin versionar"; fail=1; }
 # Producción: la guarda de código de cada paso (rb_production_code_gate) también rechaza cualquier archivo sin versionar en scripts/etl o supabase/; el pre-vuelo debe decirlo antes del paso 10.
 if [[ "$ENV_NAME" == "production" ]]; then
-  untracked_code="$(git ls-files --others --exclude-standard -- scripts/etl supabase | wc -l | tr -d ' ')"
-  [[ "$untracked_code" == "0" ]] && rb_pass "ningún archivo sin versionar en scripts/etl ni supabase/" || { rb_warn "$untracked_code archivos sin versionar en scripts/etl o supabase/: la guarda de producción los rechazaría"; fail=1; }
+  rb_untracked_code_guard; [[ "$RB_GUARD_FAIL" == "0" ]] || fail=1
 fi
 if [[ "$ENV_NAME" == "production" ]]; then
   # Producción se despliega desde la rama de referencia (main; development solo como excepción declarada): las migraciones que se apliquen a xcdc deben ser las de esa rama.
@@ -125,6 +106,7 @@ if [[ "$ENV_NAME" == "production" ]]; then
    [ ] Ventana exclusiva de altas (nadie usa producción).
    [ ] Fecha de ejecución <= ${DEADLINE_TXT} (manifiesto del snapshot; fin de vigencia de las OT terminadas).
    [ ] El front que se despliegue en producción trae tax_id.
+   [ ] Frontend con plazo en días calendario (Bloque 1 del ajuste contractual) desplegado: sin él EMS calcularía en hábiles cada vencimiento que se facture o reprograme.
    [ ] Crones de notificaciones pausados (paso 15) y correos por Railway solo DESPUÉS de la migración (D24).
    [ ] Línea base de pg_policies de producción anotada (consulta de solo lectura) para comparar con Test tras el reset.
 EOF

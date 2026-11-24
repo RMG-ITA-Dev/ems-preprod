@@ -1,0 +1,21 @@
+-- Limpieza del fixture del ajuste contractual (misma base desechable).
+BEGIN;
+SET LOCAL session_replication_role = replica;
+DELETE FROM public.wo_installment_notes WHERE wo_id IN (SELECT w.wo_id FROM public.work_orders w JOIN public.engagements e ON e.engagement_id = w.engagement_id WHERE e.engagement_name LIKE 'FIX AJUSTE CLIENTE - %');
+DELETE FROM public.wo_installment_events WHERE wo_id IN (SELECT w.wo_id FROM public.work_orders w JOIN public.engagements e ON e.engagement_id = w.engagement_id WHERE e.engagement_name LIKE 'FIX AJUSTE CLIENTE - %');
+DELETE FROM public.wo_payment_installments WHERE wo_id IN (SELECT w.wo_id FROM public.work_orders w JOIN public.engagements e ON e.engagement_id = w.engagement_id WHERE e.engagement_name LIKE 'FIX AJUSTE CLIENTE - %');
+DELETE FROM public.wo_payment_plan WHERE wo_id IN (SELECT w.wo_id FROM public.work_orders w JOIN public.engagements e ON e.engagement_id = w.engagement_id WHERE e.engagement_name LIKE 'FIX AJUSTE CLIENTE - %');
+DELETE FROM public.wo_expense_budget WHERE wo_id IN (SELECT w.wo_id FROM public.work_orders w JOIN public.engagements e ON e.engagement_id = w.engagement_id WHERE e.engagement_name LIKE 'FIX AJUSTE CLIENTE - %');
+DELETE FROM public.wo_budget_lines WHERE wo_id IN (SELECT w.wo_id FROM public.work_orders w JOIN public.engagements e ON e.engagement_id = w.engagement_id WHERE e.engagement_name LIKE 'FIX AJUSTE CLIENTE - %');
+DELETE FROM public.work_orders WHERE engagement_id IN (SELECT engagement_id FROM public.engagements WHERE engagement_name LIKE 'FIX AJUSTE CLIENTE - %');
+DELETE FROM public.portfolio_events WHERE engagement_id IN (SELECT engagement_id FROM public.engagements WHERE engagement_name LIKE 'FIX AJUSTE CLIENTE - %');
+DELETE FROM public.engagements WHERE engagement_name LIKE 'FIX AJUSTE CLIENTE - %';
+DELETE FROM public.user_roles WHERE user_id IN ('faa9b8ba-11dc-4f0d-83f4-dc2020de561d','fa9b5dbf-ae25-4523-8e0b-f4ec9b40535e','fa6ff69b-1f29-40e4-838a-795ed459c4c7');
+DELETE FROM public.staff WHERE staff_id IN ('fa126e9a-845d-47c8-84da-1eec83825149','fa55dff3-af74-4c99-89e6-625b605d53f9','fa73df33-8a6a-4625-8cf7-e272444f1c88');
+DELETE FROM auth.users WHERE id IN ('faa9b8ba-11dc-4f0d-83f4-dc2020de561d','fa9b5dbf-ae25-4523-8e0b-f4ec9b40535e','fa6ff69b-1f29-40e4-838a-795ed459c4c7');
+DELETE FROM public.expense_types WHERE expense_type_id = 'fa71c802-defb-4e6d-8f09-b8cfd612a963';
+DELETE FROM public.categories WHERE category_id IN ('fa8de68a-3ddf-44b2-8422-adde4d6f7ea1', 'facea403-ba48-4b86-8b80-b18de0eb2aa7');
+DELETE FROM public.practicas WHERE practica_id = 'faafc0a7-62ff-4534-8639-901afc1ac370';
+DELETE FROM public.clients WHERE client_id = 'fa62608e-08ad-429a-8d6d-bc9754e659f1';
+DELETE FROM public.society WHERE society_id = 'fa731093-6c1b-4f33-84c3-767495298a29';
+COMMIT;

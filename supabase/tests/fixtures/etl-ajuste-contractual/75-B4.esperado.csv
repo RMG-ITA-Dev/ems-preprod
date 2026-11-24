@@ -1,0 +1,66 @@
+fase;lote;cot;nivel;entidad;clave;campo;antes;despues;accion;fuente
+75;B4;2026.11.154;4;installment;cuota:1;estado;Pending;Completed;update;transiciones: Invoiced → Completed
+75;B4;2026.11.154;4;installment;cuota:1;fecha_facturacion;;2026-07-10;update;fecha real de emisión (BASE)
+75;B4;2026.11.154;4;installment;cuota:1;fecha_vencimiento_pago;;2026-07-17;update;emisión + plazo en días calendario
+75;B4;2026.11.154;4;installment;cuota:1;fecha_pago_real;;2026-07-20;update;fecha real de cobro (BASE)
+75;B4;2026.11.154;4;installment;cuota:1;tc_facturacion;;10;update;base: T/C FECHA EMISION de la BASE
+75;B4;2026.11.154;4;installment;cuota:1;tc_pago;;10;update;TC de cobro = TC de facturación (R-07)
+75;B4;2026.11.154;4;installment;cuota:1;control_CA6_centavos;;0;info;
+75;B4;2026.11.154;4;installment;cuota:2;estado;Pending;Invoiced;update;transiciones: Invoiced
+75;B4;2026.11.154;4;installment;cuota:2;fecha_facturacion;;2026-09-02;update;fecha real de emisión (BASE)
+75;B4;2026.11.154;4;installment;cuota:2;fecha_vencimiento_pago;;2026-09-09;update;emisión + plazo en días calendario
+75;B4;2026.11.154;4;installment;cuota:2;fecha_pago_real;;;igual;fecha real de cobro (BASE)
+75;B4;2026.11.154;4;installment;cuota:2;tc_facturacion;;10;update;base: T/C FECHA EMISION de la BASE
+75;B4;2026.11.154;4;installment;cuota:2;tc_pago;;;igual;TC de cobro = TC de facturación (R-07)
+75;B4;2026.11.154;4;installment;cuota:2;control_CA6_centavos;;0;info;
+75;B4;2026.11.154;4;ot;;resultado;;cambia (10 campos);info;cambio de fondo con cuotas facturadas o cobradas
+75;B4;2026.11.162;4;installment;cuota:1;estado;Pending;Completed;update;transiciones: Invoiced → Completed
+75;B4;2026.11.162;4;installment;cuota:1;fecha_facturacion;;2026-07-27;update;fecha real de emisión (BASE)
+75;B4;2026.11.162;4;installment;cuota:1;fecha_vencimiento_pago;;2026-08-26;update;emisión + plazo en días calendario
+75;B4;2026.11.162;4;installment;cuota:1;fecha_pago_real;;2026-07-31;update;fecha real de cobro (BASE)
+75;B4;2026.11.162;4;installment;cuota:1;tc_facturacion;10.99;10.99;igual;OT en BOB: el del plan
+75;B4;2026.11.162;4;installment;cuota:1;tc_pago;10.99;10.99;igual;TC de cobro = TC de facturación (R-07)
+75;B4;2026.11.162;4;ot;;resultado;;cambia (4 campos);info;cambio de fondo con cuotas facturadas o cobradas
+75;B4;2026.21.089;4;installment;cuota:1;estado;Pending;Completed;update;transiciones: Invoiced → Completed
+75;B4;2026.21.089;4;installment;cuota:1;fecha_facturacion;;2026-04-08;update;fecha real de emisión (BASE)
+75;B4;2026.21.089;4;installment;cuota:1;fecha_vencimiento_pago;;2026-05-08;update;emisión + plazo en días calendario
+75;B4;2026.21.089;4;installment;cuota:1;fecha_pago_real;;2026-02-26;update;fecha real de cobro (BASE)
+75;B4;2026.21.089;4;installment;cuota:1;tc_facturacion;10.99;10.99;igual;OT en BOB: el del plan
+75;B4;2026.21.089;4;installment;cuota:1;tc_pago;10.99;10.99;igual;TC de cobro = TC de facturación (R-07)
+75;B4;2026.21.089;4;installment;cuota:2;estado;Pending;Completed;update;transiciones: Invoiced → Completed
+75;B4;2026.21.089;4;installment;cuota:2;fecha_facturacion;;2026-04-08;update;fecha real de emisión (BASE)
+75;B4;2026.21.089;4;installment;cuota:2;fecha_vencimiento_pago;;2026-05-08;update;emisión + plazo en días calendario
+75;B4;2026.21.089;4;installment;cuota:2;fecha_pago_real;;2026-02-26;update;fecha real de cobro (BASE)
+75;B4;2026.21.089;4;installment;cuota:2;tc_facturacion;10.99;10.99;igual;OT en BOB: el del plan
+75;B4;2026.21.089;4;installment;cuota:2;tc_pago;10.99;10.99;igual;TC de cobro = TC de facturación (R-07)
+75;B4;2026.21.089;4;installment;cuota:2;fechas_heredadas;;1;info;R-21: toma las fechas de la primera fila de la OT
+75;B4;2026.21.089;4;ot;;resultado;;cambia (8 campos);info;caso especial
+75;B4;2026.21.098;4;installment;cuota:1;estado;Pending;Completed;update;transiciones: Invoiced → Completed
+75;B4;2026.21.098;4;installment;cuota:1;fecha_facturacion;;2026-03-20;update;fecha real de emisión (BASE)
+75;B4;2026.21.098;4;installment;cuota:1;fecha_vencimiento_pago;;2026-04-19;update;emisión + plazo en días calendario
+75;B4;2026.21.098;4;installment;cuota:1;fecha_pago_real;;2026-03-20;update;fecha real de cobro (BASE)
+75;B4;2026.21.098;4;installment;cuota:1;tc_facturacion;10.99;10.99;igual;OT en BOB: el del plan
+75;B4;2026.21.098;4;installment;cuota:1;tc_pago;10.99;10.99;igual;TC de cobro = TC de facturación (R-07)
+75;B4;2026.21.098;4;installment;cuota:2;estado;Pending;Completed;update;transiciones: Invoiced → Completed
+75;B4;2026.21.098;4;installment;cuota:2;fecha_facturacion;;2026-03-20;update;fecha real de emisión (BASE)
+75;B4;2026.21.098;4;installment;cuota:2;fecha_vencimiento_pago;;2026-04-19;update;emisión + plazo en días calendario
+75;B4;2026.21.098;4;installment;cuota:2;fecha_pago_real;;2026-03-20;update;fecha real de cobro (BASE)
+75;B4;2026.21.098;4;installment;cuota:2;tc_facturacion;10.99;10.99;igual;OT en BOB: el del plan
+75;B4;2026.21.098;4;installment;cuota:2;tc_pago;10.99;10.99;igual;TC de cobro = TC de facturación (R-07)
+75;B4;2026.21.098;4;note;cuota:3|servicio_no_terminara;texto;;El servicio no se terminará según Contabilidad (19/11/2026).;insert;R-19
+75;B4;2026.21.098;4;ot;;resultado;;cambia (9 campos);info;caso especial
+75;B4;2026.21.103;4;installment;cuota:1;estado;Pending;Completed;update;transiciones: Invoiced → Completed
+75;B4;2026.21.103;4;installment;cuota:1;fecha_facturacion;;2026-07-20;update;fecha real de emisión (BASE)
+75;B4;2026.21.103;4;installment;cuota:1;fecha_vencimiento_pago;;2026-08-19;update;emisión + plazo en días calendario
+75;B4;2026.21.103;4;installment;cuota:1;fecha_pago_real;;2026-08-28;update;fecha real de cobro (BASE)
+75;B4;2026.21.103;4;installment;cuota:1;tc_facturacion;6.96;6.96;igual;OT en BOB: el del plan
+75;B4;2026.21.103;4;installment;cuota:1;tc_pago;6.96;6.96;igual;TC de cobro = TC de facturación (R-07)
+75;B4;2026.21.103;4;installment;cuota:2;estado;Pending;Completed;update;transiciones: Invoiced → Completed
+75;B4;2026.21.103;4;installment;cuota:2;fecha_facturacion;;2026-10-12;update;fecha real de emisión (BASE)
+75;B4;2026.21.103;4;installment;cuota:2;fecha_vencimiento_pago;;2026-11-11;update;emisión + plazo en días calendario
+75;B4;2026.21.103;4;installment;cuota:2;fecha_pago_real;;2026-11-06;update;fecha real de cobro (BASE)
+75;B4;2026.21.103;4;installment;cuota:2;tc_facturacion;6.96;6.96;igual;OT en BOB: el del plan
+75;B4;2026.21.103;4;installment;cuota:2;tc_pago;6.96;6.96;igual;TC de cobro = TC de facturación (R-07)
+75;B4;2026.21.103;4;note;cuota:1|contrato_eur;texto;;"Contrato en EUR 11.300; factura en bolivianos con el T/C InforEuro del euro de 20/07/2026: 7,89866.";insert;E-11
+75;B4;2026.21.103;4;note;cuota:2|contrato_eur;texto;;"Contrato en EUR 11.300; factura en bolivianos con el T/C InforEuro del euro de 12/10/2026: 13,68845.";insert;E-11
+75;B4;2026.21.103;4;ot;;resultado;;cambia (10 campos);info;caso especial

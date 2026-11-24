@@ -1,5 +1,5 @@
 import React from "react";
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -9,6 +9,10 @@ import {
   useBatchUpsertInstallments,
   useUpdateInstallmentStatus,
   useUpdateInstallmentExchangeRate,
+  useRescheduleInstallment,
+  useRecordInstallmentConfirmation,
+  useUpdateCollectionDate,
+  useCreateExpenseReimbursementRow,
 } from "../useWorkOrderPaymentPlanMutations";
 
 // 0722-156b (Fase 2): upsert incluye exchange_rate_mode; el batch de cuotas incluye los 2
@@ -260,7 +264,7 @@ describe("useWorkOrderPaymentPlanMutations — exchange rate (0722-156b Fase 2)"
           p_invoice_exchange_rate: 6.97,
         }),
       );
-      // Y el vencimiento viaja ya calculado: el calendario de dias habiles vive en TypeScript.
+      // Y el vencimiento viaja ya calculado en el cliente (dias de pago en CALENDARIO, E-07).
       expect(mockRpc.mock.calls[0][1].p_payment_due_date).toMatch(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/);
     });
 
@@ -331,6 +335,123 @@ describe("useWorkOrderPaymentPlanMutations — exchange rate (0722-156b Fase 2)"
 
       await waitFor(() => expect(result.current.isError).toBe(true));
       expect(toast.error).toHaveBeenCalledWith("workOrders.paymentPlan.errorExchangeRateLocked");
+    });
+  });
+
+  // Ajuste contractual de Pelaez, E-07 (diseño B): el vencimiento = facturación + días de pago
+  // en CALENDARIO, sin saltar fines de semana ni feriados. Con el reloj fijado se comprueba el
+  // valor EXACTO que viaja en cada consumidor (ya no basta con "tiene forma de fecha").
+  // 2026-09-18 es viernes; +30 cae en domingo (con días hábiles habría caído más tarde).
+  describe("plazo en días de calendario (E-07)", () => {
+    beforeEach(() => {
+      // Solo se falsea Date: waitFor() de RTL necesita los temporizadores reales.
+      vi.useFakeTimers({ toFake: ["Date"] });
+      // 11:00 en La Paz del 18/09/2026.
+      vi.setSystemTime(new Date("2026-09-18T15:00:00Z"));
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("PCAL1: facturar manda p_payment_due_date = hoy + plazo corrido (30 → 18/10/2026, 240 → 16/05/2027)", async () => {
+      const mockRpc = vi.fn().mockResolvedValue({ error: null });
+      vi.mocked(supabase.rpc).mockImplementation(mockRpc as never);
+
+      const { result } = renderHook(() => useUpdateInstallmentStatus(), { wrapper: createWrapper() });
+      result.current.mutate({ installmentId: "inst-1", newStatus: "Invoiced", prevStatus: "Pending", woId: "wo-1", paymentDays: 30 });
+      await waitFor(() => expect(result.current.isSuccess).toBe(true));
+      expect(mockRpc.mock.calls[0][1].p_invoice_date).toBe("2026-09-18");
+      expect(mockRpc.mock.calls[0][1].p_payment_due_date).toBe("2026-10-18");
+
+      mockRpc.mockClear();
+      result.current.mutate({ installmentId: "inst-2", newStatus: "Invoiced", prevStatus: "Pending", woId: "wo-1", paymentDays: 240 });
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledTimes(1));
+      expect(mockRpc.mock.calls[0][1].p_payment_due_date).toBe("2027-05-16");
+    });
+
+    it("PCAL2: facturar sin paymentDays usa 30 días corridos por defecto", async () => {
+      const mockRpc = vi.fn().mockResolvedValue({ error: null });
+      vi.mocked(supabase.rpc).mockImplementation(mockRpc as never);
+
+      const { result } = renderHook(() => useUpdateInstallmentStatus(), { wrapper: createWrapper() });
+      result.current.mutate({ installmentId: "inst-1", newStatus: "Invoiced", prevStatus: "Pending", woId: "wo-1" });
+      await waitFor(() => expect(result.current.isSuccess).toBe(true));
+      expect(mockRpc.mock.calls[0][1].p_payment_due_date).toBe("2026-10-18");
+    });
+
+    it("PCAL3: reprogramar manda p_new_payment_due_date = nueva facturación + plazo (vie 30/10 + 15 = sáb 14/11)", async () => {
+      const mockRpc = vi.fn().mockResolvedValue({ error: null });
+      vi.mocked(supabase.rpc).mockImplementation(mockRpc as never);
+
+      const { result } = renderHook(() => useRescheduleInstallment(), { wrapper: createWrapper() });
+      result.current.mutate({
+        installmentId: "inst-1",
+        newInvoiceDate: "2026-10-30",
+        reason: "según proyección de Contabilidad",
+        expectedInvoiceDate: "2026-10-15",
+        paymentDays: 15,
+        woId: "wo-1",
+      });
+      await waitFor(() => expect(result.current.isSuccess).toBe(true));
+      expect(mockRpc).toHaveBeenCalledWith(
+        "reschedule_installment",
+        expect.objectContaining({ p_new_invoice_date: "2026-10-30", p_new_payment_due_date: "2026-11-14" }),
+      );
+    });
+
+    it("PCAL4: registrar confirmación negativa con fecha nueva calcula el vencimiento en calendario (30/12/2026 + 3 = 02/01/2027)", async () => {
+      const mockRpc = vi.fn().mockResolvedValue({ error: null });
+      vi.mocked(supabase.rpc).mockImplementation(mockRpc as never);
+
+      const { result } = renderHook(() => useRecordInstallmentConfirmation(), { wrapper: createWrapper() });
+      result.current.mutate({
+        installmentId: "inst-1",
+        confirmed: false,
+        expectedInvoiceDate: "2026-12-01",
+        note: "el cliente pidió moverla",
+        newInvoiceDate: "2026-12-30",
+        paymentDays: 3,
+        woId: "wo-1",
+      });
+      await waitFor(() => expect(result.current.isSuccess).toBe(true));
+      expect(mockRpc).toHaveBeenCalledWith(
+        "record_installment_confirmation",
+        expect.objectContaining({ p_new_invoice_date: "2026-12-30", p_new_payment_due_date: "2027-01-02" }),
+      );
+    });
+
+    it("PCAL5: confirmar sin fecha nueva no manda vencimiento", async () => {
+      const mockRpc = vi.fn().mockResolvedValue({ error: null });
+      vi.mocked(supabase.rpc).mockImplementation(mockRpc as never);
+
+      const { result } = renderHook(() => useRecordInstallmentConfirmation(), { wrapper: createWrapper() });
+      result.current.mutate({ installmentId: "inst-1", confirmed: true, expectedInvoiceDate: "2026-12-01", paymentDays: 30, woId: "wo-1" });
+      await waitFor(() => expect(result.current.isSuccess).toBe(true));
+      expect(mockRpc.mock.calls[0][1].p_new_payment_due_date).toBeNull();
+    });
+
+    it("PCAL6: editar la fecha de facturación real recalcula collection_payment_date en calendario", async () => {
+      const mockEq = vi.fn().mockResolvedValue({ error: null });
+      const mockUpdate = vi.fn().mockReturnValue({ eq: mockEq });
+      vi.mocked(supabase.from).mockReturnValue({ update: mockUpdate } as any);
+
+      const { result } = renderHook(() => useUpdateCollectionDate(), { wrapper: createWrapper() });
+      result.current.mutate({ installmentId: "inst-1", collectionInvoiceDate: "2026-09-18", paymentDays: 7, woId: "wo-1" });
+      await waitFor(() => expect(result.current.isSuccess).toBe(true));
+      expect(mockUpdate).toHaveBeenCalledWith({ collection_invoice_date: "2026-09-18", collection_payment_date: "2026-09-25" });
+    });
+
+    it("PCAL7: la fila de reembolso de gastos usa hoy + plazo corrido", async () => {
+      const mockRpc = vi.fn().mockResolvedValue({ error: null });
+      vi.mocked(supabase.rpc).mockImplementation(mockRpc as never);
+
+      const { result } = renderHook(() => useCreateExpenseReimbursementRow(), { wrapper: createWrapper() });
+      result.current.mutate({ woId: "wo-1", paymentDays: 15 });
+      await waitFor(() => expect(result.current.isSuccess).toBe(true));
+      expect(mockRpc).toHaveBeenCalledWith(
+        "create_expense_reimbursement_row",
+        { p_wo_id: "wo-1", p_payment_due_date: "2026-10-03" },
+      );
     });
   });
 

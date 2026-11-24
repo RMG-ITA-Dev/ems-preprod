@@ -1,37 +1,5 @@
-import { getBoliviaNationalHolidays } from './boliviaHolidays';
 import type { ExchangeRateMode, InstallmentCalendarState, PaymentInstallmentInput, PaymentInstallmentStatus, PaymentPlanInput } from '@/types/workOrderPaymentPlan';
 import { percentageCents, scaled } from './paymentMath.mjs';
-
-// Returns a new Date that is `days` business days after `start`.
-// Skips weekends and Bolivia national holidays.
-export function addBusinessDays(start: Date, days: number): Date {
-  if (days <= 0) return new Date(start);
-
-  // Pre-fetch holidays for the years we might span. This is a global
-  // business-day calendar with no staff/office context, so only oficina=0
-  // (national) holidays apply here -- La Paz/Santa Cruz departmental
-  // holidays (oficina=1|2) must not skip payment dates for every office.
-  const startYear = start.getFullYear();
-  const holidays = new Set<string>([
-    ...getBoliviaNationalHolidays(startYear).filter((h) => h.oficina === 0).map((h) => h.date),
-    ...getBoliviaNationalHolidays(startYear + 1).filter((h) => h.oficina === 0).map((h) => h.date),
-  ]);
-
-  const isHolidayOrWeekend = (d: Date): boolean => {
-    const day = d.getUTCDay();
-    if (day === 0 || day === 6) return true;
-    const ymd = d.toISOString().slice(0, 10);
-    return holidays.has(ymd);
-  };
-
-  let current = new Date(start);
-  let counted = 0;
-  while (counted < days) {
-    current = new Date(current.getTime() + 86400000);
-    if (!isHolidayOrWeekend(current)) counted++;
-  }
-  return current;
-}
 
 // Returns an array of `count` percentages that sum exactly to `total` (default 100.00,
 // 2 decimal places). The last row absorbs the rounding remainder. `total` lets callers
@@ -147,12 +115,18 @@ export function computeAmountInCurrency(
   return parseFloat(converted.toFixed(2));
 }
 
-// Computes the payment date from an invoice date string (YYYY-MM-DD) and business days.
-// Returns null if invoiceDate is null.
+// Fecha de pago = fecha de facturación (YYYY-MM-DD) + `paymentDays` días CALENDARIO.
+// Decisión E-07 (20/11/2026, diseño B del ajuste contractual de Pelaez): el plazo contractual
+// se cuenta en días calendario, sin saltar fines de semana ni feriados. Antes contaba días
+// hábiles; el cambio solo afecta cálculos futuros, las fechas ya guardadas no se recalculan.
+// Se suma en UTC sobre la fecha ISO para que el resultado no dependa de la zona del navegador
+// ni del horario de verano. Devuelve null si no hay fecha de facturación; un plazo <= 0 (o no
+// numérico) deja la misma fecha.
 export function computePaymentDate(invoiceDate: string | null, paymentDays: number): string | null {
   if (!invoiceDate) return null;
-  const start = new Date(`${invoiceDate}T00:00:00Z`);
-  const result = addBusinessDays(start, paymentDays);
+  const days = Number.isFinite(paymentDays) && paymentDays > 0 ? Math.ceil(paymentDays) : 0;
+  const result = new Date(`${invoiceDate}T00:00:00Z`);
+  result.setUTCDate(result.getUTCDate() + days);
   return result.toISOString().slice(0, 10);
 }
 
@@ -175,7 +149,7 @@ function daysBetween(a: string, b: string): number {
 // la fecha de vencimiento real: getEffectiveInstallmentStatus (pantalla),
 // isPaymentDueSoonOrOverdue (indicador de la pestaña), detectOverdue (muerta), el contador
 // de avisos y los dashboards. Decisión del operador (Q4): la mora se cuenta desde la fecha
-// de facturación REAL más los días hábiles pactados. Antes de facturar NO hay mora, como
+// de facturación REAL más los días de pago pactados. Antes de facturar NO hay mora, como
 // mucho "facturación atrasada".
 export function installmentCalendarState(
   status: PaymentInstallmentStatus,
@@ -206,7 +180,7 @@ export function currentInvoiceDate(installment: PaymentInstallmentInput): string
   return installment.current_invoice_date ?? installment.agreed_invoice_date;
 }
 
-// Vencimiento vigente: la fecha de facturación REAL + los días hábiles del plan. El fallback
+// Vencimiento vigente: la fecha de facturación REAL + los días de pago (calendario) del plan. El fallback
 // a la pactada es defensivo — una cuota facturada sin collection_payment_date es una anomalía
 // (invoice_installment() siempre la exige) y dejarla sin fecha la volvería permanentemente
 // "en plazo", escondiendo mora real.

@@ -294,7 +294,9 @@ API. Credentials come only from the environment (`PG*`, `SUPABASE_SERVICE_ROLE_K
 `SUPABASE_ANON_KEY`, `ADMIN_TEMP_PASSWORD`, `ETL_F1_STATE_DIR`); the durable journal lives outside Git.
 Public sign-up (Bootstrap, `register-user`) must be closed while it runs. It is a separate step from
 `supabase/tests/local/reset-desde-cero.sh`, which only rebuilds and verifies the `preinit` state, and a
-remote run needs its own authorization. Full reference: `scripts/etl/README.md`.
+remote run needs its own authorization. Full reference: `scripts/etl/README.md`. The runbook steps 60–85
+(contractual payment-plan adjustment of the 71 Pelaez work orders) are documented only in
+`scripts/etl/runbook/README.md`.
 
 ---
 

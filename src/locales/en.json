@@ -2055,7 +2055,7 @@
       "validationExchangeRateRequired": "The initial exchange rate is required when installments exist.",
       "exchangeRateRequiredHint": "Required",
       "validationCannotRemoveInvoiced": "This installment has already been invoiced and can no longer be changed or removed.",
-      "paymentDays": "Business Days to Pay",
+      "paymentDays": "Payment days (calendar)",
       "numInstallments": "Number of Installments",
       "installmentNumber": "No.",
       "agreedInvoiceDate": "Agreed Invoice Date",

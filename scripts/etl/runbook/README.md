@@ -70,7 +70,13 @@ corrida.
 | 40 | `40-f3.sh` | F3 por bloques con acta de aceptación escrita por Marcelo (`ACEPTO <bloque>`); incluye las cuotas facturadas (`--operation invoices`, D19) y, con `--tracking-start <lunes>`, fija `TS_TRACKING_START_DATE` (D24) | sí |
 | 50 | `50-reconcile.sh` | `reconcile-legacy` (contrato anterior: **25 controles**; contrato D41: **28** (31 con `legacy-agreed-total-v1`, 32 con L1d desde el 18/11/2026), con L8a–L8h de períodos, cierre/procedencia, líneas aprobadas, entradas vinculadas, sumas y ausencia de avisos), segunda pasada de F3 con huella md5 de las tablas del lote y L9 (huella por clave natural) contra un baseline del mismo snapshot, resumen sin PII | no (relecturas) |
 | 55 | `55-asignaciones.sh` | Asignaciones iniciales de los 155 encargos de cliente (consola `asignaciones.mjs`). **Sin `--apply`**: `plan` + `preflight` (solo lectura sobre el destino) e imprime el SHA-256 del plan; `--resoluciones <archivo>` decide las excepciones de elegibilidad (préstamo entre prácticas). **Con `--apply`**: no re-planea; muestra el resumen, pide la frase `APRUEBO asignaciones <12 hex del SHA>` y ejecuta `apply` (respaldo previo, una transacción, avisos suprimidos) + `verify`; retoma un apply a medias y, si ya está aplicado, repite `verify`. Con `--dry-run` se omiten solo `plan`, `apply` y el `verify` posterior a un apply omitido (re-planear re-congelaría el SHA); `preflight` y el `verify` de un lote ya aplicado siguen leyendo el destino real y pueden dar `BLOQUEADO`. `restore` queda fuera del paso (decisión aparte, con el SHA del respaldo). Exige los crones `notif-%` pausados y, en producción, la frase de ventana y la guarda de código | sí (con `--apply`) |
-| — | `run.sh` | Encadena los pasos con una pausa `SIGUE` entre cada uno | según paso |
+| 60 | `60-ajuste-preflight.sh` | Ajuste contractual de las 71 OT de Pelaez (ver abajo): L9 estricto contra la línea base (E-21), `snapshot` (preimagen única), `preflight` y `expected` (`esperado.csv` de los 16 lotes: 65-A, 65-B2, 65-B3, 65-B4 … 80-B4) | no (solo estado privado) |
+| 65 | `65-ajuste-honorarios.sh` | Lotes 65-A, 65-B2, 65-B3 y 65-B4: gerente de la 098, moneda, tarifas, gastos presupuestados y `adjustment_amount` | sí |
+| 70 | `70-ajuste-plan.sh` | Lotes 70-A, 70-B2, 70-B3 y 70-B4: plazo, modo y TC, estructura, porcentajes, importes y fechas de las cuotas `fee` | sí |
+| 75 | `75-ajuste-cobranza.sh` | Lotes 75-A, 75-B2, 75-B3 y 75-B4: transiciones faltantes a `Invoiced`/`Completed` y notas aprobadas | sí |
+| 80 | `80-ajuste-reprogramacion.sh` | Lotes 80-A, 80-B2, 80-B3 y 80-B4: filas R-22 verificadas (`current_*`; `agreed_*` intactos) | sí |
+| 85 | `85-ajuste-cierre.sh` | `close` (criterios de aceptación), huella L9 contractual, `fingerprint-diff` contra la línea base legacy y, en Test y producción, contra la referencia contractual aprobada (E-33) | no (solo estado privado) |
+| — | `run.sh` | Encadena los pasos con una pausa `SIGUE` entre cada uno. El fin predeterminado es **50**: el 55 (asignaciones) corre con `--from 55` (sin `--to`, solo ese paso) y 60–85 solo con `--to 85` o `--from 60` (sin `--to`, llega hasta 85). **Asignaciones se aplica después del 85** cuando se hace el ajuste (E-24: el 65 cambia el gerente de la 098): `--apply` y `--resoluciones` solo se admiten con el 55 solo | según paso |
 
 ```bash
 # Ensayo local (E1): sin pausas de aceptación; usa las credenciales de `supabase status`
@@ -81,6 +87,61 @@ bash scripts/etl/runbook/run.sh --env local --run-id e1 --yes-local --from 00 --
 bash scripts/etl/runbook/00-preflight.sh --env test --run-id 0001
 bash scripts/etl/runbook/run.sh --env test --run-id 0001 --from 10 --to 50
 ```
+
+## Ajuste contractual de las 71 OT de Pelaez (pasos 60–85)
+
+Posterior a `50-reconcile` y **fuera de la corrida por defecto** (plan: `bugs/plan_pagos/plan_v2.md` §4). La lógica vive en la consola `scripts/etl/ajuste-contractual.mjs`; estos pasos solo
+orquestan, piden las compuertas y no reintentan. `lib.sh` exporta `ETL_AJUSTE_STATE_DIR`, `ETL_AJUSTE_ENV` y `ETL_AJUSTE_RUN_ID`; `ETL_AJUSTE_WINDOW_CONFIRMED=<ref>` solo se exporta
+**después** de la frase de ventana de los pasos 65–80 (y se borra al preparar el destino: lo heredado de otra terminal no cuenta).
+
+**Numeración y orden con la consola de asignaciones iniciales (E-24):** los pasos **60 a 85 están reservados al ajuste contractual**. La consola de asignaciones iniciales de `feat/ETL` **usará otro número
+de paso** (no el 60) y se ejecuta **DESPUÉS del 85**: el lote 65-B4 cambia el gerente de la 098 y el plan de asignaciones congela el gerente del encargo en su hash (`stateHash`), así que un plan de
+asignaciones hecho antes del 65 quedaría desfasado. Al integrar `feat/ETL`, cualquier paso nuevo entre el 60 y el 85 se considera un choque de numeración.
+
+- **Estado privado** (fuera del repositorio): `${ETL_STATE_BASE}/<env>-<run-id>/ajuste/` — `journal.json` (se escribe atómicamente), `antes.json` (preimagen, **una sola vez**), `preflight.json`,
+  `esperado_completo.csv`, `cierre.json`, `journal.lock` (un solo aplicador a la vez) y, por lote, `<lote>/esperado.csv`, `ajuste.sql`, `rollback.json`, `deriva.json` (comparación previa al COMMIT),
+  `commit.json`, `conciliacion.json` y `noop.json`.
+- **Lotes por nivel de criticidad (E-19), en orden creciente:** `A` (niveles 0 y 1), `B2` (nivel 2), `B3` (nivel 3) y `B4` (nivel 4); por fase y en este orden: `65-A, 65-B2, 65-B3, 65-B4, 70-A, … 80-B4`
+  (16 lotes). Con la base real ninguna OT es de nivel 0 o 1 (niveles 2: 11, 3: 6, 4: 54), así que `A` queda **sin filas** y **no se aplica**: el paso lo omite sin pedir aprobación. Cada lote tiene su
+  `esperado.csv`, su SQL con SHA y sus frases `APRUEBO <lote> <12 hex>` y `COMMIT <lote> <12 hex>` (el formato no cambia). Cada lote recorre *preparado → aprobado → SQL generado → rollback conciliado →
+  commit → relectura conciliada → repetición sin cambios*; un lote con OT pero **sin escrituras** (**vacío**) se aprueba y queda verificado, sin SQL. Un lote no empieza hasta que los anteriores estén
+  cerrados (la consola lo exige) y un fallo detiene la fase. **El cierre (85) exige que todos los lotes con escrituras estén aprobados con el esperado vigente, aplicados, conciliados y repetidos sin cambios.**
+- **Guardas de código en 60–85 (E-22):** fuera de local, cada paso exige **antes de pedir credenciales o ventana** lo mismo que el paso 00 (funciones `rb_repo_guards` y `rb_untracked_code_guard` de
+  `lib.sh`, compartidas con el 00): rama `feat/ETL` (en producción también la de referencia), árbol sin cambios en archivos versionados, **sin archivos nuevos sin versionar en `scripts/etl` ni `supabase/`**
+  y `HEAD == origin/<rama>` tras un `git fetch`. La consola rechaza además un código cuya revisión termine en `+sin-commit` (o no se pueda leer) fuera de local; en local solo avisa y el journal registra la
+  revisión. En local la guarda no hace nada. Mientras el ajuste viva solo en `feat/plan_pagos`, Test y producción lo rechazan: se opera desde la rama integrada y subida.
+- **60** (solo lectura; exige `rb_require_crons_paused` y el config de F3 del paso 40):
+  0. **L9 estricto (E-21):** antes de tomar la preimagen, `fase3 fingerprint` y `ajuste fingerprint-diff --strict` contra `ETL_BASELINE_FINGERPRINT` (obligatoria fuera de local; en local, si falta, avisa):
+     la huella del destino debe ser **idéntica** a la línea base legacy, sin cambios permitidos. Si el destino cambió desde la carga (exit 2) el paso se detiene y **no** toma la preimagen; exit 4 = línea base
+     incompatible. Solo se comprueba al tomar la preimagen (después de los lotes la huella cambia por diseño; el 85 la compara declarando las 71 OT);
+  1. `snapshot` (si `antes.json` ya existe se conserva y se sigue), 2. `preflight` (fuentes, F3 aceptada, 71 COT, **`work_orders.tax_rate = 0,16` en las 71 OT**, triggers, administrador técnico, crones, 098…
+     y, fuera de local, código versionado) y 3. `expected`; imprime el resumen por lote (`sin filas` donde no hay OT de ese nivel) y, fuera de local, la lista de confirmaciones humanas (frontend con plazo
+     en días calendario desplegado). Revise cada `<lote>/esperado.csv` **antes** de aprobar. Falla si el preflight o el esperado fallan.
+- **65, 70, 75, 80** (escriben; `--lot A|B2|B3|B4|all` por defecto `all`; `--stop-after rollback` para el ensayo; `--resolve` con `--lot A|B2|B3|B4` decide un COMMIT incierto):
+  1. ventana del ambiente — local ninguna; Test `VENTANA <ref>`; producción `PRODUCCION <ref> <AAAA-MM-DD> <run-id>` (con la guarda de código) — y crones `notif-%` pausados;
+  2. aprobación del lote: `APRUEBO <lote> <12 primeros hex del SHA-256 del esperado.csv>` (`accept --by <usuario del SO>`);
+  3. `sql`, ensayo `apply --mode rollback` (se muestra el reporte);
+  4. `COMMIT <lote> <12 primeros hex del SHA-256 del ajuste.sql>`, `apply --mode commit` y `apply --mode repeat` (debe ser un no-op). **Antes de escribir (P-07)** la consola relee las 71 OT y las compara
+     con la preimagen más lo esperado de los lotes ya aplicados; si el destino derivó, se detiene **sin enviar el SQL** y deja la causa en el journal y en `<lote>/deriva.json`. Al terminar el COMMIT concilia la relectura.
+  En local, `--yes-local` acepta las frases de los puntos 2 y 4 sin pausa. **Un COMMIT con respuesta perdida (exit 3) no se reintenta**: el paso muestra `reconcile --lot <lote> --resolve`
+  (se lanza con `--lot <lote> --resolve` en el mismo paso) y las siguientes ejecuciones se niegan mientras siga sin resolver. Un `journal.lock` existente (otro aplicador, o uno que terminó mal) detiene el paso y no se retira solo.
+  El 65 suspende `tr_notify_work_order` y `trg_engagements_partner_approval_notify` (E-14) y el 70 el guard de TC por cuota (E-13); todo se restaura dentro de la misma transacción.
+- **85** (solo lectura): `close`, `fase3 fingerprint` y `fingerprint-diff` entre la línea base **legacy** (`ETL_BASELINE_FINGERPRINT`, obligatoria fuera de local) y la huella contractual; solo pueden cambiar las 71 OT
+  (exit 4 = línea base incompatible; la huella incluye `portfolio_events`: el cambio de gerente de la 098 deja **exactamente un** evento de cartera, P-14). La línea base legacy **nunca se sobrescribe**.
+  `--record-contractual-baseline` (solo `--env local`, tras cierre y comparación en verde) copia con `cp -n` la huella a la ruta
+  explícita y nueva de `ETL_AJUSTE_BASELINE_OUT` (nunca la legacy, el baseline por defecto ni un archivo existente). Test y producción no registran ninguna línea base (la huella contractual de referencia la
+  aprueba Marcelo al cierre del local, E-25).
+  **Referencia contractual aprobada (E-25, E-33):** en **Test y producción** el 85 compara además la huella de la instalación contra la referencia que Marcelo aprobó al cierre del local
+  (`ETL_AJUSTE_CONTRACTUAL_BASELINE`, **obligatoria** fuera de local) con `fingerprint-diff --strict`: deben ser **idénticas**. Sin la variable, con un archivo inexistente, con la legacy (por ruta o por contenido)
+  o si la huella no coincide, el paso **falla** (exit 4 = referencia incompatible). Se valida antes de cualquier orden. En local es opcional: si se indica, se compara; si no, avisa «NO SE COMPARÓ».
+  Nadie la registra por el operador: la crea Marcelo en el cierre local con `--record-contractual-baseline` y la pasa a Test y producción.
+- **Frase de ventana en producción para 60 y 85:** aunque no escriban en la base, la consola se niega a conectar a producción sin `ETL_PRODUCTION_ENABLE`, que solo exporta `rb_confirm_window`; por eso en producción
+  (y solo ahí) también piden `PRODUCCION <ref> <AAAA-MM-DD> <run-id>`. Test y local no piden frase en 60 y 85.
+- **Guarda del paso 50:** si `ajuste/journal.json` registra algún lote con `commit` (instalación ya ajustada) o un `commitIntent` sin `commit` (COMMIT sin resolver), `50-reconcile.sh` se detiene antes de conciliar
+  (también con `--skip-second-pass`): hay que reiniciar desde el paso 00 con un `--run-id` nuevo. La línea base legacy se conserva.
+- **Paquete congelado v4 (E-26):** `bugs/plan_pagos/extracto/reglas_por_ot_v4.csv` y `scripts/etl/snapshots/ajuste_contractual_pelaez_v4.json` (el vigente por defecto). Las 20 cuotas pendientes sin mes de
+  proyección conservan la facturación acordada del Legacy y su pago acordado pasa a ser **facturación + plazo de la OT en días calendario** (columna `pending_without_month_dates`, bajo el SHA).
+  `v1`, `v2` y `v3` se conservan sin tocar con sus SHA; el extracto de la BASE no cambió. v3 (E-20): las notas de retención dicen solo el importe retenido y los textos de las notas entran en el SHA (columna `notes`).
 
 ## Reglas
 
@@ -96,7 +157,7 @@ bash scripts/etl/runbook/run.sh --env test --run-id 0001 --from 10 --to 50
 - **Configuraciones privadas:** se generan en `scripts/etl/fase<N>.<env>-<run>.config.json` (ignoradas por Git)
   desde las configuraciones locales de ensayo, que traen las rutas de los CSV. En Test las `expectations` de F2
   se eliminan (no se pueden alterar). La de F3 se genera tras F1, con el administrador bootstrap como actor técnico.
-- **Estado y registros** fuera del repositorio: `C:\ems-etl-state\<env>-<run>\{f1,f2,f3,logs}`. Use un `--run-id`
+- **Estado y registros** fuera del repositorio: `C:\ems-etl-state\<env>-<run>\{f1,f2,f3,logs,ajuste}`. Use un `--run-id`
   nuevo para cada instalación nueva (un journal pertenece a un único proyecto e instalación).
 - **Reanudación:** cada paso se puede repetir; las consolas retoman desde su journal. Un `BLOQUEADO` (exit 2) o
   `RECONCILIACION_REQUERIDA` (exit 3) detiene la corrida: no se reintenta a ciegas.
