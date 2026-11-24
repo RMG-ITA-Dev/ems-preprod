@@ -50,6 +50,7 @@ import {
   type WOBudgetLine,
 } from "@/hooks/useEmsData";
 import { cn } from "@/lib/utils";
+import { STATUS_FILTER_I18N_KEY, type WorkOrderApprovalStatus } from "@/lib/workOrderListStatus";
 import { isSchedulerEnabled } from "@/lib/schedulerFeature";
 import { useLanguage } from "@/hooks/useLanguage";
 import { WorkOrderPaymentPlanSection } from "./WorkOrderPaymentPlanSection";
@@ -237,28 +238,48 @@ const statusLabels = {
   Rejected: "workOrders.status.rejected",
 };
 
+// BUG 1112-229: color de la insignia según la aprobación derivada (Socio + Riesgos).
+const approvalSummaryColors: Record<WorkOrderApprovalStatus, string> = {
+  draft: statusColors.Draft,
+  pending_partner: statusColors.Pending_Approval,
+  pending_risk: statusColors.Pending_Approval,
+  pending_both: statusColors.Pending_Approval,
+  approved: statusColors.Approved,
+  rejected: statusColors.Rejected,
+};
+
 // 0819-181: extraído para reutilizarlo desde la tarjeta "Encargo" de WorkOrderEdit
 // (fusión de la barra Estado/Moneda/Temporada) sin duplicar la lógica de color/label.
 export interface WorkOrderStatusBadgeProps {
   approvalStatus: "Draft" | "Pending_Approval" | "Approved" | "Rejected";
+  /**
+   * BUG 1112-229: aprobación derivada de ambas revisiones (`classifyWorkOrderApproval`). Si viene,
+   * manda sobre `approvalStatus` crudo, para que el detalle diga lo mismo que la lista: una OT
+   * rechazada por Riesgos se ve «Rechazado», no «Pendiente Aprobación». Sin ella (alta de OT),
+   * comportamiento anterior.
+   */
+  approvalSummary?: WorkOrderApprovalStatus;
   isLocked: boolean;
   isDirty?: boolean;
 }
 
 export function WorkOrderStatusBadge({
   approvalStatus,
+  approvalSummary,
   isLocked,
   isDirty = false,
 }: WorkOrderStatusBadgeProps) {
   const { t } = useTranslation();
+  const colorClass = approvalSummary ? approvalSummaryColors[approvalSummary] : statusColors[approvalStatus];
+  const labelKey = approvalSummary ? STATUS_FILTER_I18N_KEY[approvalSummary] : statusLabels[approvalStatus];
   return (
     <div className="flex items-center gap-3">
       <Badge
         variant="outline"
-        className={cn("text-xs px-2.5 py-1", statusColors[approvalStatus])}
+        className={cn("text-xs px-2.5 py-1", colorClass)}
       >
         {isLocked && <Lock className="h-3 w-3 mr-1" />}
-        {t(statusLabels[approvalStatus])}
+        {t(labelKey)}
       </Badge>
       {/* Dirty indicator - same size as status badge, purple to match Guardar button */}
       {isDirty && (
@@ -276,6 +297,8 @@ export function WorkOrderStatusBadge({
 // 0819-181: idem — la fila "Socio: .../Riesgos: ..." (con sus íconos y el botón de
 // deshacer aprobación) se reutiliza tanto en el encabezado de WorkOrderForm (isNew)
 // como fusionada dentro de la tarjeta "Encargo" de WorkOrderEdit (!isNew).
+// BUG 1112-229: ESPEJO de `workOrderTrackStates` (src/lib/workOrderListStatus.ts), que pinta el
+// mismo desglose en la lista /work-orders. Si cambia una regla aquí, cambiarla allá también.
 export interface WorkOrderTrackStatusProps {
   approvalStatus: "Draft" | "Pending_Approval" | "Approved" | "Rejected";
   approvedAt?: string | null;

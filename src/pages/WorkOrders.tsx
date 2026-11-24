@@ -16,12 +16,6 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Plus, Search, Sun, Snowflake, ArrowUpDown, ArrowUp, ArrowDown, Filter, ChevronDown } from "lucide-react";
 import { useWorkOrders, WorkOrder } from "@/hooks/useEmsData";
@@ -49,24 +43,42 @@ import {
   DEFAULT_WO_STATUS_FILTER,
   STATUS_FILTER_I18N_KEY,
   STATUS_FILTER_OPTIONS,
+  classifyWorkOrderApproval,
   classifyWorkOrderListStatus,
   matchesWorkOrderStatusFilter,
   normalizeStatusParam,
+  workOrderTrackStates,
+  type PartnerTrackState,
+  type RiskTrackState,
+  type WorkOrderApprovalStatus,
   type WorkOrderStatusFilter,
 } from "@/lib/workOrderListStatus";
 
-const statusDotColors: Record<string, string> = {
-  Draft: "bg-warning",
-  Pending_Approval: "bg-info",
-  Approved: "bg-success",
-  Rejected: "bg-destructive",
+// BUG 1112-229: el punto y la etiqueta del chip «Estado» salen de la aprobación derivada
+// (Socio + Riesgos), no de `approval_status` crudo. Mismos colores que antes: la leyenda sigue valiendo.
+const approvalDotColors: Record<WorkOrderApprovalStatus, string> = {
+  draft: "bg-warning",
+  pending_partner: "bg-info",
+  pending_risk: "bg-info",
+  pending_both: "bg-info",
+  approved: "bg-success",
+  rejected: "bg-destructive",
 };
 
-const statusI18nKey: Record<string, string> = {
-  Draft: "draft",
-  Pending_Approval: "pending",
-  Approved: "approved",
-  Rejected: "rejected",
+type TrackState = PartnerTrackState | RiskTrackState;
+
+const trackI18nKey: Record<TrackState, string> = {
+  approved: "workOrders.trackApproved",
+  emergency: "workOrders.trackEmergency",
+  rejected: "workOrders.trackRejected",
+  pending: "workOrders.trackPending",
+};
+
+const trackTextColor: Record<TrackState, string> = {
+  approved: "text-success",
+  emergency: "text-warning",
+  rejected: "text-destructive",
+  pending: "text-muted-foreground",
 };
 
 // Bug 0722-158: la etiqueta corta va en el chip; el nombre completo, en el title.
@@ -293,6 +305,52 @@ const WorkOrders = () => {
     );
   };
 
+  // BUG 1112-229: chip «Estado» con la aprobación derivada y, debajo, el desglose por revisión
+  // («Socio · X  Riesgos · Y»), visible sin tooltip para que funcione también en móvil. Las OT
+  // administrativas no muestran Riesgos; un borrador sin decisiones solo muestra el chip. Incluye
+  // el chip del encargo (Cancelado/Finalizado) entre ambos, para que el desglose quede al final.
+  const renderApprovalStatus = (wo: WorkOrder) => {
+    const approval = classifyWorkOrderApproval(wo);
+    const tracks = workOrderTrackStates(wo);
+    return (
+      <>
+        <span
+          data-testid="wo-approval-chip"
+          className={cn(
+            badgeVariants({ variant: "outline" }),
+            "bg-muted text-muted-foreground font-normal text-[10px] px-1.5 py-0 gap-1",
+          )}
+        >
+          <span className={cn("h-2 w-2 rounded-full shrink-0", approvalDotColors[approval])} />
+          <span className="opacity-70">{t("workOrders.statusColumn")}</span>
+          <span className="opacity-40">·</span>
+          {t(STATUS_FILTER_I18N_KEY[approval])}
+        </span>
+        {renderEngagementTerminalChip(wo)}
+        {tracks.hasDecidedTrack && (
+          <span data-testid="wo-approval-tracks" className="flex w-full flex-wrap items-center gap-x-2 text-[10px]">
+            <span data-testid="wo-track-partner">
+              <span className="text-muted-foreground">{t("workOrders.partnerActionsLabel")}</span>
+              <span className="mx-1 opacity-40">·</span>
+              <span className={cn("font-medium", trackTextColor[tracks.partner])}>
+                {t(trackI18nKey[tracks.partner])}
+              </span>
+            </span>
+            {tracks.risk !== null && (
+              <span data-testid="wo-track-risk">
+                <span className="text-muted-foreground">{t("workOrders.riskActionsLabel")}</span>
+                <span className="mx-1 opacity-40">·</span>
+                <span className={cn("font-medium", trackTextColor[tracks.risk])}>
+                  {t(trackI18nKey[tracks.risk])}
+                </span>
+              </span>
+            )}
+          </span>
+        )}
+      </>
+    );
+  };
+
   // FEAT 1105-219: opciones del filtro de estado. El alias Pending_Approval (enlace del tablero
   // de Socio) solo se lista cuando está activo, para que el Select no quede en blanco.
   const statusFilterItems = (
@@ -417,7 +475,7 @@ const WorkOrders = () => {
             ) : (
               filteredWorkOrders.map((wo) => {
                 const { totalHours, standardFee, realizationPercent, adjustedFee, totalExpenses, totalWithoutVAT, totalWithVAT } = calculateTotals(wo);
-                const status = wo.approval_status || "Draft";
+                const approval = classifyWorkOrderApproval(wo);
 
                 return (
                   <Card
@@ -437,7 +495,7 @@ const WorkOrders = () => {
                           <div
                             className={cn(
                               "h-2.5 w-2.5 rounded-full shrink-0",
-                              statusDotColors[status]
+                              approvalDotColors[approval]
                             )}
                           />
                           <span className="font-medium truncate">{wo.engagement?.engagement_name}</span>
@@ -451,7 +509,9 @@ const WorkOrders = () => {
                         <span>{wo.engagement?.engagement_code}</span>
                         <span>{wo.engagement?.client?.client_legal_name}</span>
                       </div>
-                      {renderEngagementTerminalChip(wo)}
+                      <div className="flex flex-wrap items-center gap-1">
+                        {renderApprovalStatus(wo)}
+                      </div>
                       
                       {/* Collapsible secondary info */}
                       <Collapsible open={expandedRows.has(wo.wo_id)}>
@@ -724,8 +784,6 @@ const WorkOrders = () => {
                   ) : (
                     filteredWorkOrders.map((wo) => {
                       const { totalHours, standardFee, realizationPercent, adjustedFee, totalExpenses, totalWithoutVAT, totalWithVAT } = calculateTotals(wo);
-                      const status = wo.approval_status || "Draft";
-                      const statusKey = statusI18nKey[status] ?? status.toLowerCase();
 
                       return (
                         <TableRow
@@ -761,32 +819,7 @@ const WorkOrders = () => {
                                   ? t("workOrders.seasonHighShort")
                                   : t("workOrders.seasonLowShort")}
                               </span>
-                              <TooltipProvider>
-                                <Tooltip>
-                                  <TooltipTrigger asChild>
-                                    <span
-                                      className={cn(
-                                        badgeVariants({ variant: "outline" }),
-                                        "bg-muted text-muted-foreground font-normal text-[10px] px-1.5 py-0 gap-1 cursor-help",
-                                      )}
-                                    >
-                                      <span
-                                        className={cn("h-2 w-2 rounded-full shrink-0", statusDotColors[status])}
-                                      />
-                                      <span className="opacity-70">{t("workOrders.statusColumn")}</span>
-                                      <span className="opacity-40">·</span>
-                                      {t(`workOrders.status.${statusKey}`)}
-                                    </span>
-                                  </TooltipTrigger>
-                                  <TooltipContent>
-                                    <p className="font-medium">{t(`workOrders.status.${statusKey}`)}</p>
-                                    <p className="text-xs text-muted-foreground">
-                                      {t(`workOrders.statusTooltip.${statusKey}`)}
-                                    </p>
-                                  </TooltipContent>
-                                </Tooltip>
-                              </TooltipProvider>
-                              {renderEngagementTerminalChip(wo)}
+                              {renderApprovalStatus(wo)}
                             </div>
                           </TableCell>
                           {/* Bug 0722-158 - «Cliente»: cliente arriba, Socio y Gerente como chips */}
