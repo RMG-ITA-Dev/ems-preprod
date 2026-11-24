@@ -222,7 +222,8 @@ describe("WorkOrders — filtro de estado (FEAT 1105-219)", () => {
 
     // Cancelada: el chip de aprobación sigue diciendo Aprobado, y el del encargo dice Cancelado.
     const cancelada = rowOf("OT Cancelada");
-    expect(within(cancelada).getByText("workOrders.status.approved")).toBeInTheDocument();
+    // BUG 1112-229: el chip de aprobación usa la etiqueta derivada (listStatus), no approval_status crudo.
+    expect(within(cancelada).getByText("workOrders.listStatus.approved")).toBeInTheDocument();
     expect(within(cancelada).getByText("workOrders.engagementChip")).toBeInTheDocument();
     expect(within(cancelada).getByText("workOrders.listStatus.cancelled")).toBeInTheDocument();
 

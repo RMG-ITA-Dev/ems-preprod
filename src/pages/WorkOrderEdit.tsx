@@ -71,6 +71,7 @@ import { useResyncWorksheetToWorkOrder } from "@/hooks/useWorksheetMutations";
 import { toast } from "sonner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { isFinalizedEngagement } from "@/lib/engagementStatus";
+import { classifyWorkOrderApproval } from "@/lib/workOrderListStatus";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -1121,7 +1122,12 @@ const WorkOrderEdit = () => {
                 </p>
                 <p className="text-sm text-muted-foreground">{workOrder.engagement?.client?.client_legal_name}</p>
                 <div className="mt-2">
-                  <WorkOrderStatusBadge approvalStatus={approvalStatus} isLocked={isLocked} isDirty={isDirty} />
+                  <WorkOrderStatusBadge
+                    approvalStatus={approvalStatus}
+                    approvalSummary={classifyWorkOrderApproval(workOrder)}
+                    isLocked={isLocked}
+                    isDirty={isDirty}
+                  />
                 </div>
               </div>
               <div className="flex flex-col items-start md:items-end gap-2 shrink-0">

@@ -185,7 +185,8 @@ describe("WorkOrders — columnas agrupadas (bug 0722-158)", () => {
     expect(within(encargo).getByText("workOrders.statusColumn")).toBeInTheDocument();
     // wo-b: season High + Approved.
     expect(within(encargo).getByText("workOrders.seasonHighShort")).toBeInTheDocument();
-    expect(within(encargo).getByText("workOrders.status.approved")).toBeInTheDocument();
+    // BUG 1112-229: etiqueta derivada de ambas revisiones (listStatus), no approval_status crudo.
+    expect(within(encargo).getByText("workOrders.listStatus.approved")).toBeInTheDocument();
 
     // El icono conserva el color de la temporada y el punto el del estado.
     expect(encargo.querySelector("svg")?.getAttribute("class")).toContain("text-warning");

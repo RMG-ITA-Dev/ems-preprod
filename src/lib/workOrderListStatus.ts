@@ -7,6 +7,12 @@
  * Cancelados (6). Es puro (sin React ni Supabase) para poder testearlo aislado.
  *
  * Ver bugs/1105-219/plan_v2.md.
+ *
+ * BUG 1112-229 — La lista (chip «Estado», tabla y tarjetas) y la insignia del detalle muestran la
+ * APROBACIÓN de la OT con `classifyWorkOrderApproval` (sin el estado terminal del encargo, que
+ * tiene su propio chip) y el desglose por revisión con `workOrderTrackStates`. Antes pintaban
+ * `approval_status` crudo y una OT rechazada por Riesgos se veía como «Pendiente Aprobación».
+ * Ver bugs/1112-229/plan_v2.md.
  */
 import { EngagementState } from "@/lib/engagementStatus";
 
@@ -84,12 +90,14 @@ function isAdministrative(wo: WorkOrderListStatusInput): boolean {
   return funcion != null && funcion !== 1;
 }
 
-/** Estado de lista de una OT. Gana la primera regla que se cumple. */
-export function classifyWorkOrderListStatus(wo: WorkOrderListStatusInput): WorkOrderListStatus {
-  const override = wo.engagement?.engagement_state_override;
-  if (override === EngagementState.Finalizado) return "finalized";
-  if (override === EngagementState.Cancelado) return "cancelled";
+/** Estado de aprobación de la OT: el estado de lista sin el estado terminal del encargo. */
+export type WorkOrderApprovalStatus = Exclude<WorkOrderListStatus, "cancelled" | "finalized">;
 
+/**
+ * Estado de aprobación de la OT, sin mirar si el encargo está Cancelado o Finalizado.
+ * Gana la primera regla que se cumple.
+ */
+export function classifyWorkOrderApproval(wo: WorkOrderListStatusInput): WorkOrderApprovalStatus {
   const { approval_status, approved_at, risk_status } = wo;
 
   if (approval_status == null || approval_status === "Draft") return "draft";
@@ -111,6 +119,59 @@ export function classifyWorkOrderListStatus(wo: WorkOrderListStatusInput): WorkO
   if (!partnerDone && !riskDone) return "pending_both";
   // Ambas pistas firmadas pero el cierre aún no se reflejó: transitorio.
   return "approved";
+}
+
+/** Estado de lista de una OT: el estado terminal del encargo prevalece sobre la aprobación. */
+export function classifyWorkOrderListStatus(wo: WorkOrderListStatusInput): WorkOrderListStatus {
+  const override = wo.engagement?.engagement_state_override;
+  if (override === EngagementState.Finalizado) return "finalized";
+  if (override === EngagementState.Cancelado) return "cancelled";
+  return classifyWorkOrderApproval(wo);
+}
+
+export type PartnerTrackState = "approved" | "rejected" | "pending";
+export type RiskTrackState = "approved" | "emergency" | "rejected" | "pending";
+
+export interface WorkOrderTrackStates {
+  partner: PartnerTrackState;
+  /** null = OT administrativa: no tiene revisión de Riesgos. */
+  risk: RiskTrackState | null;
+  /** Hay algo que mostrar en el desglose (equivale a `showTrackStatus` del detalle). */
+  hasDecidedTrack: boolean;
+}
+
+/**
+ * Estado de cada revisión por separado, para el desglose «Socio · X  Riesgos · Y».
+ *
+ * ESPEJO de `WorkOrderTrackStatus` (src/components/forms/WorkOrderForm.tsx): la lista debe decir
+ * lo mismo que el detalle. Si cambia una regla allá, cambiarla aquí también.
+ */
+export function workOrderTrackStates(wo: WorkOrderListStatusInput): WorkOrderTrackStates {
+  const { approval_status, approved_at, risk_status } = wo;
+
+  const partner: PartnerTrackState =
+    approved_at != null ? "approved" : approval_status === "Rejected" ? "rejected" : "pending";
+
+  let risk: RiskTrackState | null = null;
+  if (!isAdministrative(wo)) {
+    risk =
+      risk_status === "Approved"
+        ? "approved"
+        : risk_status === "Emergency_Approved"
+          ? "emergency"
+          : risk_status === "Rejected"
+            ? "rejected"
+            : "pending";
+  }
+
+  const hasDecidedTrack =
+    partner !== "pending" ||
+    (risk !== null && risk !== "pending") ||
+    approval_status === "Pending_Approval" ||
+    approval_status === "Approved" ||
+    approval_status === "Rejected";
+
+  return { partner, risk, hasDecidedTrack };
 }
 
 export function matchesWorkOrderStatusFilter(
