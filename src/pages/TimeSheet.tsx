@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback } from "react";
+import { useState, useMemo, useCallback, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -236,6 +236,13 @@ const TimeSheet = () => {
   // Se retiene la query mientras policies esté pending: workDays decide el weekEnd, y disparar
   // antes provocaría una consulta con fin en viernes seguida de otra con fin en sábado.
   const weekStartStr = toISODateString(weekInfo.weekDates[0]);
+  // La pantalla de carga solo se muestra en la PRIMERA carga de cada semana. Después, una recarga que vuelve a
+  // «cargando» (p. ej. cambia la clave de una consulta al guardar la primera hora de un encargo no cargable) no debe
+  // desmontar la grilla: con ella se perdían las filas nuevas que el usuario aún no había llenado.
+  // Es un ref (no estado) para no agregar un render: solo recuerda la última semana que terminó de cargar.
+  const loadedWeekStartRef = useRef<string | null>(null);
+  const showWeekLoader = staffLoading || (isLoading && loadedWeekStartRef.current !== weekStartStr);
+  if (!staffLoading && !isLoading && !isError) loadedWeekStartRef.current = weekStartStr;
   const weekEndStr = toISODateString(weekInfo.weekDates[weekInfo.weekDates.length - 1]);
   const assignmentSegments = useStaffAssignmentSegments(
     staffRecord?.staff_id,
@@ -617,8 +624,8 @@ const TimeSheet = () => {
     </div>
   );
 
-  // Loading state
-  if (staffLoading || isLoading) {
+  // Loading state (solo la primera carga de la semana; ver loadedWeekStartRef)
+  if (showWeekLoader) {
     return (
       <AppLayout title={t("timesheet.title")} focusMode>
         <BackButton />

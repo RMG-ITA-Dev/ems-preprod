@@ -406,3 +406,32 @@ describe("TimeSheet — horas sin guardar", () => {
     expect(leaveLock).toHaveBeenLastCalledWith({ locked: false, isDirty: false });
   });
 });
+
+// Una recarga de la misma semana que vuelve a «cargando» no debe desmontar la grilla (se perdían las filas nuevas).
+describe("TimeSheet — la grilla no se desmonta al recargar la misma semana", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2025, 4, 21)); // Wed 2025-05-21
+    mockUsePeriodLineApprovals.mockReturnValue({ data: [] });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("primera carga: muestra la pantalla de carga, sin grilla", () => {
+    mockUseTimesheetWeek.mockReturnValue({ ...DAILY_VALID_WEEK, isLoading: true });
+    renderWithRouter(<TimeSheet />);
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  });
+
+  it("recarga posterior de la misma semana: la grilla sigue montada", () => {
+    mockUseTimesheetWeek.mockReturnValue(DAILY_VALID_WEEK);
+    const { rerender } = renderWithRouter(<TimeSheet />);
+    expect(screen.getByRole("table")).toBeInTheDocument();
+
+    mockUseTimesheetWeek.mockReturnValue({ ...DAILY_VALID_WEEK, isLoading: true });
+    rerender(<MemoryRouter><TimeSheet /></MemoryRouter>);
+    expect(screen.getByRole("table")).toBeInTheDocument();
+  });
+});
