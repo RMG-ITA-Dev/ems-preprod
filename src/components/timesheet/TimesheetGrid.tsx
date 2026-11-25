@@ -53,6 +53,16 @@ interface PendingSave {
   rowUid: string;
   date: Date;
   hours: number;
+  /**
+   * Contexto capturado al escribir la celda: semana, período, encargo, actividad (efectiva) e id de la hora. Si el
+   * guardado sale después de cambiar de semana, se usa esto y NO las filas ni el período de la semana nueva (allí
+   * puede haber otra fila con el mismo uid/par, sin el id de esta hora, y otro period_id).
+   */
+  weekStart: string;
+  periodId: string | null;
+  engagementId: string;
+  activityId: string;
+  existingEntryId: string | null;
 }
 
 interface TimesheetGridProps {
@@ -176,6 +186,31 @@ export function TimesheetGrid({
     });
   };
 
+  // Semana visible ahora (se actualiza en cada render): un guardado de otra semana usa su contexto capturado.
+  const currentWeekStartRef = useRef(weekStartStr);
+  currentWeekStartRef.current = weekStartStr;
+
+  /** Guardado de una celda con el contexto de la semana y la fila actuales. */
+  const captureSave = (row: GridRow, date: Date, hours: number): PendingSave => {
+    const dateStr = toISODateString(date);
+    const effectiveActivityId = activityNotRequiredIds?.has(row.engagementId) && adminActivityId
+      ? adminActivityId
+      : row.activityId;
+    return {
+      rowUid: row.uid,
+      date,
+      hours,
+      weekStart: weekStartStr,
+      periodId,
+      engagementId: row.engagementId,
+      activityId: effectiveActivityId,
+      existingEntryId: row.entryIds[dateStr] || null,
+    };
+  };
+  // Los callbacks memorizados (handleHoursChange) leen siempre la versión vigente (período y semana actuales).
+  const captureSaveRef = useRef(captureSave);
+  captureSaveRef.current = captureSave;
+
   const setCellError = (cellKey: string, value: { rowUid: string; dateStr: string } | null) => {
     if (value) errorCellsRef.current.set(cellKey, value);
     else errorCellsRef.current.delete(cellKey);
@@ -204,17 +239,21 @@ export function TimesheetGrid({
       return;
     }
     const dateStr = toISODateString(save.date);
-    const currentRow = rowsRef.current.find((r) => r.uid === save.rowUid);
+    const sameWeek = save.weekStart === currentWeekStartRef.current;
+    // En la misma semana manda la fila viva (por si cambió el encargo o la actividad después de escribir). Si ya se
+    // cambió de semana, el contexto capturado: la fila de la semana nueva con el mismo uid es otra.
+    const liveRow = sameWeek ? rowsRef.current.find((r) => r.uid === save.rowUid) : undefined;
     // La fila ya no está (el usuario la quitó): no hay nada que guardar.
-    if (!currentRow || !currentRow.engagementId) return;
+    if (sameWeek && !liveRow) return;
+    const engagementId = liveRow ? liveRow.engagementId : save.engagementId;
     // For activity-not-required rows, use adminActivityId
-    const effectiveActivityId = activityNotRequiredIds?.has(currentRow.engagementId) && adminActivityId
-      ? adminActivityId
-      : currentRow.activityId;
-    if (!effectiveActivityId) return;
+    const effectiveActivityId = liveRow
+      ? (activityNotRequiredIds?.has(liveRow.engagementId) && adminActivityId ? adminActivityId : liveRow.activityId)
+      : save.activityId;
+    if (!engagementId || !effectiveActivityId) return;
 
-    const existingEntryId =
-      existingEntryIdOverride !== undefined ? existingEntryIdOverride : currentRow.entryIds[dateStr] || null;
+    const rowEntryId = liveRow ? liveRow.entryIds[dateStr] || null : save.existingEntryId;
+    const existingEntryId = existingEntryIdOverride !== undefined ? existingEntryIdOverride : rowEntryId;
 
     inFlightCellsRef.current.add(cellKey);
     if (isMountedRef.current) {
@@ -227,18 +266,20 @@ export function TimesheetGrid({
     try {
       const result = await upsertEntry.mutateAsync({
         staffId,
-        engagementId: currentRow.engagementId,
+        engagementId,
         activityId: effectiveActivityId,
         dateWorked: save.date,
         hours: save.hours,
-        periodId,
+        // El período de la semana de la celda, no el de la semana que se ve ahora.
+        periodId: save.periodId,
         existingEntryId,
       });
       const savedId =
         result?.action === "deleted" ? null : (result as { time_id?: string } | undefined)?.time_id;
       if (result?.action !== "skipped" && savedId !== undefined) {
         nextEntryId = savedId;
-        setRows((prev) =>
+        // Solo si la celda sigue en pantalla (misma semana); si no, la fila con ese uid es de otra semana.
+        if (save.weekStart === currentWeekStartRef.current) setRows((prev) =>
           prev.map((r) =>
             r.uid === save.rowUid ? { ...r, entryIds: { ...r.entryIds, [dateStr]: savedId } } : r
           )
@@ -440,7 +481,7 @@ export function TimesheetGrid({
             // Celda con un guardado en curso: no se manda en paralelo; su valor actual espera en la cola de la celda.
             const inFlightKey = cellKeyOf(row.uid, dateStr);
             if (inFlightCellsRef.current.has(inFlightKey)) {
-              queuedSavesRef.current.set(inFlightKey, { rowUid: row.uid, date, hours: hasHours ? hours : 0 });
+              queuedSavesRef.current.set(inFlightKey, captureSaveRef.current(row, date, hasHours ? hours : 0));
               return;
             }
             cellsToSave.push({
@@ -538,13 +579,6 @@ export function TimesheetGrid({
           }
         } finally {
           allCellKeys.forEach((k) => inFlightCellsRef.current.delete(k));
-          // Lo que se escribió en esas celdas mientras corría el lote esperó en la cola: se manda ahora.
-          allCellKeys.forEach((k) => {
-            const queued = queuedSavesRef.current.get(k);
-            if (!queued) return;
-            queuedSavesRef.current.delete(k);
-            void saveCellRef.current(queued, k);
-          });
           // Fail-safe: always clear savingCells and unlock batch flag
           if (isMountedRef.current) {
             setSavingCells((prev) => {
@@ -554,6 +588,14 @@ export function TimesheetGrid({
             });
           }
           isBatchSavingRef.current = false;
+          // Lo que se escribió en esas celdas mientras corría el lote esperó en la cola: se manda DESPUÉS de limpiar
+          // las marcas del lote, así su marca «guardando» queda puesta hasta que termine.
+          allCellKeys.forEach((k) => {
+            const queued = queuedSavesRef.current.get(k);
+            if (!queued) return;
+            queuedSavesRef.current.delete(k);
+            void saveCellRef.current(queued, k);
+          });
         }
       };
 
@@ -848,7 +890,8 @@ export function TimesheetGrid({
       if (debounceTimers.current[cellKey]) {
         clearTimeout(debounceTimers.current[cellKey]);
       }
-      pendingSavesRef.current.set(cellKey, { rowUid, date, hours });
+      if (!currentRow) return;
+      pendingSavesRef.current.set(cellKey, captureSaveRef.current(currentRow, date, hours));
       markCell(setPendingCells, cellKey, true);
       debounceTimers.current[cellKey] = setTimeout(() => flushCell(cellKey), autoSaveSeconds * 1000);
     },
@@ -860,7 +903,7 @@ export function TimesheetGrid({
     const row = rowsRef.current.find((r) => r.uid === rowUid);
     const date = weekDates.find((d) => toISODateString(d) === dateStr);
     if (!row || !date) return;
-    saveCell({ rowUid, date, hours: row.hours[dateStr] ?? 0 }, cellKeyOf(rowUid, dateStr));
+    void saveCell(captureSave(row, date, row.hours[dateStr] ?? 0), cellKeyOf(rowUid, dateStr));
   };
 
   /** Estado de guardado de una fila, a partir de sus celdas (para el indicador junto al total). */

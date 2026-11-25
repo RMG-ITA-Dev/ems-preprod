@@ -380,3 +380,89 @@ describe("TimesheetGrid — guardados concurrentes y errores (review)", () => {
     expect(screen.queryByRole("button", { name: "timesheet.retrySave" })).toBeNull();
   });
 });
+
+// Review del PR (2.ª vuelta): contexto del guardado al cambiar de semana y cola del lote «Guardar».
+describe("TimesheetGrid — contexto del guardado (review 2)", () => {
+  const NEXT_WEEK = ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"].map((d) => new Date(d));
+  // Misma fila (mismo encargo/actividad → mismo uid) en la semana nueva, con otra hora y otro período.
+  const nextWeekEntry = { ...savedEntry(4), time_id: "t9", date_worked: "2026-11-30", period_id: "period-2" };
+
+  beforeEach(() => {
+    upsert.mutate.mockReset();
+    upsert.mutate.mockImplementation(() => Promise.resolve({ action: "created", time_id: "t-auto" }));
+  });
+
+  it("al cambiar a una semana ya cargada, lo pendiente se guarda con el período y la fila de SU semana", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<TimesheetGrid {...baseProps} periodId="period-1" entries={[savedEntry(8)]} />);
+    await user.type(hourCells(0)[1], "2"); // martes de la semana 1, pendiente
+    expect(upsert.mutate).not.toHaveBeenCalled();
+
+    rerender(<TimesheetGrid {...baseProps} periodId="period-2" weekDates={NEXT_WEEK} entries={[nextWeekEntry]} />);
+
+    await waitFor(() => expect(upsert.mutate).toHaveBeenCalledTimes(1));
+    const params = upsert.mutate.mock.calls[0][0];
+    expect(params).toMatchObject({ periodId: "period-1", engagementId: "eng-1", activityId: "act-1", hours: 2, existingEntryId: null });
+    expect((params.dateWorked as Date).toISOString().slice(0, 10)).toBe("2026-11-24");
+  });
+
+  it("un valor en cola que sale después de cambiar de semana no se pierde ni usa la semana nueva", async () => {
+    const user = userEvent.setup();
+    const first = deferred<unknown>();
+    upsert.mutate.mockImplementationOnce(() => first.promise);
+    const { rerender } = render(<TimesheetGrid {...baseProps} periodId="period-1" entries={[savedEntry(8)]} />);
+
+    const cell = hourCells(0)[1];
+    await user.type(cell, "2");
+    await user.tab(); // INSERT en curso
+    await user.clear(cell);
+    await user.type(cell, "5");
+    await user.tab(); // queda en cola
+
+    // Semana nueva sin esa fila: antes el guardado en cola no la encontraba y descartaba las 5 h.
+    rerender(<TimesheetGrid {...baseProps} periodId="period-2" weekDates={NEXT_WEEK} entries={[]} />);
+    first.resolve({ action: "created", time_id: "t-new" });
+
+    await waitFor(() => expect(upsert.mutate).toHaveBeenCalledTimes(2));
+    expect(upsert.mutate.mock.calls[1][0]).toMatchObject({
+      periodId: "period-1",
+      engagementId: "eng-1",
+      hours: 5,
+      existingEntryId: "t-new",
+    });
+  });
+
+  it("lo que esperó en cola durante «Guardar» sigue marcado «guardando» al salir (Enviar no se habilita antes)", async () => {
+    const user = userEvent.setup();
+    const batch = deferred<unknown>();
+    const queued = deferred<unknown>();
+    upsert.mutate.mockImplementationOnce(() => batch.promise).mockImplementationOnce(() => queued.promise);
+    const onSaveStatusChange = vi.fn();
+    const { rerender } = render(
+      <TimesheetGrid {...baseProps} entries={[savedEntry(8)]} onSaveStatusChange={onSaveStatusChange} saveNowTrigger={0} />
+    );
+
+    // «Guardar»: el lote manda el lunes (8 h) y queda en curso.
+    rerender(
+      <TimesheetGrid {...baseProps} entries={[savedEntry(8)]} onSaveStatusChange={onSaveStatusChange} saveNowTrigger={1} />
+    );
+    expect(upsert.mutate).toHaveBeenCalledTimes(1);
+
+    // Mientras tanto el usuario cambia el lunes y sale de la celda: espera en la cola de la celda.
+    const monday = hourCells(0)[0];
+    await user.clear(monday);
+    await user.type(monday, "6");
+    await user.tab();
+    expect(upsert.mutate).toHaveBeenCalledTimes(1);
+
+    batch.resolve({ action: "updated", time_id: "t1" });
+    await waitFor(() => expect(upsert.mutate).toHaveBeenCalledTimes(2));
+    expect(upsert.mutate.mock.calls[1][0]).toMatchObject({ hours: 6, existingEntryId: "t1" });
+    // El guardado en cola sigue en curso: la fila y la página siguen en «guardando».
+    await waitFor(() => expect(onSaveStatusChange).toHaveBeenLastCalledWith("saving"));
+    expect(document.querySelector('[data-row-save-state="saving"]')).not.toBeNull();
+
+    queued.resolve({ action: "updated", time_id: "t1" });
+    await waitFor(() => expect(document.querySelector('[data-row-save-state="saving"]')).toBeNull());
+  });
+});
