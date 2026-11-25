@@ -15,6 +15,11 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { usePageLeaveLock } from "@/hooks/usePageLeaveLock";
 import { LeavePageDialog } from "@/components/ui/leave-page-dialog";
+import { LoadingButton } from "@/components/ui/loading-button";
+import { useAuthorization } from "@/hooks/useAuthorization";
+
+// 1116-237: el <form> de la ficha se envía desde los botones de la cabecera.
+const CLIENT_FORM_ID = "client-edit-form";
 
 const ClientEdit = () => {
   const { id } = useParams<{ id: string }>();
@@ -22,6 +27,10 @@ const ClientEdit = () => {
   const navigate = useNavigate();
   const { data: clients, isLoading, isError, refetch } = useClientsFull();
   const [isDirty, setIsDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  // Mismo criterio que ClientForm: sin client.update la ficha es de solo lectura y no hay Guardar.
+  const { can } = useAuthorization();
+  const canSave = can("client.update");
   const { blocker, allowNextNavigation } = usePageLeaveLock({ locked: true, isDirty });
 
   const client = clients?.find((c) => c.client_id === id);
@@ -115,9 +124,11 @@ const ClientEdit = () => {
 
   return (
     <AppLayout title={t("nav.clients")} focusMode>
-      <div className="flex flex-col h-[calc(100vh-8rem)]">
-        {/* Header */}
-        <div className="flex items-start justify-between gap-4 mb-4">
+      {/* 1116-237 (feedback de UI): las acciones de la página van juntas en la cabecera (Desactivar, Cancelar,
+          Guardar) en vez de repartidas entre la cabecera y el medio de la página; cada bloque es una tarjeta propia
+          con aire entre ellas, y la tabla de encargos toma la altura de su contenido. */}
+      <div className="space-y-6">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="space-y-1 min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-lg font-semibold">{t("client.editClient")}</h1>
@@ -134,24 +145,43 @@ const ClientEdit = () => {
               </p>
             )}
           </div>
-          <ClientActivationButton clientId={client.client_id} isActive={!!client.is_active} />
+          {/* Dos grupos: la acción sobre el registro (Activar/Desactivar) y las del formulario (Cancelar/Guardar),
+              separados por una línea vertical para que no se lean como un mismo bloque. */}
+          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:gap-3">
+            <ClientActivationButton clientId={client.client_id} isActive={!!client.is_active} />
+            <span aria-hidden="true" className="hidden h-6 w-px bg-border sm:block" />
+            <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center">
+            <Button type="button" variant="cancel" size="sm" className="min-h-[44px] sm:min-h-0" onClick={handleCancel}>
+              {t("common.cancel")}
+            </Button>
+            {canSave && (
+              <LoadingButton
+                type="submit"
+                form={CLIENT_FORM_ID}
+                size="sm"
+                className="min-h-[44px] sm:min-h-0"
+                loading={saving}
+              >
+                {t("common.saveChanges")}
+              </LoadingButton>
+            )}
+            </div>
+          </div>
         </div>
 
-        {/* Client Form - Top 1/3 */}
-        <div className="mb-4">
-          <ClientForm
-            client={client}
-            compact
-            onDirtyChange={setIsDirty}
-            onCancel={handleCancel}
-            onSaveSuccess={handleSaveSuccess}
-          />
-        </div>
+        <ClientForm
+          client={client}
+          compact
+          formId={CLIENT_FORM_ID}
+          onSavingChange={setSaving}
+          onDirtyChange={setIsDirty}
+          onCancel={handleCancel}
+          onSaveSuccess={handleSaveSuccess}
+        />
 
-        {/* Engagements Table - Bottom 2/3 */}
-        <div className="flex-1 min-h-0">
+        <section className="rounded-lg border border-border bg-card p-4">
           {id && <ClientEngagementsTable clientId={id} clientActive={!!client.is_active} />}
-        </div>
+        </section>
       </div>
       <LeavePageDialog blocker={blocker} isDirty={isDirty} />
     </AppLayout>

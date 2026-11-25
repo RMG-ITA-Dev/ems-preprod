@@ -245,4 +245,80 @@ describe("useClientMutations", () => {
       expect(args.p_client).not.toHaveProperty("industry_id");
     });
   });
+
+  // 1116-237: el cliente relacionado sigue la misma regla (ausente conserva, null quita), los contactos viajan
+  // completos con su contact_id, y un guardado refresca la ficha, el plan de pagos y la cartera de Cobranzas.
+  describe("useSaveClientWithContacts — relación y contactos (1116-237)", () => {
+    const contacts = [
+      { contact_id: "g", contact_type: "general" as const, full_name: "Ana", email: "ana@x.com", phone: "" },
+      { contact_id: "k", contact_type: "cobranza" as const, full_name: "Luis", email: "luis@x.com", phone: "" },
+      { contact_type: "cobranza" as const, full_name: "Nueva", email: "nueva@x.com", phone: "77712345" },
+    ];
+    const save = async (client: Record<string, unknown>) => {
+      vi.mocked(supabase.rpc).mockResolvedValue({ data: null, error: null } as any);
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+      const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+      const { result } = renderHook(() => useSaveClientWithContacts(), {
+        wrapper: ({ children }: { children: React.ReactNode }) => (
+          <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+        ),
+      });
+      result.current.mutate({
+        clientId: "c-1",
+        isNew: false,
+        client: { client_legal_name: "Acme", tax_id: "99001", ...client },
+        contacts,
+      });
+      await waitFor(() => expect(result.current.isSuccess).toBe(true));
+      const [, args] = vi.mocked(supabase.rpc).mock.calls[0] as [string, Record<string, any>];
+      return { args, invalidateSpy };
+    };
+
+    it("reenvía el par tal cual cuando viene", async () => {
+      const { args } = await save({ parent_client_id: "c-padre", parent_relationship: "sucursal_de" });
+      expect(args.p_client).toMatchObject({ parent_client_id: "c-padre", parent_relationship: "sucursal_de" });
+    });
+
+    it("reenvía null para quitar la relación", async () => {
+      const { args } = await save({ parent_client_id: null, parent_relationship: null });
+      expect(args.p_client).toHaveProperty("parent_client_id", null);
+      expect(args.p_client).toHaveProperty("parent_relationship", null);
+    });
+
+    it("sin las claves no las agrega", async () => {
+      const { args } = await save({});
+      expect(args.p_client).not.toHaveProperty("parent_client_id");
+      expect(args.p_client).not.toHaveProperty("parent_relationship");
+    });
+
+    it("manda todos los contactos, con y sin id", async () => {
+      const { args } = await save({});
+      expect(args.p_contacts).toEqual(contacts);
+    });
+
+    it("refresca la ficha, los contactos del plan y la cartera", async () => {
+      const { invalidateSpy } = await save({});
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["clients_full"] });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["client_contacts", "c-1"] });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["wo_client_contacts"] });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["collections"] });
+    });
+
+    it.each([
+      ["CLIENT_RELATION_CYCLE: la relacion formaria un ciclo", "client.relation.errors.cycle"],
+      ["CLIENT_RELATION_SELF: un cliente no puede", "client.relation.errors.self"],
+      ["CLIENT_RELATION_INVALID: el cliente relacionado y el tipo", "client.relation.errors.invalid"],
+    ])("traduce el rechazo %s", async (message, key) => {
+      vi.mocked(supabase.rpc).mockResolvedValue({ data: null, error: { code: "23514", message } } as any);
+      const { result } = renderHook(() => useSaveClientWithContacts(), { wrapper: createWrapper() });
+      result.current.mutate({
+        clientId: "c-1",
+        isNew: false,
+        client: { client_legal_name: "Acme", tax_id: "99001", parent_client_id: "c-2", parent_relationship: "proyecto_de" },
+        contacts,
+      });
+      await waitFor(() => expect(result.current.isError).toBe(true));
+      expect(toast.error).toHaveBeenCalledWith(key);
+    });
+  });
 });

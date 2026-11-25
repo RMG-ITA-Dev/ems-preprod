@@ -51,6 +51,8 @@ vi.mock("@/hooks/usePageLeaveLock", () => ({
   }),
 }));
 vi.mock("@/components/ui/leave-page-dialog", () => ({ LeavePageDialog: () => null }));
+// 1116-237: la cabecera decide si muestra Guardar según client.update.
+vi.mock("@/hooks/useAuthorization", () => ({ useAuthorization: () => ({ can: () => true }) }));
 vi.mock("@/components/clients/ClientEngagementsTable", () => ({
   ClientEngagementsTable: () => <div data-testid="engagements-table" />,
 }));

@@ -5,7 +5,7 @@
 
 import React from "react";
 import { describe, it, expect, vi, beforeEach, beforeAll } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
@@ -15,8 +15,10 @@ vi.mock("react-i18next", () => ({
 }));
 
 const stableIndustries: never[] = [];
+const stableDirectory = { data: [], isLoading: false };
 vi.mock("@/hooks/useEmsData", () => ({
   useIndustries: () => ({ data: stableIndustries }),
+  useClientDirectory: () => stableDirectory,
 }));
 
 const mutateAsync = vi.fn();
@@ -67,13 +69,21 @@ const renderNew = () =>
 
 const input = (name: string) => document.querySelector(`[name="${name}"]`) as HTMLInputElement;
 
+async function addContact(user: ReturnType<typeof userEvent.setup>, name: string, email: string) {
+  await user.click(screen.getByRole("button", { name: "client.contacts.add" }));
+  const dialog = await screen.findByRole("dialog");
+  await user.type(within(dialog).getByPlaceholderText("client.placeholderContactName"), name);
+  await user.type(within(dialog).getByPlaceholderText("client.placeholderEmail"), email);
+  await user.click(within(dialog).getByRole("button", { name: "client.contacts.accept" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+}
+
 async function fillAndSave(user: ReturnType<typeof userEvent.setup>) {
   await user.type(input("client_legal_name"), "Cliente Nuevo");
   await user.type(input("tax_id"), "99001");
-  await user.type(input("contact_general_name"), "Ana");
-  await user.type(input("contact_general_email"), "ana@x.com");
-  await user.type(input("contact_cobranza_name"), "Luis");
-  await user.type(input("contact_cobranza_email"), "luis@x.com");
+  // 1116-237: los contactos se cargan por el diálogo de la lista; el tipo arranca en el que falta.
+  await addContact(user, "Ana", "ana@x.com");
+  await addContact(user, "Luis", "luis@x.com");
   await user.click(screen.getByRole("button", { name: "client.createClient" }));
   await waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(1));
 }
@@ -90,6 +100,10 @@ describe("ClientForm — estado inicial del alta (1028-211)", () => {
 
     await fillAndSave(user);
     expect(mutateAsync.mock.calls[0][0].client.is_active).toBe(false);
+    expect(mutateAsync.mock.calls[0][0].contacts).toEqual([
+      { contact_type: "general", full_name: "Ana", email: "ana@x.com", phone: "" },
+      { contact_type: "cobranza", full_name: "Luis", email: "luis@x.com", phone: "" },
+    ]);
   });
 
   it("con client.activate: switch encendido y habilitado, alta activa", async () => {
@@ -134,6 +148,10 @@ describe("ClientForm — ficha de solo lectura sin client.update (1028-211)", ()
     expect(screen.queryByRole("switch")).not.toBeInTheDocument();
     expect(screen.getByText("client.readOnlyNotice client.readOnlyActivateHint")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "common.saveChanges" })).not.toBeInTheDocument();
+    // 1116-237: sin client.update tampoco se tocan contactos ni relación.
+    expect(screen.queryByRole("button", { name: "client.contacts.add" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "client.relation.parent" })).not.toBeInTheDocument();
+    expect(screen.getByTestId("client-relation-readonly")).toHaveTextContent("client.relation.none");
     expect(screen.getByRole("button", { name: "common.cancel" })).not.toBeDisabled();
   });
 

@@ -270,6 +270,15 @@ CREATE TRIGGER trg_clients_enforce_activation BEFORE INSERT OR UPDATE ON public.
 
 --
 --
+-- Name: clients trg_clients_parent_graph; Type: TRIGGER; Schema: public; Owner: -
+--
+-- 1116-237: el cliente relacionado no puede formar ciclos ni quedar a medias (ver enforce_client_parent_graph).
+
+CREATE TRIGGER trg_clients_parent_graph BEFORE INSERT OR UPDATE OF parent_client_id, parent_relationship ON public.clients FOR EACH ROW EXECUTE FUNCTION public.enforce_client_parent_graph();
+
+
+--
+--
 -- Name: time_entries trg_enforce_activity_default; Type: TRIGGER; Schema: public; Owner: -
 --
 

@@ -103,7 +103,8 @@ export interface Client {
   client_legal_name: string;
   tax_id: string;
   industry_id: string | null;
-  // ETL fase 1: atributos de clasificación y relación (nullable, sin editores; solo tipos).
+  // ETL fase 1: atributos de clasificación y relación (nullable). 1116-237: parent_client_id y
+  // parent_relationship se editan en la ficha (ClientRelationshipSection); el resto sigue sin editor.
   operating_name?: string | null;
   client_type?: "entidad" | "sucursal" | "proyecto" | "fideicomiso" | null;
   parent_client_id?: string | null;

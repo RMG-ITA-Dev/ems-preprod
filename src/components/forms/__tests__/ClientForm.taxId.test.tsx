@@ -19,8 +19,10 @@ vi.mock("react-i18next", () => ({
 
 type IndustryFixture = { industry_id: string; industry_name: string; status: "active" | "inactive" };
 let industriesState: IndustryFixture[] | undefined = [];
+const stableDirectory = { data: [], isLoading: false };
 vi.mock("@/hooks/useEmsData", () => ({
   useIndustries: () => ({ data: industriesState }),
+  useClientDirectory: () => stableDirectory,
 }));
 
 const mutateAsync = vi.fn();
@@ -107,17 +109,28 @@ const input = (name: string) => document.querySelector(`[name="${name}"]`) as HT
 async function fillNewClient(user: ReturnType<typeof userEvent.setup>, name = "Fideicomiso X") {
   await user.type(input("client_legal_name"), name);
   await user.type(input("tax_id"), "99001");
-  await user.type(input("contact_general_name"), "Ana");
-  await user.type(input("contact_general_email"), "ana@x.com");
-  await user.type(input("contact_cobranza_name"), "Luis");
-  await user.type(input("contact_cobranza_email"), "luis@x.com");
+  // 1116-237: los contactos se cargan por el diálogo de la lista; el tipo arranca en el que falta.
+  await addContact(user, "Ana", "ana@x.com");
+  await addContact(user, "Luis", "luis@x.com");
 }
+
+async function addContact(user: ReturnType<typeof userEvent.setup>, name: string, email: string) {
+  await user.click(screen.getByRole("button", { name: "client.contacts.add" }));
+  const dialog = await screen.findByRole("dialog");
+  await user.type(within(dialog).getByPlaceholderText("client.placeholderContactName"), name);
+  await user.type(within(dialog).getByPlaceholderText("client.placeholderEmail"), email);
+  await user.click(within(dialog).getByRole("button", { name: "client.contacts.accept" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+}
+
+// 1116-237: la ficha tiene además los combobox de la relación; el de industria se busca por su etiqueta.
+const industryCombo = () => screen.getByRole("combobox", { name: "client.industry" });
 
 const submitButton = (isNew: boolean) =>
   screen.getByRole("button", { name: isNew ? "client.createClient" : "common.saveChanges" });
 
 async function openIndustryMenu(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(screen.getByRole("combobox"));
+  await user.click(industryCombo());
   return screen.getByRole("listbox");
 }
 
@@ -181,7 +194,7 @@ describe.each([
       const user = userEvent.setup();
       renderForm(IND_B);
       await waitFor(() => expect(input("client_legal_name")).not.toBeDisabled());
-      expect(screen.getByRole("combobox")).toHaveTextContent("Industria B (status.inactive)");
+      expect(industryCombo()).toHaveTextContent("Industria B (status.inactive)");
       const menu = await openIndustryMenu(user);
       const options = within(menu).getAllByRole("option").map((o) => o.textContent);
       expect(options).toEqual(["common.none", "Industria A", "Industria B (status.inactive)"]);
@@ -194,7 +207,7 @@ describe("ClientForm — industry_id en el payload (1028-211)", () => {
     const user = userEvent.setup();
     render(tree(undefined, false));
     // Sin valor se ve el placeholder, no "Ninguno".
-    expect(screen.getByRole("combobox")).toHaveTextContent("client.selectIndustry");
+    expect(industryCombo()).toHaveTextContent("client.selectIndustry");
     await fillNewClient(user);
     await user.click(submitButton(true));
     await waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(1));
@@ -243,7 +256,7 @@ describe("ClientForm — industry_id en el payload (1028-211)", () => {
       await renderEdit(IND_A);
       await openIndustryMenu(user);
       await user.click(screen.getByRole("option", { name: "common.none" }));
-      expect(screen.getByRole("combobox")).toHaveTextContent("client.selectIndustry");
+      expect(industryCombo()).toHaveTextContent("client.selectIndustry");
       await save(user);
       expect(savedClient()).toHaveProperty("industry_id", null);
     });
@@ -271,7 +284,7 @@ describe("ClientForm — industry_id en el payload (1028-211)", () => {
     it("cliente sin industria: muestra el placeholder y, sin tocarla, no manda la clave", async () => {
       const user = userEvent.setup();
       await renderEdit(null);
-      expect(screen.getByRole("combobox")).toHaveTextContent("client.selectIndustry");
+      expect(industryCombo()).toHaveTextContent("client.selectIndustry");
       await save(user);
       expect(savedClient()).not.toHaveProperty("industry_id");
     });
@@ -288,7 +301,7 @@ describe("ClientForm — industry_id en el payload (1028-211)", () => {
     industriesState = INDUSTRIES;
     rerender(tree(client, true));
     await waitFor(() =>
-      expect(screen.getByRole("combobox")).toHaveTextContent("Industria B (status.inactive)"),
+      expect(industryCombo()).toHaveTextContent("Industria B (status.inactive)"),
     );
     await user.click(submitButton(false));
     await waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(1));

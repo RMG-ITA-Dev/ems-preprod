@@ -17,19 +17,30 @@ export interface ClientContact {
   email: string | null;
   phone: string | null;
   is_active: boolean;
+  /** 1116-237: la cartera de Cobranzas desempata por antigüedad; la ficha lo usa para nombrar al reemplazo. */
+  created_at?: string;
 }
 
-/** Los contactos de un cliente, para la ficha de Cliente. */
-export function useClientContacts(clientId: string | undefined) {
+/**
+ * Los contactos de un cliente, para la ficha de Cliente.
+ *
+ * 1116-237: `includeInactive` trae también los retirados, para que el admin los vea y los reactive.
+ * Usa otra clave (`[..., "all"]`) para no mezclar la lista de activos que leen otras pantallas; las
+ * invalidaciones por prefijo `["client_contacts", clientId]` refrescan las dos.
+ */
+export function useClientContacts(
+  clientId: string | undefined,
+  { includeInactive = false }: { includeInactive?: boolean } = {},
+) {
   return useQuery({
-    queryKey: ["client_contacts", clientId],
+    queryKey: includeInactive ? ["client_contacts", clientId, "all"] : ["client_contacts", clientId],
     queryFn: async (): Promise<ClientContact[]> => {
-      const { data, error } = await supabase
+      let query = supabase
         .from("client_contacts" as never)
         .select("*")
-        .eq("client_id", clientId!)
-        .eq("is_active", true)
-        .order("contact_type");
+        .eq("client_id", clientId!);
+      if (!includeInactive) query = query.eq("is_active", true);
+      const { data, error } = await query.order("contact_type").order("full_name");
       if (error) throw error;
       return (data ?? []) as unknown as ClientContact[];
     },

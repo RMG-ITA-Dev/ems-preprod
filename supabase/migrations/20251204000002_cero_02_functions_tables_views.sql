@@ -8792,6 +8792,8 @@ CREATE TABLE public.clients (
     -- ETL fase 1 (bugs/ETL/carga/fase1/plan_v2.md §3, modelo de clientes de ETL 02): todos
     -- nullable y SIN default; dominios, par padre/relación y FK en cero_03 / cero_04. El
     -- guardado operativo (save_client_with_contacts) no los envía: INSERT deja NULL, UPDATE los conserva.
+    -- 1116-237: la excepción es el par parent_client_id/parent_relationship, que la ficha ya edita
+    -- (clave ausente = se conserva; null = se quita). El grafo lo valida trg_clients_parent_graph.
     operating_name character varying(255),
     client_type text,
     parent_client_id uuid,
@@ -11088,8 +11090,13 @@ $$;
 -- El id lo genera el formulario (mismo motivo que useCreateClient: el alta desde el cliente no
 -- puede leer la fila que acaba de crear).
 --
--- p_client: {client_legal_name, tax_id, industry_id?, address?, is_active?}. En la
--- edicion, una clave ausente deja el valor como esta (igual que el UPDATE parcial de antes).
+-- p_client: {client_legal_name, tax_id, industry_id?, address?, is_active?, parent_client_id?,
+-- parent_relationship?}. En la edicion, una clave ausente deja el valor como esta (igual que el
+-- UPDATE parcial de antes); null lo limpia.
+--
+-- 1116-237: el cliente relacionado (parent_client_id + parent_relationship) se edita desde la
+-- ficha. La RPC solo lo persiste: el par incompleto, la autorreferencia, fideicomiso+sucursal_de
+-- y los ciclos los rechaza trg_clients_parent_graph, que cubre tambien el UPDATE directo.
 CREATE FUNCTION public.save_client_with_contacts(
   p_client_id uuid,
   p_is_new boolean,
@@ -11118,14 +11125,17 @@ BEGIN
   END IF;
 
   IF p_is_new THEN
-    INSERT INTO public.clients (client_id, client_legal_name, tax_id, industry_id, address, is_active)
+    INSERT INTO public.clients (client_id, client_legal_name, tax_id, industry_id, address, is_active,
+                                parent_client_id, parent_relationship)
     VALUES (
       p_client_id,
       p_client->>'client_legal_name',
       p_client->>'tax_id',
       NULLIF(p_client->>'industry_id', '')::uuid,
       NULLIF(p_client->>'address', ''),
-      COALESCE((p_client->>'is_active')::boolean, true)
+      COALESCE((p_client->>'is_active')::boolean, true),
+      NULLIF(p_client->>'parent_client_id', '')::uuid,
+      NULLIF(p_client->>'parent_relationship', '')
     );
   ELSE
     UPDATE public.clients c
@@ -11133,7 +11143,10 @@ BEGIN
            tax_id            = CASE WHEN p_client ? 'tax_id' THEN p_client->>'tax_id' ELSE c.tax_id END,
            industry_id       = CASE WHEN p_client ? 'industry_id' THEN NULLIF(p_client->>'industry_id', '')::uuid ELSE c.industry_id END,
            address           = CASE WHEN p_client ? 'address' THEN NULLIF(p_client->>'address', '') ELSE c.address END,
-           is_active         = CASE WHEN p_client ? 'is_active' THEN (p_client->>'is_active')::boolean ELSE c.is_active END
+           is_active         = CASE WHEN p_client ? 'is_active' THEN (p_client->>'is_active')::boolean ELSE c.is_active END,
+           -- 1116-237: el par viaja junto; cada clave ausente conserva su valor (los datos de ETL no se pisan).
+           parent_client_id    = CASE WHEN p_client ? 'parent_client_id' THEN NULLIF(p_client->>'parent_client_id', '')::uuid ELSE c.parent_client_id END,
+           parent_relationship = CASE WHEN p_client ? 'parent_relationship' THEN NULLIF(p_client->>'parent_relationship', '') ELSE c.parent_relationship END
      WHERE c.client_id = p_client_id;
     GET DIAGNOSTICS v_count = ROW_COUNT;
     IF v_count = 0 THEN
@@ -11201,6 +11214,81 @@ BEGIN
       NEW.deactivated_by_staff_id := public.get_my_staff_id();
     END IF;
   END IF;
+  RETURN NEW;
+END;
+$$;
+
+
+--
+--
+-- Name: enforce_client_parent_graph(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- 1116-237: el cliente relacionado se edita desde la ficha, y los CHECK de cero_03 solo cubren
+-- dominio, par y autorreferencia directa: un ciclo A -> B -> A pasaba. Este trigger rechaza, con
+-- codigos estables que la app traduce:
+--   CLIENT_RELATION_INVALID  par incompleto, tipo fuera de dominio o fideicomiso + sucursal_de
+--   CLIENT_RELATION_SELF     el cliente apunta a si mismo
+--   CLIENT_RELATION_CYCLE    el padre propuesto desciende del propio cliente (cualquier largo)
+-- Decisiones del operador (2026-11-24): un solo padre, cadenas de varios niveles permitidas,
+-- solo se bloquean ciclos; no se exige coherencia entre client_type y la relacion.
+--
+-- Es trigger y no validacion de la RPC porque la policy "clients write update" deja hacer
+-- UPDATE directo a quien tiene client.update. Solo actua cuando el par cambia: no revalida
+-- datos ya cargados. El advisory lock serializa los cambios de grafo, para que dos UPDATE
+-- cruzados concurrentes (A->B y B->A) no pasen cada uno sin ver al otro. El UNION (no UNION ALL)
+-- del recorrido termina aunque ya existiera un ciclo en otra parte del grafo.
+--
+-- SECURITY DEFINER: recorre los ancestros por encima de la RLS de clients (Carril B / B3c).
+CREATE FUNCTION public.enforce_client_parent_graph() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_cycle boolean;
+BEGIN
+  IF TG_OP = 'UPDATE'
+     AND NEW.parent_client_id IS NOT DISTINCT FROM OLD.parent_client_id
+     AND NEW.parent_relationship IS NOT DISTINCT FROM OLD.parent_relationship THEN
+    RETURN NEW;
+  END IF;
+  IF NEW.parent_client_id IS NULL AND NEW.parent_relationship IS NULL THEN
+    RETURN NEW;
+  END IF;
+
+  IF NEW.parent_client_id IS NULL OR NEW.parent_relationship IS NULL
+     OR NEW.parent_relationship NOT IN ('proyecto_de', 'sucursal_de', 'administrado_por') THEN
+    RAISE EXCEPTION 'CLIENT_RELATION_INVALID: el cliente relacionado y el tipo de relacion van juntos'
+      USING ERRCODE = '23514';
+  END IF;
+
+  IF NEW.parent_client_id = NEW.client_id THEN
+    RAISE EXCEPTION 'CLIENT_RELATION_SELF: un cliente no puede relacionarse consigo mismo'
+      USING ERRCODE = '23514';
+  END IF;
+
+  IF NEW.client_type = 'fideicomiso' AND NEW.parent_relationship = 'sucursal_de' THEN
+    RAISE EXCEPTION 'CLIENT_RELATION_INVALID: un fideicomiso no puede ser sucursal de otro cliente'
+      USING ERRCODE = '23514';
+  END IF;
+
+  PERFORM pg_advisory_xact_lock(hashtext('clients.parent_graph'));
+
+  WITH RECURSIVE ancestors(id) AS (
+    SELECT NEW.parent_client_id
+    UNION
+    SELECT c.parent_client_id
+      FROM public.clients c
+      JOIN ancestors a ON c.client_id = a.id
+     WHERE c.parent_client_id IS NOT NULL
+  )
+  SELECT EXISTS (SELECT 1 FROM ancestors WHERE id = NEW.client_id) INTO v_cycle;
+
+  IF v_cycle THEN
+    RAISE EXCEPTION 'CLIENT_RELATION_CYCLE: la relacion formaria un ciclo entre clientes'
+      USING ERRCODE = '23514';
+  END IF;
+
   RETURN NEW;
 END;
 $$;

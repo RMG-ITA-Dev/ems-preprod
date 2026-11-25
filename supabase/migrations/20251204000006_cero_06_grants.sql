@@ -2243,6 +2243,8 @@ REVOKE ALL ON FUNCTION public.set_client_active(p_client_id uuid, p_active boole
 GRANT EXECUTE ON FUNCTION public.set_client_active(p_client_id uuid, p_active boolean) TO authenticated, service_role;
 REVOKE ALL ON FUNCTION public.enforce_client_activation() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.enforce_engagement_client_active() FROM PUBLIC, anon, authenticated;
+-- 1116-237: funcion de trigger del grafo de clientes relacionados; nadie la llama directo.
+REVOKE ALL ON FUNCTION public.enforce_client_parent_graph() FROM PUBLIC, anon, authenticated;
 
 REVOKE EXECUTE ON FUNCTION public.save_client_contacts(p_client_id uuid, p_contacts jsonb) FROM PUBLIC, anon;
 REVOKE EXECUTE ON FUNCTION public.client_has_required_contacts(p_client_id uuid) FROM PUBLIC, anon;
