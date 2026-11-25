@@ -571,6 +571,9 @@ assert_suite supabase/tests/rls-1028-213-work-order-scope.sql 'WO SCOPE 1028-213
 assert_suite supabase/tests/rls-1028-211-client-activation.sql 'CLIENT ACTIVATION 1028-211: ALL CHECKS PASSED'
 # 1116-237: cliente relacionado (par, ciclos, permisos) y contactos (retirar, reactivar, rollback) desde la ficha.
 assert_suite supabase/tests/rpc-1116-237-client-relations.sql 'CLIENT RELATIONS 1116-237: ALL CHECKS PASSED'
+# 1113-235: en encargos de cliente de Auditoría la actividad depende del rol del dueño de la hora (time_entries y
+# timer_entries); históricos editables, admin todas, otras prácticas sin cambio.
+assert_suite supabase/tests/rpc-1113-235-audit-activity-role.sql '1113-235 AUDIT ACTIVITY ROLE: ALL CHECKS PASSED'
 # 1110-220 (plan_v3): solo Talento Humano y Sistemas crean y escriben lo administrativo; Contabilidad, Riesgos y Jefe de
 # Secretaría son candidatos a Gerente y solo aprueban y miran. Va después de D1 (estado definitivo).
 assert_suite supabase/tests/rls-1110-220-role-permissions.sql '1110-220 ROLES: ALL CHECKS PASSED'

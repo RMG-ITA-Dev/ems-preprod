@@ -63,7 +63,8 @@ import { useAdminActivityId } from "@/hooks/useAdminActivity";
 import { useLanguage } from "@/hooks/useLanguage";
 // toast imported at top of file
 import { cn } from "@/lib/utils";
-import { filterActivitiesForEngagement } from "@/lib/activityFilters";
+import { buildActivityRoleContext, filterActivitiesForEngagement } from "@/lib/activityFilters";
+import { useAuthorization } from "@/hooks/useAuthorization";
 
 const TrackerEdit = () => {
   const { id } = useParams<{ id: string }>();
@@ -237,6 +238,13 @@ const TrackerEdit = () => {
     // posterior funciona, el selector debe actualizarse aunque engagement_id no cambie.
   }, [approvedEngagements, entry?.engagement_id, entry?.engagement?.engagement_code, entry?.engagement?.engagement_name, engagements]);
 
+  // BUG 1113-235: actividades de Auditoría según el rol del usuario.
+  const { status: authzStatus, roleKey } = useAuthorization();
+  const activityRoleContext = useMemo(
+    () => buildActivityRoleContext(authzStatus, roleKey),
+    [authzStatus, roleKey],
+  );
+
   // Filter active activities + include current even if inactive
   const activeActivities = useMemo(() => {
     if (!activityCodes) return [];
@@ -258,8 +266,9 @@ const TrackerEdit = () => {
       selectedEngagement?.funcion,
       selectedEngagement?.practica,
       activityId || undefined,
+      activityRoleContext,
     );
-  }, [activeActivities, selectedEngagement, activityId]);
+  }, [activeActivities, selectedEngagement, activityId, activityRoleContext]);
 
   const handleEngagementChange = (newEngagementId: string) => {
     const newEng = activeEngagements.find(e => e.engagement_id === newEngagementId);
@@ -278,6 +287,8 @@ const TrackerEdit = () => {
         activeActivities,
         newEng?.funcion,
         newEng?.practica,
+        undefined,
+        activityRoleContext,
       ).some(a => a.activity_id === activityId);
       if (!stillValid) {
         setActivityId("");

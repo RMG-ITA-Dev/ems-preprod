@@ -47,6 +47,8 @@ export interface TimeEntry {
 export type ApprovedEngagement = LoggableEngagement;
 
 export interface ActivityCode {
+  /** 1113-235: 'ita' | 'tax' | null (general). Ver isAuditActivityAllowedForRole. */
+  specialty?: string | null;
   activity_id: string;
   activity_code: string;
   description: string;

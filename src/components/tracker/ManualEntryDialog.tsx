@@ -30,7 +30,8 @@ import { CalendarIcon } from "lucide-react";
 import { useActivityCodes } from "@/hooks/useEmsData";
 import { useManualEntryEngagements } from "@/hooks/useManualEntryEngagements";
 import { useAdminActivityId } from "@/hooks/useAdminActivity";
-import { filterActivitiesForEngagement } from "@/lib/activityFilters";
+import { buildActivityRoleContext, filterActivitiesForEngagement } from "@/lib/activityFilters";
+import { useAuthorization } from "@/hooks/useAuthorization";
 import { engagementCoversDate } from "@/lib/timesheetEngagementOptions";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { AlertCircle } from "lucide-react";
@@ -90,6 +91,9 @@ export function ManualEntryDialog({
   const [useExplicitTimes, setUseExplicitTimes] = useState(false);
 
   const activeActivities = activityCodes.filter((a) => a.is_active);
+  // BUG 1113-235: actividades de Auditoría según el rol del usuario.
+  const { status: authzStatus, roleKey } = useAuthorization();
+  const activityRoleContext = buildActivityRoleContext(authzStatus, roleKey);
 
   const handleToggleExplicitTimes = (checked: boolean) => {
     setUseExplicitTimes(checked);
@@ -200,6 +204,7 @@ export function ManualEntryDialog({
     selectedEng?.funcion,
     selectedEng?.practica,
     activityId || undefined,
+    activityRoleContext,
   );
   const canSubmit = engagementId && (activityId || (isActNotReq && adminActivityId)) && hours > 0 && (!useExplicitTimes || (startTime && endTime));
 

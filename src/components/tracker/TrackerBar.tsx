@@ -14,7 +14,13 @@ import { EngagementCombobox } from "@/components/tracker/EngagementCombobox";
 import { useActivityCodes } from "@/hooks/useEmsData";
 import { useApprovedEngagements } from "@/hooks/useApprovedEngagements";
 import { useAdminActivityId } from "@/hooks/useAdminActivity";
-import { filterActivitiesForEngagement } from "@/lib/activityFilters";
+import {
+  buildActivityRoleContext,
+  filterActivitiesForEngagement,
+  isAuditActivityAllowedForRole,
+  isAuditClientEngagement,
+} from "@/lib/activityFilters";
+import { useAuthorization } from "@/hooks/useAuthorization";
 import { cn } from "@/lib/utils";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { AlertCircle } from "lucide-react";
@@ -62,6 +68,9 @@ export function TrackerBar({
   const { data: engagements = [] } = useApprovedEngagements(format(new Date(), "yyyy-MM-dd"));
   const { data: activityCodes = [] } = useActivityCodes();
   const adminActivityId = useAdminActivityId();
+  // BUG 1113-235: actividades de Auditoría según el rol del usuario.
+  const { status: authzStatus, roleKey } = useAuthorization();
+  const activityRoleContext = buildActivityRoleContext(authzStatus, roleKey);
 
   const activeActivities = activityCodes.filter((a) => a.is_active);
 
@@ -76,10 +85,16 @@ export function TrackerBar({
     selectedEngagement?.funcion,
     selectedEngagement?.practica,
     activityId ?? undefined,
+    activityRoleContext,
   );
+  // 1113-235: una actividad conservada que el rol no permite (o con el rol aún cargando) no habilita el inicio.
+  const auditRoleBlocksStart =
+    isAuditClientEngagement(selectedEngagement?.funcion, selectedEngagement?.practica) &&
+    !!activityId &&
+    !(activityRoleContext.ready && isAuditActivityAllowedForRole(selectedActivity?.specialty, activityRoleContext.roleKey));
 
   const isEngagementApproved = engagements.some(e => e.engagement_id === engagementId);
-  const canStart = engagementId && (activityId || isActivityNotRequired) && isEngagementApproved && (remainingHours === null || remainingHours > 0) && (!isActivityNotRequired || !!adminActivityId);
+  const canStart = engagementId && (activityId || isActivityNotRequired) && isEngagementApproved && (remainingHours === null || remainingHours > 0) && (!isActivityNotRequired || !!adminActivityId) && !auditRoleBlocksStart;
   const hasTime = elapsedSeconds > 0;
 
   const showStartButton = !isRunning;
@@ -124,6 +139,8 @@ export function TrackerBar({
                     activeActivities,
                     eng?.funcion,
                     eng?.practica,
+                    undefined,
+                    activityRoleContext,
                   ).some(a => a.activity_id === activityId);
                   if (!stillValid) {
                     onActivityChange(null);

@@ -39,7 +39,7 @@ afterAll(() => {
 // senior_partner — no por permiso, ver iteración 6 de review.md). Sin este mock,
 // useAuthorization corre de verdad y cae fail-closed (roleKey null).
 vi.mock("@/hooks/useAuthorization", () => ({
-  useAuthorization: () => ({ can: () => false, scope: () => null, isLoading: false, roleKey: null }),
+  useAuthorization: () => ({ can: () => false, scope: () => null, isLoading: false, status: "ready", roleKey: null }),
 }));
 
 vi.mock("@/hooks/useAuth", () => ({

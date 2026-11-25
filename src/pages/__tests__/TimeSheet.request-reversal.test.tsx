@@ -52,7 +52,7 @@ vi.mock("@/lib/timesheetUtils", async (importOriginal) => {
 });
 
 vi.mock("@/hooks/useAuthorization", () => ({
-  useAuthorization: () => ({ can: () => true, scope: () => null, isLoading: false, roleKey: refs.roleKey }),
+  useAuthorization: () => ({ can: () => true, scope: () => null, isLoading: false, status: "ready", roleKey: refs.roleKey }),
 }));
 
 vi.mock("@/hooks/useAuth", () => ({

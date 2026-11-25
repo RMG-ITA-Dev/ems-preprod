@@ -29,7 +29,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { cn } from "@/lib/utils";
 import { normalizeActivityForEngagement } from "@/lib/timesheetActivityRules";
-import { filterActivitiesForEngagement } from "@/lib/activityFilters";
+import { filterActivitiesForEngagement, type ActivityRoleContext } from "@/lib/activityFilters";
 import { toast } from "sonner";
 import { logger } from "@/lib/logger";
 
@@ -87,6 +87,9 @@ interface TimesheetGridProps {
   // BUG 1113-230: encargos con asignación propia; el selector los muestra primero.
   // undefined = sin filtro (comportamiento previo).
   assignedEngagementIds?: Set<string>;
+  // BUG 1113-235: rol del usuario para filtrar actividades de Auditoría (selector y arrastre al cambiar de
+  // encargo). Requerida a propósito: un render que la omita no debe ofrecer todas las actividades.
+  activityRoleContext: ActivityRoleContext;
 }
 
 export function TimesheetGrid({
@@ -94,6 +97,7 @@ export function TimesheetGrid({
   entries,
   engagements,
   activities,
+  activityRoleContext,
   staffId,
   periodId,
   isLocked,
@@ -465,10 +469,13 @@ export function TimesheetGrid({
     // hour cells and submit stayed open because row.activityId was non-empty).
     let activityId = nextActivityId;
     if (activityId) {
+      // 1113-235: también la regla por rol — al cambiar de encargo la fila forma un par nuevo.
       const stillValid = filterActivitiesForEngagement(
         activities,
         engagementObj?.funcion,
         engagementObj?.practica,
+        undefined,
+        activityRoleContext,
       ).some(a => a.activity_id === activityId);
       if (!stillValid) {
         activityId = "";
@@ -905,6 +912,7 @@ export function TimesheetGrid({
                         funcionByEngagement.get(row.engagementId),
                         practicaByEngagement.get(row.engagementId),
                         row.activityId,
+                        activityRoleContext,
                       ).map((act) => {
                         const isUsedElsewhere = usedActivitiesByEngagement
                           .get(row.engagementId)?.has(act.activity_id) && row.activityId !== act.activity_id;

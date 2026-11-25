@@ -1,10 +1,16 @@
 import React from "react";
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent, within } from "@testing-library/react";
 
 // BUG 0827-184: the Activity selector must be scoped by engagement.funcion, not the stored
 // activity_required flag — funcion=1 (cliente) sees only its own practica's activities
 // (never ADM); funcion 0/2/3 sees only ADM.
+
+// BUG 1113-235: rol del usuario, controlable por test. Por defecto listo y general (roleKey null).
+const authz = vi.hoisted(() => ({ status: "ready" as string, roleKey: null as string | null }));
+vi.mock("@/hooks/useAuthorization", () => ({
+  useAuthorization: () => ({ status: authz.status, roleKey: authz.roleKey, can: () => false, scope: () => null }),
+}));
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -66,6 +72,8 @@ vi.mock("@/hooks/useEmsData", () => ({
     data: [
       { activity_id: "adm-1", activity_code: "ADM", description: "Administrative", is_active: true, is_system: true },
       { activity_id: "aud-1", activity_code: "AUD-1", description: "Audit work", is_active: true, is_system: false, service: { code: 1 } },
+      { activity_id: "aud-ita", activity_code: "AUD-A5", description: "Actividades IT Audit", is_active: true, is_system: false, service: { code: 1 }, specialty: "ita" },
+      { activity_id: "aud-tax", activity_code: "AUD-A6", description: "Actividades Tax", is_active: true, is_system: false, service: { code: 1 }, specialty: "tax" },
       { activity_id: "tax-1", activity_code: "TAX-1", description: "Tax work", is_active: true, is_system: false, service: { code: 3 } },
     ],
   }),
@@ -159,5 +167,37 @@ describe("TrackerEdit activity scope (BUG 0827-184)", () => {
     // misleadingly read back as "aud-1" even though the underlying state is correctly "".)
     expect(optionValues(activitySelect)).toEqual(["aud-1"]);
     expect(optionValues(activitySelect)).not.toContain("adm-1");
+  });
+});
+
+describe("TrackerEdit: actividades de Auditoría por rol (BUG 1113-235)", () => {
+  afterEach(() => {
+    authz.status = "ready";
+    authz.roleKey = null;
+  });
+
+  it("ita_senior ve IT Audit y conserva visible la actividad ya guardada", () => {
+    authz.roleKey = "ita_senior";
+    render(<TrackerEdit />);
+    const [, activitySelect] = screen.getAllByTestId("ui-select") as HTMLSelectElement[];
+    // aud-1 es la actividad guardada del registro (histórico): se sigue mostrando.
+    expect(optionValues(activitySelect)).toEqual(["aud-1", "aud-ita"]);
+  });
+
+  it("admin ve todas las actividades de Auditoría", () => {
+    authz.roleKey = "admin";
+    render(<TrackerEdit />);
+    const [, activitySelect] = screen.getAllByTestId("ui-select") as HTMLSelectElement[];
+    expect(optionValues(activitySelect)).toEqual(["aud-1", "aud-ita", "aud-tax"]);
+  });
+
+  it("al volver a Auditoría limpia la actividad que el rol no permite", () => {
+    authz.roleKey = "tax_senior";
+    render(<TrackerEdit />);
+    const [engagementSelect, activitySelect] = screen.getAllByTestId("ui-select") as HTMLSelectElement[];
+    fireEvent.change(engagementSelect, { target: { value: "eng-adm" } });
+    fireEvent.change(engagementSelect, { target: { value: "eng-client" } });
+    // ADM no corresponde a Auditoría y se limpia; solo queda lo que tax_senior puede elegir.
+    expect(optionValues(activitySelect)).toEqual(["aud-tax"]);
   });
 });

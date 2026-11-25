@@ -23,6 +23,9 @@ export interface ImportResult {
   // FEAT 0602-135: bloqueados porque el estado del encargo no admite carga (override ∉ {4,5}).
   stateBlockedCount: number;
   stateBlockedEngagements: string[];
+  // BUG 1113-235: omitidos porque el rol no permite esa actividad de Auditoría (trigger enforce_audit_activity_role).
+  roleBlockedCount: number;
+  roleBlockedEngagements: string[];
   dbErrorCount: number;
   dbErrorWeeks: string[];
   dbErrorMessages: string[];
@@ -55,6 +58,11 @@ function isEngagementStateBlockedError(message?: string): boolean {
   return message.toLowerCase().includes("does not allow logging");
 }
 
+// BUG 1113-235: el trigger enforce_audit_activity_role rechaza una actividad de Auditoría que el rol no permite.
+function isAuditActivityRoleError(message?: string): boolean {
+  return !!message && message.includes("AUDIT_ACTIVITY_ROLE_MISMATCH");
+}
+
 // Lista acotada de códigos de encargo para el toast (máx 3 + "(+N más)" localizado vía i18n).
 function boundEngagementCodes(codes: Set<string>): string[] {
   const arr = Array.from(codes);
@@ -83,6 +91,7 @@ export function useTimesheetImport({ staffId }: { staffId: string }) {
         newCount: 0, mergedCount: 0, blockedCount: 0, blockedWeeks: [],
         woBlockedCount: 0, woBlockedEngagements: [],
         stateBlockedCount: 0, stateBlockedEngagements: [],
+        roleBlockedCount: 0, roleBlockedEngagements: [],
         dbErrorCount: 0, dbErrorWeeks: [], dbErrorMessages: [],
       };
     }
@@ -195,6 +204,8 @@ export function useTimesheetImport({ staffId }: { staffId: string }) {
       const woBlockedEngagementsSet = new Set<string>();
       let stateBlockedCount = 0;
       const stateBlockedEngagementsSet = new Set<string>();
+      let roleBlockedCount = 0;
+      const roleBlockedEngagementsSet = new Set<string>();
       let dbErrorCount = 0;
       const dbErrorWeeks: string[] = [];
       const dbErrorMessages: string[] = [];
@@ -326,6 +337,11 @@ export function useTimesheetImport({ staffId }: { staffId: string }) {
               const code = engagementCodeMap.get(group.engagement_id)
                 || group.engagement_id.slice(0, 8);
               stateBlockedEngagementsSet.add(code);
+            } else if (isAuditActivityRoleError(insertError.message)) {
+              roleBlockedCount += group.timerIds.length;
+              const code = engagementCodeMap.get(group.engagement_id)
+                || group.engagement_id.slice(0, 8);
+              roleBlockedEngagementsSet.add(code);
             } else {
               dbErrorCount += group.timerIds.length;
               const [wy, wm, wd] = weekStartStr.split("-").map(Number);
@@ -358,6 +374,7 @@ export function useTimesheetImport({ staffId }: { staffId: string }) {
       // Bound engagement list for toast readability
       const woBlockedEngagements = boundEngagementCodes(woBlockedEngagementsSet);
       const stateBlockedEngagements = boundEngagementCodes(stateBlockedEngagementsSet);
+      const roleBlockedEngagements = boundEngagementCodes(roleBlockedEngagementsSet);
 
       // Cache invalidation
       queryClient.invalidateQueries({ queryKey: ["time-entries"] });
@@ -365,7 +382,7 @@ export function useTimesheetImport({ staffId }: { staffId: string }) {
       queryClient.invalidateQueries({ queryKey: ["timer_entries"] });
       queryClient.invalidateQueries({ queryKey: ["timer_entries_unimported"] });
 
-      return { newCount, mergedCount, blockedCount, blockedWeeks, woBlockedCount, woBlockedEngagements, stateBlockedCount, stateBlockedEngagements, dbErrorCount, dbErrorWeeks, dbErrorMessages };
+      return { newCount, mergedCount, blockedCount, blockedWeeks, woBlockedCount, woBlockedEngagements, stateBlockedCount, stateBlockedEngagements, roleBlockedCount, roleBlockedEngagements, dbErrorCount, dbErrorWeeks, dbErrorMessages };
     } finally {
       setIsExporting(false);
     }

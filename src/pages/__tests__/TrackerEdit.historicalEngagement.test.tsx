@@ -6,6 +6,11 @@ import { render, screen, within } from "@testing-library/react";
 // (senior, semisenior: useEngagements() = []) debe seguir mostrando su encargo actual en el selector. La etiqueta
 // la trae useTimerEntries() por la RPC de pertenencia; el encargo falla cerrado (sin funcion: actividad bloqueada).
 
+// BUG 1113-235: rol listo y general (roleKey null), como antes del filtro por rol.
+vi.mock("@/hooks/useAuthorization", () => ({
+  useAuthorization: () => ({ status: "ready", roleKey: null, can: () => false, scope: () => null }),
+}));
+
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn() } }));
 vi.mock("react-router-dom", async () => {

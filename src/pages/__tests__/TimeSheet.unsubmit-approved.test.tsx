@@ -54,7 +54,7 @@ vi.mock("@/lib/timesheetUtils", async (importOriginal) => {
 // cambia a "director" para probar el negativo. Sin este mock, useAuthorization corre de
 // verdad y cae fail-closed (roleKey null).
 vi.mock("@/hooks/useAuthorization", () => ({
-  useAuthorization: () => ({ can: () => true, scope: () => null, isLoading: false, roleKey: refs.roleKey }),
+  useAuthorization: () => ({ can: () => true, scope: () => null, isLoading: false, status: "ready", roleKey: refs.roleKey }),
 }));
 
 vi.mock("@/hooks/useAuth", () => ({

@@ -99,6 +99,8 @@ const baseProps = {
   autoSaveSeconds: 0,
   lang: "en",
   lineApprovals: [],
+  // 1113-235: rol listo y general (sin filtro de especialidad), como antes del bug.
+  activityRoleContext: { ready: true, roleKey: null },
   dailyMin: 7,
   dailyMax: 9,
   weeklyMin: 40,

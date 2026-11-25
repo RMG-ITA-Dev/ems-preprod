@@ -23,7 +23,7 @@ import { TimesheetReversalDialog } from "@/components/timesheet/TimesheetReversa
 import { isTimesheetError } from "@/lib/timesheetErrors";
 import { useStaffAssignmentSegments } from "@/hooks/scheduler/useStaffAssignmentSegments";
 import { countUnauthorizedEntries } from "@/lib/timesheetAssignmentAdvisory";
-import { filterActivitiesForEngagement } from "@/lib/activityFilters";
+import { buildActivityRoleContext, filterActivitiesForEngagement } from "@/lib/activityFilters";
 import {
   AlertDialog,
   AlertDialogContent,
@@ -102,8 +102,13 @@ const TimeSheet = () => {
   // dedicado en la matriz para esto, así que se gatea por `role_key` directo en vez
   // de por permiso. `unsubmit_timesheet_safe` (RPC, `role IN ('partner','admin')`) ya
   // exige lo mismo del lado del servidor.
-  const { roleKey } = useAuthorization();
+  const { roleKey, status: authzStatus } = useAuthorization();
   const isAdmin = roleKey === "admin";
+  // BUG 1113-235: rol para filtrar actividades de Auditoría (selector, arrastre y copias de semana).
+  const activityRoleContext = useMemo(
+    () => buildActivityRoleContext(authzStatus, roleKey),
+    [authzStatus, roleKey],
+  );
   const canRecallApprovedSheet =
     isAdmin || roleKey === "partner" || roleKey === "senior_partner";
 
@@ -417,7 +422,9 @@ const TimeSheet = () => {
     && isWithinEditableWindow
     && !isSubmitted
     && !period?.is_period_locked
-    && prevWeekSubmittedOrApproved;
+    && prevWeekSubmittedOrApproved
+    // 1113-235: sin el rol cargado la copia omitiría filas válidas de Auditoría.
+    && activityRoleContext.ready;
 
   const canUnsubmit = isSubmitted
     && !period?.is_period_locked
@@ -450,7 +457,8 @@ const TimeSheet = () => {
     && !period?.is_period_locked
     && hasNonZeroEntry;
 
-  const canCopyToCurrentWeek = !isCurrentWeek && entries.length > 0 && !copyToCurrentWeek.isPending;
+  const canCopyToCurrentWeek = !isCurrentWeek && entries.length > 0 && !copyToCurrentWeek.isPending
+    && activityRoleContext.ready;
 
   const hasAnyApprovedLine = lineApprovals?.some(la => la.status === 'approved') ?? false;
 
@@ -543,6 +551,7 @@ const TimeSheet = () => {
       workDays,
       holidayDates: holidayDates.size > 0 ? holidayDates : undefined,
       holidayEngagementId,
+      roleKey: activityRoleContext.roleKey,
     });
   };
 
@@ -557,6 +566,7 @@ const TimeSheet = () => {
       hireDate: staffRecord.hire_date,
       terminationDate: staffRecord.termination_date,
       employeeRetroDays: policies?.employeeRetroDays,
+      roleKey: activityRoleContext.roleKey,
     }, {
       onError: (error) => {
         if (isTimesheetError(error, "CURRENT_WEEK_HAS_ENTRIES")) {
@@ -830,6 +840,7 @@ const TimeSheet = () => {
           entries={entries}
           engagements={engagements}
           activities={activities}
+          activityRoleContext={activityRoleContext}
           staffId={staffRecord.staff_id}
           periodId={period?.period_id || null}
           isLocked={!isEditable}
