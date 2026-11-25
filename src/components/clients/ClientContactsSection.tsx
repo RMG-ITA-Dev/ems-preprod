@@ -258,7 +258,9 @@ export function ClientContactsSection({
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            {/* Carmesí como el borrar de ClientForm (AGENTS.md, regla 1): retirar no es Agregar/Guardar. */}
             <AlertDialogAction
+              className="bg-destructive/70 text-destructive-foreground hover:bg-destructive"
               onClick={() => {
                 if (retireIndex !== null) onRetire(retireIndex);
                 setRetireIndex(null);
