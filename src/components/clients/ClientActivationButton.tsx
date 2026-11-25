@@ -47,10 +47,16 @@ export function ClientActivationButton({ clientId, isActive, variant = "full" }:
         <Button
           type="button"
           size="sm"
-          // Activar es la acción principal (morado). Desactivar usa el gris del avatar de la cabecera
-          // (bg-accent), que se distingue del fondo oscuro, a diferencia de outline.
-          variant={next ? "default" : "ghost"}
-          className={next ? undefined : "bg-accent text-accent-foreground hover:bg-accent/80"}
+          // Activar es la acción principal (morado). Desactivar es secundaria y va en outline (1116-237, feedback
+          // de UI: el gris relleno se leía apagado); en la ficha queda junto a Cancelar y Guardar.
+          variant={next ? "default" : "outline"}
+          // Outline en rojo: es una acción con consecuencias (bloquea encargos nuevos) y no debe confundirse con
+          // Cancelar, que también es un botón con borde.
+          className={
+            next
+              ? undefined
+              : "min-h-[44px] border-destructive/60 text-destructive hover:border-destructive hover:bg-destructive/10 hover:text-destructive sm:min-h-0"
+          }
           disabled={setActive.isPending}
           // En la lista la fila entera navega a la ficha: el clic del botón no debe llegar a ella.
           onClick={(event) => event.stopPropagation()}

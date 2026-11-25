@@ -843,7 +843,64 @@
     "clientEngagements": "Client Engagements",
     "noEngagements": "No engagements for this client",
     "cannotDeleteTooltip": "To delete this client, all associated engagements must be deleted first.",
-    "cannotDelete": "Cannot delete this client"
+    "cannotDelete": "Cannot delete this client",
+    "relation": {
+      "title": "Related client",
+      "parent": "Related client",
+      "parentPlaceholder": "No related client",
+      "searchPlaceholder": "Search client...",
+      "noResults": "No clients found",
+      "type": "This client is…",
+      "typePlaceholder": "Select the type",
+      "types": {
+        "proyecto_de": "Project of",
+        "sucursal_de": "Branch of",
+        "administrado_por": "Managed by"
+      },
+      "hint": "Indicate whether this client depends on another one: a project, a branch, or a client managed by another.",
+      "thisClient": "This client",
+      "summary": {
+        "proyecto_de": "{{client}} is a project of {{parent}}.",
+        "sucursal_de": "{{client}} is a branch of {{parent}}.",
+        "administrado_por": "{{client}} is managed by {{parent}}."
+      },
+      "clear": "Remove relationship",
+      "none": "This client has no related client.",
+      "unavailable": "Related client (unavailable)",
+      "pairRequired": "Choose both the related client and the relationship type, or leave both empty.",
+      "errors": {
+        "self": "A client cannot be related to itself.",
+        "cycle": "That relationship would create a cycle: the selected client already depends on this client.",
+        "invalid": "The relationship is not valid. Check the selected client and type (a trust cannot be a branch)."
+      }
+    },
+    "contacts": {
+      "title": "Contacts",
+      "hint": "General: the engagement contact. Collections: the finance contact who is asked for payment. There must be at least one of each type.",
+      "add": "Add contact",
+      "edit": "Edit",
+      "retire": "Retire",
+      "reactivate": "Reactivate",
+      "empty": "This client has no contacts yet.",
+      "type": "Type",
+      "typeGeneral": "General",
+      "typeCobranza": "Collections",
+      "name": "Name",
+      "email": "Email",
+      "phone": "Phone",
+      "actions": "Actions",
+      "dialogAddTitle": "Add contact",
+      "dialogEditTitle": "Edit contact",
+      "dialogDescription": "The change is saved together with the client record, using the Save button.",
+      "accept": "OK",
+      "retireConfirmTitle": "Retire {{name}}?",
+      "retireConfirmDescription": "The contact will no longer appear in the client record, the payment plan or Collections. It is not deleted: an administrator can reactivate it.",
+      "retireCollectionsSwitch": "Collections will show {{name}} instead.",
+      "lastOfType": "This is the only contact of this type. Add another one before retiring it.",
+      "retiredTitle": "Retired contacts ({{count}})",
+      "retiredEmpty": "There are no retired contacts.",
+      "unsavedHint": "Contact changes are saved with the Save button."
+    }
   },
   "engagement": {
     "clientPendingActivation": "The selected client is pending activation or inactive. Collections or Accounting must activate it before the engagement is created.",
@@ -2492,6 +2549,7 @@
     "emailInvalid": "Invalid email",
     "contactGeneralRequired": "The client contact is required",
     "contactCobranzaRequired": "The collections contact is required",
+    "contactNameRequired": "The contact name is required",
     "societyRequired": "Society is required",
     "practiceRequired": "Practice is required",
     "categoryRequired": "Category is required",

@@ -569,6 +569,8 @@ assert_suite supabase/tests/trigger-0923-198-engagement-start-date-floor.sql 'ST
 assert_suite supabase/tests/rpc-1028-213-risks.sql 'RISKS RPC 1028-213: ALL CHECKS PASSED'
 assert_suite supabase/tests/rls-1028-213-work-order-scope.sql 'WO SCOPE 1028-213: ALL CHECKS PASSED'
 assert_suite supabase/tests/rls-1028-211-client-activation.sql 'CLIENT ACTIVATION 1028-211: ALL CHECKS PASSED'
+# 1116-237: cliente relacionado (par, ciclos, permisos) y contactos (retirar, reactivar, rollback) desde la ficha.
+assert_suite supabase/tests/rpc-1116-237-client-relations.sql 'CLIENT RELATIONS 1116-237: ALL CHECKS PASSED'
 # 1110-220 (plan_v3): solo Talento Humano y Sistemas crean y escriben lo administrativo; Contabilidad, Riesgos y Jefe de
 # Secretaría son candidatos a Gerente y solo aprueban y miran. Va después de D1 (estado definitivo).
 assert_suite supabase/tests/rls-1110-220-role-permissions.sql '1110-220 ROLES: ALL CHECKS PASSED'

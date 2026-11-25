@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { useForm } from "react-hook-form";
+import { useFieldArray, useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
 import { useTranslation } from "react-i18next";
@@ -49,28 +49,27 @@ import { toast } from "sonner";
 import { Info, Trash2 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { useClientContacts, firstContactOfType } from "@/hooks/useClientContacts";
-
-export // Antes era z.string() sin validar: aceptaba cualquier texto. Se permiten dígitos y los
-// separadores de uso corriente (+ espacio guion paréntesis) y se exigen al menos 7 dígitos
-// reales, para que ni "abc" ni "(( ))" pasen. Vacío sigue siendo válido porque el teléfono es
-// opcional. Cobranzas Fase 5: se extrae para reutilizarlo en los dos contactos.
-const phoneSchema = z
-  .string()
-  .trim()
-  .max(20, "Phone cannot exceed 20 characters")
-  .refine((v) => v === "" || /^\+?[\d\s()-]+$/.test(v), {
-    message: "Phone can only contain digits and + - ( ) or spaces",
-  })
-  .refine((v) => v === "" || (v.match(/\d/g)?.length ?? 0) >= 7, {
-    message: "Phone must contain at least 7 digits",
-  })
-  .optional();
+import { useClientContacts, type ClientContact } from "@/hooks/useClientContacts";
+import { ClientContactsSection } from "@/components/clients/ClientContactsSection";
+import { ClientRelationshipSection } from "@/components/clients/ClientRelationshipSection";
+// 1116-237: phoneSchema vive ahora en clientContacts.ts (lo usa el diálogo de contacto).
+import { isUsableContact, PARENT_RELATIONSHIPS, type ContactDraft } from "@/components/clients/clientContacts";
 
 // Los mensajes de los contactos pasan por i18n: eran texto fijo en español (y el de formato de
 // correo en inglés), así que según qué fallara el formulario mezclaba idiomas. `t` por defecto
 // devuelve la clave, que es lo que ven los tests del schema.
 type Translate = (key: string) => string;
+
+// 1116-237: un contacto del borrador. El correo y el teléfono pueden venir vacíos de ETL; el diálogo exige
+// correo en lo que se agrega o edita, y el mínimo de abajo lo exige en uno de cada tipo.
+const contactItemSchema = z.object({
+  contact_id: z.string().optional(),
+  contact_type: z.enum(["general", "cobranza"]),
+  full_name: z.string(),
+  email: z.string(),
+  phone: z.string(),
+  created_at: z.string().optional(),
+});
 
 export const buildFormSchema = (t: Translate = (k) => k) => z.object({
   client_legal_name: z.string().min(1, "Client name is required"),
@@ -80,20 +79,36 @@ export const buildFormSchema = (t: Translate = (k) => k) => z.object({
     .max(15, t("validation.taxIdMax15"))
     .regex(/^\d+$/, "NIT must contain only digits (0–9)"),
   industry_id: z.string().optional(),
-  // Cobranzas Fase 5 (issue #352, decisiones Q20/Q52): el cliente pasa de UN contacto suelto a
-  // dos CONTACTOS con tipo, los dos obligatorios. El de cobranza (finanzas) es a quien se le
-  // reclama una factura, y casi nunca es el mismo que el contacto del encargo.
-  // El CORREO tambien es obligatorio en los dos (decision del operador 2026-10-20): el cobro se
-  // reclama por correo, asi que un contacto sin correo no sirve para lo unico que tiene que
-  // servir. El telefono sigue siendo opcional.
-  contact_general_name: z.string().trim().min(1, t("validation.contactGeneralRequired")),
-  contact_general_email: z.string().trim().min(1, t("validation.emailRequired")).email(t("validation.emailInvalid")),
-  contact_general_phone: phoneSchema,
-  contact_cobranza_name: z.string().trim().min(1, t("validation.contactCobranzaRequired")),
-  contact_cobranza_email: z.string().trim().min(1, t("validation.emailRequired")).email(t("validation.emailInvalid")),
-  contact_cobranza_phone: phoneSchema,
+  // Cobranzas Fase 5 (issue #352, decisiones Q20/Q52) + 1116-237: varios contactos por tipo, en una lista.
+  // Lo obligatorio es el conjunto: al menos uno general y uno de cobranza (finanzas), con nombre y correo
+  // (decisión del operador 2026-10-20: el cobro se reclama por correo). Es la misma regla de la RPC.
+  contacts: z.array(contactItemSchema),
+  // 1116-237: cliente relacionado. "" = sin relación; los dos van juntos.
+  parent_client_id: z.string(),
+  parent_relationship: z.union([z.enum(PARENT_RELATIONSHIPS), z.literal("")]),
   address: z.string().optional(),
   is_active: z.boolean(),
+}).superRefine((data, ctx) => {
+  const usable = (type: ContactDraft["contact_type"]) =>
+    // El cast: sin strictNullChecks, z.infer deja opcionales las claves del objeto.
+    (data.contacts as ContactDraft[]).some((c) => c.contact_type === type && isUsableContact(c));
+  if (!usable("general")) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["contacts"], message: t("validation.contactGeneralRequired") });
+  } else if (!usable("cobranza")) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["contacts"], message: t("validation.contactCobranzaRequired") });
+  }
+  if (!data.parent_client_id !== !data.parent_relationship) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["parent_relationship"], message: t("client.relation.pairRequired") });
+  }
+});
+
+const toDraft = (c: ClientContact): ContactDraft => ({
+  contact_id: c.contact_id,
+  contact_type: c.contact_type,
+  full_name: c.full_name,
+  email: c.email ?? "",
+  phone: c.phone ?? "",
+  ...(c.created_at ? { created_at: c.created_at } : {}),
 });
 
 export const formSchema = buildFormSchema();
@@ -111,9 +126,24 @@ interface ClientFormProps {
   onDirtyChange?: (dirty: boolean) => void;
   onCancel?: () => void;
   onSaveSuccess?: () => void;
+  /**
+   * 1116-237 (feedback de UI): id del <form> para que la página ponga Cancelar/Guardar en su cabecera, junto a
+   * Desactivar, con `<button form={formId}>`. Con él, el layout compacto no dibuja sus propios botones.
+   */
+  formId?: string;
+  /** Avisa si se está guardando, para el spinner del botón Guardar de la cabecera. */
+  onSavingChange?: (saving: boolean) => void;
 }
 
-export function ClientForm({ client, compact = false, onDirtyChange, onCancel, onSaveSuccess }: ClientFormProps) {
+export function ClientForm({
+  client,
+  compact = false,
+  onDirtyChange,
+  onCancel,
+  onSaveSuccess,
+  formId,
+  onSavingChange,
+}: ClientFormProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { can } = useAuthorization();
@@ -163,9 +193,13 @@ export function ClientForm({ client, compact = false, onDirtyChange, onCancel, o
   // La ficha y los contactos se guardan JUNTOS, en una transacción: si los contactos fallan,
   // no queda una ficha a medias (ver save_client_with_contacts).
   const saveClient = useSaveClientWithContacts();
-  const { data: clientContacts, isFetched: contactsFetched } = useClientContacts(client?.client_id);
-  const generalContact = firstContactOfType(clientContacts, "general");
-  const cobranzaContact = firstContactOfType(clientContacts, "cobranza");
+  // 1116-237: quien edita la ficha (admin) trae también los retirados, para verlos y reactivarlos.
+  const { data: clientContacts, isFetched: contactsFetched } = useClientContacts(client?.client_id, {
+    includeInactive: isEdit && canSave,
+  });
+  // Los retirados no son parte del formulario: no viajan al guardar (la RPC los deja inactivos por no venir).
+  // Reactivar uno lo devuelve a `contacts`, con su contact_id.
+  const [retiredContacts, setRetiredContacts] = useState<ContactDraft[]>([]);
   const deleteMutation = useDeleteClient();
 
   const { data: engagementCount } = useQuery({
@@ -189,16 +223,19 @@ export function ClientForm({ client, compact = false, onDirtyChange, onCancel, o
       client_legal_name: "",
       tax_id: "",
       industry_id: "",
-      contact_general_name: "",
-      contact_general_email: "",
-      contact_general_phone: "",
-      contact_cobranza_name: "",
-      contact_cobranza_email: "",
-      contact_cobranza_phone: "",
+      contacts: [],
+      parent_client_id: "",
+      parent_relationship: "",
       address: "",
       is_active: canActivate,
     },
   });
+  // keyName propio: el `id` por defecto de useFieldArray pisaría cualquier campo `id` del ítem; con
+  // `_key` el contact_id viaja intacto.
+  const contactsArray = useFieldArray({ control: form.control, name: "contacts", keyName: "_key" });
+  const watchedContacts = form.watch("contacts") as ContactDraft[];
+  const watchedParentId = form.watch("parent_client_id");
+  const watchedRelationship = form.watch("parent_relationship");
 
   // Se carga la ficha cuando llegaron el cliente Y sus contactos. Los contactos vienen en otra
   // consulta que casi siempre llega después: antes el formulario se reseteaba dos veces, y si en
@@ -212,21 +249,21 @@ export function ClientForm({ client, compact = false, onDirtyChange, onCancel, o
         client_legal_name: client.client_legal_name,
         tax_id: client.tax_id,
         industry_id: client.industry_id || "",
-        // Cobranzas Fase 5: los contactos ya no son columnas de `clients`, llegan de
-        // client_contacts. Se toma el primer activo de cada tipo: puede haber varios (Q52),
-        // pero el formulario edita el principal de cada uno.
-        contact_general_name: generalContact?.full_name ?? "",
-        contact_general_email: generalContact?.email ?? "",
-        contact_general_phone: generalContact?.phone ?? "",
-        contact_cobranza_name: cobranzaContact?.full_name ?? "",
-        contact_cobranza_email: cobranzaContact?.email ?? "",
-        contact_cobranza_phone: cobranzaContact?.phone ?? "",
+        // 1116-237: TODOS los contactos activos entran a la lista (antes solo el primero de cada tipo).
+        contacts: (clientContacts ?? []).filter((c) => c.is_active).map(toDraft),
+        parent_client_id: client.parent_client_id ?? "",
+        parent_relationship: client.parent_relationship ?? "",
         address: client.address || "",
         is_active: client.is_active,
       });
+      setRetiredContacts((clientContacts ?? []).filter((c) => !c.is_active).map(toDraft));
       setLoaded(true);
     }
-  }, [client, form, contactsFetched, loaded, generalContact, cobranzaContact]);
+  }, [client, form, contactsFetched, loaded, clientContacts]);
+
+  useEffect(() => {
+    onSavingChange?.(saveClient.isPending);
+  }, [saveClient.isPending, onSavingChange]);
 
   // Report dirty state to parent
   const { isDirty } = form.formState;
@@ -250,6 +287,11 @@ export function ClientForm({ client, compact = false, onDirtyChange, onCancel, o
     // calcula `dirtyFields` si se leyó en el render (mismo criterio que 0923-198).
     const nextIndustryId = data.industry_id || null;
     const industryChanged = isNew || nextIndustryId !== (client?.industry_id ?? null);
+    const nextParentId = data.parent_client_id || null;
+    const nextRelationship = data.parent_relationship || null;
+    const relationChanged = isNew
+      ? nextParentId !== null
+      : nextParentId !== (client?.parent_client_id ?? null) || nextRelationship !== (client?.parent_relationship ?? null);
 
     const payload = {
       client_legal_name: trimmedName,
@@ -260,45 +302,21 @@ export function ClientForm({ client, compact = false, onDirtyChange, onCancel, o
       // (set_client_active) y el formulario no se recarga mientras tiene cambios: si mandara is_active,
       // un guardado posterior revertiría en silencio esa activación. Clave ausente = la RPC conserva.
       ...(isNew ? { is_active: data.is_active } : {}),
+      // 1116-237: el cliente relacionado, con la misma regla que industry_id. Se manda el par solo si cambió:
+      // una clave ausente conserva lo guardado (p. ej. lo que cargó ETL) y null lo quita.
+      ...(relationChanged ? { parent_client_id: nextParentId, parent_relationship: nextRelationship } : {}),
     };
 
-    // Cobranzas Fase 5: los contactos se guardan aparte, con su propia RPC, que valida el
-    // mínimo de uno activo por tipo. Van DESPUÉS de la ficha porque al crear hace falta el
-    // client_id que devuelve el alta.
-    const contactsPayload = [
-      {
-        contact_id: generalContact?.contact_id,
-        contact_type: "general" as const,
-        full_name: data.contact_general_name,
-        email: data.contact_general_email,
-        phone: data.contact_general_phone,
-      },
-      {
-        contact_id: cobranzaContact?.contact_id,
-        contact_type: "cobranza" as const,
-        full_name: data.contact_cobranza_name,
-        email: data.contact_cobranza_email,
-        phone: data.contact_cobranza_phone,
-      },
-      // El resto de los contactos activos viaja SIN TOCAR. El formulario edita uno de cada
-      // tipo, pero el modelo admite varios (Q52), y la RPC desactiva todo contacto activo que
-      // no venga en la lista: sin esto, guardar la ficha —para corregir una dirección, por
-      // ejemplo— borraba en silencio un segundo contacto de cobranza.
-      ...(clientContacts ?? [])
-        .filter(
-          (c) =>
-            c.is_active &&
-            c.contact_id !== generalContact?.contact_id &&
-            c.contact_id !== cobranzaContact?.contact_id,
-        )
-        .map((c) => ({
-          contact_id: c.contact_id,
-          contact_type: c.contact_type,
-          full_name: c.full_name,
-          email: c.email,
-          phone: c.phone,
-        })),
-    ];
+    // La lista COMPLETA de contactos activos del borrador. La RPC desactiva todo contacto activo que no venga
+    // (así se retira uno) y reactiva el inactivo que vuelve con su contact_id. Sin paginación ni filtros en la
+    // lista, nada visible puede quedar fuera de este payload.
+    const contactsPayload = data.contacts.map((c) => ({
+      ...(c.contact_id ? { contact_id: c.contact_id } : {}),
+      contact_type: c.contact_type,
+      full_name: c.full_name,
+      email: c.email,
+      phone: c.phone,
+    }));
 
     try {
       await saveClient.mutateAsync({
@@ -341,22 +359,80 @@ export function ClientForm({ client, compact = false, onDirtyChange, onCancel, o
     }
   };
 
+  // 1116-237: las dos secciones nuevas, iguales en el layout de edición y en el de alta. Todo cambio pasa por
+  // el formulario (shouldDirty), así el aviso de salir con cambios cubre también contactos y relación.
+  const contactsError = (form.formState.errors.contacts as { message?: string } | undefined)?.message
+    ?? form.formState.errors.contacts?.root?.message;
+  const relationSection = (
+    <ClientRelationshipSection
+      clientId={client?.client_id}
+      clientName={(form.watch("client_legal_name") ?? "").trim() || client?.client_legal_name}
+      parentClientId={watchedParentId}
+      relationship={watchedRelationship}
+      readOnly={readOnly}
+      error={form.formState.errors.parent_relationship?.message}
+      onParentChange={(id) => form.setValue("parent_client_id", id, { shouldDirty: true, shouldValidate: form.formState.isSubmitted })}
+      onRelationshipChange={(r) => form.setValue("parent_relationship", r, { shouldDirty: true, shouldValidate: form.formState.isSubmitted })}
+      onClear={() => {
+        form.setValue("parent_client_id", "", { shouldDirty: true });
+        form.setValue("parent_relationship", "", { shouldDirty: true, shouldValidate: form.formState.isSubmitted });
+      }}
+    />
+  );
+  const revalidateContacts = () => {
+    if (form.formState.isSubmitted) void form.trigger("contacts");
+  };
+  const contactsSection = (
+    <ClientContactsSection
+      contacts={watchedContacts}
+      retired={retiredContacts}
+      readOnly={readOnly}
+      showRetired={canSave}
+      error={contactsError}
+      onAdd={(c) => {
+        contactsArray.append({ ...c });
+        revalidateContacts();
+      }}
+      onUpdate={(index, c) => {
+        contactsArray.update(index, { ...watchedContacts[index], ...c });
+        revalidateContacts();
+      }}
+      onRetire={(index) => {
+        const retired = watchedContacts[index];
+        contactsArray.remove(index);
+        // Uno que nunca se guardó no tiene nada que reactivar: solo desaparece.
+        if (retired.contact_id) setRetiredContacts((prev) => [...prev, retired]);
+        revalidateContacts();
+      }}
+      onReactivate={(retiredIndex) => {
+        const back = retiredContacts[retiredIndex];
+        setRetiredContacts((prev) => prev.filter((_, i) => i !== retiredIndex));
+        contactsArray.append({ ...back });
+        revalidateContacts();
+      }}
+    />
+  );
+
   // Compact layout for edit page with engagement list
   if (compact) {
     return (
-      <div className="bg-card rounded-lg border border-border p-4">
+      // 1116-237 (feedback de UI): cada sección es una tarjeta propia (datos, relación, contactos), separadas, en vez
+      // de un solo recuadro con todo pegado.
+      <div>
         <Form {...form}>
-          <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-3">
+          <form id={formId} onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
             <fieldset disabled={!loaded} className="contents">
             {readOnly && (
               // Recuadro propio y no <Alert>: el Alert fija el ícono a top-4 y, con el texto chico de este layout,
               // el ícono quedaba debajo de la línea.
-              <div role="note" className="flex items-center gap-2 rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+              <div role="note" className="flex items-center gap-2 rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground mb-4">
                 <Info className="h-4 w-4 shrink-0" aria-hidden="true" />
                 <span>{t("client.readOnlyNotice")}{canActivate && !client?.is_active ? ` ${t("client.readOnlyActivateHint")}` : ""}</span>
               </div>
             )}
             <fieldset disabled={readOnly} className="contents">
+            <section className="space-y-3 rounded-lg border border-border bg-card p-4 mb-4" aria-labelledby="client-basic-title">
+            <h3 id="client-basic-title" className="text-sm font-semibold">{t("common.basicInfo")}</h3>
             <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
               <FormField
                 control={form.control}
@@ -422,90 +498,8 @@ export function ClientForm({ client, compact = false, onDirtyChange, onCancel, o
               {/* 1028-211: en la ficha (este layout es el de edición) el estado no se edita aquí: lo muestra
                   la etiqueta "Pendiente de activación" de la cabecera y lo cambia el botón Activar/Desactivar
                   (ClientEdit). Un switch además duplicaba el control, y deshabilitado parecía roto. */}
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-              {/* Cobranzas Fase 5 (issue #352): dos contactos con tipo, los dos
-                  obligatorios. El de cobranza es el de finanzas — a quien se le reclama
-                  una factura — y casi nunca es el mismo que el contacto del encargo. */}
-              <FormField
-                control={form.control}
-                name="contact_general_name"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel className="text-xs">{t("client.contactGeneralName")} *</FormLabel>
-                    <FormControl>
-                      <Input className="h-8 text-sm" placeholder={t("client.placeholderContactName")} {...field} />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              <FormField
-                control={form.control}
-                name="contact_general_email"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel className="text-xs">{t("client.contactGeneralEmail")} *</FormLabel>
-                    <FormControl>
-                      <Input className="h-8 text-sm" type="email" placeholder={t("client.placeholderEmail")} {...field} />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              <FormField
-                control={form.control}
-                name="contact_general_phone"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel className="text-xs">{t("client.contactGeneralPhone")}</FormLabel>
-                    <FormControl>
-                      <Input className="h-8 text-sm" inputMode="tel" placeholder="+591 12345678" {...field} />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              <FormField
-                control={form.control}
-                name="contact_cobranza_name"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel className="text-xs">{t("client.contactCobranzaName")} *</FormLabel>
-                    <FormControl>
-                      <Input className="h-8 text-sm" placeholder={t("client.placeholderContactName")} {...field} />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              <FormField
-                control={form.control}
-                name="contact_cobranza_email"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel className="text-xs">{t("client.contactCobranzaEmail")} *</FormLabel>
-                    <FormControl>
-                      <Input className="h-8 text-sm" type="email" placeholder={t("client.placeholderEmail")} {...field} />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              <FormField
-                control={form.control}
-                name="contact_cobranza_phone"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel className="text-xs">{t("client.contactCobranzaPhone")}</FormLabel>
-                    <FormControl>
-                      <Input className="h-8 text-sm" inputMode="tel" placeholder="+591 12345678" {...field} />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
+              {/* 1116-237: los contactos dejaron la grilla y pasaron a su propia lista, abajo; la dirección
+                  ocupa la cuarta columna de los datos básicos. */}
               <FormField
                 control={form.control}
                 name="address"
@@ -521,7 +515,14 @@ export function ClientForm({ client, compact = false, onDirtyChange, onCancel, o
               />
             </div>
 
+            </section>
+
+            {relationSection}
+
+            {contactsSection}
+
             </fieldset>
+            {!formId && (
             <div className="flex justify-end gap-2 pt-2">
               <Button type="button" variant="cancel" size="sm" onClick={() => onCancel ? onCancel() : navigate("/clients")}>
                 {t("common.cancel")}
@@ -537,6 +538,7 @@ export function ClientForm({ client, compact = false, onDirtyChange, onCancel, o
                 </LoadingButton>
               )}
             </div>
+            )}
             </fieldset>
           </form>
         </Form>
@@ -696,91 +698,11 @@ export function ClientForm({ client, compact = false, onDirtyChange, onCancel, o
               </div>
             </div>
 
+            {relationSection}
+
             <div className="space-y-4">
               <h3 className="font-medium text-lg">{t("common.contactInfo")}</h3>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              {/* Cobranzas Fase 5 (issue #352): dos contactos con tipo, los dos
-                  obligatorios. El de cobranza es el de finanzas — a quien se le reclama
-                  una factura — y casi nunca es el mismo que el contacto del encargo. */}
-              <FormField
-                control={form.control}
-                name="contact_general_name"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t("client.contactGeneralName")} *</FormLabel>
-                    <FormControl>
-                      <Input placeholder={t("client.placeholderContactName")} {...field} />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              <FormField
-                control={form.control}
-                name="contact_general_email"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t("client.contactGeneralEmail")} *</FormLabel>
-                    <FormControl>
-                      <Input type="email" placeholder={t("client.placeholderEmail")} {...field} />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              <FormField
-                control={form.control}
-                name="contact_general_phone"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t("client.contactGeneralPhone")}</FormLabel>
-                    <FormControl>
-                      <Input inputMode="tel" placeholder="+591 12345678" {...field} />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              <FormField
-                control={form.control}
-                name="contact_cobranza_name"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t("client.contactCobranzaName")} *</FormLabel>
-                    <FormControl>
-                      <Input placeholder={t("client.placeholderContactName")} {...field} />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              <FormField
-                control={form.control}
-                name="contact_cobranza_email"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t("client.contactCobranzaEmail")} *</FormLabel>
-                    <FormControl>
-                      <Input type="email" placeholder={t("client.placeholderEmail")} {...field} />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              <FormField
-                control={form.control}
-                name="contact_cobranza_phone"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t("client.contactCobranzaPhone")}</FormLabel>
-                    <FormControl>
-                      <Input inputMode="tel" placeholder="+591 12345678" {...field} />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              </div>
+              {contactsSection}
 
               <FormField
                 control={form.control}

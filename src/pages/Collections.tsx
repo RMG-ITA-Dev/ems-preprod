@@ -317,13 +317,17 @@ export default function Collections() {
       <span className="text-warning">{t("collections.noContact")}</span>
     );
 
-  const renderRow = (row: CollectionsRow) => (
+  // 1116-237 (feedback de UI): con agrupado, las filas de un grupo llevan la misma franja a la izquierda que su
+  // encabezado y van sangradas, para que se lea la jerarquía grupo -> cuotas y no una lista plana.
+  const renderRow = (row: CollectionsRow, inGroup = false) => (
     <TableRow
       key={row.installment_id}
       className="cursor-pointer hover:bg-muted/30"
       onClick={() => navigate(`/work-orders/${row.wo_id}`)}
     >
-      <TableCell className="font-medium">{row.client_legal_name}</TableCell>
+      <TableCell className={cn("font-medium", inGroup && "border-l-4 border-l-primary/30 pl-6")}>
+        {row.client_legal_name}
+      </TableCell>
       <TableCell className="text-sm">
         <div>{row.engagement_code ?? "—"}</div>
         <div className="text-xs text-muted-foreground">{row.engagement_name}</div>
@@ -593,8 +597,8 @@ export default function Collections() {
               <div className="space-y-2">
                 {grouped
                   ? grouped.map(([key, group]) => (
-                      <div key={`group-${key}`} className="space-y-2">
-                        <p className="pt-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                      <div key={`group-${key}`} className="space-y-2 rounded-md border-l-4 border-l-primary/60 bg-primary/5 p-2">
+                        <p className="text-xs font-semibold uppercase tracking-wide text-primary">
                           {group.label} · {t("collections.groupRowCount", { count: group.rows.length })}
                         </p>
                         {group.rows.map(renderCard)}
@@ -620,20 +624,29 @@ export default function Collections() {
                   </TableHeader>
                   <TableBody>
                     {grouped
-                      ? grouped.map(([key, group]) => (
+                      ? grouped.map(([key, group], groupIndex) => (
                           <React.Fragment key={`group-${key}`}>
-                            <TableRow className="bg-muted/40 hover:bg-muted/40">
-                              <TableCell colSpan={9} className="py-2 text-xs font-semibold uppercase tracking-wide">
+                            {/* Separación entre grupos: una fila vacía sin borde, para que cada grupo se lea como un bloque. */}
+                            {groupIndex > 0 && (
+                              <TableRow aria-hidden="true" className="border-0 hover:bg-transparent">
+                                <TableCell colSpan={9} className="h-3 p-0" />
+                              </TableRow>
+                            )}
+                            <TableRow className="bg-primary/10 hover:bg-primary/10">
+                              <TableCell
+                                colSpan={9}
+                                className="border-l-4 border-l-primary py-2 text-xs font-semibold uppercase tracking-wide text-primary"
+                              >
                                 {/* "· 3" suelto se lee como el número de algo, no como un
                                     conteo — y al lado de la columna "Cuota", que lleva el
                                     número de cuota, la confusión es inmediata. */}
                                 {group.label} · {t("collections.groupRowCount", { count: group.rows.length })}
                               </TableCell>
                             </TableRow>
-                            {group.rows.map(renderRow)}
+                            {group.rows.map((row) => renderRow(row, true))}
                           </React.Fragment>
                         ))
-                      : rows.map(renderRow)}
+                      : rows.map((row) => renderRow(row))}
                   </TableBody>
                 </Table>
               </div>

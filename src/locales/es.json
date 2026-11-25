@@ -843,7 +843,64 @@
     "clientEngagements": "Encargos del Cliente",
     "noEngagements": "Sin encargos para este cliente",
     "cannotDeleteTooltip": "Para eliminar este cliente, primero debe eliminar todos los encargos asociados.",
-    "cannotDelete": "No se puede eliminar este cliente"
+    "cannotDelete": "No se puede eliminar este cliente",
+    "relation": {
+      "title": "Cliente relacionado",
+      "parent": "Cliente relacionado",
+      "parentPlaceholder": "Sin cliente relacionado",
+      "searchPlaceholder": "Buscar cliente...",
+      "noResults": "No se encontraron clientes",
+      "type": "Este cliente es…",
+      "typePlaceholder": "Seleccionar el tipo",
+      "types": {
+        "proyecto_de": "Proyecto de",
+        "sucursal_de": "Sucursal de",
+        "administrado_por": "Administrado por"
+      },
+      "hint": "Indique si este cliente depende de otro: un proyecto, una sucursal o un cliente administrado por otro.",
+      "thisClient": "Este cliente",
+      "summary": {
+        "proyecto_de": "{{client}} es un proyecto de {{parent}}.",
+        "sucursal_de": "{{client}} es una sucursal de {{parent}}.",
+        "administrado_por": "{{client}} es administrado por {{parent}}."
+      },
+      "clear": "Quitar relación",
+      "none": "Este cliente no tiene un cliente relacionado.",
+      "unavailable": "Cliente relacionado (no disponible)",
+      "pairRequired": "Elija el cliente relacionado y el tipo de relación, o deje los dos vacíos.",
+      "errors": {
+        "self": "Un cliente no puede relacionarse consigo mismo.",
+        "cycle": "Esa relación formaría un ciclo: el cliente elegido ya depende de este cliente.",
+        "invalid": "La relación no es válida. Revise el cliente y el tipo elegidos (un fideicomiso no puede ser sucursal)."
+      }
+    },
+    "contacts": {
+      "title": "Contactos",
+      "hint": "General: el contacto del encargo. Cobranza: el de finanzas, a quien se reclaman las facturas. Debe haber al menos uno de cada tipo.",
+      "add": "Agregar contacto",
+      "edit": "Editar",
+      "retire": "Retirar",
+      "reactivate": "Reactivar",
+      "empty": "Este cliente todavía no tiene contactos.",
+      "type": "Tipo",
+      "typeGeneral": "General",
+      "typeCobranza": "Cobranza",
+      "name": "Nombre",
+      "email": "Correo",
+      "phone": "Teléfono",
+      "actions": "Acciones",
+      "dialogAddTitle": "Agregar contacto",
+      "dialogEditTitle": "Editar contacto",
+      "dialogDescription": "El cambio se guarda junto con la ficha, con el botón Guardar.",
+      "accept": "Aceptar",
+      "retireConfirmTitle": "¿Retirar a {{name}}?",
+      "retireConfirmDescription": "El contacto deja de aparecer en la ficha, en el plan de pagos y en Cobranzas. No se borra: un administrador puede reactivarlo.",
+      "retireCollectionsSwitch": "Cobranzas pasará a mostrar a {{name}}.",
+      "lastOfType": "Es el único contacto de este tipo. Agregue otro antes de retirarlo.",
+      "retiredTitle": "Contactos retirados ({{count}})",
+      "retiredEmpty": "No hay contactos retirados.",
+      "unsavedHint": "Los cambios en los contactos se guardan con el botón Guardar."
+    }
   },
   "engagement": {
     "clientPendingActivation": "El cliente elegido está pendiente de activación o inactivo. Cobranzas o Contabilidad deben activarlo antes de crear el encargo.",
@@ -2492,6 +2549,7 @@
     "emailInvalid": "Correo electrónico inválido",
     "contactGeneralRequired": "El contacto del cliente es obligatorio",
     "contactCobranzaRequired": "El contacto de cobranza es obligatorio",
+    "contactNameRequired": "El nombre del contacto es obligatorio",
     "societyRequired": "La sociedad es requerida",
     "practiceRequired": "La práctica es requerida",
     "categoryRequired": "La categoría es requerida",

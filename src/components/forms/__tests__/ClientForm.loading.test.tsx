@@ -16,8 +16,11 @@ vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: "es" } }),
 }));
 
+const stableIndustries: never[] = [];
+const stableDirectory = { data: [], isLoading: false };
 vi.mock("@/hooks/useEmsData", () => ({
-  useIndustries: () => ({ data: [] }),
+  useIndustries: () => ({ data: stableIndustries }),
+  useClientDirectory: () => stableDirectory,
 }));
 
 vi.mock("@/hooks/mutations", () => ({
@@ -92,6 +95,24 @@ describe("ClientForm — carga de la ficha en edición", () => {
     const nombre = document.querySelector('input[name="client_legal_name"]') as HTMLInputElement;
     expect(nombre).not.toBeDisabled();
     expect(nombre.value).toBe("Cliente Uno");
-    expect(screen.getByDisplayValue("luis@x.com")).toBeInTheDocument();
+    // 1116-237: los contactos se ven en la lista, todos los activos.
+    expect(screen.getByText("luis@x.com")).toBeInTheDocument();
+    expect(screen.getAllByTestId("client-contact-row")).toHaveLength(2);
+  });
+
+  it("lista TODOS los contactos activos, no solo el primero de cada tipo (1116-237)", () => {
+    const { rerender } = renderForm();
+    contactsState = {
+      isFetched: true,
+      data: [
+        { contact_id: "g", client_id: "c-1", contact_type: "general", full_name: "Ana", email: "ana@x.com", phone: null, is_active: true },
+        { contact_id: "k", client_id: "c-1", contact_type: "cobranza", full_name: "Luis", email: "luis@x.com", phone: null, is_active: true },
+        { contact_id: "k2", client_id: "c-1", contact_type: "cobranza", full_name: "Marta", email: "marta@x.com", phone: "77712345", is_active: true },
+      ],
+    };
+    rerender(tree());
+    expect(screen.getAllByTestId("client-contact-row")).toHaveLength(3);
+    expect(screen.getByText("Marta")).toBeInTheDocument();
+    expect(screen.getByText("77712345")).toBeInTheDocument();
   });
 });

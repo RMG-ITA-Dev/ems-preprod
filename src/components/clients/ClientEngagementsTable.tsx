@@ -206,8 +206,9 @@ export function ClientEngagementsTable({ clientId, clientActive = true }: Client
   return (
     <div className="flex flex-col h-full">
       {/* Header with filters */}
-      <div className="flex items-center gap-3 mb-3">
-        <h3 className="font-medium text-base">{t("client.clientEngagements")}</h3>
+      {/* 1116-237: flex-wrap para que los filtros bajen de línea en pantallas angostas en vez de desbordar. */}
+      <div className="flex flex-wrap items-center gap-3 mb-3">
+        <h3 className="text-sm font-semibold">{t("client.clientEngagements")}</h3>
         <div className="flex-1" />
         <Input
           placeholder={t("common.search")}

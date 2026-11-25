@@ -8,7 +8,22 @@ import i18n from "@/i18n";
 // 1028-211: NIT y razón social ya no son únicos (ETL retiró clients_unique_tax_id_key y
 // clients_client_legal_name_unique), así que no hay 23505 de cliente que traducir. Cualquier otro
 // error —incluido un 23505 de otra tabla, como client_contacts— va al manejador genérico.
+//
+// 1116-237: los rechazos del cliente relacionado (trg_clients_parent_graph) llegan con un código estable en el
+// mensaje y tienen su propio texto; sin esto se verían como un error genérico de restricción.
+const RELATION_ERROR_KEYS: Array<[string, string]> = [
+  ["CLIENT_RELATION_SELF", "client.relation.errors.self"],
+  ["CLIENT_RELATION_CYCLE", "client.relation.errors.cycle"],
+  ["CLIENT_RELATION_INVALID", "client.relation.errors.invalid"],
+];
+
 function handleClientError(error: Error, operation: string) {
+  const message = error?.message ?? "";
+  const relationKey = RELATION_ERROR_KEYS.find(([code]) => message.includes(code))?.[1];
+  if (relationKey) {
+    toast.error(i18n.t(relationKey));
+    return;
+  }
   createMutationErrorHandler(operation)(error);
 }
 
@@ -176,6 +191,9 @@ export function useSaveClientWithContacts() {
         industry_id?: string | null;
         address?: string;
         is_active?: boolean;
+        // 1116-237: el cliente relacionado. Ausente conserva lo guardado; null lo quita. Viajan juntos.
+        parent_client_id?: string | null;
+        parent_relationship?: "proyecto_de" | "sucursal_de" | "administrado_por" | null;
       };
       contacts: Array<{
         contact_id?: string;
@@ -197,6 +215,11 @@ export function useSaveClientWithContacts() {
     onSuccess: (_d, v) => {
       queryClient.invalidateQueries({ queryKey: ["clients"] });
       queryClient.invalidateQueries({ queryKey: ["client_contacts", v.clientId] });
+      // 1116-237: la ficha lee ['clients_full'] (relación incluida); el plan de pagos y la cartera de Cobranzas
+      // muestran los contactos, que pudieron cambiar o retirarse.
+      queryClient.invalidateQueries({ queryKey: ["clients_full"] });
+      queryClient.invalidateQueries({ queryKey: ["wo_client_contacts"] });
+      queryClient.invalidateQueries({ queryKey: ["collections"] });
       toast.success(
         i18n.t(v.isNew ? "messages.createSuccess" : "messages.updateSuccess", { entity: i18n.t("entities.client") }),
       );
