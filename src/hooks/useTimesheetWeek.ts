@@ -60,6 +60,8 @@ export interface ActivityCode {
 export interface TimesheetWeekData {
   period: TimesheetPeriod | null;
   entries: TimeEntry[];
+  /** Las horas se están recargando (tras un autoguardado): «Enviar semana» espera a que lleguen. */
+  isRefreshingEntries: boolean;
   engagements: ApprovedEngagement[];
   activities: ActivityCode[];
   /**
