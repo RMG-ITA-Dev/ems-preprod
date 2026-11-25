@@ -310,7 +310,10 @@ export function TimesheetGrid({
       const queued = queuedSavesRef.current.get(cellKey);
       if (queued) {
         queuedSavesRef.current.delete(cellKey);
-        void saveCellRef.current(queued, cellKey, nextEntryId);
+        // El id creado solo vale para el mismo par: si la fila cambió de encargo/actividad entretanto, se usaría el
+        // id del par viejo y las horas quedarían ahí (un guardado con id solo actualiza horas).
+        const samePair = queued.engagementId === engagementId && queued.activityId === effectiveActivityId;
+        void saveCellRef.current(queued, cellKey, samePair ? nextEntryId : undefined);
       }
     }
   };
@@ -629,7 +632,12 @@ export function TimesheetGrid({
             const queued = queuedSavesRef.current.get(k);
             if (!queued) return;
             queuedSavesRef.current.delete(k);
-            void saveCellRef.current(queued, k, batchEntryIds.has(k) ? batchEntryIds.get(k) : undefined);
+            const batchCell = cellsToSave.find((c) => c.cellKey === k);
+            const samePair =
+              !!batchCell &&
+              queued.engagementId === batchCell.params.engagementId &&
+              queued.activityId === batchCell.params.activityId;
+            void saveCellRef.current(queued, k, samePair && batchEntryIds.has(k) ? batchEntryIds.get(k) : undefined);
           });
         }
       };
@@ -1113,6 +1121,9 @@ export function TimesheetGrid({
               const rowApproval = getApprovalStatus(row.engagementId, row.activityId);
               const isRowApproved = rowApproval?.status === "approved";
               const isRowLocked = isLocked || isRowApproved;
+              // Mientras una celda de la fila se guarda, su par (encargo/actividad) no cambia: la hora recién creada
+              // quedaría en el par viejo (al cambiar la actividad se mueven solo las horas con id ya conocido).
+              const isRowSaving = rowSaveState(row.uid) === "saving";
               // 0827-184 review#15: the Select preserves row.activityId for display even when it
               // no longer matches the engagement's funcion/practica (e.g. stale cross-practica
               // activity, or funcion reset to null), so an editable row can look "selected" while
@@ -1141,7 +1152,7 @@ export function TimesheetGrid({
                       engagements={availableEngagements}
                       value={row.engagementId}
                       onValueChange={(val) => handleEngagementChange(row.id, val)}
-                      disabled={isRowLocked}
+                      disabled={isRowLocked || isRowSaving}
                       placeholder={t("timesheet.selectEngagement")}
                       assignedEngagementIds={assignedEngagementIds}
                       pinnedEngagementId={holidayEngagementId}
@@ -1155,6 +1166,7 @@ export function TimesheetGrid({
                     onValueChange={(val) => handleActivityChange(row.id, val)}
                     disabled={
                       isRowLocked
+                      || isRowSaving
                       || !row.engagementId
                       || (activityNotRequiredIds?.has(row.engagementId) ?? false)
                       || funcionByEngagement.get(row.engagementId) == null

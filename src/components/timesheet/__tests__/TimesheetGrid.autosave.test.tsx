@@ -520,3 +520,30 @@ describe("TimesheetGrid — lote «Guardar» y errores de otra semana (review 3)
     expect(screen.queryByRole("button", { name: "timesheet.retrySave" })).toBeNull();
   });
 });
+
+// Review del PR (4.ª vuelta): no se cambia el par de una fila mientras una de sus celdas se guarda.
+describe("TimesheetGrid — par de la fila durante un guardado (review 4)", () => {
+  beforeEach(() => {
+    upsert.mutate.mockReset();
+  });
+
+  it("con un guardado en curso, encargo y actividad de esa fila quedan deshabilitados hasta que termina", async () => {
+    const user = userEvent.setup();
+    const insert = deferred<unknown>();
+    upsert.mutate.mockImplementationOnce(() => insert.promise);
+    render(<TimesheetGrid {...baseProps} entries={[savedEntry(8)]} />);
+
+    await addSecondRowWithHours(user);
+    await user.tab(); // INSERT de la fila 2 en curso
+
+    const engagementSelect = screen.getAllByTestId("engagement-select")[1];
+    const activitySelect = screen.getAllByTestId("activity-select")[1];
+    await waitFor(() => expect(activitySelect).toBeDisabled());
+    // El selector de encargo del doble no recibe `disabled`; la fila 1 (sin guardado) sigue habilitada.
+    expect(screen.getAllByTestId("activity-select")[0]).not.toBeDisabled();
+    expect(engagementSelect).toBeInTheDocument();
+
+    insert.resolve({ action: "created", time_id: "t-new" });
+    await waitFor(() => expect(activitySelect).not.toBeDisabled());
+  });
+});
