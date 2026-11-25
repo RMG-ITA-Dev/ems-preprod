@@ -184,6 +184,7 @@ const TimeSheet = () => {
     isLoading,
     isError,
     error,
+    isRefreshingEntries,
   } = useTimesheetWeek(currentWeekStart, workDays);
 
   // BUG #0213-33: Weekly limit submission guard
@@ -1021,9 +1022,10 @@ const TimeSheet = () => {
               <Button
                 className="btn-action"
                 onClick={handleSubmit}
-                // Con horas sin guardar (esperando, guardándose o con error) el envío dejaría fuera esas horas.
-                disabled={submitTimesheet.isPending || hasUnsavedHours}
-                title={hasUnsavedHours ? t("timesheet.submitWaitForSave") : undefined}
+                // Con horas sin guardar (esperando, guardándose o con error) el envío dejaría fuera esas horas. Tampoco
+                // mientras se recargan: el envío arma sus pares desde `entries`, y faltarían los recién guardados.
+                disabled={submitTimesheet.isPending || hasUnsavedHours || !!isRefreshingEntries}
+                title={hasUnsavedHours || isRefreshingEntries ? t("timesheet.submitWaitForSave") : undefined}
               >
                 {submitTimesheet.isPending && (
                   <Loader2 className="h-4 w-4 mr-2 animate-spin" />

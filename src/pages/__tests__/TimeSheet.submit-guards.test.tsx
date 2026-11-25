@@ -484,3 +484,27 @@ describe("TimeSheet — cambio de semana con horas sin guardar", () => {
     expect(lastWeekRequested()).not.toBe(before);
   });
 });
+
+// Review del PR: tras el último autoguardado las horas se recargan; hasta que llegan, Enviar sigue deshabilitado.
+describe("TimeSheet — Enviar espera la recarga de horas", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2025, 4, 21)); // Wed 2025-05-21
+    mockUsePeriodLineApprovals.mockReturnValue({ data: [] });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("con las horas recargándose, Enviar está deshabilitado; al terminar se habilita", () => {
+    mockUseTimesheetWeek.mockReturnValue({ ...DAILY_VALID_WEEK, isRefreshingEntries: true });
+    const { rerender } = renderWithRouter(<TimeSheet />);
+    const submit = screen.getByText("timesheet.submitWeek").closest("button")!;
+    expect(submit).toBeDisabled();
+
+    mockUseTimesheetWeek.mockReturnValue({ ...DAILY_VALID_WEEK, isRefreshingEntries: false });
+    rerender(<MemoryRouter><TimeSheet /></MemoryRouter>);
+    expect(screen.getByText("timesheet.submitWeek").closest("button")).not.toBeDisabled();
+  });
+});

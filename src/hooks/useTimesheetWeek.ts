@@ -265,6 +265,9 @@ export function useTimesheetWeek(weekStartDate: Date, workDays: number = 5): Tim
   return {
     period: periodQuery.data || null,
     entries: entriesQuery.data || [],
+    // Las horas se están recargando (p. ej. tras un autoguardado): los pares que arma el envío salen de `entries`,
+    // así que mientras tanto podrían faltar los recién guardados.
+    isRefreshingEntries: entriesQuery.isFetching,
     engagements,
     activities: activitiesQuery.data || [],
     assignedEngagementIds: assignmentsQuery.isSuccess ? assignmentsQuery.data : undefined,
