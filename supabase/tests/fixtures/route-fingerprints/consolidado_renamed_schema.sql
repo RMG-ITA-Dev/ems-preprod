@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict SkPQo09Qcbd3Lv7c9U61AwGonEBLee7k2ojmHaCX9priwwOLakIwjXcAvcPWfPN
+\restrict 7eqes2pfwIm7EpUwCSA9riMdYmK6oagxv0tUdX9Zi99Ifk5enmgExazTCP2Ec4n
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.12 (Ubuntu 17.12-1.pgdg26.04+1)
@@ -4311,6 +4311,64 @@ BEGIN
       NEW.deactivated_by_staff_id := public.get_my_staff_id();
     END IF;
   END IF;
+  RETURN NEW;
+END;
+$$;
+
+
+--
+-- Name: enforce_client_parent_graph(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.enforce_client_parent_graph() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_cycle boolean;
+BEGIN
+  IF TG_OP = 'UPDATE'
+     AND NEW.parent_client_id IS NOT DISTINCT FROM OLD.parent_client_id
+     AND NEW.parent_relationship IS NOT DISTINCT FROM OLD.parent_relationship THEN
+    RETURN NEW;
+  END IF;
+  IF NEW.parent_client_id IS NULL AND NEW.parent_relationship IS NULL THEN
+    RETURN NEW;
+  END IF;
+
+  IF NEW.parent_client_id IS NULL OR NEW.parent_relationship IS NULL
+     OR NEW.parent_relationship NOT IN ('proyecto_de', 'sucursal_de', 'administrado_por') THEN
+    RAISE EXCEPTION 'CLIENT_RELATION_INVALID: el cliente relacionado y el tipo de relacion van juntos'
+      USING ERRCODE = '23514';
+  END IF;
+
+  IF NEW.parent_client_id = NEW.client_id THEN
+    RAISE EXCEPTION 'CLIENT_RELATION_SELF: un cliente no puede relacionarse consigo mismo'
+      USING ERRCODE = '23514';
+  END IF;
+
+  IF NEW.client_type = 'fideicomiso' AND NEW.parent_relationship = 'sucursal_de' THEN
+    RAISE EXCEPTION 'CLIENT_RELATION_INVALID: un fideicomiso no puede ser sucursal de otro cliente'
+      USING ERRCODE = '23514';
+  END IF;
+
+  PERFORM pg_advisory_xact_lock(hashtext('clients.parent_graph'));
+
+  WITH RECURSIVE ancestors(id) AS (
+    SELECT NEW.parent_client_id
+    UNION
+    SELECT c.parent_client_id
+      FROM public.clients c
+      JOIN ancestors a ON c.client_id = a.id
+     WHERE c.parent_client_id IS NOT NULL
+  )
+  SELECT EXISTS (SELECT 1 FROM ancestors WHERE id = NEW.client_id) INTO v_cycle;
+
+  IF v_cycle THEN
+    RAISE EXCEPTION 'CLIENT_RELATION_CYCLE: la relacion formaria un ciclo entre clientes'
+      USING ERRCODE = '23514';
+  END IF;
+
   RETURN NEW;
 END;
 $$;
@@ -19423,14 +19481,17 @@ BEGIN
   END IF;
 
   IF p_is_new THEN
-    INSERT INTO public.clients (client_id, client_legal_name, tax_id, industry_id, address, is_active)
+    INSERT INTO public.clients (client_id, client_legal_name, tax_id, industry_id, address, is_active,
+                                parent_client_id, parent_relationship)
     VALUES (
       p_client_id,
       p_client->>'client_legal_name',
       p_client->>'tax_id',
       NULLIF(p_client->>'industry_id', '')::uuid,
       NULLIF(p_client->>'address', ''),
-      COALESCE((p_client->>'is_active')::boolean, true)
+      COALESCE((p_client->>'is_active')::boolean, true),
+      NULLIF(p_client->>'parent_client_id', '')::uuid,
+      NULLIF(p_client->>'parent_relationship', '')
     );
   ELSE
     UPDATE public.clients c
@@ -19438,7 +19499,10 @@ BEGIN
            tax_id            = CASE WHEN p_client ? 'tax_id' THEN p_client->>'tax_id' ELSE c.tax_id END,
            industry_id       = CASE WHEN p_client ? 'industry_id' THEN NULLIF(p_client->>'industry_id', '')::uuid ELSE c.industry_id END,
            address           = CASE WHEN p_client ? 'address' THEN NULLIF(p_client->>'address', '') ELSE c.address END,
-           is_active         = CASE WHEN p_client ? 'is_active' THEN (p_client->>'is_active')::boolean ELSE c.is_active END
+           is_active         = CASE WHEN p_client ? 'is_active' THEN (p_client->>'is_active')::boolean ELSE c.is_active END,
+           -- 1116-237: el par viaja junto; cada clave ausente conserva su valor (los datos de ETL no se pisan).
+           parent_client_id    = CASE WHEN p_client ? 'parent_client_id' THEN NULLIF(p_client->>'parent_client_id', '')::uuid ELSE c.parent_client_id END,
+           parent_relationship = CASE WHEN p_client ? 'parent_relationship' THEN NULLIF(p_client->>'parent_relationship', '') ELSE c.parent_relationship END
      WHERE c.client_id = p_client_id;
     GET DIAGNOSTICS v_count = ROW_COUNT;
     IF v_count = 0 THEN
@@ -26497,38 +26561,6 @@ PARTITION BY RANGE (inserted_at);
 
 
 --
--- Name: messages_2026_11_22; Type: TABLE; Schema: realtime; Owner: -
---
-
-CREATE TABLE realtime.messages_2026_11_22 (
-    topic text NOT NULL,
-    extension text NOT NULL,
-    payload jsonb,
-    event text,
-    private boolean DEFAULT false,
-    updated_at timestamp without time zone DEFAULT now() NOT NULL,
-    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
-    id uuid DEFAULT gen_random_uuid() NOT NULL
-);
-
-
---
--- Name: messages_2026_11_23; Type: TABLE; Schema: realtime; Owner: -
---
-
-CREATE TABLE realtime.messages_2026_11_23 (
-    topic text NOT NULL,
-    extension text NOT NULL,
-    payload jsonb,
-    event text,
-    private boolean DEFAULT false,
-    updated_at timestamp without time zone DEFAULT now() NOT NULL,
-    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
-    id uuid DEFAULT gen_random_uuid() NOT NULL
-);
-
-
---
 -- Name: messages_2026_11_24; Type: TABLE; Schema: realtime; Owner: -
 --
 
@@ -26565,6 +26597,38 @@ CREATE TABLE realtime.messages_2026_11_25 (
 --
 
 CREATE TABLE realtime.messages_2026_11_26 (
+    topic text NOT NULL,
+    extension text NOT NULL,
+    payload jsonb,
+    event text,
+    private boolean DEFAULT false,
+    updated_at timestamp without time zone DEFAULT now() NOT NULL,
+    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL
+);
+
+
+--
+-- Name: messages_2026_11_27; Type: TABLE; Schema: realtime; Owner: -
+--
+
+CREATE TABLE realtime.messages_2026_11_27 (
+    topic text NOT NULL,
+    extension text NOT NULL,
+    payload jsonb,
+    event text,
+    private boolean DEFAULT false,
+    updated_at timestamp without time zone DEFAULT now() NOT NULL,
+    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL
+);
+
+
+--
+-- Name: messages_2026_11_28; Type: TABLE; Schema: realtime; Owner: -
+--
+
+CREATE TABLE realtime.messages_2026_11_28 (
     topic text NOT NULL,
     extension text NOT NULL,
     payload jsonb,
@@ -26857,20 +26921,6 @@ CREATE TABLE supabase_migrations.schema_migrations (
 
 
 --
--- Name: messages_2026_11_22; Type: TABLE ATTACH; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_11_22 FOR VALUES FROM ('2026-11-22 00:00:00') TO ('2026-11-23 00:00:00');
-
-
---
--- Name: messages_2026_11_23; Type: TABLE ATTACH; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_11_23 FOR VALUES FROM ('2026-11-23 00:00:00') TO ('2026-11-24 00:00:00');
-
-
---
 -- Name: messages_2026_11_24; Type: TABLE ATTACH; Schema: realtime; Owner: -
 --
 
@@ -26889,6 +26939,20 @@ ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_11_25
 --
 
 ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_11_26 FOR VALUES FROM ('2026-11-26 00:00:00') TO ('2026-11-27 00:00:00');
+
+
+--
+-- Name: messages_2026_11_27; Type: TABLE ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_11_27 FOR VALUES FROM ('2026-11-27 00:00:00') TO ('2026-11-28 00:00:00');
+
+
+--
+-- Name: messages_2026_11_28; Type: TABLE ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_11_28 FOR VALUES FROM ('2026-11-28 00:00:00') TO ('2026-11-29 00:00:00');
 
 
 --
@@ -27858,22 +27922,6 @@ ALTER TABLE ONLY realtime.messages
 
 
 --
--- Name: messages_2026_11_22 messages_2026_11_22_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages_2026_11_22
-    ADD CONSTRAINT messages_2026_11_22_pkey PRIMARY KEY (id, inserted_at);
-
-
---
--- Name: messages_2026_11_23 messages_2026_11_23_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages_2026_11_23
-    ADD CONSTRAINT messages_2026_11_23_pkey PRIMARY KEY (id, inserted_at);
-
-
---
 -- Name: messages_2026_11_24 messages_2026_11_24_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
 --
 
@@ -27895,6 +27943,22 @@ ALTER TABLE ONLY realtime.messages_2026_11_25
 
 ALTER TABLE ONLY realtime.messages_2026_11_26
     ADD CONSTRAINT messages_2026_11_26_pkey PRIMARY KEY (id, inserted_at);
+
+
+--
+-- Name: messages_2026_11_27 messages_2026_11_27_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages_2026_11_27
+    ADD CONSTRAINT messages_2026_11_27_pkey PRIMARY KEY (id, inserted_at);
+
+
+--
+-- Name: messages_2026_11_28 messages_2026_11_28_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages_2026_11_28
+    ADD CONSTRAINT messages_2026_11_28_pkey PRIMARY KEY (id, inserted_at);
 
 
 --
@@ -29027,20 +29091,6 @@ CREATE INDEX messages_inserted_at_topic_index ON ONLY realtime.messages USING bt
 
 
 --
--- Name: messages_2026_11_22_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
---
-
-CREATE INDEX messages_2026_11_22_inserted_at_topic_idx ON realtime.messages_2026_11_22 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
-
-
---
--- Name: messages_2026_11_23_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
---
-
-CREATE INDEX messages_2026_11_23_inserted_at_topic_idx ON realtime.messages_2026_11_23 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
-
-
---
 -- Name: messages_2026_11_24_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
 --
 
@@ -29059,6 +29109,20 @@ CREATE INDEX messages_2026_11_25_inserted_at_topic_idx ON realtime.messages_2026
 --
 
 CREATE INDEX messages_2026_11_26_inserted_at_topic_idx ON realtime.messages_2026_11_26 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
+
+
+--
+-- Name: messages_2026_11_27_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
+--
+
+CREATE INDEX messages_2026_11_27_inserted_at_topic_idx ON realtime.messages_2026_11_27 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
+
+
+--
+-- Name: messages_2026_11_28_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
+--
+
+CREATE INDEX messages_2026_11_28_inserted_at_topic_idx ON realtime.messages_2026_11_28 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
 
 
 --
@@ -29160,34 +29224,6 @@ CREATE INDEX supabase_functions_hooks_request_id_idx ON supabase_functions.hooks
 
 
 --
--- Name: messages_2026_11_22_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_11_22_inserted_at_topic_idx;
-
-
---
--- Name: messages_2026_11_22_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_11_22_pkey;
-
-
---
--- Name: messages_2026_11_23_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_11_23_inserted_at_topic_idx;
-
-
---
--- Name: messages_2026_11_23_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_11_23_pkey;
-
-
---
 -- Name: messages_2026_11_24_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
 --
 
@@ -29227,6 +29263,34 @@ ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.
 --
 
 ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_11_26_pkey;
+
+
+--
+-- Name: messages_2026_11_27_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_11_27_inserted_at_topic_idx;
+
+
+--
+-- Name: messages_2026_11_27_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_11_27_pkey;
+
+
+--
+-- Name: messages_2026_11_28_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_11_28_inserted_at_topic_idx;
+
+
+--
+-- Name: messages_2026_11_28_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_11_28_pkey;
 
 
 --
@@ -29663,6 +29727,13 @@ CREATE TRIGGER trg_clients_created_by BEFORE INSERT OR UPDATE ON public.clients 
 --
 
 CREATE TRIGGER trg_clients_enforce_activation BEFORE INSERT OR UPDATE ON public.clients FOR EACH ROW EXECUTE FUNCTION public.enforce_client_activation();
+
+
+--
+-- Name: clients trg_clients_parent_graph; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_clients_parent_graph BEFORE INSERT OR UPDATE OF parent_client_id, parent_relationship ON public.clients FOR EACH ROW EXECUTE FUNCTION public.enforce_client_parent_graph();
 
 
 --
@@ -33642,5 +33713,5 @@ CREATE EVENT TRIGGER pgrst_drop_watch ON sql_drop
 -- PostgreSQL database dump complete
 --
 
-\unrestrict SkPQo09Qcbd3Lv7c9U61AwGonEBLee7k2ojmHaCX9priwwOLakIwjXcAvcPWfPN
+\unrestrict 7eqes2pfwIm7EpUwCSA9riMdYmK6oagxv0tUdX9Zi99Ifk5enmgExazTCP2Ec4n
 
