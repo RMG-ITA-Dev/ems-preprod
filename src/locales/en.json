@@ -1877,6 +1877,7 @@
     "weekChangeUnsavedBody": "Some hours in this week could not be saved. If you change weeks, they will be discarded. You can stay and use \"Retry\" on the marked cells.",
     "weekChangeUnsavedConfirm": "Change week anyway",
     "weekChangeUnsavedStay": "Stay",
+    "otherWeekSaveFailed": "The entry for {{date}} (another week) could not be saved. Go back to that week to enter it again.",
     "retrySave": "Retry save",
     "retrySaveTooltip": "This entry could not be saved. Click to retry.",
     "completeRowBeforeAdding": "Complete the engagement and activity of the row before adding another one.",

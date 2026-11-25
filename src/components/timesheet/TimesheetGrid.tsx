@@ -295,7 +295,15 @@ export function TimesheetGrid({
     } catch {
       // El toast ya lo muestra el hook; la celda queda marcada con «Reintentar» (salvo que ya haya otro valor en cola,
       // que se manda enseguida).
-      if (!queuedSavesRef.current.has(cellKey)) setCellError(cellKey, { rowUid: save.rowUid, dateStr });
+      if (!queuedSavesRef.current.has(cellKey)) {
+        if (save.weekStart === currentWeekStartRef.current) {
+          setCellError(cellKey, { rowUid: save.rowUid, dateStr });
+        } else {
+          // La celda es de otra semana (se cambió mientras se guardaba): marcarla dejaría la semana visible en error
+          // sin «Reintentar». Se avisa con la fecha para que el usuario vuelva a cargarla.
+          toast.error(t("timesheet.otherWeekSaveFailed", { date: dateStr.split("-").reverse().join("/") }));
+        }
+      }
     } finally {
       inFlightCellsRef.current.delete(cellKey);
       if (isMountedRef.current) markCell(setSavingCells, cellKey, false);
@@ -511,6 +519,11 @@ export function TimesheetGrid({
       setSavingCells((prev) => new Set([...prev, ...allCellKeys]));
 
       // 3. Execute batch with concurrency limit
+      // Semana del lote e id que devolvió cada celda: lo que se escribió en una celda mientras el lote la guardaba
+      // sale después con ESE id (si no, sería un segundo INSERT de la misma hora y chocaría con el índice único).
+      const batchWeekStart = weekStartStr;
+      const batchEntryIds = new Map<string, string | null>();
+
       const executeBatch = async () => {
         try {
           const allResults: PromiseSettledResult<unknown>[] = [];
@@ -520,7 +533,28 @@ export function TimesheetGrid({
             const results = await Promise.allSettled(
               chunk.map((cell) => upsertEntry.mutateAsync(cell.params))
             );
+            results.forEach((r, j) => {
+              if (r.status !== "fulfilled") return;
+              const value = r.value as { action?: string; time_id?: string } | undefined;
+              const id = value?.action === "deleted" ? null : value?.time_id;
+              if (value?.action !== "skipped" && id !== undefined) batchEntryIds.set(chunk[j].cellKey, id);
+            });
             allResults.push(...results);
+          }
+
+          const stillSameWeek = batchWeekStart === currentWeekStartRef.current;
+          // Los ids nuevos quedan en sus filas (como en el guardado por celda), si la semana sigue en pantalla.
+          if (stillSameWeek && batchEntryIds.size > 0) {
+            setRows((prev) =>
+              prev.map((r) => {
+                let entryIds = r.entryIds;
+                cellsToSave.forEach((cell) => {
+                  if (cell.rowUid !== r.uid || !batchEntryIds.has(cell.cellKey)) return;
+                  entryIds = { ...entryIds, [cell.dateStr]: batchEntryIds.get(cell.cellKey) ?? null };
+                });
+                return entryIds === r.entryIds ? r : { ...r, entryIds };
+              })
+            );
           }
 
           // Guard against unmount
@@ -538,8 +572,9 @@ export function TimesheetGrid({
             (r) => r.status === "rejected"
           ).length;
 
-          // Cada celda queda marcada con su resultado: las fallidas con «Reintentar», las demás sin error.
-          setErrorCells((prev) => {
+          // Cada celda queda marcada con su resultado: las fallidas con «Reintentar», las demás sin error. Si ya se cambió
+          // de semana, no: esas celdas no se ven y el error bloquearía la semana nueva sin botón para reintentar.
+          if (stillSameWeek) setErrorCells((prev) => {
             const next = new Map(prev);
             cellsToSave.forEach((cell, i) => {
               if (allResults[i]?.status === "rejected") {
@@ -594,7 +629,7 @@ export function TimesheetGrid({
             const queued = queuedSavesRef.current.get(k);
             if (!queued) return;
             queuedSavesRef.current.delete(k);
-            void saveCellRef.current(queued, k);
+            void saveCellRef.current(queued, k, batchEntryIds.has(k) ? batchEntryIds.get(k) : undefined);
           });
         }
       };

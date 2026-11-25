@@ -1877,6 +1877,7 @@
     "weekChangeUnsavedBody": "Algunas horas de esta semana no se pudieron guardar. Si cambia de semana, se descartarán. Puede quedarse y usar «Reintentar» en las celdas marcadas.",
     "weekChangeUnsavedConfirm": "Cambiar de semana igual",
     "weekChangeUnsavedStay": "Quedarme",
+    "otherWeekSaveFailed": "No se pudo guardar la hora del {{date}} (de otra semana). Vuelva a esa semana para cargarla de nuevo.",
     "retrySave": "Reintentar guardado",
     "retrySaveTooltip": "No se pudo guardar esta hora. Haga clic para reintentar.",
     "completeRowBeforeAdding": "Complete el encargo y la actividad de la fila antes de agregar otra.",

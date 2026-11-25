@@ -2,6 +2,7 @@ import React from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { toast } from "sonner";
 import { TimesheetGrid } from "../TimesheetGrid";
 import type { ApprovedEngagement, ActivityCode, TimeEntry } from "@/hooks/useTimesheetWeek";
 
@@ -464,5 +465,58 @@ describe("TimesheetGrid — contexto del guardado (review 2)", () => {
 
     queued.resolve({ action: "updated", time_id: "t1" });
     await waitFor(() => expect(document.querySelector('[data-row-save-state="saving"]')).toBeNull());
+  });
+});
+
+// Review del PR (3.ª vuelta): id creado por «Guardar» y errores de otra semana.
+describe("TimesheetGrid — lote «Guardar» y errores de otra semana (review 3)", () => {
+  const NEXT_WEEK = ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"].map((d) => new Date(d));
+
+  beforeEach(() => {
+    upsert.mutate.mockReset();
+    vi.mocked(toast.error).mockClear();
+  });
+
+  it("una celda nueva editada mientras «Guardar» la inserta sale después con el id creado (no un segundo INSERT)", async () => {
+    const user = userEvent.setup();
+    const tuesdayInsert = deferred<unknown>();
+    upsert.mutate.mockImplementation((params: { hours: number }) =>
+      params.hours === 2 ? tuesdayInsert.promise : Promise.resolve({ action: "updated", time_id: "t-other" })
+    );
+    const { rerender } = render(<TimesheetGrid {...baseProps} entries={[savedEntry(8)]} saveNowTrigger={0} />);
+
+    const tuesday = hourCells(0)[1];
+    await user.type(tuesday, "2"); // celda nueva, pendiente
+    rerender(<TimesheetGrid {...baseProps} entries={[savedEntry(8)]} saveNowTrigger={1} />); // «Guardar»: INSERT en curso
+    await user.clear(tuesday);
+    await user.type(tuesday, "5");
+    await user.tab(); // espera en la cola de la celda
+
+    tuesdayInsert.resolve({ action: "created", time_id: "t-tue" });
+    await waitFor(() =>
+      expect(upsert.mutate.mock.calls.some(([params]) => (params as { hours: number }).hours === 5)).toBe(true)
+    );
+    const queuedCall = upsert.mutate.mock.calls.find(([params]) => (params as { hours: number }).hours === 5)![0];
+    expect(queuedCall).toMatchObject({ existingEntryId: "t-tue" });
+  });
+
+  it("un guardado que falla después de cambiar de semana no deja en error la semana nueva; avisa con la fecha", async () => {
+    const user = userEvent.setup();
+    const failing = deferred<unknown>();
+    upsert.mutate.mockImplementationOnce(() => failing.promise);
+    const onSaveStatusChange = vi.fn();
+    const { rerender } = render(
+      <TimesheetGrid {...baseProps} entries={[savedEntry(8)]} onSaveStatusChange={onSaveStatusChange} />
+    );
+    await user.type(hourCells(0)[1], "2");
+    await user.tab(); // guardado en curso
+
+    rerender(<TimesheetGrid {...baseProps} weekDates={NEXT_WEEK} entries={[]} onSaveStatusChange={onSaveStatusChange} />);
+    failing.reject(new Error("boom"));
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("timesheet.otherWeekSaveFailed"));
+    await waitFor(() => expect(onSaveStatusChange).not.toHaveBeenLastCalledWith("saving"));
+    expect(onSaveStatusChange).not.toHaveBeenLastCalledWith("error");
+    expect(screen.queryByRole("button", { name: "timesheet.retrySave" })).toBeNull();
   });
 });
