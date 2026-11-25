@@ -49,6 +49,19 @@ const ENGAGEMENTS: ApprovedEngagement[] = [
 ];
 
 describe("TimesheetEngagementCombobox (BUG 0220-57)", () => {
+  it("al escribir en el buscador la lista vuelve al inicio del scroll (1125-242)", () => {
+    render(
+      <TimesheetEngagementCombobox engagements={ENGAGEMENTS} value="" onValueChange={vi.fn()} />
+    );
+    fireEvent.click(screen.getByRole("combobox"));
+    const list = document.querySelector("[cmdk-list]") as HTMLElement;
+    // jsdom no hace layout: se simula una lista desplazada con un scrollTop propio.
+    let top = 120;
+    Object.defineProperty(list, "scrollTop", { get: () => top, set: (v: number) => { top = v; }, configurable: true });
+    fireEvent.change(screen.getByPlaceholderText("timesheet.searchEngagement"), { target: { value: "a" } });
+    expect(top).toBe(0);
+  });
+
   it("renders placeholder when no value is selected", () => {
     render(
       <TimesheetEngagementCombobox

@@ -246,12 +246,14 @@ no es válida (`CONFIG`).
 Libro `.xlsx` para que los responsables comparen el sistema anterior con el EMS (solo OT de cliente): hojas Léame, OT, Cuotas y Observaciones, con filtros, encabezados congelados y columnas EMS vacías (con fórmulas Δ) para completar tras la carga. Lee solo los CSV v3 y el manifiesto; no abre conexiones ni escribe en ninguna base.
 
 ```bash
-node scripts/etl/reportes/generar-libro.mjs --dir "<carpeta con los CSV v3>" [--perfil completo|contabilidad] [--sociedad "Ruizmier Pelaez"|"Ruizmier Jauregui"|ambas] [--out <archivo.xlsx>] [--manifest <snapshot.json>] [--vencida-al AAAA-MM-DD] [--corte-horas AAAA-MM-DD]
+node scripts/etl/reportes/generar-libro.mjs --dir "<carpeta con los CSV v3>" [--perfil completo|contabilidad|riesgos] [--ems <riesgos_ems.json>] [--sociedad "Ruizmier Pelaez"|"Ruizmier Jauregui"|ambas] [--out <archivo.xlsx>] [--manifest <snapshot.json>] [--vencida-al AAAA-MM-DD] [--corte-horas AAAA-MM-DD]
 ```
 
 Con `--perfil contabilidad` genera la versión para revisar el plan de pagos sin ingresar al sistema: hojas Léame, Obs - Conta, Cuotas y OT, sin columnas de horas, riesgos ni EMS, con columnas de respuesta (¿Cobrada?, fecha de cobro, comentario) y una resolución por punto.
 
 Con `--sociedad` el libro se limita a las OT de una sociedad (la derivada de la práctica: Auditoría → Ruizmier Pelaez; Compliance y Tax & Advisory → Ruizmier Jauregui) con sus cuotas y observaciones recalculadas; con `--sociedad ambas` escribe un archivo por sociedad (`--out` es el nombre base y se le agrega ` - <sociedad>.xlsx`).
+
+Con `--perfil riesgos` el libro compara, por OT de cliente, nivel de riesgo, CEAC y SAN (número y fecha) del Legacy contra el EMS. El lado EMS sale de `scripts/etl/reportes/consultas/riesgos-ems.sql` (un único `SELECT` de solo lectura: se pega en el SQL Editor, se copia la celda `datos` a un archivo `.json` y se pasa con `--ems`). Sin `--ems` las columnas del EMS quedan vacías.
 
 Sin `--out` escribe en `bugs/ETL/reportes/salida/` (ignorada por Git: el libro trae nombres e importes reales). Diccionario de columnas y fundamento de cada una: `bugs/ETL/reportes/diccionario_reportes_legacy_ems.md`. Código: `scripts/etl/reportes/` (datos puros, lector de CSV y escritor del libro); pruebas: `scripts/etl/__tests__/reporte-datos.test.ts`. Los importes de las cuotas usan la misma aritmética del cargador (`paymentArtifacts`) con el total acordado original (`legacy-agreed-total-v1`).
 
