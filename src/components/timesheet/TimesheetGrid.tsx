@@ -141,6 +141,13 @@ export function TimesheetGrid({
   const pendingSavesRef = useRef<Map<string, PendingSave>>(new Map());
   // Celdas con guardado en curso. Junto con pendingSavesRef protegen lo escrito cuando llega una recarga.
   const inFlightCellsRef = useRef<Set<string>>(new Set());
+  // Un solo guardado en curso por celda: si la celda cambia mientras tanto, el último valor espera aquí y se manda
+  // cuando termina el anterior (con el id que ese devolvió). Evita dos INSERT de la misma hora (índice único) y que
+  // dos UPDATE terminen en desorden dejando guardado el valor viejo.
+  const queuedSavesRef = useRef<Map<string, PendingSave>>(new Map());
+  // Espejo de errorCells para leerlo dentro de efectos: las celdas con error también se protegen de las recargas,
+  // así «Reintentar» manda lo que escribió el usuario y no el valor viejo del servidor.
+  const errorCellsRef = useRef<Map<string, { rowUid: string; dateStr: string }>>(new Map());
 
   // Ref to access current rows inside debounced callbacks (fixes stale closure)
   const rowsRef = useRef<GridRow[]>([]);
@@ -169,12 +176,33 @@ export function TimesheetGrid({
     });
   };
 
+  const setCellError = (cellKey: string, value: { rowUid: string; dateStr: string } | null) => {
+    if (value) errorCellsRef.current.set(cellKey, value);
+    else errorCellsRef.current.delete(cellKey);
+    if (!isMountedRef.current) return;
+    setErrorCells((prev) => {
+      if (!value && !prev.has(cellKey)) return prev;
+      const next = new Map(prev);
+      if (value) next.set(cellKey, value);
+      else next.delete(cellKey);
+      return next;
+    });
+  };
+
   /**
-   * Guarda una celda ya. Busca la fila por su uid (estable aunque cambie el encargo o la actividad) en el momento
-   * de guardar, así usa el encargo/actividad vigentes. Al terminar deja el id de la hora en la fila, para que un
-   * segundo cambio de la misma celda actualice en vez de insertar de nuevo.
+   * Guarda una celda. Busca la fila por su uid (estable aunque cambie el encargo o la actividad) en el momento de
+   * guardar, así usa el encargo/actividad vigentes. Al terminar deja el id de la hora en la fila, para que un segundo
+   * cambio de la misma celda actualice en vez de insertar de nuevo.
+   *
+   * Cada llamada usa mutateAsync y limpia su propio estado: con mutate, TanStack Query solo corre los callbacks por
+   * llamada de la ÚLTIMA, y las celdas anteriores quedaban «guardando» para siempre (y la semana sin poder enviarse).
+   * existingEntryIdOverride: id que devolvió el guardado anterior de la misma celda (encadenado desde la cola).
    */
-  const saveCell = (save: PendingSave, cellKey: string) => {
+  const saveCell = async (save: PendingSave, cellKey: string, existingEntryIdOverride?: string | null) => {
+    if (inFlightCellsRef.current.has(cellKey)) {
+      queuedSavesRef.current.set(cellKey, save);
+      return;
+    }
     const dateStr = toISODateString(save.date);
     const currentRow = rowsRef.current.find((r) => r.uid === save.rowUid);
     // La fila ya no está (el usuario la quitó): no hay nada que guardar.
@@ -185,53 +213,57 @@ export function TimesheetGrid({
       : currentRow.activityId;
     if (!effectiveActivityId) return;
 
-    inFlightCellsRef.current.add(cellKey);
-    markCell(setSavingCells, cellKey, true);
-    markCell(setSavedCells, cellKey, false);
-    setErrorCells((prev) => {
-      if (!prev.has(cellKey)) return prev;
-      const next = new Map(prev);
-      next.delete(cellKey);
-      return next;
-    });
+    const existingEntryId =
+      existingEntryIdOverride !== undefined ? existingEntryIdOverride : currentRow.entryIds[dateStr] || null;
 
-    upsertEntry.mutate(
-      {
+    inFlightCellsRef.current.add(cellKey);
+    if (isMountedRef.current) {
+      markCell(setSavingCells, cellKey, true);
+      markCell(setSavedCells, cellKey, false);
+    }
+    setCellError(cellKey, null);
+
+    let nextEntryId: string | null | undefined;
+    try {
+      const result = await upsertEntry.mutateAsync({
         staffId,
         engagementId: currentRow.engagementId,
         activityId: effectiveActivityId,
         dateWorked: save.date,
         hours: save.hours,
         periodId,
-        existingEntryId: currentRow.entryIds[dateStr] || null,
-      },
-      {
-        onSuccess: (result) => {
-          inFlightCellsRef.current.delete(cellKey);
-          const savedId =
-            result?.action === "deleted" ? null : (result as { time_id?: string } | undefined)?.time_id;
-          if (result?.action !== "skipped" && savedId !== undefined) {
-            setRows((prev) =>
-              prev.map((r) =>
-                r.uid === save.rowUid ? { ...r, entryIds: { ...r.entryIds, [dateStr]: savedId } } : r
-              )
-            );
-          }
-          markCell(setSavingCells, cellKey, false);
-          markCell(setSavedCells, cellKey, true);
-          // Clear saved indicator after 2 seconds
-          setTimeout(() => {
-            if (isMountedRef.current) markCell(setSavedCells, cellKey, false);
-          }, 2000);
-        },
-        onError: () => {
-          inFlightCellsRef.current.delete(cellKey);
-          markCell(setSavingCells, cellKey, false);
-          // El toast ya lo muestra el hook; la celda queda marcada con «Reintentar».
-          setErrorCells((prev) => new Map(prev).set(cellKey, { rowUid: save.rowUid, dateStr }));
-        },
+        existingEntryId,
+      });
+      const savedId =
+        result?.action === "deleted" ? null : (result as { time_id?: string } | undefined)?.time_id;
+      if (result?.action !== "skipped" && savedId !== undefined) {
+        nextEntryId = savedId;
+        setRows((prev) =>
+          prev.map((r) =>
+            r.uid === save.rowUid ? { ...r, entryIds: { ...r.entryIds, [dateStr]: savedId } } : r
+          )
+        );
       }
-    );
+      if (isMountedRef.current) {
+        markCell(setSavedCells, cellKey, true);
+        // Clear saved indicator after 2 seconds
+        setTimeout(() => {
+          if (isMountedRef.current) markCell(setSavedCells, cellKey, false);
+        }, 2000);
+      }
+    } catch {
+      // El toast ya lo muestra el hook; la celda queda marcada con «Reintentar» (salvo que ya haya otro valor en cola,
+      // que se manda enseguida).
+      if (!queuedSavesRef.current.has(cellKey)) setCellError(cellKey, { rowUid: save.rowUid, dateStr });
+    } finally {
+      inFlightCellsRef.current.delete(cellKey);
+      if (isMountedRef.current) markCell(setSavingCells, cellKey, false);
+      const queued = queuedSavesRef.current.get(cellKey);
+      if (queued) {
+        queuedSavesRef.current.delete(cellKey);
+        void saveCellRef.current(queued, cellKey, nextEntryId);
+      }
+    }
   };
   // Los temporizadores y el desmontaje llaman siempre a la versión vigente (con props y mutación actuales).
   const saveCellRef = useRef(saveCell);
@@ -248,7 +280,7 @@ export function TimesheetGrid({
     if (!save) return;
     pendingSavesRef.current.delete(cellKey);
     if (isMountedRef.current) markCell(setPendingCells, cellKey, false);
-    saveCellRef.current(save, cellKey);
+    void saveCellRef.current(save, cellKey);
   }, []);
 
   const flushAllCells = useCallback(() => {
@@ -257,10 +289,16 @@ export function TimesheetGrid({
 
   // Al cambiar de semana se guarda ya lo pendiente de la semana anterior (con sus filas y fechas): si se esperara al
   // temporizador, el guardado buscaría la fila entre las de la semana nueva y no la encontraría.
+  // Las celdas con error de esa semana se descartan (la página ya pidió confirmación antes de cambiar): si quedaran,
+  // una fila con el mismo encargo/actividad en la semana nueva arrastraría un error de un día que ya no se ve y la
+  // semana no se podría enviar.
   const prevWeekStartRef = useRef(weekStartStr);
   useEffect(() => {
     if (prevWeekStartRef.current !== weekStartStr) {
       flushAllCells();
+      errorCellsRef.current.clear();
+      setErrorCells(new Map());
+      setSavedCells(new Set());
     }
   }, [weekStartStr, flushAllCells]);
 
@@ -272,7 +310,12 @@ export function TimesheetGrid({
       setRows(initialRows);
       return;
     }
-    const protectedCells = new Set([...pendingSavesRef.current.keys(), ...inFlightCellsRef.current]);
+    const protectedCells = new Set([
+      ...pendingSavesRef.current.keys(),
+      ...inFlightCellsRef.current,
+      ...queuedSavesRef.current.keys(),
+      ...errorCellsRef.current.keys(),
+    ]);
     const dateStrs = weekDates.map(toISODateString);
     setRows((prev) => mergeGridRows(prev, initialRows, protectedCells, dateStrs));
     // weekDates/weekStartStr se leen solo para decidir combinar o reemplazar; el disparador es la recarga.
@@ -283,6 +326,11 @@ export function TimesheetGrid({
   useEffect(() => {
     rowsRef.current = rows;
   }, [rows]);
+
+  // errorCellsRef sigue al estado también cuando lo cambian el lote «Guardar» o la limpieza de filas.
+  useEffect(() => {
+    errorCellsRef.current = new Map(errorCells);
+  }, [errorCells]);
 
   // Al desmontar (salir de la página) se guarda lo pendiente en vez de descartarlo.
   useEffect(() => {
@@ -389,6 +437,12 @@ export function TimesheetGrid({
           }
 
           if (hasHours || needsDeletion) {
+            // Celda con un guardado en curso: no se manda en paralelo; su valor actual espera en la cola de la celda.
+            const inFlightKey = cellKeyOf(row.uid, dateStr);
+            if (inFlightCellsRef.current.has(inFlightKey)) {
+              queuedSavesRef.current.set(inFlightKey, { rowUid: row.uid, date, hours: hasHours ? hours : 0 });
+              return;
+            }
             cellsToSave.push({
               cellKey: cellKeyOf(row.uid, dateStr),
               rowUid: row.uid,
@@ -484,6 +538,13 @@ export function TimesheetGrid({
           }
         } finally {
           allCellKeys.forEach((k) => inFlightCellsRef.current.delete(k));
+          // Lo que se escribió en esas celdas mientras corría el lote esperó en la cola: se manda ahora.
+          allCellKeys.forEach((k) => {
+            const queued = queuedSavesRef.current.get(k);
+            if (!queued) return;
+            queuedSavesRef.current.delete(k);
+            void saveCellRef.current(queued, k);
+          });
           // Fail-safe: always clear savingCells and unlock batch flag
           if (isMountedRef.current) {
             setSavingCells((prev) => {

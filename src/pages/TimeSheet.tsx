@@ -313,13 +313,24 @@ const TimeSheet = () => {
   const copyToCurrentWeek = useCopyToCurrentWeek();
   const queryClient = useQueryClient();
 
-  // Week navigation handlers
+  // Week navigation handlers. Cambiar de semana no es una navegación de ruta (usePageLeaveLock no lo ve): con horas
+  // que no se pudieron guardar se pide confirmación, porque al cambiar se descartan. Lo pendiente o en curso no
+  // necesita confirmar: la grilla lo guarda antes de cambiar.
+  const [pendingWeekChange, setPendingWeekChange] = useState<Date | null>(null);
+  const requestWeekChange = (target: Date) => {
+    if (saveStatus === "error") {
+      setPendingWeekChange(target);
+      return;
+    }
+    setCurrentWeekStart(target);
+  };
+
   const handlePreviousWeek = () => {
-    setCurrentWeekStart(getPreviousWeek(currentWeekStart));
+    requestWeekChange(getPreviousWeek(currentWeekStart));
   };
 
   const handleNextWeek = () => {
-    setCurrentWeekStart(getNextWeek(currentWeekStart));
+    requestWeekChange(getNextWeek(currentWeekStart));
   };
 
   // BUG #32: Updated editability logic
@@ -682,7 +693,7 @@ const TimeSheet = () => {
           currentWeekStart={currentWeekStart}
           onPreviousWeek={handlePreviousWeek}
           onNextWeek={handleNextWeek}
-          onWeekSelect={setCurrentWeekStart}
+          onWeekSelect={requestWeekChange}
           earliestWeekStart={earliestWeekStart}
           latestWeekStart={latestWeekStart}
           staffId={staffRecord.staff_id}
@@ -1026,6 +1037,28 @@ const TimeSheet = () => {
         </div>
 
       </div>
+
+      {/* Cambiar de semana con horas que no se pudieron guardar: se descartan si confirma. */}
+      <AlertDialog open={!!pendingWeekChange} onOpenChange={(open) => { if (!open) setPendingWeekChange(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("timesheet.weekChangeUnsavedTitle")}</AlertDialogTitle>
+            <AlertDialogDescription>{t("timesheet.weekChangeUnsavedBody")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogAction
+              className="bg-destructive/70 text-destructive-foreground hover:bg-destructive"
+              onClick={() => {
+                if (pendingWeekChange) setCurrentWeekStart(pendingWeekChange);
+                setPendingWeekChange(null);
+              }}
+            >
+              {t("timesheet.weekChangeUnsavedConfirm")}
+            </AlertDialogAction>
+            <AlertDialogCancel>{t("timesheet.weekChangeUnsavedStay")}</AlertDialogCancel>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog open={showCopyBlockedDialog} onOpenChange={setShowCopyBlockedDialog}>
         <AlertDialogContent>

@@ -12,6 +12,16 @@ import type { ApprovedEngagement, ActivityCode, TimeEntry } from "@/hooks/useTim
  */
 
 const upsert = vi.hoisted(() => ({ mutate: vi.fn() }));
+// Promesa controlable desde el test, para simular guardados que todavía no terminan.
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -24,7 +34,7 @@ vi.mock("@/lib/timesheetUtils", () => ({
 }));
 
 vi.mock("@/hooks/useTimesheetMutations", () => ({
-  useUpsertTimeEntry: () => ({ mutate: upsert.mutate, mutateAsync: vi.fn(), isPending: false }),
+  useUpsertTimeEntry: () => ({ mutate: vi.fn(), mutateAsync: upsert.mutate, isPending: false }),
   useDeleteRowEntries: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useUpdateEntryActivity: () => ({ mutate: vi.fn() }),
 }));
@@ -161,6 +171,7 @@ async function addSecondRowWithHours(user: ReturnType<typeof userEvent.setup>) {
 describe("TimesheetGrid — autoguardado y recargas del servidor", () => {
   beforeEach(() => {
     upsert.mutate.mockReset();
+    upsert.mutate.mockImplementation(() => Promise.resolve({ action: "created", time_id: "t-auto" }));
   });
 
   it("una recarga (por el guardado de otra fila) NO borra la fila nueva ni sus horas pendientes; después se guardan", async () => {
@@ -208,14 +219,14 @@ describe("TimesheetGrid — autoguardado y recargas del servidor", () => {
 
   it("si el guardado falla, la celda ofrece «Reintentar» y reintenta con el valor actual", async () => {
     const user = userEvent.setup();
-    upsert.mutate.mockImplementationOnce((_params, opts) => opts?.onError?.(new Error("boom")));
+    upsert.mutate.mockImplementationOnce(() => Promise.reject(new Error("boom")));
     const onSaveStatusChange = vi.fn();
     render(<TimesheetGrid {...baseProps} entries={[savedEntry(8)]} onSaveStatusChange={onSaveStatusChange} />);
 
     await addSecondRowWithHours(user);
     await user.tab(); // fuerza el guardado → falla
 
-    const retry = screen.getByRole("button", { name: "timesheet.retrySave" });
+    const retry = await screen.findByRole("button", { name: "timesheet.retrySave" });
     expect(document.querySelector('[data-row-save-state="error"]')).not.toBeNull();
     expect(onSaveStatusChange).toHaveBeenLastCalledWith("error");
 
@@ -250,11 +261,12 @@ describe("TimesheetGrid — autoguardado y recargas del servidor", () => {
 
   it("guarda el id de la hora creada: un segundo cambio de la misma celda actualiza en vez de insertar", async () => {
     const user = userEvent.setup();
-    upsert.mutate.mockImplementationOnce((_params, opts) => opts?.onSuccess?.({ action: "created", time_id: "t-new" }));
+    upsert.mutate.mockImplementationOnce(() => Promise.resolve({ action: "created", time_id: "t-new" }));
     render(<TimesheetGrid {...baseProps} entries={[savedEntry(8)]} />);
 
     await addSecondRowWithHours(user);
     await user.tab();
+    await waitFor(() => expect(document.querySelector('[data-row-save-state="saving"]')).toBeNull());
     const cell = hourCells(1)[1];
     await user.clear(cell);
     await user.type(cell, "4");
@@ -272,5 +284,99 @@ describe("TimesheetGrid — autoguardado y recargas del servidor", () => {
     rerender(<TimesheetGrid {...props} entries={[savedEntry(7)]} />);
     await waitFor(() => expect(upsert.mutate).toHaveBeenCalledTimes(1));
     expect(upsert.mutate.mock.calls[0][0]).toMatchObject({ engagementId: "eng-2", activityId: "act-2", hours: 3 });
+  });
+});
+
+// Review del PR (Codex / Greptile): guardados concurrentes, errores frente a recargas y cambio de semana.
+describe("TimesheetGrid — guardados concurrentes y errores (review)", () => {
+  beforeEach(() => {
+    upsert.mutate.mockReset();
+  });
+
+  it("dos celdas guardándose a la vez: al terminar, ninguna queda «guardando» (cada llamada se cierra sola)", async () => {
+    const user = userEvent.setup();
+    const first = deferred<unknown>();
+    const second = deferred<unknown>();
+    upsert.mutate.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => second.promise);
+    const onSaveStatusChange = vi.fn();
+    render(<TimesheetGrid {...baseProps} entries={[savedEntry(8)]} onSaveStatusChange={onSaveStatusChange} />);
+
+    await user.type(hourCells(0)[1], "2");
+    await user.tab(); // guarda martes
+    await user.type(hourCells(0)[2], "3");
+    await user.tab(); // guarda miércoles mientras martes sigue en curso
+    expect(upsert.mutate).toHaveBeenCalledTimes(2);
+
+    second.resolve({ action: "created", time_id: "t-wed" });
+    first.resolve({ action: "created", time_id: "t-tue" });
+    await waitFor(() => expect(document.querySelector('[data-row-save-state="saving"]')).toBeNull());
+    expect(onSaveStatusChange).not.toHaveBeenLastCalledWith("saving");
+  });
+
+  it("la misma celda editada otra vez durante su guardado: espera y manda el último valor con el id creado", async () => {
+    const user = userEvent.setup();
+    const first = deferred<unknown>();
+    upsert.mutate
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => Promise.resolve({ action: "updated", time_id: "t-new" }));
+    render(<TimesheetGrid {...baseProps} entries={[savedEntry(8)]} />);
+
+    const cell = hourCells(0)[1];
+    await user.type(cell, "2");
+    await user.tab(); // primer guardado (INSERT) en curso
+    await user.clear(cell);
+    await user.type(cell, "5");
+    await user.tab(); // no sale un segundo INSERT en paralelo
+    expect(upsert.mutate).toHaveBeenCalledTimes(1);
+
+    first.resolve({ action: "created", time_id: "t-new" });
+    await waitFor(() => expect(upsert.mutate).toHaveBeenCalledTimes(2));
+    expect(upsert.mutate.mock.calls[1][0]).toMatchObject({ hours: 5, existingEntryId: "t-new" });
+  });
+
+  it("una recarga después de un error no pisa lo escrito: «Reintentar» manda el valor del usuario", async () => {
+    const user = userEvent.setup();
+    upsert.mutate.mockImplementationOnce(() => Promise.reject(new Error("boom")));
+    const { rerender } = render(<TimesheetGrid {...baseProps} entries={[savedEntry(8)]} />);
+
+    const monday = hourCells(0)[0];
+    await user.clear(monday);
+    await user.type(monday, "6");
+    await user.tab(); // falla
+    const retry = await screen.findByRole("button", { name: "timesheet.retrySave" });
+
+    // Llega una recarga (otra celda se guardó) con el valor viejo del servidor para esa celda.
+    rerender(<TimesheetGrid {...baseProps} entries={[{ ...savedEntry(8) }]} />);
+    expect((hourCells(0)[0] as HTMLInputElement).value).toBe("6");
+
+    upsert.mutate.mockImplementationOnce(() => Promise.resolve({ action: "updated", time_id: "t1" }));
+    await user.click(retry);
+    expect(upsert.mutate.mock.calls[upsert.mutate.mock.calls.length - 1][0]).toMatchObject({ hours: 6, existingEntryId: "t1" });
+  });
+
+  it("al cambiar de semana se descartan los errores de la anterior (no queda la semana bloqueada sin «Reintentar»)", async () => {
+    const user = userEvent.setup();
+    upsert.mutate.mockImplementationOnce(() => Promise.reject(new Error("boom")));
+    const onSaveStatusChange = vi.fn();
+    const { rerender } = render(
+      <TimesheetGrid {...baseProps} entries={[savedEntry(8)]} onSaveStatusChange={onSaveStatusChange} />
+    );
+    await user.type(hourCells(0)[1], "2");
+    await user.tab();
+    await screen.findByRole("button", { name: "timesheet.retrySave" });
+    expect(onSaveStatusChange).toHaveBeenLastCalledWith("error");
+
+    const nextWeek = ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"].map((d) => new Date(d));
+    // Misma fila (mismo encargo/actividad) en la semana nueva: antes arrastraba el error de un día que ya no se ve.
+    rerender(
+      <TimesheetGrid
+        {...baseProps}
+        weekDates={nextWeek}
+        entries={[{ ...savedEntry(4), time_id: "t9", date_worked: "2026-11-30" }]}
+        onSaveStatusChange={onSaveStatusChange}
+      />
+    );
+    await waitFor(() => expect(onSaveStatusChange).toHaveBeenLastCalledWith("idle"));
+    expect(screen.queryByRole("button", { name: "timesheet.retrySave" })).toBeNull();
   });
 });

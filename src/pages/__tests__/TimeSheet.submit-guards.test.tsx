@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import React from "react";
 import { render as baseRender } from "@/test/utils";
-import { act, screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import userEvent from "@testing-library/user-event";
 
@@ -433,5 +433,54 @@ describe("TimeSheet — la grilla no se desmonta al recargar la misma semana", (
     mockUseTimesheetWeek.mockReturnValue({ ...DAILY_VALID_WEEK, isLoading: true });
     rerender(<MemoryRouter><TimeSheet /></MemoryRouter>);
     expect(screen.getByRole("table")).toBeInTheDocument();
+  });
+});
+
+// Cambiar de semana no es una navegación de ruta: con horas que no se pudieron guardar, la página pide confirmación.
+describe("TimeSheet — cambio de semana con horas sin guardar", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2025, 4, 21)); // Wed 2025-05-21
+    mockUsePeriodLineApprovals.mockReturnValue({ data: [] });
+    mockUseTimesheetWeek.mockReturnValue(DAILY_VALID_WEEK);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const lastWeekRequested = () =>
+    (mockUseTimesheetWeek.mock.calls[mockUseTimesheetWeek.mock.calls.length - 1][0] as Date).toDateString();
+
+  it("con error: pide confirmación y no cambia hasta confirmar", () => {
+    renderWithRouter(<TimeSheet />);
+    const before = lastWeekRequested();
+    act(() => gridProps.current?.onSaveStatusChange?.("error"));
+
+    fireEvent.click(screen.getByText("timesheet.previous"));
+    expect(screen.getByText("timesheet.weekChangeUnsavedTitle")).toBeInTheDocument();
+    expect(lastWeekRequested()).toBe(before);
+
+    fireEvent.click(screen.getByText("timesheet.weekChangeUnsavedConfirm"));
+    expect(lastWeekRequested()).not.toBe(before);
+  });
+
+  it("con error: «Quedarme» no cambia de semana", () => {
+    renderWithRouter(<TimeSheet />);
+    const before = lastWeekRequested();
+    act(() => gridProps.current?.onSaveStatusChange?.("error"));
+    fireEvent.click(screen.getByText("timesheet.previous"));
+    fireEvent.click(screen.getByText("timesheet.weekChangeUnsavedStay"));
+    expect(lastWeekRequested()).toBe(before);
+    expect(screen.queryByText("timesheet.weekChangeUnsavedTitle")).not.toBeInTheDocument();
+  });
+
+  it("con horas solo pendientes no pregunta: la grilla las guarda antes de cambiar", () => {
+    renderWithRouter(<TimeSheet />);
+    const before = lastWeekRequested();
+    act(() => gridProps.current?.onSaveStatusChange?.("pending"));
+    fireEvent.click(screen.getByText("timesheet.previous"));
+    expect(screen.queryByText("timesheet.weekChangeUnsavedTitle")).not.toBeInTheDocument();
+    expect(lastWeekRequested()).not.toBe(before);
   });
 });
