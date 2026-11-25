@@ -21,6 +21,8 @@ const TAB_PERMISSION: Record<DashboardTab, string> = {
   personal: 'dashboard.personal.read',
   // dash_socio: nueva pestaña Socio, senior_partner/admin/partner/director/sqr.
   socio: 'dashboard.partner.read',
+  // 1125-242: pestaña Seguimiento de horas (Socios, Contabilidad/Cobranzas, Talento Humano, admin).
+  seguimiento: 'dashboard.hours_tracking.read',
 };
 
 // Orden de privilegio (más amplio primero) para elegir el tab por defecto.
@@ -29,7 +31,8 @@ const TAB_PERMISSION: Record<DashboardTab, string> = {
 // pestaña 'socio', re-etiquetada "Práctica" en Index.tsx (TAB_CONFIG). PracticaTab.tsx, su
 // ruta y el permiso dashboard.practice_financials.read NO se tocan (reversible); solo se
 // saca 'practica' de este orden para que nunca entre a allowedTabs/defaultTab.
-const TAB_ORDER: DashboardTab[] = ['cartera', 'encargo', 'personal', 'socio'];
+// 'seguimiento' (1125-242) va AL FINAL: así ningún rol existente cambia de pestaña por defecto.
+const TAB_ORDER: DashboardTab[] = ['cartera', 'encargo', 'personal', 'socio', 'seguimiento'];
 
 interface DashboardAccess {
   allowedTabs: DashboardTab[];

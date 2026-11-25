@@ -1234,7 +1234,8 @@
       "cartera": "Portfolio",
       "encargo": "Engagement",
       "personal": "Personal",
-      "socio": "Partner"
+      "socio": "Partner",
+      "seguimiento": "Hours tracking"
     },
     "tabError": {
       "title": "Error in {{tab}} tab",
@@ -1654,6 +1655,71 @@
       "partnerLeaderboard": "Partner Leaderboard",
       "engagements": "Engagements",
       "risks": "Risks"
+    },
+    "seguimiento": {
+      "filters": {
+        "society": "Society",
+        "firm": "Whole firm"
+      },
+      "trackingStart": "Timesheet tracking starts on {{date}}.",
+      "noPractice": "No practice",
+      "noApprover": "No responsible approver",
+      "error": "Could not load hours tracking.",
+      "retry": "Retry",
+      "hours": {
+        "title": "Executed hours by practice",
+        "subtitle": "Approved hours in the selected period, by the engagement's practice.",
+        "client": "Client",
+        "admin": "Administrative",
+        "totals": "Client: {{client}} h · Administrative: {{admin}} h",
+        "empty": "No approved hours in the selected period."
+      },
+      "submission": {
+        "title": "Timesheet submission",
+        "tracked": "People tracked",
+        "upToDate": "Up to date",
+        "withOwed": "With pending weeks",
+        "listTitle": "People with weeks owed",
+        "empty": "Everyone is up to date.",
+        "showAll": "Show all ({{count}})",
+        "showLess": "Show only the first {{count}}",
+        "owedWeeks_one": "{{count}} week owed",
+        "owedWeeks_other": "{{count}} weeks owed",
+        "weekOf": "Week of {{date}}",
+        "kind": {
+          "not_submitted": "Not submitted",
+          "rejected": "Rejected"
+        },
+        "deadline": {
+          "pending": "Pending",
+          "overdue": "Overdue"
+        }
+      },
+      "export": {
+        "download": "Download Excel",
+        "error": "Could not generate the Excel report.",
+        "sheetName": "Pending weeks",
+        "person": "Person",
+        "practica": "Practice",
+        "society": "Society",
+        "owedWeeks": "Weeks owed"
+      },
+      "approvals": {
+        "title": "Approval lines",
+        "approved": "Approved",
+        "rejected": "Rejected",
+        "pending": "Pending",
+        "empty": "No approval lines in the selected period.",
+        "byApproverTitle": "Pending lines by approver",
+        "byApproverEmpty": "No pending lines.",
+        "col": {
+          "approver": "Approver",
+          "users": "Users",
+          "timesheets": "Weekly timesheets",
+          "lines": "Pending lines",
+          "since": "Submitted since"
+        }
+      }
     },
     "socio": {
       "scope": {

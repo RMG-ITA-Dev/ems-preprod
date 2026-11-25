@@ -475,6 +475,11 @@ run supabase/migrations/20261013170000_rls_carril_b6_staff_auth_user_unique.sql
 run supabase/migrations/20261020000000_rls_d1_lecturas_por_conjunto.sql
 run supabase/migrations/20261020000000_rls_d1_lecturas_por_conjunto.sql
 
+# 1125-242 (Seguimiento de horas): permiso dashboard.hours_tracking.read + 10 concesiones, dos auxiliares internos y el RPC hours_tracking_overview().
+# Va despues de D1 (ultima migracion con orden propio). Tambien dos veces: INSERT ... ON CONFLICT y CREATE OR REPLACE tienen que ser idempotentes.
+run supabase/migrations/20261125121050_1125-242_dash_hours_tracking_overview.sql
+run supabase/migrations/20261125121050_1125-242_dash_hours_tracking_overview.sql
+
 # B5 dejo el privilegio POR DEFECTO de funciones del dueño sin EXECUTE para PUBLIC (lo que cree `postgres` nace cerrado). Se verifica AQUI, con el
 # estado de produccion, y despues se restaura SOLO para lo que creen las suites: ellas definen auxiliares en pg_temp (impersonate, try_as...) como
 # `postgres` y los llaman estando en el rol authenticated o anon; sin EXECUTE para PUBLIC darian "permission denied for function impersonate" (fallo
@@ -533,6 +538,7 @@ assert_suite supabase/tests/rpc-dash-socio-partner-overview.sql 'PARTNER OVERVIE
 assert_suite supabase/tests/rpc-dash-cartera-portfolio-overview.sql 'CARTERA OVERVIEW RPC: ALL CHECKS PASSED'
 assert_suite supabase/tests/rpc-dash-encargo-engagement-overview.sql 'ENGAGEMENT OVERVIEW RPC: ALL CHECKS PASSED'
 assert_suite supabase/tests/rpc-dash-personal-overview.sql 'PERSONAL OVERVIEW RPC: ALL CHECKS PASSED'
+assert_suite supabase/tests/rpc-dash-seguimiento-horas-overview.sql 'HOURS TRACKING OVERVIEW RPC: ALL CHECKS PASSED'
 assert_suite supabase/tests/rpc-0722-160-administrative-engagements.sql 'ADMINISTRATIVE ENGAGEMENTS: ALL CHECKS PASSED'
 assert_suite supabase/tests/rls-0922-190-my-assignments-visibility.sql '0922-190 MY ASSIGNMENTS VISIBILITY: ALL CHECKS PASSED'
 assert_suite supabase/tests/rpc-0923-209-timesheet-reversal.sql '0923-209 REVERSAL: ALL CHECKS PASSED'
