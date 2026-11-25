@@ -330,6 +330,7 @@ const TrackerList = () => {
     blockedCount: number; blockedWeeks: string[];
     woBlockedCount: number; woBlockedEngagements: string[];
     stateBlockedCount: number; stateBlockedEngagements: string[];
+    roleBlockedCount: number; roleBlockedEngagements: string[];
     dbErrorCount: number; dbErrorWeeks: string[]; dbErrorMessages: string[];
   }) => {
     if (result.mergedCount > 0) {
@@ -350,6 +351,13 @@ const TrackerList = () => {
       toast.error(t("tracker.exportBlockedState", {
         count: result.stateBlockedCount,
         engagements: result.stateBlockedEngagements.join(", ")
+      }));
+    }
+    // BUG 1113-235: actividad de Auditoría que el rol no permite.
+    if (result.roleBlockedCount > 0) {
+      toast.error(t("tracker.exportBlockedActivityRole", {
+        count: result.roleBlockedCount,
+        engagements: result.roleBlockedEngagements.join(", ")
       }));
     }
     if (result.blockedCount > 0) {

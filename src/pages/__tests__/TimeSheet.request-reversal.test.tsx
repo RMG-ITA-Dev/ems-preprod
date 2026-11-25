@@ -52,7 +52,7 @@ vi.mock("@/lib/timesheetUtils", async (importOriginal) => {
 });
 
 vi.mock("@/hooks/useAuthorization", () => ({
-  useAuthorization: () => ({ can: () => true, scope: () => null, isLoading: false, roleKey: refs.roleKey }),
+  useAuthorization: () => ({ can: () => true, scope: () => null, isLoading: false, status: "ready", roleKey: refs.roleKey }),
 }));
 
 vi.mock("@/hooks/useAuth", () => ({
@@ -152,7 +152,7 @@ vi.mock("@/hooks/useInactivityTimeout", () => ({
 }));
 
 vi.mock("@/hooks/usePageLeaveLock", () => ({
-  usePageLeaveLock: () => {},
+  usePageLeaveLock: () => ({ blocker: { state: "unblocked" }, allowNextNavigation: () => {}, isDirty: false }),
 }));
 
 vi.mock("@/components/theme/ThemeProvider", () => ({

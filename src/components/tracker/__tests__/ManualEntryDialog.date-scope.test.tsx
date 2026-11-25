@@ -7,6 +7,11 @@ import { ManualEntryDialog } from "../ManualEntryDialog";
 // BUG 1028-217: la Carga Manual pide los encargos para la fecha elegida (misma regla que la
 // Hoja de Tiempo) y, si el encargo seleccionado no cubre la fecha nueva, limpia la selección.
 
+// BUG 1113-235: rol listo y general (roleKey null), como antes del filtro por rol.
+vi.mock("@/hooks/useAuthorization", () => ({
+  useAuthorization: () => ({ status: "ready", roleKey: null, can: () => false, scope: () => null }),
+}));
+
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));

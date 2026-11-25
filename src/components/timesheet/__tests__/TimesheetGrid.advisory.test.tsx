@@ -17,7 +17,8 @@ vi.mock("@/lib/timesheetUtils", () => ({
 
 const upsertMutate = vi.fn();
 vi.mock("@/hooks/useTimesheetMutations", () => ({
-  useUpsertTimeEntry: () => ({ mutate: upsertMutate, mutateAsync: vi.fn(), isPending: false }),
+  // El guardado por celda usa mutateAsync (cada llamada limpia su propio estado).
+  useUpsertTimeEntry: () => ({ mutate: vi.fn(), mutateAsync: upsertMutate, isPending: false }),
   useDeleteRowEntries: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useUpdateEntryActivity: () => ({ mutate: vi.fn() }),
 }));
@@ -109,6 +110,8 @@ const baseProps = {
   autoSaveSeconds: 0,
   lang: "en",
   lineApprovals: [],
+  // 1113-235: rol listo y general (sin filtro de especialidad), como antes del bug.
+  activityRoleContext: { ready: true, roleKey: null },
 };
 
 describe("TimesheetGrid assignment advisory (Fase 6)", () => {

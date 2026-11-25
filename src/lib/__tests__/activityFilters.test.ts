@@ -1,5 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { filterActivitiesForEngagement, filterWorksheetActivitiesByPractice } from "@/lib/activityFilters";
+import {
+  buildActivityRoleContext,
+  filterActivitiesForEngagement,
+  filterWorksheetActivitiesByPractice,
+  isAuditActivityAllowedForRole,
+  isAuditClientEngagement,
+} from "@/lib/activityFilters";
 
 type TestActivity = {
   activity_id: string;
@@ -133,5 +139,101 @@ describe("filterWorksheetActivitiesByPractice", () => {
 
   it("returns an empty list when the practice is undefined", () => {
     expect(filterWorksheetActivitiesByPractice(practiceAll, undefined)).toEqual([]);
+  });
+});
+
+// BUG 1113-235: actividades de Auditoría según el rol del usuario.
+describe("Auditoría por rol (1113-235)", () => {
+  type RoleActivity = TestActivity & { specialty?: string | null };
+  const a1: RoleActivity = { activity_id: "a1", is_system: false, service: { code: 1 }, specialty: null };
+  const a2: RoleActivity = { activity_id: "a2", is_system: false, service: { code: 1 }, specialty: null };
+  const a3: RoleActivity = { activity_id: "a3", is_system: false, service: { code: 1 }, specialty: null };
+  const a4: RoleActivity = { activity_id: "a4", is_system: false, service: { code: 1 } };
+  const a5: RoleActivity = { activity_id: "a5", is_system: false, service: { code: 1 }, specialty: "ita" };
+  const a6: RoleActivity = { activity_id: "a6", is_system: false, service: { code: 1 }, specialty: "tax" };
+  const taxPractice: RoleActivity = { activity_id: "tax-a1", is_system: false, service: { code: 3 }, specialty: null };
+  const admRow: RoleActivity = { activity_id: "adm", is_system: true, service: null, specialty: null };
+  const catalog = [a1, a2, a3, a4, a5, a6, taxPractice, admRow];
+  const ready = (roleKey: string | null) => ({ ready: true, roleKey });
+  const roleIds = (list: RoleActivity[]) => list.map((a) => a.activity_id);
+
+  it.each(["ita_manager", "ita_senior", "ita_assistant"])("%s ve solo Actividades IT Audit", (role) => {
+    expect(roleIds(filterActivitiesForEngagement(catalog, 1, 1, undefined, ready(role)))).toEqual(["a5"]);
+  });
+
+  it.each(["tax_manager", "tax_senior", "tax_assistant"])("%s ve solo Actividades Tax", (role) => {
+    expect(roleIds(filterActivitiesForEngagement(catalog, 1, 1, undefined, ready(role)))).toEqual(["a6"]);
+  });
+
+  it.each(["manager", "senior", "staff", "partner", null])("%s ve solo las cuatro generales", (role) => {
+    expect(roleIds(filterActivitiesForEngagement(catalog, 1, 1, undefined, ready(role)))).toEqual([
+      "a1", "a2", "a3", "a4",
+    ]);
+  });
+
+  it("admin ve las seis", () => {
+    expect(roleIds(filterActivitiesForEngagement(catalog, 1, 1, undefined, ready("admin")))).toEqual([
+      "a1", "a2", "a3", "a4", "a5", "a6",
+    ]);
+  });
+
+  it("con el rol sin cargar no ofrece ninguna, salvo la seleccionada", () => {
+    const loading = { ready: false, roleKey: null };
+    expect(filterActivitiesForEngagement(catalog, 1, 1, undefined, loading)).toEqual([]);
+    expect(roleIds(filterActivitiesForEngagement(catalog, 1, 1, "a5", loading))).toEqual(["a5"]);
+  });
+
+  it("conserva la actividad seleccionada aunque el rol no la permita (solo para mostrarla)", () => {
+    expect(roleIds(filterActivitiesForEngagement(catalog, 1, 1, "a5", ready("manager")))).toEqual([
+      "a1", "a2", "a3", "a4", "a5",
+    ]);
+  });
+
+  it("fuera de Auditoría no aplica la regla (especialista en otra práctica)", () => {
+    expect(roleIds(filterActivitiesForEngagement(catalog, 1, 3, undefined, ready("ita_manager")))).toEqual(["tax-a1"]);
+  });
+
+  it("encargos administrativos siguen con ADM", () => {
+    expect(roleIds(filterActivitiesForEngagement(catalog, 0, 1, undefined, ready("tax_senior")))).toEqual(["adm"]);
+  });
+
+  it("sin roleContext el resultado no cambia (guards de históricos)", () => {
+    expect(roleIds(filterActivitiesForEngagement(catalog, 1, 1))).toEqual(["a1", "a2", "a3", "a4", "a5", "a6"]);
+  });
+
+  it("la elegibilidad sigue a la marca de la actividad, no a su código", () => {
+    const renumbered: RoleActivity = { activity_id: "aud-a2-ahora-ita", is_system: false, service: { code: 1 }, specialty: "ita" };
+    expect(roleIds(filterActivitiesForEngagement([a1, renumbered], 1, 1, undefined, ready("ita_senior")))).toEqual([
+      "aud-a2-ahora-ita",
+    ]);
+  });
+});
+
+describe("isAuditActivityAllowedForRole / helpers (1113-235)", () => {
+  it("tabla rol × especialidad", () => {
+    expect(isAuditActivityAllowedForRole("ita", "ita_senior")).toBe(true);
+    expect(isAuditActivityAllowedForRole(null, "ita_senior")).toBe(false);
+    expect(isAuditActivityAllowedForRole("tax", "ita_senior")).toBe(false);
+    expect(isAuditActivityAllowedForRole("tax", "tax_assistant")).toBe(true);
+    expect(isAuditActivityAllowedForRole(undefined, "manager")).toBe(true);
+    expect(isAuditActivityAllowedForRole("ita", "manager")).toBe(false);
+    expect(isAuditActivityAllowedForRole(null, null)).toBe(true);
+    expect(isAuditActivityAllowedForRole("tax", undefined)).toBe(false);
+    expect(isAuditActivityAllowedForRole("ita", "admin")).toBe(true);
+    expect(isAuditActivityAllowedForRole(null, "admin")).toBe(true);
+  });
+
+  it("isAuditClientEngagement solo con funcion 1 y practica 1", () => {
+    expect(isAuditClientEngagement(1, 1)).toBe(true);
+    expect(isAuditClientEngagement(1, 3)).toBe(false);
+    expect(isAuditClientEngagement(0, 1)).toBe(false);
+    expect(isAuditClientEngagement(null, 1)).toBe(false);
+  });
+
+  it("buildActivityRoleContext: listo con ready o no-role", () => {
+    expect(buildActivityRoleContext("ready", "manager")).toEqual({ ready: true, roleKey: "manager" });
+    expect(buildActivityRoleContext("no-role", null)).toEqual({ ready: true, roleKey: null });
+    expect(buildActivityRoleContext("loading", undefined)).toEqual({ ready: false, roleKey: null });
+    expect(buildActivityRoleContext("error", "ita_senior")).toEqual({ ready: false, roleKey: "ita_senior" });
   });
 });

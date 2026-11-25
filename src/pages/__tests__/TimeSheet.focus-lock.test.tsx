@@ -13,7 +13,7 @@ vi.mock("react-router-dom", async () => {
 // senior_partner — no por permiso, ver iteración 6 de review.md). Sin este mock,
 // useAuthorization corre de verdad y cae fail-closed (roleKey null).
 vi.mock("@/hooks/useAuthorization", () => ({
-  useAuthorization: () => ({ can: () => false, scope: () => null, isLoading: false, roleKey: null }),
+  useAuthorization: () => ({ can: () => false, scope: () => null, isLoading: false, status: "ready", roleKey: null }),
 }));
 
 vi.mock("@/hooks/useAuth", () => ({ useAuth: () => ({ user: { email: "test@test.com" }, session: {} }) }));
@@ -37,6 +37,10 @@ vi.mock("@/hooks/useTimesheetMutations", () => ({
 vi.mock("@/hooks/useEmsData", () => ({ useGlobalSettings: () => ({ data: [] }) }));
 vi.mock("@/hooks/useUserRole", () => ({ useUserRole: () => ({ isAdmin: false }) }));
 vi.mock("@/hooks/useLanguage", () => ({ useLanguage: () => ({ currentLanguage: "en" }) }));
+// La página usa el aviso de salida (useBlocker exige un data router): aquí no se prueba.
+vi.mock("@/hooks/usePageLeaveLock", () => ({
+  usePageLeaveLock: () => ({ blocker: { state: "unblocked" }, allowNextNavigation: () => {}, isDirty: false }),
+}));
 vi.mock("@/components/layout/AppLayout", () => ({
   AppLayout: ({ children, focusMode }: any) => <div data-testid="app-layout" data-focus-mode={focusMode}>{children}</div>,
 }));

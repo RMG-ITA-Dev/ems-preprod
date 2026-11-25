@@ -47,6 +47,8 @@ export interface TimeEntry {
 export type ApprovedEngagement = LoggableEngagement;
 
 export interface ActivityCode {
+  /** 1113-235: 'ita' | 'tax' | null (general). Ver isAuditActivityAllowedForRole. */
+  specialty?: string | null;
   activity_id: string;
   activity_code: string;
   description: string;
@@ -58,6 +60,8 @@ export interface ActivityCode {
 export interface TimesheetWeekData {
   period: TimesheetPeriod | null;
   entries: TimeEntry[];
+  /** Las horas se están recargando (tras un autoguardado): «Enviar semana» espera a que lleguen. */
+  isRefreshingEntries: boolean;
   engagements: ApprovedEngagement[];
   activities: ActivityCode[];
   /**
@@ -263,6 +267,9 @@ export function useTimesheetWeek(weekStartDate: Date, workDays: number = 5): Tim
   return {
     period: periodQuery.data || null,
     entries: entriesQuery.data || [],
+    // Las horas se están recargando (p. ej. tras un autoguardado): los pares que arma el envío salen de `entries`,
+    // así que mientras tanto podrían faltar los recién guardados.
+    isRefreshingEntries: entriesQuery.isFetching,
     engagements,
     activities: activitiesQuery.data || [],
     assignedEngagementIds: assignmentsQuery.isSuccess ? assignmentsQuery.data : undefined,

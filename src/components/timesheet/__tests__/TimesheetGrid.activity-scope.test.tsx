@@ -172,6 +172,8 @@ const baseProps = {
   autoSaveSeconds: 0,
   lang: "en",
   lineApprovals: [],
+  // 1113-235: rol listo y general (sin filtro de especialidad), como antes del bug.
+  activityRoleContext: { ready: true, roleKey: null },
   adminActivityId: "adm-1",
 };
 
@@ -271,5 +273,71 @@ describe("TimesheetGrid activity scope (BUG 0827-184)", () => {
     // ... but "tax-1" is service code 3, not this engagement's practica (1), so the
     // hour cells must stay locked until a valid activity is chosen.
     screen.getAllByRole("textbox").forEach((input) => expect(input).toBeDisabled());
+  });
+});
+
+// BUG 1113-235: en encargos de cliente de Auditoría el selector depende del rol del usuario.
+describe("TimesheetGrid: actividades de Auditoría por rol (BUG 1113-235)", () => {
+  const AUD_ITA: ActivityCode = {
+    activity_id: "aud-ita",
+    activity_code: "AUD-A5",
+    description: "Actividades IT Audit",
+    is_active: true,
+    is_system: false,
+    service: { code: 1 },
+    specialty: "ita",
+  };
+  const AUD_TAX: ActivityCode = {
+    activity_id: "aud-tax",
+    activity_code: "AUD-A6",
+    description: "Actividades Tax",
+    is_active: true,
+    is_system: false,
+    service: { code: 1 },
+    specialty: "tax",
+  };
+  const ROLE_ACTIVITIES = [ADM, AUD, AUD_ITA, AUD_TAX, TAX];
+  const eng = makeEngagement({ engagement_id: "eng-client", funcion: 1, practica: 1 });
+
+  function renderFor(roleKey: string | null, activityId: string, ready = true) {
+    render(
+      <TimesheetGrid
+        {...baseProps}
+        activities={ROLE_ACTIVITIES}
+        activityRoleContext={{ ready, roleKey }}
+        entries={[makeEntry({ engagement_id: "eng-client", activity_id: activityId })]}
+        engagements={[eng]}
+        activityNotRequiredIds={activityNotRequiredIdsFor([eng])}
+      />
+    );
+    const select = screen.getByTestId("activity-select") as HTMLSelectElement;
+    return within(select).getAllByRole("option").map((o) => (o as HTMLOptionElement).value);
+  }
+
+  it("ita_senior: solo IT Audit (más la actividad ya guardada)", () => {
+    expect(renderFor("ita_senior", "aud-ita")).toEqual(["aud-ita"]);
+  });
+
+  it("tax_assistant: solo Tax", () => {
+    expect(renderFor("tax_assistant", "aud-tax")).toEqual(["aud-tax"]);
+  });
+
+  it("manager: solo las generales", () => {
+    expect(renderFor("manager", "aud-1")).toEqual(["aud-1"]);
+  });
+
+  it("admin: todas las de Auditoría", () => {
+    expect(renderFor("admin", "aud-1")).toEqual(["aud-1", "aud-ita", "aud-tax"]);
+  });
+
+  it("rol cargando: solo la actividad guardada", () => {
+    expect(renderFor(null, "aud-1", false)).toEqual(["aud-1"]);
+  });
+
+  it("fila histórica con una actividad que el rol ya no permite: se ve y sus celdas no se bloquean por el rol", () => {
+    const options = renderFor("manager", "aud-ita");
+    expect(options).toEqual(["aud-1", "aud-ita"]);
+    expect((screen.getByTestId("activity-select") as HTMLSelectElement).value).toBe("aud-ita");
+    screen.getAllByRole("textbox").forEach((input) => expect(input).not.toBeDisabled());
   });
 });

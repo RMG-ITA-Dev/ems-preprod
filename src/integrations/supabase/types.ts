@@ -20,6 +20,7 @@ export type Database = {
           is_active: boolean | null
           is_system: boolean
           practica_id: string | null
+          specialty: string | null
         }
         Insert: {
           activity_code: string
@@ -31,6 +32,7 @@ export type Database = {
           is_active?: boolean | null
           is_system?: boolean
           practica_id?: string | null
+          specialty?: string | null
         }
         Update: {
           activity_code?: string
@@ -42,6 +44,7 @@ export type Database = {
           is_active?: boolean | null
           is_system?: boolean
           practica_id?: string | null
+          specialty?: string | null
         }
         Relationships: [
           {

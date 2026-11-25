@@ -140,6 +140,17 @@ FROM (VALUES
 JOIN public.practicas p ON p.abbreviation = v.abbrev
 ON CONFLICT (activity_code) WHERE (is_active = true) DO NOTHING;
 
+-- 1113-235: actividades de especialidad de Auditoría. IT Audit solo para ita_*, Tax solo para tax_*; las
+-- demás quedan generales (specialty NULL). La marca va en la fila (activity_id), no en el código.
+UPDATE public.activity_codes ac
+   SET specialty = v.specialty
+  FROM (VALUES ('AUD-A5', 'ita'), ('AUD-A6', 'tax')) AS v(code, specialty),
+       public.practicas p
+ WHERE p.abbreviation = 'AUD'
+   AND ac.practica_id = p.practica_id
+   AND ac.activity_code = v.code
+   AND ac.specialty IS DISTINCT FROM v.specialty;
+
 -- La fila ADM: actividad de sistema, no cuelga de ninguna práctica (diseño is_system, informe
 -- §5, plan §2.2.1). Descripción 'Administrative' — estado final real antes del incidente de
 -- purga (20260217233439 la actualizó de 'Administration' a 'Administrative').

@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback } from "react";
+import { useState, useMemo, useCallback, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -8,7 +8,9 @@ import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Loader2, AlertCircle, Lock, Save, RotateCcw, Check, AlertTriangle, Copy, ArrowLeft, Trash2, Info } from "lucide-react";
 import { WeekNavigator } from "@/components/timesheet/WeekNavigator";
-import { TimesheetGrid } from "@/components/timesheet/TimesheetGrid";
+import { TimesheetGrid, type TimesheetSaveStatus } from "@/components/timesheet/TimesheetGrid";
+import { usePageLeaveLock } from "@/hooks/usePageLeaveLock";
+import { LeavePageDialog } from "@/components/ui/leave-page-dialog";
 import { useHolidaysForWeek, useHolidayEngagementId } from "@/hooks/useHolidays";
 import { useAdminActivityId } from "@/hooks/useAdminActivity";
 import { useTimesheetPolicies } from "@/hooks/useTimesheetPolicies";
@@ -23,7 +25,7 @@ import { TimesheetReversalDialog } from "@/components/timesheet/TimesheetReversa
 import { isTimesheetError } from "@/lib/timesheetErrors";
 import { useStaffAssignmentSegments } from "@/hooks/scheduler/useStaffAssignmentSegments";
 import { countUnauthorizedEntries } from "@/lib/timesheetAssignmentAdvisory";
-import { filterActivitiesForEngagement } from "@/lib/activityFilters";
+import { buildActivityRoleContext, filterActivitiesForEngagement } from "@/lib/activityFilters";
 import {
   AlertDialog,
   AlertDialogContent,
@@ -51,7 +53,7 @@ import {
   type DailyHourViolation,
 } from "@/lib/timesheetUtils";
 
-type SaveStatus = "idle" | "saving" | "saved";
+type SaveStatus = TimesheetSaveStatus;
 
 const TimeSheet = () => {
   const { t, i18n } = useTranslation();
@@ -102,8 +104,13 @@ const TimeSheet = () => {
   // dedicado en la matriz para esto, así que se gatea por `role_key` directo en vez
   // de por permiso. `unsubmit_timesheet_safe` (RPC, `role IN ('partner','admin')`) ya
   // exige lo mismo del lado del servidor.
-  const { roleKey } = useAuthorization();
+  const { roleKey, status: authzStatus } = useAuthorization();
   const isAdmin = roleKey === "admin";
+  // BUG 1113-235: rol para filtrar actividades de Auditoría (selector, arrastre y copias de semana).
+  const activityRoleContext = useMemo(
+    () => buildActivityRoleContext(authzStatus, roleKey),
+    [authzStatus, roleKey],
+  );
   const canRecallApprovedSheet =
     isAdmin || roleKey === "partner" || roleKey === "senior_partner";
 
@@ -143,6 +150,10 @@ const TimeSheet = () => {
 
   // Save status state (BUG #29)
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
+  // Con horas esperando su guardado, guardándose o con error, salir de la página pide confirmación (navegación
+  // interna y cierre/recarga de la pestaña). Al salir igual, la grilla intenta guardar lo pendiente al desmontarse.
+  const hasUnsavedHours = saveStatus === "pending" || saveStatus === "saving" || saveStatus === "error";
+  const { blocker: leaveBlocker } = usePageLeaveLock({ locked: hasUnsavedHours, isDirty: hasUnsavedHours });
   const [showCopyBlockedDialog, setShowCopyBlockedDialog] = useState(false);
   const [showDeleteAllDialog, setShowDeleteAllDialog] = useState(false);
   const [showReversalDialog, setShowReversalDialog] = useState(false);
@@ -173,6 +184,7 @@ const TimeSheet = () => {
     isLoading,
     isError,
     error,
+    isRefreshingEntries,
   } = useTimesheetWeek(currentWeekStart, workDays);
 
   // BUG #0213-33: Weekly limit submission guard
@@ -225,6 +237,13 @@ const TimeSheet = () => {
   // Se retiene la query mientras policies esté pending: workDays decide el weekEnd, y disparar
   // antes provocaría una consulta con fin en viernes seguida de otra con fin en sábado.
   const weekStartStr = toISODateString(weekInfo.weekDates[0]);
+  // La pantalla de carga solo se muestra en la PRIMERA carga de cada semana. Después, una recarga que vuelve a
+  // «cargando» (p. ej. cambia la clave de una consulta al guardar la primera hora de un encargo no cargable) no debe
+  // desmontar la grilla: con ella se perdían las filas nuevas que el usuario aún no había llenado.
+  // Es un ref (no estado) para no agregar un render: solo recuerda la última semana que terminó de cargar.
+  const loadedWeekStartRef = useRef<string | null>(null);
+  const showWeekLoader = staffLoading || (isLoading && loadedWeekStartRef.current !== weekStartStr);
+  if (!staffLoading && !isLoading && !isError) loadedWeekStartRef.current = weekStartStr;
   const weekEndStr = toISODateString(weekInfo.weekDates[weekInfo.weekDates.length - 1]);
   const assignmentSegments = useStaffAssignmentSegments(
     staffRecord?.staff_id,
@@ -295,13 +314,24 @@ const TimeSheet = () => {
   const copyToCurrentWeek = useCopyToCurrentWeek();
   const queryClient = useQueryClient();
 
-  // Week navigation handlers
+  // Week navigation handlers. Cambiar de semana no es una navegación de ruta (usePageLeaveLock no lo ve): con horas
+  // que no se pudieron guardar se pide confirmación, porque al cambiar se descartan. Lo pendiente o en curso no
+  // necesita confirmar: la grilla lo guarda antes de cambiar.
+  const [pendingWeekChange, setPendingWeekChange] = useState<Date | null>(null);
+  const requestWeekChange = (target: Date) => {
+    if (saveStatus === "error") {
+      setPendingWeekChange(target);
+      return;
+    }
+    setCurrentWeekStart(target);
+  };
+
   const handlePreviousWeek = () => {
-    setCurrentWeekStart(getPreviousWeek(currentWeekStart));
+    requestWeekChange(getPreviousWeek(currentWeekStart));
   };
 
   const handleNextWeek = () => {
-    setCurrentWeekStart(getNextWeek(currentWeekStart));
+    requestWeekChange(getNextWeek(currentWeekStart));
   };
 
   // BUG #32: Updated editability logic
@@ -417,7 +447,9 @@ const TimeSheet = () => {
     && isWithinEditableWindow
     && !isSubmitted
     && !period?.is_period_locked
-    && prevWeekSubmittedOrApproved;
+    && prevWeekSubmittedOrApproved
+    // 1113-235: sin el rol cargado la copia omitiría filas válidas de Auditoría.
+    && activityRoleContext.ready;
 
   const canUnsubmit = isSubmitted
     && !period?.is_period_locked
@@ -450,7 +482,8 @@ const TimeSheet = () => {
     && !period?.is_period_locked
     && hasNonZeroEntry;
 
-  const canCopyToCurrentWeek = !isCurrentWeek && entries.length > 0 && !copyToCurrentWeek.isPending;
+  const canCopyToCurrentWeek = !isCurrentWeek && entries.length > 0 && !copyToCurrentWeek.isPending
+    && activityRoleContext.ready;
 
   const hasAnyApprovedLine = lineApprovals?.some(la => la.status === 'approved') ?? false;
 
@@ -543,6 +576,7 @@ const TimeSheet = () => {
       workDays,
       holidayDates: holidayDates.size > 0 ? holidayDates : undefined,
       holidayEngagementId,
+      roleKey: activityRoleContext.roleKey,
     });
   };
 
@@ -557,6 +591,7 @@ const TimeSheet = () => {
       hireDate: staffRecord.hire_date,
       terminationDate: staffRecord.termination_date,
       employeeRetroDays: policies?.employeeRetroDays,
+      roleKey: activityRoleContext.roleKey,
     }, {
       onError: (error) => {
         if (isTimesheetError(error, "CURRENT_WEEK_HAS_ENTRIES")) {
@@ -601,8 +636,8 @@ const TimeSheet = () => {
     </div>
   );
 
-  // Loading state
-  if (staffLoading || isLoading) {
+  // Loading state (solo la primera carga de la semana; ver loadedWeekStartRef)
+  if (showWeekLoader) {
     return (
       <AppLayout title={t("timesheet.title")} focusMode>
         <BackButton />
@@ -650,6 +685,7 @@ const TimeSheet = () => {
 
   return (
     <AppLayout title={t("timesheet.title")} focusMode>
+      <LeavePageDialog blocker={leaveBlocker} isDirty={hasUnsavedHours} />
       <div className="space-y-6">
         {/* Week Navigation */}
         <WeekNavigator
@@ -658,7 +694,7 @@ const TimeSheet = () => {
           currentWeekStart={currentWeekStart}
           onPreviousWeek={handlePreviousWeek}
           onNextWeek={handleNextWeek}
-          onWeekSelect={setCurrentWeekStart}
+          onWeekSelect={requestWeekChange}
           earliestWeekStart={earliestWeekStart}
           latestWeekStart={latestWeekStart}
           staffId={staffRecord.staff_id}
@@ -830,6 +866,7 @@ const TimeSheet = () => {
           entries={entries}
           engagements={engagements}
           activities={activities}
+          activityRoleContext={activityRoleContext}
           staffId={staffRecord.staff_id}
           periodId={period?.period_id || null}
           isLocked={!isEditable}
@@ -856,7 +893,16 @@ const TimeSheet = () => {
         {/* Actions */}
         <div className="flex items-center justify-between">
           {/* Save Status Indicator (BUG #29) */}
-          <div className="flex items-center gap-2 text-sm text-muted-foreground">
+          <div className="flex items-center gap-2 text-sm text-muted-foreground" aria-live="polite">
+            {saveStatus === "pending" && (
+              <span className="text-warning">{t("timesheet.pendingChanges")}</span>
+            )}
+            {saveStatus === "error" && (
+              <>
+                <AlertTriangle className="h-4 w-4 text-destructive" />
+                <span className="text-destructive">{t("timesheet.saveErrorHint")}</span>
+              </>
+            )}
             {saveStatus === "saving" && (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -976,7 +1022,10 @@ const TimeSheet = () => {
               <Button
                 className="btn-action"
                 onClick={handleSubmit}
-                disabled={submitTimesheet.isPending}
+                // Con horas sin guardar (esperando, guardándose o con error) el envío dejaría fuera esas horas. Tampoco
+                // mientras se recargan: el envío arma sus pares desde `entries`, y faltarían los recién guardados.
+                disabled={submitTimesheet.isPending || hasUnsavedHours || !!isRefreshingEntries}
+                title={hasUnsavedHours || isRefreshingEntries ? t("timesheet.submitWaitForSave") : undefined}
               >
                 {submitTimesheet.isPending && (
                   <Loader2 className="h-4 w-4 mr-2 animate-spin" />
@@ -990,6 +1039,28 @@ const TimeSheet = () => {
         </div>
 
       </div>
+
+      {/* Cambiar de semana con horas que no se pudieron guardar: se descartan si confirma. */}
+      <AlertDialog open={!!pendingWeekChange} onOpenChange={(open) => { if (!open) setPendingWeekChange(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("timesheet.weekChangeUnsavedTitle")}</AlertDialogTitle>
+            <AlertDialogDescription>{t("timesheet.weekChangeUnsavedBody")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogAction
+              className="bg-destructive/70 text-destructive-foreground hover:bg-destructive"
+              onClick={() => {
+                if (pendingWeekChange) setCurrentWeekStart(pendingWeekChange);
+                setPendingWeekChange(null);
+              }}
+            >
+              {t("timesheet.weekChangeUnsavedConfirm")}
+            </AlertDialogAction>
+            <AlertDialogCancel>{t("timesheet.weekChangeUnsavedStay")}</AlertDialogCancel>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog open={showCopyBlockedDialog} onOpenChange={setShowCopyBlockedDialog}>
         <AlertDialogContent>
