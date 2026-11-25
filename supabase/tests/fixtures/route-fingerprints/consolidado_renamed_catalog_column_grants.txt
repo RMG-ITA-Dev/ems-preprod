@@ -1052,6 +1052,17 @@
  service_role  | public       | activity_codes                                 | practica_id                      | REFERENCES
  service_role  | public       | activity_codes                                 | practica_id                      | SELECT
  service_role  | public       | activity_codes                                 | practica_id                      | UPDATE
+ authenticated | public       | activity_codes                                 | specialty                        | INSERT
+ authenticated | public       | activity_codes                                 | specialty                        | SELECT
+ authenticated | public       | activity_codes                                 | specialty                        | UPDATE
+ postgres      | public       | activity_codes                                 | specialty                        | INSERT
+ postgres      | public       | activity_codes                                 | specialty                        | REFERENCES
+ postgres      | public       | activity_codes                                 | specialty                        | SELECT
+ postgres      | public       | activity_codes                                 | specialty                        | UPDATE
+ service_role  | public       | activity_codes                                 | specialty                        | INSERT
+ service_role  | public       | activity_codes                                 | specialty                        | REFERENCES
+ service_role  | public       | activity_codes                                 | specialty                        | SELECT
+ service_role  | public       | activity_codes                                 | specialty                        | UPDATE
  authenticated | public       | activity_worksheet_cells                       | activity_id                      | INSERT
  authenticated | public       | activity_worksheet_cells                       | activity_id                      | SELECT
  authenticated | public       | activity_worksheet_cells                       | activity_id                      | UPDATE
@@ -8932,5 +8943,5 @@
  anon          | storage      | vector_indexes                                 | updated_at                       | SELECT
  authenticated | storage      | vector_indexes                                 | updated_at                       | SELECT
  service_role  | storage      | vector_indexes                                 | updated_at                       | SELECT
-(8932 rows)
+(8943 rows)
 

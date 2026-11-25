@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict 7eqes2pfwIm7EpUwCSA9riMdYmK6oagxv0tUdX9Zi99Ifk5enmgExazTCP2Ec4n
+\restrict USyjCXcjH3mU7VpgtATB0Yaboedh8O4xzAa7v6pto1LAucRRYUQtiQjuIunIFa8
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.12 (Ubuntu 17.12-1.pgdg26.04+1)
@@ -1563,6 +1563,22 @@ begin
     'isFirstUser', v_role_count = 0
   );
 end;
+$$;
+
+
+--
+-- Name: audit_activity_allowed_for_role(text, text); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.audit_activity_allowed_for_role(p_specialty text, p_role_key text) RETURNS boolean
+    LANGUAGE sql IMMUTABLE
+    SET search_path TO 'public'
+    AS $$
+  SELECT COALESCE(p_role_key = 'admin', false)
+      OR p_specialty IS NOT DISTINCT FROM
+         CASE WHEN p_role_key LIKE 'ita\_%' THEN 'ita'
+              WHEN p_role_key LIKE 'tax\_%' THEN 'tax'
+         END
 $$;
 
 
@@ -3378,8 +3394,10 @@ CREATE TABLE public.activity_codes (
     practica_id uuid,
     entity_type text DEFAULT 'A'::text NOT NULL,
     is_system boolean DEFAULT false NOT NULL,
+    specialty text,
     CONSTRAINT activity_codes_entity_type_check CHECK ((entity_type = 'A'::text)),
-    CONSTRAINT activity_codes_practica_id_or_system CHECK ((is_system OR (practica_id IS NOT NULL)))
+    CONSTRAINT activity_codes_practica_id_or_system CHECK ((is_system OR (practica_id IS NOT NULL))),
+    CONSTRAINT activity_codes_specialty_check CHECK (((specialty IS NULL) OR (specialty = ANY (ARRAY['ita'::text, 'tax'::text]))))
 );
 
 
@@ -4256,6 +4274,60 @@ BEGIN
 
   IF v_cat_practica IS DISTINCT FROM v_practica_id THEN
     RAISE EXCEPTION 'Category % does not belong to the engagement''s practice', NEW.category_id;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+
+--
+-- Name: enforce_audit_activity_role(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.enforce_audit_activity_role() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_funcion   smallint;
+  v_practica  smallint;
+  v_role_key  text;
+  v_specialty text;
+BEGIN
+  IF TG_OP = 'UPDATE'
+     AND NEW.activity_id   IS NOT DISTINCT FROM OLD.activity_id
+     AND NEW.engagement_id IS NOT DISTINCT FROM OLD.engagement_id
+     AND NEW.staff_id      IS NOT DISTINCT FROM OLD.staff_id THEN
+    RETURN NEW;
+  END IF;
+
+  -- Carga histórica del ETL F3: misma exención que enforce_holiday_blocking (solo INSERT, solo la
+  -- sesión propietaria y solo con la marca de la transacción de carga).
+  IF TG_OP = 'INSERT' AND session_user = 'postgres' AND current_setting('etl.f3_historical_hours', true) = 'on' THEN
+    RETURN NEW;
+  END IF;
+
+  SELECT e.funcion, e.practica INTO v_funcion, v_practica
+    FROM public.engagements e
+   WHERE e.engagement_id = NEW.engagement_id;
+
+  IF v_funcion IS DISTINCT FROM 1 OR v_practica IS DISTINCT FROM 1 THEN
+    RETURN NEW;
+  END IF;
+
+  SELECT ur.role_key INTO v_role_key
+    FROM public.staff s
+    LEFT JOIN public.user_roles ur ON ur.user_id = s.auth_user_id
+   WHERE s.staff_id = NEW.staff_id
+   LIMIT 1;
+
+  SELECT ac.specialty INTO v_specialty
+    FROM public.activity_codes ac
+   WHERE ac.activity_id = NEW.activity_id;
+
+  IF NOT public.audit_activity_allowed_for_role(v_specialty, v_role_key) THEN
+    RAISE EXCEPTION 'AUDIT_ACTIVITY_ROLE_MISMATCH' USING ERRCODE = 'P0001';
   END IF;
 
   RETURN NEW;
@@ -29793,6 +29865,20 @@ CREATE TRIGGER trg_enforce_assignment_practice_scope BEFORE INSERT OR UPDATE ON 
 
 
 --
+-- Name: time_entries trg_enforce_audit_activity_role; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_enforce_audit_activity_role BEFORE INSERT OR UPDATE OF activity_id, engagement_id, staff_id ON public.time_entries FOR EACH ROW EXECUTE FUNCTION public.enforce_audit_activity_role();
+
+
+--
+-- Name: timer_entries trg_enforce_audit_activity_role; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_enforce_audit_activity_role BEFORE INSERT OR UPDATE OF activity_id, engagement_id, staff_id ON public.timer_entries FOR EACH ROW EXECUTE FUNCTION public.enforce_audit_activity_role();
+
+
+--
 -- Name: time_entries trg_enforce_termination_date; Type: TRIGGER; Schema: public; Owner: -
 --
 
@@ -33713,5 +33799,5 @@ CREATE EVENT TRIGGER pgrst_drop_watch ON sql_drop
 -- PostgreSQL database dump complete
 --
 
-\unrestrict 7eqes2pfwIm7EpUwCSA9riMdYmK6oagxv0tUdX9Zi99Ifk5enmgExazTCP2Ec4n
+\unrestrict USyjCXcjH3mU7VpgtATB0Yaboedh8O4xzAa7v6pto1LAucRRYUQtiQjuIunIFa8
 
