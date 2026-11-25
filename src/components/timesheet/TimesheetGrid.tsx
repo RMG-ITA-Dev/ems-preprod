@@ -1123,7 +1123,9 @@ export function TimesheetGrid({
               const isRowLocked = isLocked || isRowApproved;
               // Mientras una celda de la fila se guarda, su par (encargo/actividad) no cambia: la hora recién creada
               // quedaría en el par viejo (al cambiar la actividad se mueven solo las horas con id ya conocido).
-              const isRowSaving = rowSaveState(row.uid) === "saving";
+              // Se mira savingCells directo (no rowSaveState, que da prioridad al error): una fila con una celda fallida y
+              // otra guardándose también tiene que quedar bloqueada.
+              const isRowSaving = [...savingCells].some((k) => k.startsWith(`${row.uid}-`));
               // 0827-184 review#15: the Select preserves row.activityId for display even when it
               // no longer matches the engagement's funcion/practica (e.g. stale cross-practica
               // activity, or funcion reset to null), so an editable row can look "selected" while

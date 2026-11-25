@@ -547,3 +547,31 @@ describe("TimesheetGrid — par de la fila durante un guardado (review 4)", () =
     await waitFor(() => expect(activitySelect).not.toBeDisabled());
   });
 });
+
+describe("TimesheetGrid — fila con un error y otra celda guardándose (review 5)", () => {
+  beforeEach(() => {
+    upsert.mutate.mockReset();
+  });
+
+  it("los selectores siguen bloqueados aunque la fila muestre «error»", async () => {
+    const user = userEvent.setup();
+    const inFlight = deferred<unknown>();
+    upsert.mutate
+      .mockImplementationOnce(() => Promise.reject(new Error("boom"))) // martes falla
+      .mockImplementationOnce(() => inFlight.promise); // miércoles queda en curso
+    render(<TimesheetGrid {...baseProps} entries={[savedEntry(8)]} />);
+
+    await user.type(hourCells(0)[1], "2");
+    await user.tab();
+    await screen.findByRole("button", { name: "timesheet.retrySave" });
+    await user.type(hourCells(0)[2], "3");
+    await user.tab();
+
+    const activitySelect = screen.getAllByTestId("activity-select")[0];
+    expect(document.querySelector('[data-row-save-state="error"]')).not.toBeNull();
+    await waitFor(() => expect(activitySelect).toBeDisabled());
+
+    inFlight.resolve({ action: "created", time_id: "t-wed" });
+    await waitFor(() => expect(activitySelect).not.toBeDisabled());
+  });
+});
