@@ -1,4 +1,4 @@
-import { useState, type ReactElement } from "react";
+import { useRef, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { useDashboard } from "@/contexts/DashboardContext";
 import { StatCard } from "@/components/dashboard/StatCard";
@@ -28,8 +28,8 @@ import {
   Cell,
 } from "recharts";
 import {
-  useEffectiveTrackingSociety,
   useHoursTrackingOverview,
+  useTrackingSocietyResolution,
 } from "@/hooks/useHoursTrackingOverview";
 import {
   approvalPercentages,
@@ -77,16 +77,22 @@ const formatPct = (n: number) => `${n.toFixed(1)} %`;
 
 function useTrackingOverview() {
   const { startDateStr, endDateStr } = useDashboard();
-  const societyId = useEffectiveTrackingSociety();
+  const { societyId, staffError, retryStaff } = useTrackingSocietyResolution();
   const query = useHoursTrackingOverview(startDateStr, endDateStr, societyId);
-  return { ...query, societyId };
+  return { ...query, societyId, staffError, retryStaff };
 }
 
 export function HoursTrackingFilters() {
   const { t } = useTranslation();
   const { setSelectedTrackingSocietyId } = useDashboard();
   const { data, societyId } = useTrackingOverview();
-  const societies = toHoursTrackingViewModel(data).societies;
+  // El catálogo de sociedades no depende del filtro: se conserva el último recibido mientras la consulta
+  // de la selección nueva carga o falla (review 1125-242 it.1, R9). Los bloques de cifras siguen sin
+  // keepPreviousData.
+  const lastSocieties = useRef<ReturnType<typeof toHoursTrackingViewModel>["societies"]>([]);
+  const fresh = toHoursTrackingViewModel(data).societies;
+  if (fresh.length > 0) lastSocieties.current = fresh;
+  const societies = fresh.length > 0 ? fresh : lastSocieties.current;
 
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -172,7 +178,7 @@ function PersonRow({ person }: { person: HoursTrackingPersonVm }) {
 
 export function HoursTrackingTab() {
   const { t } = useTranslation();
-  const { data, isError, error, isLoading, refetch } = useTrackingOverview();
+  const { data, isError, error, isLoading, refetch, staffError, retryStaff } = useTrackingOverview();
   const [showAllPeople, setShowAllPeople] = useState(false);
 
   async function handleDownload(people: HoursTrackingPersonVm[], today: string | null) {
@@ -201,6 +207,21 @@ export function HoursTrackingTab() {
     }
   }
 
+  // La ficha del usuario no cargó: no se sabe su sociedad. No se cae a "Toda la firma" (review 1125-242
+  // it.1, R4): se ofrece reintentar.
+  if (staffError) {
+    return (
+      <Card role="alert">
+        <CardContent className="flex flex-col items-center gap-3 py-8 text-center">
+          <p className="text-sm text-destructive">{t("dashboard.seguimiento.error")}</p>
+          <Button variant="outline" size="sm" className="min-h-[44px] sm:min-h-0" onClick={retryStaff}>
+            {t("dashboard.seguimiento.retry")}
+          </Button>
+        </CardContent>
+      </Card>
+    );
+  }
+
   if (isError) {
     return (
       <Card role="alert">
@@ -209,7 +230,7 @@ export function HoursTrackingTab() {
           <p className="text-xs text-muted-foreground">
             {error instanceof Error ? error.message : String(error ?? "")}
           </p>
-          <Button variant="outline" size="sm" onClick={() => refetch()}>
+          <Button variant="outline" size="sm" className="min-h-[44px] sm:min-h-0" onClick={() => refetch()}>
             {t("dashboard.seguimiento.retry")}
           </Button>
         </CardContent>
@@ -338,6 +359,7 @@ export function HoursTrackingTab() {
             <Button
               variant="outline"
               size="sm"
+              className="min-h-[44px] sm:min-h-0"
               disabled={allPeople.length === 0}
               onClick={() => handleDownload(allPeople, vm.today)}
             >

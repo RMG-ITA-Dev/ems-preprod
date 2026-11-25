@@ -40,7 +40,12 @@ vi.mock("@/integrations/supabase/client", () => ({
   supabase: { rpc: (name: string, args: any) => mockRpc(name, args) },
 }));
 
-let staffState: { staffRecord: { society_id: string | null } | null; isLoading: boolean } = {
+let staffState: {
+  staffRecord: { society_id: string | null } | null | undefined;
+  isLoading: boolean;
+  isError?: boolean;
+  refetch?: () => unknown;
+} = {
   staffRecord: { society_id: "soc-A" },
   isLoading: false,
 };
@@ -222,6 +227,61 @@ describe("HoursTrackingTab", () => {
       resolveB({ data: payloadFor("soc-B"), error: null });
     });
     expect(await screen.findByText("Persona de B")).toBeTruthy();
+  });
+
+  it("durante el cambio de sociedad el selector conserva las opciones ya conocidas (R9)", async () => {
+    let resolveB: (v: { data: unknown; error: unknown }) => void = () => {};
+    handler = (args) =>
+      args.p_society_id === "soc-B"
+        ? new Promise((r) => { resolveB = r; })
+        : Promise.resolve({ data: payloadFor(args.p_society_id), error: null });
+    renderTab();
+    await screen.findByText("Ana Pérez");
+
+    fireEvent.change(screen.getByTestId("society-select"), { target: { value: "soc-B" } });
+    await waitFor(() => expect(screen.getByTestId("hours-tracking-loading")).toBeTruthy());
+    // Con la consulta pendiente sigue pudiendo elegirse cualquier sociedad (y volver a la anterior).
+    expect(screen.getByRole("option", { name: "Sociedad A" })).toBeTruthy();
+    expect(screen.getByRole("option", { name: "Sociedad B" })).toBeTruthy();
+    await act(async () => {
+      resolveB({ data: payloadFor("soc-B"), error: null });
+    });
+    await screen.findByText("Persona de B");
+  });
+
+  it("si la consulta de la sociedad elegida falla, el selector conserva las opciones (R9)", async () => {
+    handler = async (args) =>
+      args.p_society_id === "soc-B"
+        ? { data: null, error: { message: "boom" } }
+        : { data: payloadFor(args.p_society_id), error: null };
+    renderTab();
+    await screen.findByText("Ana Pérez");
+
+    fireEvent.change(screen.getByTestId("society-select"), { target: { value: "soc-B" } });
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.getByRole("option", { name: "Sociedad A" })).toBeTruthy();
+    expect(screen.getByRole("option", { name: "Sociedad B" })).toBeTruthy();
+  });
+
+  it("si la ficha del usuario falla no se consulta la firma: error con reintento (R4)", async () => {
+    const refetchStaff = vi.fn();
+    staffState = { staffRecord: undefined, isLoading: false, isError: true, refetch: refetchStaff };
+    renderTab();
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(mockRpc).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("hours-block")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "dashboard.seguimiento.retry" }));
+    expect(refetchStaff).toHaveBeenCalledTimes(1);
+    expect(mockRpc).not.toHaveBeenCalled();
+  });
+
+  it("los botones de la pestaña tienen altura táctil mínima en móvil (R6)", async () => {
+    renderTab();
+    await screen.findByTestId("hours-block");
+    expect(
+      screen.getByRole("button", { name: /dashboard.seguimiento.export.download/ }).className,
+    ).toContain("min-h-[44px]");
   });
 
   it("expandir una persona muestra las semanas con sus insignias y fecha DD/MM/YYYY", async () => {

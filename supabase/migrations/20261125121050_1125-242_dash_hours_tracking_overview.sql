@@ -186,15 +186,15 @@ BEGIN
     FROM generate_series(0, (v_wn - v_w0) / 7) g
     WHERE v_w0 <= v_wn
   ),
-  -- Semanas con empleo: al menos un día hábil dentro de [v_from, p_end] y dentro del vínculo (hire/termination).
+  -- Semanas con empleo: existe al menos un día hábil (lunes a viernes) común a [v_from, p_end] y al vínculo
+  -- (hire/termination), es decir, la INTERSECCIÓN de las tres ventanas no está vacía (review 1125-242 it.1, R8).
   -- Fecha NULL = sin límite. Aquí aún no se aplica el vencimiento: define a quién se «sigue».
   emp_weeks AS (
     SELECT p.staff_id, wk.w
     FROM people p
     CROSS JOIN weeks wk
-    WHERE wk.w + 4 >= v_from AND wk.w <= p_end
-      AND (p.hire_date IS NULL OR p.hire_date <= wk.w + 4)
-      AND (p.termination_date IS NULL OR p.termination_date >= wk.w)
+    WHERE GREATEST(wk.w, v_from, COALESCE(p.hire_date, '-infinity'::date))
+       <= LEAST(wk.w + 4, p_end, COALESCE(p.termination_date, 'infinity'::date))
   ),
   due_weeks AS (
     SELECT ew.staff_id, ew.w, public.hours_tracking_due_state(ew.w, v_today) AS deadline_state

@@ -20,7 +20,12 @@ vi.mock("@/contexts/DashboardContext", () => ({
   useDashboard: () => dashboardState,
 }));
 
-let staffState: { staffRecord: { society_id: string | null } | null | undefined; isLoading: boolean } = {
+let staffState: {
+  staffRecord: { society_id: string | null } | null | undefined;
+  isLoading: boolean;
+  isError?: boolean;
+  refetch?: () => unknown;
+} = {
   staffRecord: null,
   isLoading: false,
 };
@@ -28,7 +33,11 @@ vi.mock("@/hooks/useCurrentStaff", () => ({
   useCurrentStaff: () => staffState,
 }));
 
-import { useEffectiveTrackingSociety, useHoursTrackingOverview } from "../useHoursTrackingOverview";
+import {
+  useEffectiveTrackingSociety,
+  useHoursTrackingOverview,
+  useTrackingSocietyResolution,
+} from "../useHoursTrackingOverview";
 import { emptyHoursTrackingPayload } from "@/components/dashboard/tabs/hoursTrackingOverviewTypes";
 
 function createWrapper() {
@@ -81,6 +90,25 @@ describe("useHoursTrackingOverview", () => {
     renderHook(() => useHoursTrackingOverview("2026-01-01", "2026-12-31", undefined), { wrapper });
     await new Promise((r) => setTimeout(r, 10));
     expect(mockRpc).not.toHaveBeenCalled();
+  });
+
+  it("sin resolver (undefined) y 'Toda la firma' (null) NO comparten key: no se sirven cifras de la firma (R4)", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+    );
+    // La firma ya está en caché (p. ej. de una visita anterior de la sesión).
+    const firm = emptyHoursTrackingPayload();
+    qc.setQueryData(["dashboard", "seguimiento", "overview", "2026-01-01", "2026-12-31", null], firm);
+
+    const unresolved = renderHook(() => useHoursTrackingOverview("2026-01-01", "2026-12-31", undefined), { wrapper });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(unresolved.result.current.data).toBeUndefined();
+    expect(mockRpc).not.toHaveBeenCalled();
+
+    // Con la firma elegida explícitamente sí se sirve esa caché.
+    const explicit = renderHook(() => useHoursTrackingOverview("2026-01-01", "2026-12-31", null), { wrapper });
+    expect(explicit.result.current.data).toBe(firm);
   });
 
   it("sociedad null -> 'Toda la firma': envía p_society_id = null", async () => {
@@ -158,6 +186,31 @@ describe("useEffectiveTrackingSociety", () => {
   it("ficha aún cargando -> undefined (sin resolver)", () => {
     staffState = { staffRecord: undefined, isLoading: true };
     expect(renderHook(() => useEffectiveTrackingSociety()).result.current).toBeUndefined();
+  });
+
+  it("la consulta de la ficha falló -> sin resolver (undefined) y staffError; NO cae a la firma (R4)", () => {
+    const refetch = vi.fn();
+    staffState = { staffRecord: undefined, isLoading: false, isError: true, refetch };
+    const { result } = renderHook(() => useTrackingSocietyResolution());
+    expect(result.current.societyId).toBeUndefined();
+    expect(result.current.staffError).toBe(true);
+    result.current.retryStaff();
+    expect(refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("un refetch fallido de la ficha con datos previos conserva su sociedad", () => {
+    staffState = { staffRecord: { society_id: "soc-A" }, isLoading: false, isError: true };
+    const { result } = renderHook(() => useTrackingSocietyResolution());
+    expect(result.current.societyId).toBe("soc-A");
+    expect(result.current.staffError).toBe(false);
+  });
+
+  it("con una selección explícita el error de la ficha no bloquea", () => {
+    staffState = { staffRecord: undefined, isLoading: false, isError: true };
+    dashboardState = { selectedTrackingSocietyId: null };
+    const { result } = renderHook(() => useTrackingSocietyResolution());
+    expect(result.current.societyId).toBeNull();
+    expect(result.current.staffError).toBe(false);
   });
 
   it("ficha cargada sin sociedad (o sin ficha) -> null: Toda la firma", () => {

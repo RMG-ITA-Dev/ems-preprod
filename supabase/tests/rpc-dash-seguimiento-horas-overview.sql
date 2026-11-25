@@ -27,8 +27,10 @@
 --     s6 (SB): sin periodos                                                                            -> debe 4
 --     sH: 4 semanas enviadas; en W-4 las lineas de horas L14..L19                                       -> al dia
 --   Conteos esperados en SA: tracked 6 (s1,s2,s3,s4,s5,sH), con deuda 4, al dia 2. En SB: tracked 1, con deuda 1.
---   Lineas SA: aprobadas 8, rechazadas 1, pendientes 9 (m1 7, p1 1, sin responsable 1).
---   Horas SA (practica code 1): cliente 19, admin 4; fila "sin practica": cliente 5.
+--   Lineas SA: aprobadas 10, rechazadas 1, pendientes 10 (m1 7, p1 1, sin responsable 2).
+--   Horas SA (practica code 1): cliente 19, admin 9 (funcion 0: 4, funcion 2: 2, funcion 3: 3); fila "sin practica": cliente 5.
+--   Review it.1: E_ADM_F2/E_ADM_F3 (funcion 2 y 3, L22/L23 aprobadas en sH W-4) y E_ADM_A3 (no-Cliente, gerente inelegible m2 y socio
+--   elegible p1, L24 pendiente de s3 en W-2 -> "sin responsable"); el chequeo 3b prueba rangos que cortan una semana a la mitad.
 
 BEGIN;
 
@@ -168,10 +170,21 @@ INSERT INTO public.engagements (engagement_id, client_id, engagement_name, engag
    pg_temp.today() + 90, 'f1125242-0000-4000-8000-00000000000a', 1, pg_temp.unknown_practica(), false, NULL, NULL),
   -- E_CLI_B: Cliente de SB (sociedad distinta de la de quien carga las horas, sH de SA).
   ('71125242-0000-4000-8000-000000000007', '61125242-0000-4000-8000-000000000001', '1125242 E_CLI_B', 'HT-CLI-B', 'active',
-   pg_temp.today() + 90, 'f1125242-0000-4000-8000-00000000000b', 1, 1, false, NULL, NULL);
+   pg_temp.today() + 90, 'f1125242-0000-4000-8000-00000000000b', 1, 1, false, NULL, NULL),
+  -- E_ADM_F2 / E_ADM_F3: administrativos de SA con funcion 2 y 3 (review it.1, R10: el plan pide la division 0/2/3).
+  ('71125242-0000-4000-8000-000000000008', '61125242-0000-4000-8000-000000000001', '1125242 E_ADM_F2', 'HT-ADM-F2', 'active',
+   pg_temp.today() + 90, 'f1125242-0000-4000-8000-00000000000a', 2, 1, false, NULL, NULL),
+  ('71125242-0000-4000-8000-000000000009', '61125242-0000-4000-8000-000000000001', '1125242 E_ADM_F3', 'HT-ADM-F3', 'active',
+   pg_temp.today() + 90, 'f1125242-0000-4000-8000-00000000000a', 3, 1, false, NULL, NULL),
+  -- E_ADM_A3: administrativo de SA con gerente NO elegible (m2: assistant) y socio ELEGIBLE (p1): al no ser Cliente
+  -- NO hay respaldo al socio -> "sin responsable" (review it.1, R10: plan, prueba 9).
+  ('71125242-0000-4000-8000-000000000010', '61125242-0000-4000-8000-000000000001', '1125242 E_ADM_A3', 'HT-ADM-A3', 'active',
+   pg_temp.today() + 90, 'f1125242-0000-4000-8000-00000000000a', 0, 1, false, pg_temp.st(13), pg_temp.st(14));
 -- check_wo_approved(): un encargo no-Cliente sin OT solo admite horas con la aprobacion real del Socio.
 UPDATE public.engagements SET partner_approval_status = 'approved'
- WHERE engagement_id IN ('71125242-0000-4000-8000-000000000003', '71125242-0000-4000-8000-000000000004');
+ WHERE engagement_id IN ('71125242-0000-4000-8000-000000000003', '71125242-0000-4000-8000-000000000004',
+                         '71125242-0000-4000-8000-000000000008', '71125242-0000-4000-8000-000000000009',
+                         '71125242-0000-4000-8000-000000000010');
 ALTER TABLE public.engagements ENABLE TRIGGER trg_enforce_administrative_engagement_rules;
 
 -- ── Periodos semanales ───────────────────────────────────────────────────────────────────
@@ -215,6 +228,8 @@ INSERT INTO public.time_entries (time_id, date_worked, hours_logged, staff_id, e
   ('d1125242-0000-4000-8000-000000000017', pg_temp.w(-4) + 1, 3,  pg_temp.st(11), '71125242-0000-4000-8000-000000000005', 'ac112524-0000-4000-8000-000000000001', 'b1125242-0000-4000-8000-000000001104', false), -- L17 funcion NULL: excluida
   ('d1125242-0000-4000-8000-000000000018', pg_temp.w(-4) + 1, 5,  pg_temp.st(11), '71125242-0000-4000-8000-000000000006', 'ac112524-0000-4000-8000-000000000001', 'b1125242-0000-4000-8000-000000001104', false), -- L18: fila "sin practica" +5
   ('d1125242-0000-4000-8000-000000000019', pg_temp.w(-4) + 1, 8,  pg_temp.st(11), '71125242-0000-4000-8000-000000000007', 'ac112524-0000-4000-8000-000000000001', 'b1125242-0000-4000-8000-000000001104', false), -- L19: SB (+8 en SB, nada en SA)
+  ('d1125242-0000-4000-8000-000000000022', pg_temp.w(-4) + 1, 2,  pg_temp.st(11), '71125242-0000-4000-8000-000000000008', 'ac112524-0000-4000-8000-000000000001', 'b1125242-0000-4000-8000-000000001104', false), -- L22: administrativas funcion 2 +2
+  ('d1125242-0000-4000-8000-000000000023', pg_temp.w(-4) + 1, 3,  pg_temp.st(11), '71125242-0000-4000-8000-000000000009', 'ac112524-0000-4000-8000-000000000001', 'b1125242-0000-4000-8000-000000001104', false), -- L23: administrativas funcion 3 +3
   -- Pronostico (is_forecast = true) sobre el mismo (periodo, encargo, actividad) de una linea aprobada: no cuenta.
   ('d1125242-0000-4000-8000-000000000100', pg_temp.w(-4) + 2, 40, pg_temp.st(11), '71125242-0000-4000-8000-000000000001', 'ac112524-0000-4000-8000-000000000001', 'b1125242-0000-4000-8000-000000001104', true);
 
@@ -245,7 +260,11 @@ INSERT INTO public.timesheet_line_approvals (approval_id, period_id, engagement_
   ('e1125242-0000-4000-8000-000000000016', 'b1125242-0000-4000-8000-000000001104', '71125242-0000-4000-8000-000000000001', 'ac112524-0000-4000-8000-000000000002', 'pending',  NULL, NULL),                -- L16 (7 h, pendiente)
   ('e1125242-0000-4000-8000-000000000017', 'b1125242-0000-4000-8000-000000001104', '71125242-0000-4000-8000-000000000005', 'ac112524-0000-4000-8000-000000000001', 'approved', now(), NULL),              -- L17 (funcion NULL, 3 h)
   ('e1125242-0000-4000-8000-000000000018', 'b1125242-0000-4000-8000-000000001104', '71125242-0000-4000-8000-000000000006', 'ac112524-0000-4000-8000-000000000001', 'approved', now(), NULL),              -- L18 (practica desconocida, 5 h)
-  ('e1125242-0000-4000-8000-000000000019', 'b1125242-0000-4000-8000-000000001104', '71125242-0000-4000-8000-000000000007', 'ac112524-0000-4000-8000-000000000001', 'approved', now(), NULL);              -- L19 (encargo de SB, 8 h)
+  ('e1125242-0000-4000-8000-000000000019', 'b1125242-0000-4000-8000-000000001104', '71125242-0000-4000-8000-000000000007', 'ac112524-0000-4000-8000-000000000001', 'approved', now(), NULL),             -- L19 (encargo de SB, 8 h)
+  ('e1125242-0000-4000-8000-000000000022', 'b1125242-0000-4000-8000-000000001104', '71125242-0000-4000-8000-000000000008', 'ac112524-0000-4000-8000-000000000001', 'approved', now(), NULL),             -- L22 (funcion 2, 2 h)
+  ('e1125242-0000-4000-8000-000000000023', 'b1125242-0000-4000-8000-000000001104', '71125242-0000-4000-8000-000000000009', 'ac112524-0000-4000-8000-000000000001', 'approved', now(), NULL),             -- L23 (funcion 3, 3 h)
+  -- s3, W-2: pendiente en un encargo no-Cliente con gerente inelegible y socio elegible -> "sin responsable"
+  ('e1125242-0000-4000-8000-000000000024', 'b1125242-0000-4000-8000-000000000302', '71125242-0000-4000-8000-000000000010', 'ac112524-0000-4000-8000-000000000001', 'pending',  NULL, NULL);                -- L24
 
 -- ══════════════════════════════════════════════════════════════════════════════════════
 -- Aserciones 1 y 5: corren COMO DUEÑO (antes de SET LOCAL ROLE)
@@ -474,6 +493,42 @@ BEGIN
   RAISE NOTICE 'OK 3: ingreso a mitad de semana debe esa semana; la semana posterior a la baja no se debe';
 END $$;
 
+-- ── 3b. Rangos que cortan una semana a la mitad: la semana solo se debe si hay un dia habil comun al rango y al vinculo ──
+-- (review it.1, R8). Antes se probaban por separado el rango y las fechas de ingreso/baja contra la semana.
+DO $$
+DECLARE v jsonb;
+BEGIN
+  PERFORM pg_temp.impersonate(pg_temp.u(21));
+
+  -- Rango que termina el martes de W-2: s4 (ingreso el jueves de W-2) aun no trabajaba -> no debe esa semana.
+  v := public.hours_tracking_overview(pg_temp.w(-4), pg_temp.w(-2) + 1, 'f1125242-0000-4000-8000-00000000000a');
+  IF EXISTS (SELECT 1 FROM jsonb_array_elements(v #> '{submission,people}') x WHERE x ->> 'staff_id' = pg_temp.st(4)::text) THEN
+    RAISE EXCEPTION 'FAIL 3b: s4 (ingreso el jueves) no debia deber W-2 en un rango que termina el martes';
+  END IF;
+  -- Control positivo: si el rango llega al jueves del ingreso, la semana SI se debe.
+  v := public.hours_tracking_overview(pg_temp.w(-4), pg_temp.w(-2) + 3, 'f1125242-0000-4000-8000-00000000000a');
+  IF NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v #> '{submission,people}') x
+                  WHERE x ->> 'staff_id' = pg_temp.st(4)::text AND x #>> '{weeks,0,week_start}' = pg_temp.w(-2)::text) THEN
+    RAISE EXCEPTION 'FAIL 3b: s4 debia deber W-2 si el rango incluye el jueves de su ingreso';
+  END IF;
+
+  -- Baja anterior al rango dentro de la misma semana: s5 con baja el martes de W-3 y un rango que empieza el miercoles de W-3.
+  RESET ROLE;
+  UPDATE public.staff SET termination_date = pg_temp.w(-3) + 1 WHERE staff_id = pg_temp.st(5);
+  SET LOCAL ROLE authenticated;
+  PERFORM pg_temp.impersonate(pg_temp.u(21));
+  v := public.hours_tracking_overview(pg_temp.w(-3) + 2, pg_temp.p_end(), 'f1125242-0000-4000-8000-00000000000a');
+  IF EXISTS (SELECT 1 FROM jsonb_array_elements(v #> '{submission,people}') x WHERE x ->> 'staff_id' = pg_temp.st(5)::text) THEN
+    RAISE EXCEPTION 'FAIL 3b: s5 (baja el martes) no debia deber W-3 en un rango que empieza el miercoles';
+  END IF;
+  -- Restaura la baja original del fixture (viernes de W-3) para los chequeos siguientes.
+  RESET ROLE;
+  UPDATE public.staff SET termination_date = pg_temp.w(-3) + 4 WHERE staff_id = pg_temp.st(5);
+  SET LOCAL ROLE authenticated;
+  PERFORM pg_temp.impersonate(pg_temp.u(21));
+  RAISE NOTICE 'OK 3b: rango parcial: ingreso posterior o baja anterior al rango no generan deuda de esa semana';
+END $$;
+
 -- ── 6. Estado de cada semana ─────────────────────────────────────────────────────────────
 DO $$
 DECLARE v jsonb; p jsonb;
@@ -538,10 +593,11 @@ BEGIN
 
   SELECT x INTO r1 FROM jsonb_array_elements(v -> 'hours_by_practice') x WHERE (x ->> 'practica_code')::int = 1;
   IF r1 IS NULL THEN RAISE EXCEPTION 'FAIL 7: falta la fila de la practica code 1'; END IF;
-  -- cliente: 3 (L03) + 6 (L05, linea aprobada de una semana reabierta) + 10 (L14) = 19; administrativas: 4 (L15).
+  -- cliente: 3 (L03) + 6 (L05, linea aprobada de una semana reabierta) + 10 (L14) = 19; administrativas: 4 (L15, funcion 0)
+  -- + 2 (L22, funcion 2) + 3 (L23, funcion 3) = 9.
   -- Excluidos: 7 (pendiente), 1 (rechazada), 2 (pendiente en semana reabierta), 3 (funcion NULL), 40 (pronostico), 8 (encargo de SB).
-  IF (r1 ->> 'client_hours')::numeric <> 19 OR (r1 ->> 'admin_hours')::numeric <> 4 THEN
-    RAISE EXCEPTION 'FAIL 7: practica 1 debia cliente 19 / admin 4, fue %/%', r1 ->> 'client_hours', r1 ->> 'admin_hours';
+  IF (r1 ->> 'client_hours')::numeric <> 19 OR (r1 ->> 'admin_hours')::numeric <> 9 THEN
+    RAISE EXCEPTION 'FAIL 7: practica 1 debia cliente 19 / admin 9 (funcion 0, 2 y 3), fue %/%', r1 ->> 'client_hours', r1 ->> 'admin_hours';
   END IF;
 
   -- Practica que no resuelve -> practica_code NULL (la UI la rotula "Sin practica"): cliente 5.
@@ -558,7 +614,7 @@ BEGIN
   IF jsonb_array_length(v -> 'hours_by_practice') <> 0 THEN
     RAISE EXCEPTION 'FAIL 7: un rango sin horas debia devolver 0 filas';
   END IF;
-  RAISE NOTICE 'OK 7: cliente (funcion 1) vs administrativas (0/2/3); pendientes, rechazadas, pronostico y funcion NULL excluidos; aprobada de semana reabierta cuenta; practica desconocida -> NULL';
+  RAISE NOTICE 'OK 7: cliente (funcion 1) vs administrativas (funcion 0, 2 y 3); pendientes, rechazadas, pronostico y funcion NULL excluidos; aprobada de semana reabierta cuenta; practica desconocida -> NULL';
 END $$;
 
 -- ── 8. Lineas de aprobacion ──────────────────────────────────────────────────────────────
@@ -567,19 +623,19 @@ DECLARE v jsonb;
 BEGIN
   PERFORM pg_temp.impersonate(pg_temp.u(21));
   v := public.hours_tracking_overview(pg_temp.p_start(), pg_temp.p_end(), 'f1125242-0000-4000-8000-00000000000a');
-  -- SA: aprobadas L03,L04,L05,L09,L14,L15,L17,L18 = 8; rechazadas L02 = 1; pendientes L01,L08,L10..L13,L16,L20,L21 = 9.
+  -- SA: aprobadas L03,L04,L05,L09,L14,L15,L17,L18,L22,L23 = 10; rechazadas L02 = 1; pendientes L01,L08,L10..L13,L16,L20,L21,L24 = 10.
   -- La semana reabierta de s2 aporta SOLO su linea aprobada (L05): L06 (pend) y L07 (rech) no cuentan. L19 es de SB.
-  IF (v #>> '{approvals,lines,approved}')::int <> 8 OR (v #>> '{approvals,lines,rejected}')::int <> 1
-     OR (v #>> '{approvals,lines,pending}')::int <> 9 THEN
-    RAISE EXCEPTION 'FAIL 8: lineas de SA debian 8/1/9, fueron %', v #> '{approvals,lines}';
+  IF (v #>> '{approvals,lines,approved}')::int <> 10 OR (v #>> '{approvals,lines,rejected}')::int <> 1
+     OR (v #>> '{approvals,lines,pending}')::int <> 10 THEN
+    RAISE EXCEPTION 'FAIL 8: lineas de SA debian 10/1/10, fueron %', v #> '{approvals,lines}';
   END IF;
 
-  -- Reenviar la semana reabierta restituye sus hermanas: pendientes 10, rechazadas 2.
+  -- Reenviar la semana reabierta restituye sus hermanas: pendientes 11, rechazadas 2.
   UPDATE public.timesheet_periods SET submitted_at = pg_temp.sent(-3) WHERE period_id = 'b1125242-0000-4000-8000-000000000203';
   v := public.hours_tracking_overview(pg_temp.p_start(), pg_temp.p_end(), 'f1125242-0000-4000-8000-00000000000a');
-  IF (v #>> '{approvals,lines,approved}')::int <> 8 OR (v #>> '{approvals,lines,rejected}')::int <> 2
-     OR (v #>> '{approvals,lines,pending}')::int <> 10 THEN
-    RAISE EXCEPTION 'FAIL 8: tras reenviar debian 8/2/10, fueron %', v #> '{approvals,lines}';
+  IF (v #>> '{approvals,lines,approved}')::int <> 10 OR (v #>> '{approvals,lines,rejected}')::int <> 2
+     OR (v #>> '{approvals,lines,pending}')::int <> 11 THEN
+    RAISE EXCEPTION 'FAIL 8: tras reenviar debian 10/2/11, fueron %', v #> '{approvals,lines}';
   END IF;
   -- y la semana de s2 sigue debiendose, ahora como rechazada (enviada con la linea rechazada L07), no como no enviada.
   IF NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v #> '{submission,people}') x
@@ -609,24 +665,26 @@ BEGIN
   END IF;
   -- La linea de la semana reabierta (L06) no entra a la cola: es pendiente de una boleta que no esta enviada.
 
+  -- Orden de la cola: pendientes DESC -> m1 (7), "sin responsable" (2), p1 (1).
   -- p1: el gerente de E_CLI_A2 no es elegible (assistant) -> cae al socio elegible. 1 linea.
-  IF (a -> 1) ->> 'approver_staff_id' <> pg_temp.st(14)::text OR ((a -> 1) ->> 'pending_lines')::int <> 1
-     OR ((a -> 1) ->> 'distinct_users')::int <> 1 OR ((a -> 1) ->> 'weekly_timesheets')::int <> 1
-     OR (a -> 1) ->> 'oldest_pending_since' <> (pg_temp.w(-4) + 2)::text THEN
-    RAISE EXCEPTION 'FAIL 9: fila del socio de respaldo inesperada: %', a -> 1;
+  IF (a -> 2) ->> 'approver_staff_id' <> pg_temp.st(14)::text OR ((a -> 2) ->> 'pending_lines')::int <> 1
+     OR ((a -> 2) ->> 'distinct_users')::int <> 1 OR ((a -> 2) ->> 'weekly_timesheets')::int <> 1
+     OR (a -> 2) ->> 'oldest_pending_since' <> (pg_temp.w(-4) + 2)::text THEN
+    RAISE EXCEPTION 'FAIL 9: fila del socio de respaldo inesperada: %', a -> 2;
   END IF;
-  IF (a -> 1) ->> 'approver_name' IS NULL THEN RAISE EXCEPTION 'FAIL 9: el aprobador debia traer nombre'; END IF;
+  IF (a -> 2) ->> 'approver_name' IS NULL THEN RAISE EXCEPTION 'FAIL 9: el aprobador debia traer nombre'; END IF;
 
-  -- Administrativo sin aprobador elegible -> sin responsable (approver_staff_id NULL).
-  IF (a -> 2) -> 'approver_staff_id' <> 'null'::jsonb OR ((a -> 2) ->> 'pending_lines')::int <> 1
-     OR (a -> 2) ->> 'oldest_pending_since' <> (pg_temp.w(-3) + 2)::text THEN
-    RAISE EXCEPTION 'FAIL 9: fila "sin responsable" inesperada: %', a -> 2;
+  -- Administrativo sin aprobador elegible -> sin responsable (approver_staff_id NULL): L21 (sin gerente ni socio) y L24 (no-Cliente con
+  -- gerente inelegible y socio ELEGIBLE p1: el socio NO es respaldo fuera de Cliente, la linea NO se le atribuye).
+  IF (a -> 1) -> 'approver_staff_id' <> 'null'::jsonb OR ((a -> 1) ->> 'pending_lines')::int <> 2
+     OR (a -> 1) ->> 'oldest_pending_since' <> (pg_temp.w(-3) + 2)::text THEN
+    RAISE EXCEPTION 'FAIL 9: fila "sin responsable" inesperada: %', a -> 1;
   END IF;
 
-  -- La suma de la cola coincide con las lineas pendientes de boletas enviadas (9 con L06 fuera).
+  -- La suma de la cola coincide con las lineas pendientes de boletas enviadas (10 con L06 fuera).
   SELECT sum((x ->> 'pending_lines')::int) INTO n FROM jsonb_array_elements(a) x;
-  IF n <> 9 THEN RAISE EXCEPTION 'FAIL 9: la cola por aprobador debia sumar 9, sumo %', n; END IF;
-  RAISE NOTICE 'OK 9: aprobador por encargo con respaldo al socio elegible y "sin responsable"; usuarios/boletas/lineas distintos y fecha mas antigua';
+  IF n <> 10 THEN RAISE EXCEPTION 'FAIL 9: la cola por aprobador debia sumar 10, sumo %', n; END IF;
+  RAISE NOTICE 'OK 9: aprobador por encargo con respaldo al socio elegible (solo Cliente) y "sin responsable" (incl. no-Cliente con gerente inelegible y socio elegible); usuarios/boletas/lineas distintos y fecha mas antigua';
 END $$;
 
 -- ── 10. Filtro de sociedad ───────────────────────────────────────────────────────────────
