@@ -89,10 +89,11 @@ export function ClientContactsSection({
           <h3 id="client-contacts-title" className="text-sm font-semibold">{t("client.contacts.title")}</h3>
           <p className="text-xs text-muted-foreground">{t("client.contacts.hint")}</p>
         </div>
+        {/* Agregar va en morado (AGENTS.md, regla 1: Purple = Add/Save). */}
         {!readOnly && (
           <Button
             type="button"
-            variant="outline"
+            variant="default"
             size="sm"
             className="min-h-[44px] sm:min-h-0"
             onClick={() => {

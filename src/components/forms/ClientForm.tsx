@@ -52,7 +52,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useClientContacts, type ClientContact } from "@/hooks/useClientContacts";
 import { ClientContactsSection } from "@/components/clients/ClientContactsSection";
 import { ClientRelationshipSection } from "@/components/clients/ClientRelationshipSection";
-// 1116-237: phoneSchema vive ahora en clientContacts.ts (lo usa el diálogo de contacto).
+// 1116-237: el esquema del teléfono vive ahora en clientContacts.ts (buildPhoneSchema, lo usa el diálogo de contacto).
 import { isUsableContact, PARENT_RELATIONSHIPS, type ContactDraft } from "@/components/clients/clientContacts";
 
 // Los mensajes de los contactos pasan por i18n: eran texto fijo en español (y el de formato de

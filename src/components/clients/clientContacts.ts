@@ -20,22 +20,20 @@ export interface ContactDraft {
   created_at?: string;
 }
 
+type Translate = (key: string) => string;
+
 // Antes era z.string() sin validar: aceptaba cualquier texto. Se permiten dígitos y los separadores de
 // uso corriente (+ espacio guion paréntesis) y se exigen al menos 7 dígitos reales, para que ni "abc"
-// ni "(( ))" pasen. Vacío sigue siendo válido porque el teléfono es opcional.
-export const phoneSchema = z
-  .string()
-  .trim()
-  .max(20, "Phone cannot exceed 20 characters")
-  .refine((v) => v === "" || /^\+?[\d\s()-]+$/.test(v), {
-    message: "Phone can only contain digits and + - ( ) or spaces",
-  })
-  .refine((v) => v === "" || (v.match(/\d/g)?.length ?? 0) >= 7, {
-    message: "Phone must contain at least 7 digits",
-  })
-  .optional();
-
-type Translate = (key: string) => string;
+// ni "(( ))" pasen. Vacío sigue siendo válido porque el teléfono es opcional. Los mensajes pasan por
+// i18n (AGENTS.md, regla 5); con el `t` por defecto salen las claves, que es lo que ven los tests.
+export const buildPhoneSchema = (t: Translate = (k) => k) =>
+  z
+    .string()
+    .trim()
+    .max(20, t("validation.phoneMax20"))
+    .refine((v) => v === "" || /^\+?[\d\s()-]+$/.test(v), { message: t("validation.phoneInvalidChars") })
+    .refine((v) => v === "" || (v.match(/\d/g)?.length ?? 0) >= 7, { message: t("validation.phoneMinDigits") })
+    .optional();
 
 /**
  * Lo que valida el diálogo al agregar o editar UN contacto: nombre, correo (obligatorio desde el
@@ -47,7 +45,7 @@ export const buildContactDraftSchema = (t: Translate = (k) => k) =>
     contact_type: z.enum(["general", "cobranza"]),
     full_name: z.string().trim().min(1, t("validation.contactNameRequired")),
     email: z.string().trim().min(1, t("validation.emailRequired")).email(t("validation.emailInvalid")),
-    phone: phoneSchema,
+    phone: buildPhoneSchema(t),
   });
 
 /** Un contacto sirve para el mínimo de la RPC (save_client_contacts) si tiene nombre y correo. */

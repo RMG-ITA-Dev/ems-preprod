@@ -139,7 +139,7 @@ describe("ClientForm — contact phone validation (diálogo de contacto)", () =>
     const result = phone("no tengo");
     expect(result.success).toBe(false);
     expect(result.error?.issues[0].message).toBe(
-      "Phone can only contain digits and + - ( ) or spaces",
+      "validation.phoneInvalidChars",
     );
   });
   it("rejects separators with no digits at all", () => {
@@ -148,12 +148,12 @@ describe("ClientForm — contact phone validation (diálogo de contacto)", () =>
   it("rejects a number that is too short to be a phone", () => {
     const result = phone("12345");
     expect(result.success).toBe(false);
-    expect(result.error?.issues[0].message).toBe("Phone must contain at least 7 digits");
+    expect(result.error?.issues[0].message).toBe("validation.phoneMinDigits");
   });
   it("rejects a phone longer than 20 characters", () => {
     const result = phone("+591 1234567890123456789");
     expect(result.success).toBe(false);
-    expect(result.error?.issues[0].message).toBe("Phone cannot exceed 20 characters");
+    expect(result.error?.issues[0].message).toBe("validation.phoneMax20");
   });
 });
 
@@ -168,6 +168,9 @@ describe("ClientForm — los mensajes de los contactos pasan por i18n", () => {
     expect(malCorreo.error?.issues[0].message).toBe("T(validation.emailInvalid)");
     const sinNombre = buildContactDraftSchema(t).safeParse({ ...general, full_name: " " });
     expect(sinNombre.error?.issues[0].message).toBe("T(validation.contactNameRequired)");
+    // 1116-237 (review Codex): los del teléfono tampoco quedan en inglés fijo.
+    const malTelefono = buildContactDraftSchema(t).safeParse({ ...general, phone: "no tengo" });
+    expect(malTelefono.error?.issues[0].message).toBe("T(validation.phoneInvalidChars)");
   });
 });
 

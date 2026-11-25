@@ -237,7 +237,7 @@ describe("ClientForm — lista de contactos (1116-237)", () => {
     await user.type(within(dialog).getByPlaceholderText("+591 12345678"), "abc");
     await user.click(within(dialog).getByRole("button", { name: "client.contacts.accept" }));
     expect(await within(dialog).findByText("validation.emailInvalid")).toBeInTheDocument();
-    expect(within(dialog).getByText("Phone can only contain digits and + - ( ) or spaces")).toBeInTheDocument();
+    expect(within(dialog).getByText("validation.phoneInvalidChars")).toBeInTheDocument();
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(rows()).toHaveLength(3);
   });
