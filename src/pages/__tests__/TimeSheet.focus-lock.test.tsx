@@ -37,6 +37,10 @@ vi.mock("@/hooks/useTimesheetMutations", () => ({
 vi.mock("@/hooks/useEmsData", () => ({ useGlobalSettings: () => ({ data: [] }) }));
 vi.mock("@/hooks/useUserRole", () => ({ useUserRole: () => ({ isAdmin: false }) }));
 vi.mock("@/hooks/useLanguage", () => ({ useLanguage: () => ({ currentLanguage: "en" }) }));
+// La página usa el aviso de salida (useBlocker exige un data router): aquí no se prueba.
+vi.mock("@/hooks/usePageLeaveLock", () => ({
+  usePageLeaveLock: () => ({ blocker: { state: "unblocked" }, allowNextNavigation: () => {}, isDirty: false }),
+}));
 vi.mock("@/components/layout/AppLayout", () => ({
   AppLayout: ({ children, focusMode }: any) => <div data-testid="app-layout" data-focus-mode={focusMode}>{children}</div>,
 }));

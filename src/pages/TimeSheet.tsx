@@ -8,7 +8,9 @@ import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Loader2, AlertCircle, Lock, Save, RotateCcw, Check, AlertTriangle, Copy, ArrowLeft, Trash2, Info } from "lucide-react";
 import { WeekNavigator } from "@/components/timesheet/WeekNavigator";
-import { TimesheetGrid } from "@/components/timesheet/TimesheetGrid";
+import { TimesheetGrid, type TimesheetSaveStatus } from "@/components/timesheet/TimesheetGrid";
+import { usePageLeaveLock } from "@/hooks/usePageLeaveLock";
+import { LeavePageDialog } from "@/components/ui/leave-page-dialog";
 import { useHolidaysForWeek, useHolidayEngagementId } from "@/hooks/useHolidays";
 import { useAdminActivityId } from "@/hooks/useAdminActivity";
 import { useTimesheetPolicies } from "@/hooks/useTimesheetPolicies";
@@ -51,7 +53,7 @@ import {
   type DailyHourViolation,
 } from "@/lib/timesheetUtils";
 
-type SaveStatus = "idle" | "saving" | "saved";
+type SaveStatus = TimesheetSaveStatus;
 
 const TimeSheet = () => {
   const { t, i18n } = useTranslation();
@@ -148,6 +150,10 @@ const TimeSheet = () => {
 
   // Save status state (BUG #29)
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
+  // Con horas esperando su guardado, guardándose o con error, salir de la página pide confirmación (navegación
+  // interna y cierre/recarga de la pestaña). Al salir igual, la grilla intenta guardar lo pendiente al desmontarse.
+  const hasUnsavedHours = saveStatus === "pending" || saveStatus === "saving" || saveStatus === "error";
+  const { blocker: leaveBlocker } = usePageLeaveLock({ locked: hasUnsavedHours, isDirty: hasUnsavedHours });
   const [showCopyBlockedDialog, setShowCopyBlockedDialog] = useState(false);
   const [showDeleteAllDialog, setShowDeleteAllDialog] = useState(false);
   const [showReversalDialog, setShowReversalDialog] = useState(false);
@@ -660,6 +666,7 @@ const TimeSheet = () => {
 
   return (
     <AppLayout title={t("timesheet.title")} focusMode>
+      <LeavePageDialog blocker={leaveBlocker} isDirty={hasUnsavedHours} />
       <div className="space-y-6">
         {/* Week Navigation */}
         <WeekNavigator
@@ -867,7 +874,16 @@ const TimeSheet = () => {
         {/* Actions */}
         <div className="flex items-center justify-between">
           {/* Save Status Indicator (BUG #29) */}
-          <div className="flex items-center gap-2 text-sm text-muted-foreground">
+          <div className="flex items-center gap-2 text-sm text-muted-foreground" aria-live="polite">
+            {saveStatus === "pending" && (
+              <span className="text-warning">{t("timesheet.pendingChanges")}</span>
+            )}
+            {saveStatus === "error" && (
+              <>
+                <AlertTriangle className="h-4 w-4 text-destructive" />
+                <span className="text-destructive">{t("timesheet.saveErrorHint")}</span>
+              </>
+            )}
             {saveStatus === "saving" && (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -987,7 +1003,9 @@ const TimeSheet = () => {
               <Button
                 className="btn-action"
                 onClick={handleSubmit}
-                disabled={submitTimesheet.isPending}
+                // Con horas sin guardar (esperando, guardándose o con error) el envío dejaría fuera esas horas.
+                disabled={submitTimesheet.isPending || hasUnsavedHours}
+                title={hasUnsavedHours ? t("timesheet.submitWaitForSave") : undefined}
               >
                 {submitTimesheet.isPending && (
                   <Loader2 className="h-4 w-4 mr-2 animate-spin" />

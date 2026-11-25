@@ -1870,6 +1870,18 @@
     "approvedRecallWindowClosed": "Las boletas aprobadas solo se pueden retirar dentro de la misma semana.",
     "unsubmitNotPartner": "Solo los partners pueden retirar una boleta aprobada.",
     "autoSaveHint": "Los cambios se guardan automáticamente",
+    "pendingChanges": "Cambios sin guardar…",
+    "saveErrorHint": "Algunas horas no se pudieron guardar. Use «Reintentar» en las celdas marcadas.",
+    "submitWaitForSave": "Espere a que se guarden todas las horas antes de enviar la semana.",
+    "retrySave": "Reintentar guardado",
+    "retrySaveTooltip": "No se pudo guardar esta hora. Haga clic para reintentar.",
+    "completeRowBeforeAdding": "Complete el encargo y la actividad de la fila antes de agregar otra.",
+    "rowStatus": {
+      "pending": "Sin guardar",
+      "saving": "Guardando…",
+      "saved": "Guardado",
+      "error": "Error al guardar"
+    },
     "admActivityNotConfigured": "La actividad ADM del sistema no esta configurada. Contacte al administrador.",
     "entry": "Entrada de tiempo",
     "beforeHireDate": "No puede registrar tiempo para esta semana porque es anterior a su fecha de contratación.",

@@ -152,7 +152,7 @@ vi.mock("@/hooks/useInactivityTimeout", () => ({
 }));
 
 vi.mock("@/hooks/usePageLeaveLock", () => ({
-  usePageLeaveLock: () => {},
+  usePageLeaveLock: () => ({ blocker: { state: "unblocked" }, allowNextNavigation: () => {}, isDirty: false }),
 }));
 
 // ThemeProvider calls localStorage.getItem and exports useTheme — both unavailable/broken

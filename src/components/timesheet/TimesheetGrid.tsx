@@ -1,9 +1,9 @@
-import { useState, useEffect, useCallback, useRef, useMemo } from "react";
+import { useState, useEffect, useCallback, useRef, useMemo, type Dispatch, type SetStateAction } from "react";
 import { useTranslation } from "react-i18next";
 import { NumericInput } from "@/components/ui/numeric-input";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Plus, Trash2, Loader2, Check, Clock, X, AlertTriangle, Calendar as CalendarIcon, Lock } from "lucide-react";
+import { Plus, Trash2, Loader2, Check, Clock, X, AlertTriangle, Calendar as CalendarIcon, Lock, RotateCcw, CircleDot } from "lucide-react";
 import {
   Select,
   SelectContent,
@@ -32,6 +32,7 @@ import { normalizeActivityForEngagement } from "@/lib/timesheetActivityRules";
 import { filterActivitiesForEngagement, type ActivityRoleContext } from "@/lib/activityFilters";
 import { toast } from "sonner";
 import { logger } from "@/lib/logger";
+import { buildGridRows, cellKeyOf, mergeGridRows, type GridRow } from "@/lib/timesheetGridRows";
 
 interface LineApproval {
   approval_id: string;
@@ -41,12 +42,17 @@ interface LineApproval {
   review_notes: string | null;
 }
 
-interface GridRow {
-  id: string;
-  engagementId: string;
-  activityId: string;
-  hours: { [dateStr: string]: number };
-  entryIds: { [dateStr: string]: string | null };
+/**
+ * Estado del autoguardado que la grilla informa a la página:
+ * pending = hay celdas esperando su turno para guardarse; error = alguna celda no se pudo guardar.
+ */
+export type TimesheetSaveStatus = "idle" | "pending" | "saving" | "saved" | "error";
+
+/** Celda escrita que todavía espera su guardado (autoguardado diferido). */
+interface PendingSave {
+  rowUid: string;
+  date: Date;
+  hours: number;
 }
 
 interface TimesheetGridProps {
@@ -61,7 +67,7 @@ interface TimesheetGridProps {
   lang: string;
   lineApprovals: LineApproval[];
   // BUG #29: Callbacks for save status
-  onSaveStatusChange?: (status: "idle" | "saving" | "saved") => void;
+  onSaveStatusChange?: (status: TimesheetSaveStatus) => void;
   saveNowTrigger?: number;
   // BUG #13: Hour limit props
   dailyMin?: number;
@@ -127,52 +133,150 @@ export function TimesheetGrid({
   const [deleteRowId, setDeleteRowId] = useState<string | null>(null);
   const [savingCells, setSavingCells] = useState<Set<string>>(new Set());
   const [savedCells, setSavedCells] = useState<Set<string>>(new Set());
+  // Celdas escritas que esperan su autoguardado, y celdas cuyo guardado falló (con «Reintentar»).
+  const [pendingCells, setPendingCells] = useState<Set<string>>(new Set());
+  const [errorCells, setErrorCells] = useState<Map<string, { rowUid: string; dateStr: string }>>(new Map());
   const debounceTimers = useRef<{ [key: string]: ReturnType<typeof setTimeout> }>({});
-  
+  // Guardado diferido de cada celda (lo que hay que mandar cuando vence su espera o se fuerza).
+  const pendingSavesRef = useRef<Map<string, PendingSave>>(new Map());
+  // Celdas con guardado en curso. Junto con pendingSavesRef protegen lo escrito cuando llega una recarga.
+  const inFlightCellsRef = useRef<Set<string>>(new Set());
+
   // Ref to access current rows inside debounced callbacks (fixes stale closure)
   const rowsRef = useRef<GridRow[]>([]);
   const isMountedRef = useRef(true);
   const isBatchSavingRef = useRef(false);
 
+  const weekStartStr = toISODateString(weekDates[0]);
+  const weekEndStr = toISODateString(weekDates[weekDates.length - 1]);
+
   // Convert entries to grid rows
-  const initialRows = useMemo(() => {
-    const rowMap = new Map<string, GridRow>();
-
-    entries.forEach((entry) => {
-      const key = `${entry.engagement_id}-${entry.activity_id}`;
-      if (!rowMap.has(key)) {
-        rowMap.set(key, {
-          id: key,
-          engagementId: entry.engagement_id,
-          activityId: entry.activity_id,
-          hours: {},
-          entryIds: {},
-        });
-      }
-      const row = rowMap.get(key)!;
-      row.hours[entry.date_worked] = entry.hours_logged;
-      row.entryIds[entry.date_worked] = entry.time_id;
-    });
-
-    const rows = Array.from(rowMap.values());
-    // Add an empty row if no entries exist (skip when fully approved)
-    if (rows.length === 0 && !isFullyApproved) {
-      rows.push({
-        id: `new-${Date.now()}`,
-        engagementId: "",
-        activityId: "",
-        hours: {},
-        entryIds: {},
-      });
-    }
-    return rows;
-  }, [entries, isFullyApproved]);
+  const initialRows = useMemo(() => buildGridRows(entries, isFullyApproved), [entries, isFullyApproved]);
 
   const [rows, setRows] = useState<GridRow[]>(initialRows);
 
-  // Sync rows when entries change
+  const markCell = (
+    setter: Dispatch<SetStateAction<Set<string>>>,
+    cellKey: string,
+    present: boolean,
+  ) => {
+    setter((prev) => {
+      if (prev.has(cellKey) === present) return prev;
+      const next = new Set(prev);
+      if (present) next.add(cellKey);
+      else next.delete(cellKey);
+      return next;
+    });
+  };
+
+  /**
+   * Guarda una celda ya. Busca la fila por su uid (estable aunque cambie el encargo o la actividad) en el momento
+   * de guardar, así usa el encargo/actividad vigentes. Al terminar deja el id de la hora en la fila, para que un
+   * segundo cambio de la misma celda actualice en vez de insertar de nuevo.
+   */
+  const saveCell = (save: PendingSave, cellKey: string) => {
+    const dateStr = toISODateString(save.date);
+    const currentRow = rowsRef.current.find((r) => r.uid === save.rowUid);
+    // La fila ya no está (el usuario la quitó): no hay nada que guardar.
+    if (!currentRow || !currentRow.engagementId) return;
+    // For activity-not-required rows, use adminActivityId
+    const effectiveActivityId = activityNotRequiredIds?.has(currentRow.engagementId) && adminActivityId
+      ? adminActivityId
+      : currentRow.activityId;
+    if (!effectiveActivityId) return;
+
+    inFlightCellsRef.current.add(cellKey);
+    markCell(setSavingCells, cellKey, true);
+    markCell(setSavedCells, cellKey, false);
+    setErrorCells((prev) => {
+      if (!prev.has(cellKey)) return prev;
+      const next = new Map(prev);
+      next.delete(cellKey);
+      return next;
+    });
+
+    upsertEntry.mutate(
+      {
+        staffId,
+        engagementId: currentRow.engagementId,
+        activityId: effectiveActivityId,
+        dateWorked: save.date,
+        hours: save.hours,
+        periodId,
+        existingEntryId: currentRow.entryIds[dateStr] || null,
+      },
+      {
+        onSuccess: (result) => {
+          inFlightCellsRef.current.delete(cellKey);
+          const savedId =
+            result?.action === "deleted" ? null : (result as { time_id?: string } | undefined)?.time_id;
+          if (result?.action !== "skipped" && savedId !== undefined) {
+            setRows((prev) =>
+              prev.map((r) =>
+                r.uid === save.rowUid ? { ...r, entryIds: { ...r.entryIds, [dateStr]: savedId } } : r
+              )
+            );
+          }
+          markCell(setSavingCells, cellKey, false);
+          markCell(setSavedCells, cellKey, true);
+          // Clear saved indicator after 2 seconds
+          setTimeout(() => {
+            if (isMountedRef.current) markCell(setSavedCells, cellKey, false);
+          }, 2000);
+        },
+        onError: () => {
+          inFlightCellsRef.current.delete(cellKey);
+          markCell(setSavingCells, cellKey, false);
+          // El toast ya lo muestra el hook; la celda queda marcada con «Reintentar».
+          setErrorCells((prev) => new Map(prev).set(cellKey, { rowUid: save.rowUid, dateStr }));
+        },
+      }
+    );
+  };
+  // Los temporizadores y el desmontaje llaman siempre a la versión vigente (con props y mutación actuales).
+  const saveCellRef = useRef(saveCell);
+  saveCellRef.current = saveCell;
+
+  /** Guarda ya una celda con autoguardado pendiente (al salir de la celda, al cambiar de semana, al desmontar). */
+  const flushCell = useCallback((cellKey: string) => {
+    const timer = debounceTimers.current[cellKey];
+    if (timer) {
+      clearTimeout(timer);
+      delete debounceTimers.current[cellKey];
+    }
+    const save = pendingSavesRef.current.get(cellKey);
+    if (!save) return;
+    pendingSavesRef.current.delete(cellKey);
+    if (isMountedRef.current) markCell(setPendingCells, cellKey, false);
+    saveCellRef.current(save, cellKey);
+  }, []);
+
+  const flushAllCells = useCallback(() => {
+    Array.from(pendingSavesRef.current.keys()).forEach(flushCell);
+  }, [flushCell]);
+
+  // Al cambiar de semana se guarda ya lo pendiente de la semana anterior (con sus filas y fechas): si se esperara al
+  // temporizador, el guardado buscaría la fila entre las de la semana nueva y no la encontraría.
+  const prevWeekStartRef = useRef(weekStartStr);
   useEffect(() => {
-    setRows(initialRows);
+    if (prevWeekStartRef.current !== weekStartStr) {
+      flushAllCells();
+    }
+  }, [weekStartStr, flushAllCells]);
+
+  // Sync rows when entries change. En la misma semana se COMBINA con lo que hay en pantalla (ver mergeGridRows): un
+  // reemplazo completo borraba las filas nuevas y las horas que todavía esperaban su guardado.
+  useEffect(() => {
+    if (prevWeekStartRef.current !== weekStartStr) {
+      prevWeekStartRef.current = weekStartStr;
+      setRows(initialRows);
+      return;
+    }
+    const protectedCells = new Set([...pendingSavesRef.current.keys(), ...inFlightCellsRef.current]);
+    const dateStrs = weekDates.map(toISODateString);
+    setRows((prev) => mergeGridRows(prev, initialRows, protectedCells, dateStrs));
+    // weekDates/weekStartStr se leen solo para decidir combinar o reemplazar; el disparador es la recarga.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialRows]);
 
   // Keep rowsRef in sync with current rows state
@@ -180,15 +284,14 @@ export function TimesheetGrid({
     rowsRef.current = rows;
   }, [rows]);
 
-  // Cleanup debounce timers on unmount to prevent memory leaks
+  // Al desmontar (salir de la página) se guarda lo pendiente en vez de descartarlo.
   useEffect(() => {
     isMountedRef.current = true;
-    const timers = debounceTimers.current;
     return () => {
       isMountedRef.current = false;
-      Object.values(timers).forEach(clearTimeout);
+      flushAllCells();
     };
-  }, []);
+  }, [flushAllCells]);
 
   // BUG 0220-63: Engagement date boundary lookup (must be before saveNowTrigger and handleHoursChange)
   const engagementDateMap = useMemo(() => {
@@ -208,9 +311,6 @@ export function TimesheetGrid({
   );
 
   // BUG 0220-63: Week-overlap dropdown filtering (grid-owned)
-  const weekStartStr = toISODateString(weekDates[0]);
-  const weekEndStr = toISODateString(weekDates[weekDates.length - 1]);
-
   const availableEngagements = useMemo(() => {
     const usedIds = new Set(rows.map(r => r.engagementId).filter(Boolean));
     const filtered = engagements.filter(eng => {
@@ -223,15 +323,20 @@ export function TimesheetGrid({
   }, [engagements, rows, weekStartStr, weekEndStr]);
 
   // BUG #29: Notify parent of save status changes
+  // Prioridad: un error pesa más que un guardado en curso, y este más que una celda esperando su turno.
   useEffect(() => {
-    if (savingCells.size > 0) {
+    if (errorCells.size > 0) {
+      onSaveStatusChange?.("error");
+    } else if (savingCells.size > 0) {
       onSaveStatusChange?.("saving");
+    } else if (pendingCells.size > 0) {
+      onSaveStatusChange?.("pending");
     } else if (savedCells.size > 0) {
       onSaveStatusChange?.("saved");
     } else {
       onSaveStatusChange?.("idle");
     }
-  }, [savingCells.size, savedCells.size, onSaveStatusChange]);
+  }, [errorCells.size, savingCells.size, pendingCells.size, savedCells.size, onSaveStatusChange]);
 
   // BUG #0213-23: Handle "Save Now" trigger from parent
   const BATCH_SIZE = 10;
@@ -243,15 +348,19 @@ export function TimesheetGrid({
       // Double-click guard: ignore if a batch is already in progress
       if (isBatchSavingRef.current) return;
 
-      // Clear all pending debounce timers and save immediately
+      // Clear all pending debounce timers and save immediately (el lote guarda todas las celdas, incluidas esas).
       Object.entries(debounceTimers.current).forEach(([key, timer]) => {
         clearTimeout(timer);
         delete debounceTimers.current[key];
       });
+      pendingSavesRef.current.clear();
+      setPendingCells(new Set());
 
       // 1. Collect all cells that need saving or deleting
       const cellsToSave: {
         cellKey: string;
+        rowUid: string;
+        dateStr: string;
         params: Parameters<typeof upsertEntry.mutateAsync>[0];
       }[] = [];
 
@@ -281,7 +390,9 @@ export function TimesheetGrid({
 
           if (hasHours || needsDeletion) {
             cellsToSave.push({
-              cellKey: `${row.id}-${dateStr}`,
+              cellKey: cellKeyOf(row.uid, dateStr),
+              rowUid: row.uid,
+              dateStr,
               params: {
                 staffId,
                 engagementId: row.engagementId,
@@ -301,6 +412,7 @@ export function TimesheetGrid({
       // 2. Mark all cells as saving and lock the batch
       isBatchSavingRef.current = true;
       const allCellKeys = new Set(cellsToSave.map((c) => c.cellKey));
+      allCellKeys.forEach((k) => inFlightCellsRef.current.add(k));
       setSavingCells((prev) => new Set([...prev, ...allCellKeys]));
 
       // 3. Execute batch with concurrency limit
@@ -331,6 +443,19 @@ export function TimesheetGrid({
             (r) => r.status === "rejected"
           ).length;
 
+          // Cada celda queda marcada con su resultado: las fallidas con «Reintentar», las demás sin error.
+          setErrorCells((prev) => {
+            const next = new Map(prev);
+            cellsToSave.forEach((cell, i) => {
+              if (allResults[i]?.status === "rejected") {
+                next.set(cell.cellKey, { rowUid: cell.rowUid, dateStr: cell.dateStr });
+              } else {
+                next.delete(cell.cellKey);
+              }
+            });
+            return next;
+          });
+
           if (failCount > 0) {
             const errors = allResults
               .filter((r) => r.status === "rejected")
@@ -358,6 +483,7 @@ export function TimesheetGrid({
             }, 2000);
           }
         } finally {
+          allCellKeys.forEach((k) => inFlightCellsRef.current.delete(k));
           // Fail-safe: always clear savingCells and unlock batch flag
           if (isMountedRef.current) {
             setSavingCells((prev) => {
@@ -379,10 +505,12 @@ export function TimesheetGrid({
   }, [saveNowTrigger, weekDates, staffId, periodId, upsertEntry, t, engagementDateMap]);
 
   const addNewRow = () => {
+    const uid = `new-${Date.now()}`;
     setRows([
       ...rows,
       {
-        id: `new-${Date.now()}`,
+        uid,
+        id: uid,
         engagementId: "",
         activityId: "",
         hours: {},
@@ -390,6 +518,28 @@ export function TimesheetGrid({
       },
     ]);
   };
+
+  // Una fila que desaparece de la pantalla (el usuario la quitó o se fusionó con otra) se lleva sus guardados
+  // pendientes y sus errores: si no, el estado quedaría en «sin guardar» para siempre.
+  useEffect(() => {
+    const liveUids = new Set(rows.map((r) => r.uid));
+    let prunedPending = false;
+    pendingSavesRef.current.forEach((save, cellKey) => {
+      if (liveUids.has(save.rowUid)) return;
+      clearTimeout(debounceTimers.current[cellKey]);
+      delete debounceTimers.current[cellKey];
+      pendingSavesRef.current.delete(cellKey);
+      prunedPending = true;
+    });
+    if (prunedPending) setPendingCells(new Set(pendingSavesRef.current.keys()));
+    setErrorCells((prev) => {
+      const stale = [...prev.entries()].filter(([, cell]) => !liveUids.has(cell.rowUid));
+      if (stale.length === 0) return prev;
+      const next = new Map(prev);
+      stale.forEach(([key]) => next.delete(key));
+      return next;
+    });
+  }, [rows]);
 
   const removeRow = (rowId: string) => {
     const row = rows.find((r) => r.id === rowId);
@@ -582,16 +732,17 @@ export function TimesheetGrid({
     }
   };
 
+  // rowUid: identidad estable de la fila (ver GridRow.uid).
   const handleHoursChange = useCallback(
-    (rowId: string, date: Date, value: string) => {
+    (rowUid: string, date: Date, value: string) => {
       const dateStr = toISODateString(date);
       const hours = parseFloat(value) || 0;
-      const cellKey = `${rowId}-${dateStr}`;
+      const cellKey = cellKeyOf(rowUid, dateStr);
+      const currentRow = rowsRef.current.find((r) => r.uid === rowUid);
 
       // Holiday guard: check before saving
       const holidayName = holidayMap?.get(dateStr);
       if (holidayName && hours > 0) {
-        const currentRow = rowsRef.current.find((r) => r.id === rowId);
         if (!holidayEngagementId) {
           toast.error(t("timesheet.holidayNotConfiguredAttempt"));
           return;
@@ -603,9 +754,8 @@ export function TimesheetGrid({
       }
 
       // BUG 0220-63: Engagement date range guard
-      const currentRowForDateCheck = rowsRef.current.find((r) => r.id === rowId);
-      if (currentRowForDateCheck && hours > 0) {
-        const engDates = engagementDateMap.get(currentRowForDateCheck.engagementId);
+      if (currentRow && hours > 0) {
+        const engDates = engagementDateMap.get(currentRow.engagementId);
         if (engDates) {
           if ((engDates.start && dateStr < engDates.start) || (engDates.end && dateStr > engDates.end)) {
             toast.error(t("timesheet.dateOutsideEngagementRange"));
@@ -615,11 +765,10 @@ export function TimesheetGrid({
       }
 
       // Approved line guard — check the specific (engagement, activity) pair
-      const currentRowForApproval = rowsRef.current.find((r) => r.id === rowId);
-      if (currentRowForApproval) {
+      if (currentRow) {
         const rowApproval = lineApprovals.find(
-          la => la.engagement_id === currentRowForApproval.engagementId
-             && la.activity_id   === currentRowForApproval.activityId
+          la => la.engagement_id === currentRow.engagementId
+             && la.activity_id   === currentRow.activityId
         );
         if (rowApproval?.status === "approved") return;
       }
@@ -627,76 +776,49 @@ export function TimesheetGrid({
       // Update local state immediately
       setRows((prevRows) =>
         prevRows.map((row) =>
-          row.id === rowId
+          row.uid === rowUid
             ? { ...row, hours: { ...row.hours, [dateStr]: hours } }
             : row
         )
       );
 
-      // Clear existing debounce timer
+      // Guardado diferido: queda registrado como pendiente (protegido de las recargas) hasta que vence la espera
+      // o el usuario sale de la celda (flushCell).
       if (debounceTimers.current[cellKey]) {
         clearTimeout(debounceTimers.current[cellKey]);
       }
-
-      // Set debounced save - read from ref INSIDE callback to get current state
-      debounceTimers.current[cellKey] = setTimeout(() => {
-        // Access current rows via ref to avoid stale closure
-        const currentRow = rowsRef.current.find((r) => r.id === rowId);
-        if (!currentRow || !currentRow.engagementId) return;
-        // For activity-not-required rows, use adminActivityId
-        const effectiveActivityId = activityNotRequiredIds?.has(currentRow.engagementId) && adminActivityId
-          ? adminActivityId
-          : currentRow.activityId;
-        if (!effectiveActivityId) return;
-
-        setSavingCells((prev) => new Set(prev).add(cellKey));
-        setSavedCells((prev) => {
-          const next = new Set(prev);
-          next.delete(cellKey);
-          return next;
-        });
-
-        upsertEntry.mutate(
-          {
-            staffId,
-            engagementId: currentRow.engagementId,
-            activityId: effectiveActivityId,
-            dateWorked: date,
-            hours,
-            periodId,
-            existingEntryId: currentRow.entryIds[dateStr] || null,
-          },
-          {
-            onSuccess: () => {
-              setSavingCells((prev) => {
-                const next = new Set(prev);
-                next.delete(cellKey);
-                return next;
-              });
-              setSavedCells((prev) => new Set(prev).add(cellKey));
-              // Clear saved indicator after 2 seconds
-              setTimeout(() => {
-                setSavedCells((prev) => {
-                  const next = new Set(prev);
-                  next.delete(cellKey);
-                  return next;
-                });
-              }, 2000);
-            },
-            onError: () => {
-              setSavingCells((prev) => {
-                const next = new Set(prev);
-                next.delete(cellKey);
-                return next;
-              });
-              // Parse holiday errors from DB trigger
-              // (handled generically by error handler toast)
-            },
-          }
-        );
-      }, autoSaveSeconds * 1000);
+      pendingSavesRef.current.set(cellKey, { rowUid, date, hours });
+      markCell(setPendingCells, cellKey, true);
+      debounceTimers.current[cellKey] = setTimeout(() => flushCell(cellKey), autoSaveSeconds * 1000);
     },
-    [staffId, periodId, autoSaveSeconds, upsertEntry, holidayMap, holidayEngagementId, t, lineApprovals, engagementDateMap, activityNotRequiredIds, adminActivityId]
+    [autoSaveSeconds, holidayMap, holidayEngagementId, t, lineApprovals, engagementDateMap, flushCell]
+  );
+
+  /** Reintenta una celda cuyo guardado falló, con el valor que muestra ahora. */
+  const retryCell = (rowUid: string, dateStr: string) => {
+    const row = rowsRef.current.find((r) => r.uid === rowUid);
+    const date = weekDates.find((d) => toISODateString(d) === dateStr);
+    if (!row || !date) return;
+    saveCell({ rowUid, date, hours: row.hours[dateStr] ?? 0 }, cellKeyOf(rowUid, dateStr));
+  };
+
+  /** Estado de guardado de una fila, a partir de sus celdas (para el indicador junto al total). */
+  const rowSaveState = (rowUid: string): "error" | "saving" | "pending" | "saved" | null => {
+    const prefix = `${rowUid}-`;
+    const hasAny = (keys: Iterable<string>) => {
+      for (const k of keys) if (k.startsWith(prefix)) return true;
+      return false;
+    };
+    if (hasAny(errorCells.keys())) return "error";
+    if (hasAny(savingCells)) return "saving";
+    if (hasAny(pendingCells)) return "pending";
+    if (hasAny(savedCells)) return "saved";
+    return null;
+  };
+
+  // Fila sin encargo, o sin actividad cuando el encargo la exige (los no-Cliente usan ADM automáticamente).
+  const hasIncompleteRow = rows.some(
+    (r) => !r.engagementId || (!r.activityId && !activityNotRequiredIds?.has(r.engagementId))
   );
 
   const calculateRowTotal = (row: GridRow) => {
@@ -868,7 +990,7 @@ export function TimesheetGrid({
                 ).some((act) => act.activity_id === row.activityId);
               return (
               <tr
-                key={row.id}
+                key={row.uid}
                 className={cn(
                   "border-b border-border hover:bg-muted/30",
                   isRowApproved && !isLocked && "bg-success/5"
@@ -930,7 +1052,8 @@ export function TimesheetGrid({
                 </td>
                 {weekDates.map((date, dayIndex) => {
                   const dateStr = toISODateString(date);
-                  const cellKey = `${row.id}-${dateStr}`;
+                  const cellKey = cellKeyOf(row.uid, dateStr);
+                  const cellError = errorCells.has(cellKey);
                   const isSaving = savingCells.has(cellKey);
                   const isSaved = savedCells.has(cellKey);
                   const isDayLockedByHire = lockedDaysBeforeHire?.has(dayIndex) ?? false;
@@ -978,7 +1101,7 @@ export function TimesheetGrid({
                                 max={24}
                                 value={row.hours[dateStr] || ""}
                                 onChange={(val) =>
-                                  handleHoursChange(row.id, date, String(val))
+                                  handleHoursChange(row.uid, date, String(val))
                                 }
                                 disabled={true}
                                 className={cn(
@@ -1002,7 +1125,7 @@ export function TimesheetGrid({
                                 max={24}
                                 value={row.hours[dateStr] || ""}
                                 onChange={(val) =>
-                                  handleHoursChange(row.id, date, String(val))
+                                  handleHoursChange(row.uid, date, String(val))
                                 }
                                 disabled={true}
                                 className="w-16 text-center mx-auto border-0 bg-transparent font-mono opacity-50"
@@ -1022,12 +1145,16 @@ export function TimesheetGrid({
                           max={24}
                           value={row.hours[dateStr] || ""}
                           onChange={(val) =>
-                            handleHoursChange(row.id, date, String(val))
+                            handleHoursChange(row.uid, date, String(val))
                           }
+                          // Al salir de la celda se guarda ya, sin esperar el autoguardado diferido.
+                          onBlur={() => flushCell(cellKey)}
                           disabled={isDisabled}
+                          aria-invalid={cellError || undefined}
                           className={cn(
                             "w-16 text-center mx-auto border-0 bg-transparent focus:bg-background focus:border font-mono",
-                            isDisabled && "opacity-50"
+                            isDisabled && "opacity-50",
+                            cellError && "border border-destructive text-destructive"
                           )}
                         />
                         {isSaving && (
@@ -1035,6 +1162,21 @@ export function TimesheetGrid({
                         )}
                         {isSaved && (
                           <Check className="absolute right-0 top-1/2 -translate-y-1/2 h-3 w-3 text-success" />
+                        )}
+                        {cellError && !isSaving && (
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <button
+                                type="button"
+                                aria-label={t("timesheet.retrySave")}
+                                onClick={() => retryCell(row.uid, dateStr)}
+                                className="absolute right-0 top-1/2 -translate-y-1/2 inline-flex items-center justify-center rounded-sm p-0.5 text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                              >
+                                <RotateCcw aria-hidden="true" className="h-3 w-3" />
+                              </button>
+                            </TooltipTrigger>
+                            <TooltipContent><p>{t("timesheet.retrySaveTooltip")}</p></TooltipContent>
+                          </Tooltip>
                         )}
                         {isStaffUnauthorized && (
                           <Tooltip>
@@ -1056,7 +1198,30 @@ export function TimesheetGrid({
                   );
                 })}
                 <td className="p-2 text-right font-semibold bg-muted/50 font-mono border-r border-border">
-                  {calculateRowTotal(row)}h
+                  <div className="flex items-center justify-end gap-1.5">
+                    {(() => {
+                      // Estado de guardado de la fila: sin guardar / guardando / guardado / error.
+                      const state = rowSaveState(row.uid);
+                      if (!state) return null;
+                      const config = {
+                        pending: { Icon: CircleDot, className: "text-warning", label: t("timesheet.rowStatus.pending") },
+                        saving: { Icon: Loader2, className: "text-muted-foreground animate-spin", label: t("timesheet.rowStatus.saving") },
+                        saved: { Icon: Check, className: "text-success", label: t("timesheet.rowStatus.saved") },
+                        error: { Icon: AlertTriangle, className: "text-destructive", label: t("timesheet.rowStatus.error") },
+                      }[state];
+                      return (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <span role="status" aria-label={config.label} data-row-save-state={state} className="inline-flex">
+                              <config.Icon aria-hidden="true" className={cn("h-3.5 w-3.5", config.className)} />
+                            </span>
+                          </TooltipTrigger>
+                          <TooltipContent><p>{config.label}</p></TooltipContent>
+                        </Tooltip>
+                      );
+                    })()}
+                    <span>{calculateRowTotal(row)}h</span>
+                  </div>
                 </td>
                 <td className="p-2 text-center">
                   {isRowApproved ? (
@@ -1100,11 +1265,20 @@ export function TimesheetGrid({
                     variant="ghost"
                     size="sm"
                     onClick={addNewRow}
+                    // No se agrega otra fila mientras haya una sin encargo o sin actividad: evita filas sueltas y
+                    // que el usuario pase a la siguiente antes de completar la anterior.
+                    disabled={hasIncompleteRow}
+                    title={hasIncompleteRow ? t("timesheet.completeRowBeforeAdding") : undefined}
                     className="w-full text-muted-foreground hover:text-foreground"
                   >
                     <Plus className="h-4 w-4 mr-2" />
                     {t("timesheet.addRow")}
                   </Button>
+                  {hasIncompleteRow && (
+                    <p className="mt-1 text-center text-xs text-muted-foreground">
+                      {t("timesheet.completeRowBeforeAdding")}
+                    </p>
+                  )}
                 </td>
               </tr>
             )}

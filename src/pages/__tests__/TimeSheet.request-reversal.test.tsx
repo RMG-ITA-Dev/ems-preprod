@@ -152,7 +152,7 @@ vi.mock("@/hooks/useInactivityTimeout", () => ({
 }));
 
 vi.mock("@/hooks/usePageLeaveLock", () => ({
-  usePageLeaveLock: () => {},
+  usePageLeaveLock: () => ({ blocker: { state: "unblocked" }, allowNextNavigation: () => {}, isDirty: false }),
 }));
 
 vi.mock("@/components/theme/ThemeProvider", () => ({

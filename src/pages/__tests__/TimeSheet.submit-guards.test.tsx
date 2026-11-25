@@ -1,7 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import React from "react";
 import { render as baseRender } from "@/test/utils";
-import { screen } from "@testing-library/react";
+import { act, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import userEvent from "@testing-library/user-event";
 
@@ -129,9 +129,27 @@ vi.mock("@/hooks/useInactivityTimeout", () => ({
   useInactivityTimeout: () => {},
 }));
 
-vi.mock("@/hooks/usePageLeaveLock", () => ({
-  usePageLeaveLock: () => {},
-}));
+const leaveLock = vi.hoisted(() =>
+  vi.fn((_opts: { locked: boolean; isDirty?: boolean }) => ({
+    blocker: { state: "unblocked" },
+    allowNextNavigation: () => {},
+    isDirty: false,
+  }))
+);
+vi.mock("@/hooks/usePageLeaveLock", () => ({ usePageLeaveLock: leaveLock }));
+
+// La grilla real, envuelta para poder simular su estado de autoguardado desde el test.
+const gridProps = vi.hoisted(() => ({ current: null as null | { onSaveStatusChange?: (s: string) => void } }));
+vi.mock("@/components/timesheet/TimesheetGrid", async (importOriginal) => {
+  const mod = await importOriginal<typeof import("@/components/timesheet/TimesheetGrid")>();
+  return {
+    ...mod,
+    TimesheetGrid: (props: React.ComponentProps<typeof mod.TimesheetGrid>) => {
+      gridProps.current = props;
+      return <mod.TimesheetGrid {...props} />;
+    },
+  };
+});
 
 // Lazy import after mocks
 import TimeSheet from "../TimeSheet";
@@ -342,5 +360,49 @@ describe("canUnsubmit guard — Bug 0424-101", () => {
 
     // Past week but has rejected lines → button must remain visible
     expect(screen.getByText("timesheet.unsubmit")).toBeInTheDocument();
+  });
+});
+
+// Autoguardado: con horas sin guardar no se envía la semana (quedarían fuera) y salir de la página pide confirmación.
+describe("TimeSheet — horas sin guardar", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2025, 4, 21)); // Wed 2025-05-21
+    mockUsePeriodLineApprovals.mockReturnValue({ data: [] });
+    mockUseTimesheetWeek.mockReturnValue(DAILY_VALID_WEEK);
+    leaveLock.mockClear();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each(["pending", "saving", "error"])("con estado %s: Enviar deshabilitado y aviso de salida activo", (status) => {
+    renderWithRouter(<TimeSheet />);
+    const submit = screen.getByText("timesheet.submitWeek").closest("button")!;
+    expect(submit).not.toBeDisabled();
+    expect(leaveLock).toHaveBeenLastCalledWith({ locked: false, isDirty: false });
+
+    act(() => gridProps.current?.onSaveStatusChange?.(status));
+
+    expect(submit).toBeDisabled();
+    expect(leaveLock).toHaveBeenLastCalledWith({ locked: true, isDirty: true });
+  });
+
+  it("muestra el estado: sin guardar y error", () => {
+    renderWithRouter(<TimeSheet />);
+    act(() => gridProps.current?.onSaveStatusChange?.("pending"));
+    expect(screen.getByText("timesheet.pendingChanges")).toBeInTheDocument();
+    act(() => gridProps.current?.onSaveStatusChange?.("error"));
+    expect(screen.getByText("timesheet.saveErrorHint")).toBeInTheDocument();
+  });
+
+  it("al guardarse todo vuelve a habilitar Enviar y libera la salida", () => {
+    renderWithRouter(<TimeSheet />);
+    const submit = screen.getByText("timesheet.submitWeek").closest("button")!;
+    act(() => gridProps.current?.onSaveStatusChange?.("pending"));
+    act(() => gridProps.current?.onSaveStatusChange?.("saved"));
+    expect(submit).not.toBeDisabled();
+    expect(leaveLock).toHaveBeenLastCalledWith({ locked: false, isDirty: false });
   });
 });

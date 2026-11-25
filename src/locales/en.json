@@ -1870,6 +1870,18 @@
     "approvedRecallWindowClosed": "Approved timesheets can only be recalled within the same week.",
     "unsubmitNotPartner": "Only partners can recall an approved timesheet.",
     "autoSaveHint": "Changes are saved automatically",
+    "pendingChanges": "Unsaved changes…",
+    "saveErrorHint": "Some hours could not be saved. Use \"Retry\" on the marked cells.",
+    "submitWaitForSave": "Wait until all hours are saved before submitting the week.",
+    "retrySave": "Retry save",
+    "retrySaveTooltip": "This entry could not be saved. Click to retry.",
+    "completeRowBeforeAdding": "Complete the engagement and activity of the row before adding another one.",
+    "rowStatus": {
+      "pending": "Unsaved",
+      "saving": "Saving…",
+      "saved": "Saved",
+      "error": "Save failed"
+    },
     "admActivityNotConfigured": "System ADM activity is not configured. Contact an administrator.",
     "entry": "Time entry",
     "beforeHireDate": "You cannot log time for this week because it is before your hire date.",

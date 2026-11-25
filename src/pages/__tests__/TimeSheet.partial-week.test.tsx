@@ -129,7 +129,7 @@ vi.mock("@/hooks/useInactivityTimeout", () => ({
 }));
 
 vi.mock("@/hooks/usePageLeaveLock", () => ({
-  usePageLeaveLock: () => {},
+  usePageLeaveLock: () => ({ blocker: { state: "unblocked" }, allowNextNavigation: () => {}, isDirty: false }),
 }));
 
 // Lazy import after mocks
