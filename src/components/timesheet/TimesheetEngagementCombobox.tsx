@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, ChevronsUpDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -47,6 +47,7 @@ export function TimesheetEngagementCombobox({
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const listRef = useRef<HTMLDivElement>(null);
 
   // El label se resuelve contra la colección completa: una fila en un encargo no asignado
   // conserva su nombre aunque no esté entre las opciones iniciales.
@@ -62,6 +63,19 @@ export function TimesheetEngagementCombobox({
     normalizedSearch !== "" &&
     eng.engagement_code != null &&
     normalizeEngagementCode(eng.engagement_code) === normalizedSearch;
+
+  // cmdk filtra y reordena al escribir, pero antes de mover la selección al primer resultado hace scrollIntoView
+  // del ítem que estaba seleccionado (ya reordenado, a media lista): la lista quedaba desplazada y los mejores
+  // resultados fuera de la vista. Tras cada cambio de texto se vuelve al inicio, DESPUÉS de ese scroll de cmdk.
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    list.scrollTop = 0;
+    // El scrollIntoView de cmdk corre en un render posterior: se reinicia otra vez al terminar la tarea actual
+    // (un requestAnimationFrame no basta: no corre en pestañas ocultas).
+    const timer = setTimeout(() => { list.scrollTop = 0; }, 0);
+    return () => clearTimeout(timer);
+  }, [search]);
 
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
@@ -111,7 +125,7 @@ export function TimesheetEngagementCombobox({
               {t("timesheet.searchByFullCodeHint")}
             </p>
           )}
-          <CommandList className="min-h-0">
+          <CommandList ref={listRef} className="min-h-0">
             <CommandEmpty>{t("timesheet.noMatchingEngagements")}</CommandEmpty>
             <CommandGroup>
               {options.map((eng) => (

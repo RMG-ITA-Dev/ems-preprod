@@ -1,3 +1,4 @@
+import { useRef, useEffect, useLayoutEffect } from "react";
 import {
   LayoutDashboard,
   Briefcase,
@@ -39,6 +40,31 @@ import {
   SidebarFooter,
 } from "@/components/ui/sidebar";
 
+let savedSidebarScrollTop = 0;
+
+const getSavedScrollTop = () => {
+  if (savedSidebarScrollTop > 0) return savedSidebarScrollTop;
+  try {
+    if (typeof window !== "undefined" && window.sessionStorage) {
+      return Number(window.sessionStorage.getItem("sidebar_scroll_top") || 0);
+    }
+  } catch {
+    // ignore
+  }
+  return 0;
+};
+
+const setSavedScrollTop = (top: number) => {
+  savedSidebarScrollTop = top;
+  try {
+    if (typeof window !== "undefined" && window.sessionStorage) {
+      window.sessionStorage.setItem("sidebar_scroll_top", String(top));
+    }
+  } catch {
+    // ignore
+  }
+};
+
 interface NavItem {
   title: string;
   url: string;
@@ -52,6 +78,36 @@ export function AppSidebar() {
   const isAdmin = roleKey === "admin";
   const { data: staffRecord } = useCurrentStaff();
   const { data: managesAnyOt } = useManagesAnyOt(staffRecord?.staff_id);
+  const contentRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const el = contentRef.current;
+    if (!el) return;
+
+    const initialTop = getSavedScrollTop();
+    if (initialTop > 0) {
+      el.scrollTop = initialTop;
+      const rafId = requestAnimationFrame(() => {
+        if (el) {
+          el.scrollTop = initialTop;
+        }
+      });
+      return () => cancelAnimationFrame(rafId);
+    }
+  }, []);
+
+  const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    setSavedScrollTop(e.currentTarget.scrollTop);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (contentRef.current) {
+        setSavedScrollTop(contentRef.current.scrollTop);
+      }
+    };
+  }, []);
+
   // Fase 3 — Scheduler: predicados compartidos con rutas/mobile drawer
   // (src/lib/schedulerAccess.ts) para que la matriz de roles nunca diverja.
   // Fuente del rol: role_key (no el enum legacy) — ver el comentario de
@@ -99,13 +155,6 @@ export function AppSidebar() {
   ].filter((i) => i.show);
 
   const operationsItems: NavItem[] = [
-    // 1028-213: módulo de Riesgos, por permiso propio (no por nombre de rol).
-    {
-      title: t("nav.risks"),
-      url: "/risks",
-      icon: ShieldCheck,
-      show: can("work_order.risk.read"),
-    },
     {
       title: t("nav.tracker"),
       url: "/tracker",
@@ -133,6 +182,32 @@ export function AppSidebar() {
       icon: CheckSquare,
       show: can("timesheet_approval.read"),
     },
+    // 1028-213: módulo de Riesgos, por permiso propio (no por nombre de rol).
+    {
+      title: t("nav.risks"),
+      url: "/risks",
+      icon: ShieldCheck,
+      show: can("work_order.risk.read"),
+    },
+    {
+      // Cobranzas (Fase 8): Gerente de Contabilidad y Analista de Cobranzas. Va por ROL y no
+      // por un permiso de la matriz porque cobranzas todavia no tiene uno: el mismo criterio
+      // que usa is_collections_role() en la base, dicho una sola vez en collectionsAccess.
+      title: t("nav.collections"),
+      url: "/collections",
+      icon: HandCoins,
+      show: canDoCollections(roleKey),
+    },
+  ].filter((i) => i.show);
+
+  const expensesItems: NavItem[] = [
+    {
+      // Gastos por OT (Fase 5): Gerente y Analista de Contabilidad.
+      title: t("nav.fundRequestWorkOrders"),
+      url: "/fund-requests/work-orders",
+      icon: Receipt,
+      show: can("expense_settlement.read"),
+    },
     {
       title: t("nav.fundRequests"),
       url: "/fund-requests",
@@ -150,22 +225,6 @@ export function AppSidebar() {
       url: "/fund-requests/disbursements",
       icon: Banknote,
       show: can("fund_disbursement.read"),
-    },
-    {
-      // Gastos por OT (Fase 5): Gerente y Analista de Contabilidad.
-      title: t("nav.fundRequestWorkOrders"),
-      url: "/fund-requests/work-orders",
-      icon: Receipt,
-      show: can("expense_settlement.read"),
-    },
-    {
-      // Cobranzas (Fase 8): Gerente de Contabilidad y Analista de Cobranzas. Va por ROL y no
-      // por un permiso de la matriz porque cobranzas todavia no tiene uno: el mismo criterio
-      // que usa is_collections_role() en la base, dicho una sola vez en collectionsAccess.
-      title: t("nav.collections"),
-      url: "/collections",
-      icon: HandCoins,
-      show: canDoCollections(roleKey),
     },
   ].filter((i) => i.show);
 
@@ -204,36 +263,34 @@ export function AppSidebar() {
   const renderGroup = (label: string, items: NavItem[], mt?: boolean) => {
     if (items.length === 0) return null;
     return (
-      <>
-        <SidebarGroup className={mt ? "mt-6" : undefined}>
-          <SidebarGroupLabel className="text-sidebar-muted text-xs font-medium uppercase tracking-wider px-3 mb-2">
-            {label}
-          </SidebarGroupLabel>
-          <SidebarGroupContent>
-            <SidebarMenu>
-              {items.map((item) => (
-                <SidebarMenuItem key={item.url}>
-                  <SidebarMenuButton asChild tooltip={item.title}>
-                    <NavLink
-                      to={item.url}
-                      end={
-                        item.url === "/" ||
-                        item.url === "/timesheet" ||
-                        item.url === "/fund-requests"
-                      }
-                      className="flex items-center gap-3 px-3 py-2.5 rounded-lg text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-foreground transition-colors"
-                      activeClassName="bg-sidebar-accent text-sidebar-foreground font-medium"
-                    >
-                      <item.icon className="h-4 w-4" />
-                      <span>{item.title}</span>
-                    </NavLink>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              ))}
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
-      </>
+      <SidebarGroup className={mt ? "mt-3" : undefined}>
+        <SidebarGroupLabel className="text-sidebar-muted text-xs font-medium uppercase tracking-wider px-3 mb-2">
+          {label}
+        </SidebarGroupLabel>
+        <SidebarGroupContent>
+          <SidebarMenu>
+            {items.map((item) => (
+              <SidebarMenuItem key={item.url}>
+                <SidebarMenuButton asChild tooltip={item.title}>
+                  <NavLink
+                    to={item.url}
+                    end={
+                      item.url === "/" ||
+                      item.url === "/timesheet" ||
+                      item.url === "/fund-requests"
+                    }
+                    className="flex items-center gap-3 px-3 py-2.5 rounded-lg text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-foreground transition-colors"
+                    activeClassName="bg-sidebar-accent text-sidebar-foreground font-medium"
+                  >
+                    <item.icon className="h-4 w-4" />
+                    <span>{item.title}</span>
+                  </NavLink>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            ))}
+          </SidebarMenu>
+        </SidebarGroupContent>
+      </SidebarGroup>
     );
   };
 
@@ -255,7 +312,11 @@ export function AppSidebar() {
 
   return (
     <Sidebar className="border-r-0" collapsible="offcanvas">
-      <SidebarContent className="px-3 pb-4">
+      <SidebarContent
+        ref={contentRef}
+        onScroll={handleScroll}
+        className="px-3 pb-4"
+      >
         <div className="h-16 flex flex-row items-center gap-2 px-3 pt-4 -mb-2 justify-start">
           <img
             src="/logo.png"
@@ -271,6 +332,7 @@ export function AppSidebar() {
         {canSeeSchedulerPlanning &&
           renderGroup(t("nav.planning"), planningItems, true)}
         {renderGroup(t("nav.operations"), operationsItems, true)}
+        {renderGroup(t("nav.expenses"), expensesItems, true)}
         {renderGroup(t("nav.administration"), adminItems, true)}
       </SidebarContent>
 

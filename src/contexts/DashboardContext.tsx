@@ -8,7 +8,7 @@ import {
   formatDateForApi,
 } from '@/lib/fiscalCalculations';
 
-export type DashboardTab = 'practica' | 'cartera' | 'encargo' | 'personal' | 'socio';
+export type DashboardTab = 'practica' | 'cartera' | 'encargo' | 'personal' | 'socio' | 'seguimiento';
 
 interface DashboardContextType {
   // Period state
@@ -55,6 +55,11 @@ interface DashboardContextType {
   // varias prácticas. Post-alcance (como Cliente), NO es un cambio de autorización.
   selectedCarteraPracticaId: string | null;
   setSelectedCarteraPracticaId: (id: string | null) => void;
+
+  // 1125-242: filtro de Sociedad de la pestaña Seguimiento de horas. `undefined` = aún sin
+  // resolver (la pestaña usa la sociedad del usuario); `null` = "Toda la firma".
+  selectedTrackingSocietyId: string | null | undefined;
+  setSelectedTrackingSocietyId: (id: string | null | undefined) => void;
 }
 
 const DashboardContext = createContext<DashboardContextType | undefined>(undefined);
@@ -94,6 +99,9 @@ export function DashboardProvider({ children, defaultTab = 'personal' }: Dashboa
   // que elegir un cliente en una pestaña no filtre la otra.
   const [selectedCarteraClientId, setSelectedCarteraClientId] = useState<string | null>(null);
   const [selectedCarteraPracticaId, setSelectedCarteraPracticaId] = useState<string | null>(null);
+
+  // 1125-242: sociedad de Seguimiento de horas (undefined = usar la del usuario; null = firma).
+  const [selectedTrackingSocietyId, setSelectedTrackingSocietyId] = useState<string | null | undefined>(undefined);
 
   // Calculate current period based on selections
   const period = useMemo<FiscalPeriod>(() => {
@@ -153,6 +161,8 @@ export function DashboardProvider({ children, defaultTab = 'personal' }: Dashboa
     setSelectedCarteraClientId,
     selectedCarteraPracticaId,
     setSelectedCarteraPracticaId,
+    selectedTrackingSocietyId,
+    setSelectedTrackingSocietyId,
   }), [
     period,
     periodType,
@@ -170,6 +180,7 @@ export function DashboardProvider({ children, defaultTab = 'personal' }: Dashboa
     selectedSocietyId,
     selectedCarteraClientId,
     selectedCarteraPracticaId,
+    selectedTrackingSocietyId,
   ]);
   
   return (

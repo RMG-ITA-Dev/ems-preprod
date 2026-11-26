@@ -98,18 +98,21 @@ export function MobileMoreDrawer({ open, onOpenChange }: MobileMoreDrawerProps) 
   ].filter((i) => i.show);
 
   const operationsItems: DrawerNavItem[] = [
-    // 1028-213: módulo de Riesgos, mismo predicado que AppSidebar.tsx.
-    { path: "/risks", icon: ShieldCheck, labelKey: "nav.risks", show: can("work_order.risk.read") },
     // 0922-190: sin permiso — mismo criterio que AppSidebar.tsx.
     { path: "/timesheet/assignments", icon: ListChecks, labelKey: "nav.myAssignments", show: roleKey !== "risk_supervisor" && roleKey !== "hr_analyst" },
     { path: "/timesheet/approvals", icon: CheckSquare, labelKey: "nav.timesheetApprovals", show: can("timesheet_approval.read") },
-    { path: "/fund-requests", icon: Wallet, labelKey: "nav.fundRequests", show: can("fund_request.read") },
-    { path: "/fund-requests/approvals", icon: CheckSquare, labelKey: "nav.fundRequestApprovals", show: can("fund_approval.read") || !!managesAnyOt },
-    { path: "/fund-requests/disbursements", icon: Banknote, labelKey: "nav.fundRequestDisbursements", show: can("fund_disbursement.read") },
-    { path: "/fund-requests/work-orders", icon: Receipt, labelKey: "nav.fundRequestWorkOrders", show: can("expense_settlement.read") },
+    // 1028-213: módulo de Riesgos, mismo predicado que AppSidebar.tsx.
+    { path: "/risks", icon: ShieldCheck, labelKey: "nav.risks", show: can("work_order.risk.read") },
     // Cobranzas: mismo predicado que AppSidebar (canDoCollections). Faltaba acá, así que en
     // móvil —donde el sidebar no existe— Contabilidad no tenía cómo llegar a la pantalla.
     { path: "/collections", icon: HandCoins, labelKey: "nav.collections", show: canDoCollections(roleKey) },
+  ].filter((i) => i.show);
+
+  const expensesItems: DrawerNavItem[] = [
+    { path: "/fund-requests/work-orders", icon: Receipt, labelKey: "nav.fundRequestWorkOrders", show: can("expense_settlement.read") },
+    { path: "/fund-requests", icon: Wallet, labelKey: "nav.fundRequests", show: can("fund_request.read") },
+    { path: "/fund-requests/approvals", icon: CheckSquare, labelKey: "nav.fundRequestApprovals", show: can("fund_approval.read") || !!managesAnyOt },
+    { path: "/fund-requests/disbursements", icon: Banknote, labelKey: "nav.fundRequestDisbursements", show: can("fund_disbursement.read") },
   ].filter((i) => i.show);
 
   // Mismo predicado que AppSidebar.tsx — la matriz no puede divergir entre sidebar y drawer
@@ -205,10 +208,11 @@ export function MobileMoreDrawer({ open, onOpenChange }: MobileMoreDrawerProps) 
           </div>
         </div>
 
-        <div className="px-4 space-y-6 overflow-y-auto pb-[calc(5rem+env(safe-area-inset-bottom,0px))]">
+        <div className="px-4 space-y-3 overflow-y-auto pb-[calc(5rem+env(safe-area-inset-bottom,0px))]">
           {renderGroup(t("nav.main"), mainItems)}
           {canSeeSchedulerPlanning && renderGroup(t("nav.planning"), planningItems)}
           {renderGroup(t("nav.operations"), operationsItems)}
+          {renderGroup(t("nav.expenses"), expensesItems)}
           {renderGroup(t("nav.administration"), adminItems)}
 
           {/* Sign Out */}

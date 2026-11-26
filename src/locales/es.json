@@ -87,20 +87,21 @@
   "nav": {
     "main": "Principal",
     "operations": "Operaciones",
+    "expenses": "Gastos",
     "administration": "Administración",
     "dashboard": "Panel de Control",
     "clients": "Clientes",
     "engagements": "Encargos",
-    "administrativeEngagements": "Encargos Administrativos",
+    "administrativeEngagements": "E. Administrativos",
     "workMatrix": "Matriz de Trabajo",
     "workOrders": "Órdenes de Trabajo",
     "risks": "Riesgos",
     "timeSheet": "Hoja de Tiempo",
     "myAssignments": "Mis Asignaciones",
     "timesheetApprovals": "Aprobaciones",
-    "tracker": "Registros de Tiempo",
-    "fundRequests": "Solicitudes de Fondos",
-    "fundRequestApprovals": "Aprobaciones de Fondos",
+    "tracker": "Cronómetro",
+    "fundRequests": "Solicitud",
+    "fundRequestApprovals": "Aprobaciones",
     "fundRequestDisbursements": "Desembolsos",
     "staff": "Personal",
     "settings": "Configuración",
@@ -109,7 +110,7 @@
     "planning": "Planificación",
     "scheduler": "Planificador GANTT",
     "schedulerGaps": "Brechas",
-    "fundRequestWorkOrders": "Gastos por OT",
+    "fundRequestWorkOrders": "Por Encargo",
     "collections": "Cobranzas"
   },
   "tracker": {
@@ -1235,7 +1236,8 @@
       "cartera": "Cartera",
       "encargo": "Encargo",
       "personal": "Personal",
-      "socio": "Socio"
+      "socio": "Socio",
+      "seguimiento": "Seguimiento de horas"
     },
     "tabError": {
       "title": "Error en pestaña {{tab}}",
@@ -1655,6 +1657,73 @@
       "partnerLeaderboard": "Tabla de Socios",
       "engagements": "Encargos",
       "risks": "Riesgos"
+    },
+    "seguimiento": {
+      "filters": {
+        "society": "Sociedad",
+        "firm": "Toda la firma"
+      },
+      "trackingStart": "El seguimiento de boletas inicia el {{date}}.",
+      "noPractice": "Sin práctica",
+      "noApprover": "Sin responsable",
+      "error": "No se pudo cargar el seguimiento de horas.",
+      "retry": "Reintentar",
+      "hours": {
+        "title": "Horas ejecutadas por práctica",
+        "subtitle": "Horas aprobadas del periodo seleccionado, según la práctica del encargo.",
+        "client": "Cliente",
+        "admin": "Administrativas",
+        "totals": "Cliente: {{client}} h · Administrativas: {{admin}} h",
+        "empty": "No hay horas aprobadas en el periodo seleccionado."
+      },
+      "submission": {
+        "title": "Envío de boletas",
+        "tracked": "Personas en seguimiento",
+        "upToDate": "Al día",
+        "withOwed": "Con semanas pendientes",
+        "listTitle": "Personas con semanas adeudadas",
+        "empty": "Todas las personas están al día.",
+        "showAll": "Mostrar todos ({{count}})",
+        "showLess": "Mostrar solo los primeros {{count}}",
+        "owedWeeks_one": "{{count}} semana adeudada",
+        "owedWeeks_other": "{{count}} semanas adeudadas",
+        "weekOf": "Semana del {{date}}",
+        "kind": {
+          "not_submitted": "No enviada",
+          "rejected": "Rechazada"
+        },
+        "deadline": {
+          "pending": "Pendiente",
+          "overdue": "Vencida"
+        }
+      },
+      "export": {
+        "download": "Descargar Excel",
+        "error": "No se pudo generar el reporte de Excel.",
+        "sheetName": "Semanas pendientes",
+        "filenamePrefix": "seguimiento_horas",
+        "filenameFallback": "reporte",
+        "person": "Persona",
+        "practica": "Práctica",
+        "society": "Sociedad",
+        "owedWeeks": "Semanas adeudadas"
+      },
+      "approvals": {
+        "title": "Líneas de aprobación",
+        "approved": "Aprobadas",
+        "rejected": "Rechazadas",
+        "pending": "Pendientes",
+        "empty": "No hay líneas de aprobación en el periodo seleccionado.",
+        "byApproverTitle": "Líneas pendientes por aprobador",
+        "byApproverEmpty": "No hay líneas pendientes.",
+        "col": {
+          "approver": "Aprobador",
+          "users": "Usuarios",
+          "timesheets": "Boletas semanales",
+          "lines": "Líneas pendientes",
+          "since": "Enviada desde"
+        }
+      }
     },
     "socio": {
       "scope": {

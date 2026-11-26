@@ -3,16 +3,16 @@
 import ExcelJS from "exceljs";
 import { formatDate } from "./reporte-datos.mjs";
 
-const COLORS = Object.freeze({ identificacion: "1F3864", honorarios: "2E75B6", horas: "548235", riesgos: "C55A11", ems: "7F7F7F", cuota: "1F3864", alertaRoja: "FDE9E7", alertaNaranja: "FCE4D6", alertaAzul: "DDEBF7", entrada: "BF9000", entradaClara: "FFF2CC", gris: "F2F2F2", plomo: "595959", linea: "BFBFBF" });
+export const COLORS = Object.freeze({ identificacion: "1F3864", honorarios: "2E75B6", horas: "548235", riesgos: "C55A11", ems: "7F7F7F", cuota: "1F3864", alertaRoja: "FDE9E7", alertaNaranja: "FCE4D6", alertaAzul: "DDEBF7", entrada: "BF9000", entradaClara: "FFF2CC", gris: "F2F2F2", plomo: "595959", linea: "BFBFBF" });
 const MONEY = "#,##0.00"; const HOURS = "#,##0.##"; const PERCENT = "0.00%"; const DATE = "dd/mm/yyyy";
 const THIN = { style: "thin", color: { argb: `FF${COLORS.linea}` } };
-const BORDER = { top: THIN, left: THIN, bottom: THIN, right: THIN };
-const fill = (hex) => ({ type: "pattern", pattern: "solid", fgColor: { argb: `FF${hex}` } });
+export const BORDER = { top: THIN, left: THIN, bottom: THIN, right: THIN };
+export const fill = (hex) => ({ type: "pattern", pattern: "solid", fgColor: { argb: `FF${hex}` } });
 const roundMoney = (value) => Math.round((value + Number.EPSILON) * 100) / 100;
-const toDate = (iso) => (iso ? new Date(`${iso}T00:00:00Z`) : null);
+export const toDate = (iso) => (iso ? new Date(`${iso}T00:00:00Z`) : null);
 const columnLetter = (index) => { let n = index; let letter = ""; while (n > 0) { const rest = (n - 1) % 26; letter = String.fromCharCode(65 + rest) + letter; n = Math.floor((n - 1) / 26); } return letter; };
 
-function styleHeader(cell, hex) {
+export function styleHeader(cell, hex) {
   cell.font = { bold: true, color: { argb: "FFFFFFFF" } }; cell.fill = fill(hex); cell.border = BORDER;
   cell.alignment = { vertical: "middle", horizontal: "center", wrapText: true };
 }
