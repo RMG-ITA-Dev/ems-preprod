@@ -4,6 +4,7 @@ import { AppSidebar } from "./AppSidebar";
 import { AppHeader } from "./AppHeader";
 import { MobileBottomNav } from "./MobileBottomNav";
 import { MobileMoreDrawer } from "./MobileMoreDrawer";
+import { MAIN_CONTENT_ID } from "@/lib/scrollToTop";
 
 interface AppLayoutProps {
   children: ReactNode;
@@ -25,7 +26,12 @@ export function AppLayout({ children, title, focusMode }: AppLayoutProps) {
         )}
         <div className="flex-1 flex flex-col min-w-0">
           <AppHeader title={title} focusMode={focusMode} />
-          <main className="flex-1 p-3 sm:p-4 md:p-6 overflow-auto pb-20 md:pb-6">
+          {/* id + tabIndex -1: "Volver arriba" (AppHeader) deja aquí el foco al subir. */}
+          <main
+            id={MAIN_CONTENT_ID}
+            tabIndex={-1}
+            className="flex-1 p-3 sm:p-4 md:p-6 overflow-auto pb-20 md:pb-6 outline-none"
+          >
             {children}
           </main>
         </div>

@@ -22,6 +22,9 @@ import { ExchangeRateIndicator } from "@/components/layout/ExchangeRateIndicator
 import { ThemeToggle } from "@/components/theme/ThemeToggle";
 import { accountDisplayName, accountInitials } from "@/lib/userDisplay";
 import { useProfilePhoto } from "@/hooks/useProfilePhoto";
+import { useScrollToTopVisibility } from "@/hooks/useScrollToTopVisibility";
+import { ScrollToTopButton } from "@/components/layout/ScrollToTopButton";
+import { useCallback, useRef } from "react";
 
 const THEME_OPTIONS = [
   { value: "light", icon: Sun },
@@ -62,8 +65,34 @@ export function AppHeader({ title = "Dashboard", focusMode }: AppHeaderProps) {
     navigate("/auth");
   };
 
+  // En pantallas bajas el header se aparta al bajar (plan-boton-volver-arriba-consolidado §4.6),
+  // salvo con un menú propio abierto o con foco de teclado adentro.
+  const headerRef = useRef<HTMLElement>(null);
+  const canHideHeader = useCallback(() => {
+    const el = headerRef.current;
+    if (!el) return true;
+    if (el.querySelector('[aria-expanded="true"]')) return false;
+    try {
+      return !el.querySelector(":focus-visible");
+    } catch {
+      return !el.contains(document.activeElement);
+    }
+  }, []);
+  const { showBackToTop, headerHidden, revealHeader } = useScrollToTopVisibility({ canHideHeader });
+
   return (
-    <header className="h-16 border-b border-border bg-card px-4 md:px-6 flex gap-3 md:gap-0 md:grid md:grid-cols-[1fr_auto_1fr] items-center">
+    // Sticky fuera de <main>: su scrollport es la ventana, así que sí se fija (el sticky inerte del
+    // bug 0722-158 es solo para lo que está dentro de <main>). z-40: debajo de menús y diálogos (z-50).
+    <header
+      ref={headerRef}
+      onFocus={revealHeader}
+      data-hidden={headerHidden}
+      className={cn(
+        "sticky top-0 z-40 print:static h-16 border-b border-border bg-card px-4 md:px-6 flex gap-3 md:gap-0 md:grid md:grid-cols-[1fr_auto_1fr] items-center",
+        "transition-transform duration-200 motion-reduce:transition-none",
+        headerHidden && "-translate-y-full",
+      )}
+    >
       {/* Left zone: trigger + title */}
       <div className="flex items-center gap-4 min-w-0 flex-1">
         {!focusMode && (
@@ -84,23 +113,39 @@ export function AppHeader({ title = "Dashboard", focusMode }: AppHeaderProps) {
       {/* Center zone: brand. Full name from xl, where it fits next to the right zone. Below xl,
           the logo only when the sidebar (which already shows it) is not on screen: phones (< md),
           focus mode, or sidebar collapsed — otherwise there would be two EMS logos side by side. */}
+      {/* The zone is a stable slot (min 44 px) shared with "Back to top": past one screen of scroll
+          the brand fades out and the button takes its place, so neither the title nor the right
+          zone moves when it appears. */}
       <div className="flex items-center justify-center px-2 shrink-0">
-        <img
-          src="/logo.png"
-          alt="EMS"
-          className={cn(
-            "h-8 w-auto shrink-0 dark:brightness-0 dark:invert",
-            sidebarLogoVisible ? "md:hidden" : "xl:hidden",
-          )}
-        />
-        <span
-          className="hidden xl:inline font-bold text-brand-teal-text text-xl leading-none whitespace-nowrap"
-          style={{ fontFamily: '"IBM Plex Sans", system-ui, sans-serif' }}
-        >
-          {/* Dark mode: only "EMS 2.0" keeps the teal, so the brand does not compete with the page
-              title; in light mode the whole name stays teal. */}
-          <span className="dark:text-foreground">RuizmierGroup - </span>EMS 2.0
-        </span>
+        <div className="relative flex min-w-11 items-center justify-center">
+          <div
+            className={cn(
+              "flex items-center justify-center transition-[opacity,visibility] duration-150 motion-reduce:transition-none",
+              showBackToTop ? "invisible opacity-0" : "visible opacity-100",
+            )}
+          >
+            <img
+              src="/logo.png"
+              alt="EMS"
+              className={cn(
+                "h-8 w-auto shrink-0 dark:brightness-0 dark:invert",
+                sidebarLogoVisible ? "md:hidden" : "xl:hidden",
+              )}
+            />
+            <span
+              className="hidden xl:inline font-bold text-brand-teal-text text-xl leading-none whitespace-nowrap"
+              style={{ fontFamily: '"IBM Plex Sans", system-ui, sans-serif' }}
+            >
+              {/* Dark mode: only "EMS 2.0" keeps the teal, so the brand does not compete with the page
+                  title; in light mode the whole name stays teal. */}
+              <span className="dark:text-foreground">RuizmierGroup - </span>EMS 2.0
+            </span>
+          </div>
+          <ScrollToTopButton
+            visible={showBackToTop}
+            className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2"
+          />
+        </div>
       </div>
 
       {/* Right zone: running timer chip + exchange rate + bell + purple user name + avatar dropdown.
