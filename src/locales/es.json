@@ -1700,6 +1700,8 @@
         "download": "Descargar Excel",
         "error": "No se pudo generar el reporte de Excel.",
         "sheetName": "Semanas pendientes",
+        "filenamePrefix": "seguimiento_horas",
+        "filenameFallback": "reporte",
         "person": "Persona",
         "practica": "Práctica",
         "society": "Sociedad",

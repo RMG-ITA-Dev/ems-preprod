@@ -419,7 +419,24 @@ describe("HoursTrackingTab", () => {
       expect(people).toHaveLength(12);
       expect(headers.person).toBe("dashboard.seguimiento.export.person");
       expect(headers.kind.rejected).toBe("dashboard.seguimiento.submission.kind.rejected");
-      expect(filename).toBe("seguimiento_horas_2026-11-25.xlsx");
+      expect(filename).toBe("dashboard.seguimiento.export.filenamePrefix_2026-11-25.xlsx");
+    });
+
+    it("'Descargar Excel' usa el fallback traducido cuando today es nulo", async () => {
+      handler = async (args: any) => ({
+        data: {
+          ...payloadFor(args.p_society_id, {
+            submission: { summary: { tracked_people: 12, up_to_date: 0, with_owed_weeks: 12 }, people: manyPeople(12) },
+          }),
+          meta: { ...payloadFor(args.p_society_id).meta, today: null as any },
+        },
+        error: null,
+      });
+      renderTab();
+      fireEvent.click(await screen.findByRole("button", { name: /dashboard\.seguimiento\.export\.download/ }));
+      await waitFor(() => expect(mockExport).toHaveBeenCalledTimes(1));
+      const [, , filename] = mockExport.mock.calls[0];
+      expect(filename).toBe("dashboard.seguimiento.export.filenamePrefix_dashboard.seguimiento.export.filenameFallback.xlsx");
     });
 
     it("si la exportación falla, avisa con un toast", async () => {

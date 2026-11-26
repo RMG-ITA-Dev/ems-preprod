@@ -183,6 +183,8 @@ export function HoursTrackingTab() {
 
   async function handleDownload(people: HoursTrackingPersonVm[], today: string | null) {
     try {
+      const prefix = t("dashboard.seguimiento.export.filenamePrefix");
+      const fallback = t("dashboard.seguimiento.export.filenameFallback");
       await exportHoursTrackingToExcel(
         people,
         {
@@ -200,7 +202,7 @@ export function HoursTrackingTab() {
             overdue: t("dashboard.seguimiento.submission.deadline.overdue"),
           },
         },
-        `seguimiento_horas_${today ?? "reporte"}.xlsx`,
+        `${prefix}_${today || fallback}.xlsx`,
       );
     } catch {
       toast.error(t("dashboard.seguimiento.export.error"));

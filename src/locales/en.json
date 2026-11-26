@@ -1700,6 +1700,8 @@
         "download": "Download Excel",
         "error": "Could not generate the Excel report.",
         "sheetName": "Pending weeks",
+        "filenamePrefix": "hours_tracking",
+        "filenameFallback": "report",
         "person": "Person",
         "practica": "Practice",
         "society": "Society",
