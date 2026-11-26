@@ -278,6 +278,38 @@ describe("useTimesheetImport.exportEntries", () => {
     expect(exportResult!.woBlockedCount).toBe(0);
   });
 
+  // BUG 1113-235: INSERT rechazado porque el rol no permite esa actividad de Auditoría → roleBlockedCount, no dbError.
+  it("INSERT rechazado por AUDIT_ACTIVITY_ROLE_MISMATCH → roleBlockedCount=1 y el timer no se marca importado", async () => {
+    mockMaybeSinglePeriod.mockResolvedValueOnce({
+      data: { period_id: "p1", submitted_at: null },
+      error: null,
+    });
+    mockMaybeSingleTimeEntries.mockResolvedValueOnce({ data: null, error: null });
+    mockSingleTimeEntries.mockResolvedValueOnce({
+      data: null,
+      error: { message: "AUDIT_ACTIVITY_ROLE_MISMATCH" },
+    });
+
+    const { result } = renderHook(
+      () => useTimesheetImport({ staffId: "staff-1" }),
+      { wrapper: createWrapper() }
+    );
+
+    let exportResult: Awaited<ReturnType<typeof result.current.exportEntries>>;
+    await act(async () => {
+      exportResult = await result.current.exportEntries([
+        makeEntry({ timer_id: "t1", engagement_id: "e1", activity_id: "a1", started_at: "2026-03-06T08:00:00Z" }),
+      ]);
+    });
+
+    expect(exportResult!.roleBlockedCount).toBe(1);
+    expect(exportResult!.roleBlockedEngagements).toHaveLength(1);
+    expect(exportResult!.dbErrorCount).toBe(0);
+    expect(exportResult!.stateBlockedCount).toBe(0);
+    expect(exportResult!.newCount).toBe(0);
+    expect(mockMutateAsync).not.toHaveBeenCalled();
+  });
+
   // E6: successful export
   it("E6: successful INSERT → newCount=1, dbErrorCount=0, markImported called with timer→time_id", async () => {
     mockMaybeSinglePeriod.mockResolvedValueOnce({

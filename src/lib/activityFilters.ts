@@ -1,6 +1,50 @@
 // engagements.funcion: 0 administrativa, 1 cliente, 2 capacitación, 3 calidad (0827-184).
 const FUNCION_CLIENTE = 1;
 const FUNCIONES_ADMINISTRATIVAS = new Set([0, 2, 3]);
+// practicas.code de Auditoría (cero_11). La regla de especialidad por rol solo aplica ahí (1113-235).
+export const PRACTICA_AUDITORIA = 1;
+
+/**
+ * Rol del usuario para filtrar actividades de Auditoría (1113-235). `ready` es false mientras
+ * `useAuthorization` carga o falló: en ese caso no se ofrece ninguna actividad de Auditoría.
+ */
+export interface ActivityRoleContext {
+  ready: boolean;
+  roleKey: string | null;
+}
+
+/** Construye el contexto desde `useAuthorization()`: `no-role` cuenta como listo (rol general). */
+export function buildActivityRoleContext(
+  status: string | undefined,
+  roleKey: string | null | undefined,
+): ActivityRoleContext {
+  return { ready: status === "ready" || status === "no-role", roleKey: roleKey ?? null };
+}
+
+/**
+ * Regla de actividades de Auditoría por rol (1113-235). Espejo exacto de la función SQL
+ * `audit_activity_allowed_for_role` (cero_02), que aplica el trigger `enforce_audit_activity_role`.
+ * - `admin`: todas.
+ * - `ita_*`: solo specialty `'ita'` (Actividades IT Audit).
+ * - `tax_*`: solo specialty `'tax'` (Actividades Tax).
+ * - Cualquier otro rol o sin rol: solo las generales (specialty null).
+ */
+export function isAuditActivityAllowedForRole(
+  specialty: string | null | undefined,
+  roleKey: string | null | undefined,
+): boolean {
+  if (roleKey === "admin") return true;
+  const roleSpecialty = roleKey?.startsWith("ita_") ? "ita" : roleKey?.startsWith("tax_") ? "tax" : null;
+  return (specialty ?? null) === roleSpecialty;
+}
+
+/** ¿El encargo es de cliente de Auditoría, donde aplica la regla por rol? */
+export function isAuditClientEngagement(
+  funcion: number | null | undefined,
+  practica: number | null | undefined,
+): boolean {
+  return funcion === FUNCION_CLIENTE && practica === PRACTICA_AUDITORIA;
+}
 
 /**
  * Filters activity codes to those applicable to an engagement, anchored on
@@ -17,22 +61,38 @@ const FUNCIONES_ADMINISTRATIVAS = new Set([0, 2, 3]);
  *   no activities, same as `funcion == null`.
  * - The currently-selected activity is always kept visible even if it no longer matches
  *   (e.g. the engagement's funcion/practica changed), so the Select never renders blank.
+ * - With `roleContext` (1113-235), a client Audit engagement additionally keeps only the
+ *   activities the user's role allows (`isAuditActivityAllowedForRole`); while the role is not
+ *   ready, none. Without `roleContext` the result is unchanged — the lock/submit guards call it
+ *   that way on purpose so already-saved (historical) rows are not invalidated by the role rule.
  */
 export function filterActivitiesForEngagement<
-  T extends { activity_id: string; is_system: boolean; service?: { code: number } | null }
+  T extends {
+    activity_id: string;
+    is_system: boolean;
+    service?: { code: number } | null;
+    specialty?: string | null;
+  }
 >(
   activities: T[],
   funcion: number | null | undefined,
   practica: number | null | undefined,
   currentActivityId?: string,
+  roleContext?: ActivityRoleContext,
 ): T[] {
   if (funcion == null) {
     return activities.filter((act) => act.activity_id === currentActivityId);
   }
   if (funcion === FUNCION_CLIENTE) {
+    const applyRole = !!roleContext && practica === PRACTICA_AUDITORIA;
     return activities.filter(
       (act) =>
-        (!act.is_system && practica != null && act.service?.code === practica) ||
+        (!act.is_system &&
+          practica != null &&
+          act.service?.code === practica &&
+          (!applyRole ||
+            (roleContext?.ready === true &&
+              isAuditActivityAllowedForRole(act.specialty, roleContext.roleKey)))) ||
         act.activity_id === currentActivityId,
     );
   }

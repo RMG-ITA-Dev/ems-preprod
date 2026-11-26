@@ -1,7 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import React from "react";
 import { render as baseRender } from "@/test/utils";
-import { screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import userEvent from "@testing-library/user-event";
 
@@ -45,7 +45,7 @@ vi.mock("react-i18next", () => ({
 // senior_partner — no por permiso, ver iteración 6 de review.md). Sin este mock,
 // useAuthorization corre de verdad y cae fail-closed (roleKey null).
 vi.mock("@/hooks/useAuthorization", () => ({
-  useAuthorization: () => ({ can: () => false, scope: () => null, isLoading: false, roleKey: null }),
+  useAuthorization: () => ({ can: () => false, scope: () => null, isLoading: false, status: "ready", roleKey: null }),
 }));
 
 vi.mock("@/hooks/useAuth", () => ({
@@ -129,9 +129,27 @@ vi.mock("@/hooks/useInactivityTimeout", () => ({
   useInactivityTimeout: () => {},
 }));
 
-vi.mock("@/hooks/usePageLeaveLock", () => ({
-  usePageLeaveLock: () => {},
-}));
+const leaveLock = vi.hoisted(() =>
+  vi.fn((_opts: { locked: boolean; isDirty?: boolean }) => ({
+    blocker: { state: "unblocked" },
+    allowNextNavigation: () => {},
+    isDirty: false,
+  }))
+);
+vi.mock("@/hooks/usePageLeaveLock", () => ({ usePageLeaveLock: leaveLock }));
+
+// La grilla real, envuelta para poder simular su estado de autoguardado desde el test.
+const gridProps = vi.hoisted(() => ({ current: null as null | { onSaveStatusChange?: (s: string) => void } }));
+vi.mock("@/components/timesheet/TimesheetGrid", async (importOriginal) => {
+  const mod = await importOriginal<typeof import("@/components/timesheet/TimesheetGrid")>();
+  return {
+    ...mod,
+    TimesheetGrid: (props: React.ComponentProps<typeof mod.TimesheetGrid>) => {
+      gridProps.current = props;
+      return <mod.TimesheetGrid {...props} />;
+    },
+  };
+});
 
 // Lazy import after mocks
 import TimeSheet from "../TimeSheet";
@@ -342,5 +360,151 @@ describe("canUnsubmit guard — Bug 0424-101", () => {
 
     // Past week but has rejected lines → button must remain visible
     expect(screen.getByText("timesheet.unsubmit")).toBeInTheDocument();
+  });
+});
+
+// Autoguardado: con horas sin guardar no se envía la semana (quedarían fuera) y salir de la página pide confirmación.
+describe("TimeSheet — horas sin guardar", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2025, 4, 21)); // Wed 2025-05-21
+    mockUsePeriodLineApprovals.mockReturnValue({ data: [] });
+    mockUseTimesheetWeek.mockReturnValue(DAILY_VALID_WEEK);
+    leaveLock.mockClear();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each(["pending", "saving", "error"])("con estado %s: Enviar deshabilitado y aviso de salida activo", (status) => {
+    renderWithRouter(<TimeSheet />);
+    const submit = screen.getByText("timesheet.submitWeek").closest("button")!;
+    expect(submit).not.toBeDisabled();
+    expect(leaveLock).toHaveBeenLastCalledWith({ locked: false, isDirty: false });
+
+    act(() => gridProps.current?.onSaveStatusChange?.(status));
+
+    expect(submit).toBeDisabled();
+    expect(leaveLock).toHaveBeenLastCalledWith({ locked: true, isDirty: true });
+  });
+
+  it("muestra el estado: sin guardar y error", () => {
+    renderWithRouter(<TimeSheet />);
+    act(() => gridProps.current?.onSaveStatusChange?.("pending"));
+    expect(screen.getByText("timesheet.pendingChanges")).toBeInTheDocument();
+    act(() => gridProps.current?.onSaveStatusChange?.("error"));
+    expect(screen.getByText("timesheet.saveErrorHint")).toBeInTheDocument();
+  });
+
+  it("al guardarse todo vuelve a habilitar Enviar y libera la salida", () => {
+    renderWithRouter(<TimeSheet />);
+    const submit = screen.getByText("timesheet.submitWeek").closest("button")!;
+    act(() => gridProps.current?.onSaveStatusChange?.("pending"));
+    act(() => gridProps.current?.onSaveStatusChange?.("saved"));
+    expect(submit).not.toBeDisabled();
+    expect(leaveLock).toHaveBeenLastCalledWith({ locked: false, isDirty: false });
+  });
+});
+
+// Una recarga de la misma semana que vuelve a «cargando» no debe desmontar la grilla (se perdían las filas nuevas).
+describe("TimeSheet — la grilla no se desmonta al recargar la misma semana", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2025, 4, 21)); // Wed 2025-05-21
+    mockUsePeriodLineApprovals.mockReturnValue({ data: [] });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("primera carga: muestra la pantalla de carga, sin grilla", () => {
+    mockUseTimesheetWeek.mockReturnValue({ ...DAILY_VALID_WEEK, isLoading: true });
+    renderWithRouter(<TimeSheet />);
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  });
+
+  it("recarga posterior de la misma semana: la grilla sigue montada", () => {
+    mockUseTimesheetWeek.mockReturnValue(DAILY_VALID_WEEK);
+    const { rerender } = renderWithRouter(<TimeSheet />);
+    expect(screen.getByRole("table")).toBeInTheDocument();
+
+    mockUseTimesheetWeek.mockReturnValue({ ...DAILY_VALID_WEEK, isLoading: true });
+    rerender(<MemoryRouter><TimeSheet /></MemoryRouter>);
+    expect(screen.getByRole("table")).toBeInTheDocument();
+  });
+});
+
+// Cambiar de semana no es una navegación de ruta: con horas que no se pudieron guardar, la página pide confirmación.
+describe("TimeSheet — cambio de semana con horas sin guardar", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2025, 4, 21)); // Wed 2025-05-21
+    mockUsePeriodLineApprovals.mockReturnValue({ data: [] });
+    mockUseTimesheetWeek.mockReturnValue(DAILY_VALID_WEEK);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const lastWeekRequested = () =>
+    (mockUseTimesheetWeek.mock.calls[mockUseTimesheetWeek.mock.calls.length - 1][0] as Date).toDateString();
+
+  it("con error: pide confirmación y no cambia hasta confirmar", () => {
+    renderWithRouter(<TimeSheet />);
+    const before = lastWeekRequested();
+    act(() => gridProps.current?.onSaveStatusChange?.("error"));
+
+    fireEvent.click(screen.getByText("timesheet.previous"));
+    expect(screen.getByText("timesheet.weekChangeUnsavedTitle")).toBeInTheDocument();
+    expect(lastWeekRequested()).toBe(before);
+
+    fireEvent.click(screen.getByText("timesheet.weekChangeUnsavedConfirm"));
+    expect(lastWeekRequested()).not.toBe(before);
+  });
+
+  it("con error: «Quedarme» no cambia de semana", () => {
+    renderWithRouter(<TimeSheet />);
+    const before = lastWeekRequested();
+    act(() => gridProps.current?.onSaveStatusChange?.("error"));
+    fireEvent.click(screen.getByText("timesheet.previous"));
+    fireEvent.click(screen.getByText("timesheet.weekChangeUnsavedStay"));
+    expect(lastWeekRequested()).toBe(before);
+    expect(screen.queryByText("timesheet.weekChangeUnsavedTitle")).not.toBeInTheDocument();
+  });
+
+  it("con horas solo pendientes no pregunta: la grilla las guarda antes de cambiar", () => {
+    renderWithRouter(<TimeSheet />);
+    const before = lastWeekRequested();
+    act(() => gridProps.current?.onSaveStatusChange?.("pending"));
+    fireEvent.click(screen.getByText("timesheet.previous"));
+    expect(screen.queryByText("timesheet.weekChangeUnsavedTitle")).not.toBeInTheDocument();
+    expect(lastWeekRequested()).not.toBe(before);
+  });
+});
+
+// Review del PR: tras el último autoguardado las horas se recargan; hasta que llegan, Enviar sigue deshabilitado.
+describe("TimeSheet — Enviar espera la recarga de horas", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2025, 4, 21)); // Wed 2025-05-21
+    mockUsePeriodLineApprovals.mockReturnValue({ data: [] });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("con las horas recargándose, Enviar está deshabilitado; al terminar se habilita", () => {
+    mockUseTimesheetWeek.mockReturnValue({ ...DAILY_VALID_WEEK, isRefreshingEntries: true });
+    const { rerender } = renderWithRouter(<TimeSheet />);
+    const submit = screen.getByText("timesheet.submitWeek").closest("button")!;
+    expect(submit).toBeDisabled();
+
+    mockUseTimesheetWeek.mockReturnValue({ ...DAILY_VALID_WEEK, isRefreshingEntries: false });
+    rerender(<MemoryRouter><TimeSheet /></MemoryRouter>);
+    expect(screen.getByText("timesheet.submitWeek").closest("button")).not.toBeDisabled();
   });
 });

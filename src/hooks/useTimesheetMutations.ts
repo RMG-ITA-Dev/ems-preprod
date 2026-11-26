@@ -8,6 +8,57 @@ import { createTimesheetError, isTimesheetError } from "@/lib/timesheetErrors";
 import { holidayAppliesToCity } from "@/hooks/useHolidays";
 import { fetchLoggableEngagementIds } from "@/hooks/useLoggableEngagements";
 import i18n from "@/i18n";
+import { isAuditActivityAllowedForRole, isAuditClientEngagement } from "@/lib/activityFilters";
+
+// BUG 1113-235: especialidad de la actividad de cada fila origen de una copia de semana, para omitir los pares que el
+// rol ya no permite en Auditoría en vez de dejar que el trigger enforce_audit_activity_role rechace el lote entero.
+// El catálogo de actividades es legible para todos; funcion/practica del encargo NO se embeben porque `engagements`
+// tiene RLS (B3c) — llegan por list_own_engagement_labels(), igual que las fechas de la copia.
+const COPY_SOURCE_ACTIVITY_EMBED = "activity:activity_codes(specialty)";
+
+type Embedded<T> = T | T[] | null | undefined;
+export interface CopySourceRoleFields {
+  engagement_id: string;
+  activity_id: string;
+  activity?: Embedded<{ specialty: string | null }>;
+}
+export type EngagementScopeMap = Map<string, { funcion: number | null; practica: number | null }>;
+
+function firstEmbed<T>(value: Embedded<T>): T | null {
+  return Array.isArray(value) ? (value[0] ?? null) : (value ?? null);
+}
+
+/**
+ * Pares `${engagement_id}|${activity_id}` del origen que el rol no permite (encargos de cliente de Auditoría).
+ * Sin datos del encargo o de la actividad no se omite: decide el backend (el trigger es la autoridad).
+ */
+export function roleBlockedCopyPairs(
+  rows: CopySourceRoleFields[],
+  engagementScope: EngagementScopeMap,
+  roleKey: string | null,
+): Set<string> {
+  const blocked = new Set<string>();
+  for (const row of rows) {
+    const eng = engagementScope.get(row.engagement_id);
+    if (!eng || !isAuditClientEngagement(eng.funcion, eng.practica)) continue;
+    const act = firstEmbed(row.activity);
+    if (!act) continue;
+    if (!isAuditActivityAllowedForRole(act.specialty, roleKey)) {
+      blocked.add(`${row.engagement_id}|${row.activity_id}`);
+    }
+  }
+  return blocked;
+}
+
+/** funcion/practica de los encargos con horas propias (list_own_engagement_labels, SECURITY DEFINER). */
+function toEngagementScopeMap(rows: unknown): EngagementScopeMap {
+  const map: EngagementScopeMap = new Map();
+  ((rows ?? []) as { engagement_id: string; funcion?: number | null; practica?: number | null }[]).forEach((e) =>
+    map.set(e.engagement_id, { funcion: e.funcion ?? null, practica: e.practica ?? null }),
+  );
+  return map;
+}
+
 // Upsert a time entry (create or update)
 export function useUpsertTimeEntry() {
   const queryClient = useQueryClient();
@@ -97,6 +148,11 @@ export function useUpsertTimeEntry() {
         toast.error(i18n.t("timesheet.adminEngagementOtherSociety"));
         return;
       }
+      // BUG 1113-235: trigger enforce_audit_activity_role().
+      if (errorMsg.includes("AUDIT_ACTIVITY_ROLE_MISMATCH")) {
+        toast.error(i18n.t("timesheet.auditActivityRoleMismatch"));
+        return;
+      }
       createMutationErrorHandler("saving time entry")(error);
     },
   });
@@ -165,6 +221,11 @@ export function useUpdateEntryActivity() {
       const msg = error.message || '';
       if (msg.includes("APPROVED_LINE_LOCKED")) {
         toast.error(i18n.t("timesheet.approvedLineCannotEdit"));
+        return;
+      }
+      // BUG 1113-235: trigger enforce_audit_activity_role().
+      if (msg.includes("AUDIT_ACTIVITY_ROLE_MISMATCH")) {
+        toast.error(i18n.t("timesheet.auditActivityRoleMismatch"));
         return;
       }
       createMutationErrorHandler("updating activity")(error);
@@ -398,6 +459,7 @@ export function useCopyPreviousWeek() {
       workDays,
       holidayDates,
       holidayEngagementId,
+      roleKey = null,
     }: {
       staffId: string;
       currentWeekStart: Date;
@@ -405,6 +467,8 @@ export function useCopyPreviousWeek() {
       workDays: number;
       holidayDates?: Set<string>;
       holidayEngagementId?: string | null;
+      /** 1113-235: role_key del usuario; filas de Auditoría que su rol no permite se omiten. */
+      roleKey?: string | null;
     }) => {
       // 1. Resolve destination period + lock guard (unified, fail-closed)
       const { resolvedPeriodId, isLocked } = await resolveDestinationPeriod(
@@ -427,7 +491,7 @@ export function useCopyPreviousWeek() {
 
       const { data: prevEntries, error: fetchError } = await supabase
         .from("time_entries")
-        .select("engagement_id, activity_id, date_worked")
+        .select(`engagement_id, activity_id, date_worked, ${COPY_SOURCE_ACTIVITY_EMBED}`)
         .eq("staff_id", staffId)
         .gte("date_worked", prevWeekStartStr)
         .lte("date_worked", prevWeekEndStr)
@@ -511,21 +575,43 @@ export function useCopyPreviousWeek() {
         return true;
       });
 
+      // BUG 1113-235: se omiten las filas de Auditoría cuya actividad el rol ya no permite (p. ej. copiadas de una
+      // semana anterior a un cambio de rol); si no, el trigger rechaza el lote entero. admin puede todas: no consulta.
+      // Si la consulta de encargos falla no se omite nada y decide el backend.
+      let engagementScope: EngagementScopeMap = new Map();
+      if (filteredEntries.length > 0 && roleKey !== "admin") {
+        const { data: engLabels, error: engLabelsError } = await supabase.rpc("list_own_engagement_labels" as never, {
+          p_engagement_ids: [...new Set(filteredEntries.map((e) => e.engagement_id))],
+        } as never);
+        if (!engLabelsError) engagementScope = toEngagementScopeMap(engLabels);
+      }
+      const roleBlocked = roleBlockedCopyPairs(
+        prevEntries as unknown as CopySourceRoleFields[],
+        engagementScope,
+        roleKey,
+      );
+      let roleSkippedCount = 0;
+      const roleAllowedEntries = filteredEntries.filter((entry) => {
+        if (!roleBlocked.has(`${entry.engagement_id}|${entry.activity_id}`)) return true;
+        roleSkippedCount++;
+        return false;
+      });
+
       // Administrativos por sociedad (2026-11-20): se omiten las filas de encargos donde ya no puede cargar (p. ej.
       // un administrativo de otra sociedad); si no, el guardado rechaza el lote entero.
-      const loggableIds = filteredEntries.length > 0 ? await fetchLoggableEngagementIds(currentWeekStartStr) : null;
+      const loggableIds = roleAllowedEntries.length > 0 ? await fetchLoggableEngagementIds(currentWeekStartStr) : null;
       let notLoggableSkippedCount = 0;
       const insertableEntries = loggableIds
-        ? filteredEntries.filter((entry) => {
+        ? roleAllowedEntries.filter((entry) => {
             if (loggableIds.has(entry.engagement_id)) return true;
             notLoggableSkippedCount++;
             return false;
           })
-        : filteredEntries;
+        : roleAllowedEntries;
 
       // 7. If nothing to insert, return early
       if (insertableEntries.length === 0) {
-        return { copiedCount: 0, holidaySkippedCount, notLoggableSkippedCount };
+        return { copiedCount: 0, holidaySkippedCount, notLoggableSkippedCount, roleSkippedCount };
       }
 
       // 8. Insert only new entries (NOT upsert -- dedup already done)
@@ -536,7 +622,7 @@ export function useCopyPreviousWeek() {
       if (insertError) throw insertError;
 
       // 9. Return accurate count
-      return { copiedCount: insertableEntries.length, holidaySkippedCount, notLoggableSkippedCount };
+      return { copiedCount: insertableEntries.length, holidaySkippedCount, notLoggableSkippedCount, roleSkippedCount };
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["time-entries"] });
@@ -554,7 +640,19 @@ export function useCopyPreviousWeek() {
           })
         );
       }
-      if (data.copiedCount === 0 && data.holidaySkippedCount === 0 && data.notLoggableSkippedCount === 0) {
+      if (data.roleSkippedCount > 0) {
+        toast.info(
+          i18n.t("timesheet.activityRoleEntriesSkipped", {
+            count: data.roleSkippedCount,
+          })
+        );
+      }
+      if (
+        data.copiedCount === 0 &&
+        data.holidaySkippedCount === 0 &&
+        data.notLoggableSkippedCount === 0 &&
+        data.roleSkippedCount === 0
+      ) {
         toast.info(
           i18n.t("timesheet.previousWeekAlreadyCopied")
         );
@@ -591,6 +689,7 @@ export function useCopyToCurrentWeek() {
       hireDate,
       terminationDate,
       employeeRetroDays,
+      roleKey = null,
     }: {
       staffId: string;
       staffCity?: string | null;
@@ -599,11 +698,13 @@ export function useCopyToCurrentWeek() {
       hireDate?: string | null;
       terminationDate?: string | null;
       employeeRetroDays?: number;
+      /** 1113-235: role_key del usuario; filas de Auditoría que su rol no permite se omiten. */
+      roleKey?: string | null;
     }) => {
       // Step 1: Compute destination week
       const destWeekStart = getWeekMonday(new Date());
       if (sourceWeekStart.getTime() === destWeekStart.getTime()) {
-        return { copiedCount: 0, holidaySkippedCount: 0, holidayAutoCount: 0, engagementSkippedCount: 0 };
+        return { copiedCount: 0, holidaySkippedCount: 0, holidayAutoCount: 0, engagementSkippedCount: 0, notLoggableSkippedCount: 0, roleSkippedCount: 0 };
       }
 
       // Step 2: Compute week dates
@@ -666,7 +767,7 @@ export function useCopyToCurrentWeek() {
       // Step 6: Fetch source entries
       const { data: sourceEntries, error: sourceError } = await supabase
         .from("time_entries")
-        .select("engagement_id, activity_id, date_worked, hours_logged")
+        .select(`engagement_id, activity_id, date_worked, hours_logged, ${COPY_SOURCE_ACTIVITY_EMBED}`)
         .eq("staff_id", staffId)
         .gte("date_worked", sourceStartStr)
         .lte("date_worked", sourceEndStr)
@@ -836,20 +937,34 @@ export function useCopyToCurrentWeek() {
         (e) => !existingKeys.has(`${e.engagement_id}|${e.activity_id}|${e.date_worked}|${e.is_forecast}`)
       );
 
+      // BUG 1113-235: se omiten las filas de Auditoría cuya actividad el rol ya no permite; si no, el trigger
+      // enforce_audit_activity_role rechaza el lote entero. funcion/practica salen de engMetadata (Step 9).
+      const roleBlocked = roleBlockedCopyPairs(
+        sourceEntries as unknown as CopySourceRoleFields[],
+        toEngagementScopeMap(engMetadata),
+        roleKey ?? null,
+      );
+      let roleSkippedCount = 0;
+      const roleAllowedEntries = dedupedEntries.filter((e) => {
+        if (!roleBlocked.has(`${e.engagement_id}|${e.activity_id}`)) return true;
+        roleSkippedCount++;
+        return false;
+      });
+
       // Administrativos por sociedad (2026-11-20): se omiten las filas de encargos donde ya no puede cargar (p. ej.
       // un administrativo de otra sociedad). Las filas de feriado auto-insertadas no se tocan.
-      const loggableIds = dedupedEntries.length > 0 ? await fetchLoggableEngagementIds(destStartStr) : null;
+      const loggableIds = roleAllowedEntries.length > 0 ? await fetchLoggableEngagementIds(destStartStr) : null;
       let notLoggableSkippedCount = 0;
       const finalEntries = loggableIds
-        ? dedupedEntries.filter((e) => {
+        ? roleAllowedEntries.filter((e) => {
             if (e.engagement_id === holidayEngagementId || loggableIds.has(e.engagement_id)) return true;
             notLoggableSkippedCount++;
             return false;
           })
-        : dedupedEntries;
+        : roleAllowedEntries;
 
       if (finalEntries.length === 0) {
-        return { copiedCount: 0, holidaySkippedCount, holidayAutoCount, engagementSkippedCount, notLoggableSkippedCount };
+        return { copiedCount: 0, holidaySkippedCount, holidayAutoCount, engagementSkippedCount, notLoggableSkippedCount, roleSkippedCount };
       }
 
       // Step 13: Insert
@@ -864,6 +979,7 @@ export function useCopyToCurrentWeek() {
         holidayAutoCount,
         engagementSkippedCount,
         notLoggableSkippedCount,
+        roleSkippedCount,
       };
     },
     onSuccess: (data) => {
@@ -886,6 +1002,11 @@ export function useCopyToCurrentWeek() {
       if (data.engagementSkippedCount > 0) {
         toast.info(
           i18n.t("timesheet.engagementDateSkipped", { count: data.engagementSkippedCount })
+        );
+      }
+      if (data.roleSkippedCount) {
+        toast.info(
+          i18n.t("timesheet.activityRoleEntriesSkipped", { count: data.roleSkippedCount })
         );
       }
       if (data.notLoggableSkippedCount) {

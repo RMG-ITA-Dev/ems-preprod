@@ -107,7 +107,7 @@ vi.mock("@/hooks/useHolidays", async (importOriginal) => {
 
 vi.mock("@/hooks/useAdminActivity", () => ({ useAdminActivityId: () => null }));
 vi.mock("@/hooks/useInactivityTimeout", () => ({ useInactivityTimeout: () => {} }));
-vi.mock("@/hooks/usePageLeaveLock", () => ({ usePageLeaveLock: () => {} }));
+vi.mock("@/hooks/usePageLeaveLock", () => ({ usePageLeaveLock: () => ({ blocker: { state: "unblocked" }, allowNextNavigation: () => {}, isDirty: false }) }));
 
 import TimeSheet from "../TimeSheet";
 

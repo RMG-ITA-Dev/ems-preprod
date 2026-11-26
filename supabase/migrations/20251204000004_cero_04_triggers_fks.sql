@@ -287,6 +287,17 @@ CREATE TRIGGER trg_enforce_activity_default BEFORE INSERT OR UPDATE ON public.ti
 
 --
 --
+-- Name: time_entries trg_enforce_audit_activity_role; Type: TRIGGER; Schema: public; Owner: -
+--
+-- 1113-235: en encargos de cliente de Auditoría la actividad debe corresponder al rol del dueño de la hora
+-- (ver enforce_audit_activity_role). Por orden alfabético corre después de trg_enforce_activity_default.
+
+CREATE TRIGGER trg_enforce_audit_activity_role BEFORE INSERT OR UPDATE OF activity_id, engagement_id, staff_id ON public.time_entries FOR EACH ROW EXECUTE FUNCTION public.enforce_audit_activity_role();
+CREATE TRIGGER trg_enforce_audit_activity_role BEFORE INSERT OR UPDATE OF activity_id, engagement_id, staff_id ON public.timer_entries FOR EACH ROW EXECUTE FUNCTION public.enforce_audit_activity_role();
+
+
+--
+--
 -- Name: engagement_assignments trg_enforce_assignment_practice_scope; Type: TRIGGER; Schema: public; Owner: -
 --
 

@@ -1,11 +1,17 @@
 import React from "react";
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent, within } from "@testing-library/react";
 import { ManualEntryDialog } from "../ManualEntryDialog";
 
 // BUG 0827-184: the Activity selector must be scoped by engagement.funcion, not the stored
 // activity_required flag — funcion=1 (cliente) sees only its own practica's activities
 // (never ADM); funcion 0/2/3 sees only ADM.
+
+// BUG 1113-235: rol del usuario, controlable por test. Por defecto listo y general (roleKey null).
+const authz = vi.hoisted(() => ({ status: "ready" as string, roleKey: null as string | null }));
+vi.mock("@/hooks/useAuthorization", () => ({
+  useAuthorization: () => ({ status: authz.status, roleKey: authz.roleKey, can: () => false, scope: () => null }),
+}));
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -28,6 +34,8 @@ vi.mock("@/hooks/useEmsData", () => ({
     data: [
       { activity_id: "adm-1", activity_code: "ADM", description: "Administrative", is_active: true, is_system: true },
       { activity_id: "aud-1", activity_code: "AUD-1", description: "Audit work", is_active: true, is_system: false, service: { code: 1 } },
+      { activity_id: "aud-ita", activity_code: "AUD-A5", description: "Actividades IT Audit", is_active: true, is_system: false, service: { code: 1 }, specialty: "ita" },
+      { activity_id: "aud-tax", activity_code: "AUD-A6", description: "Actividades Tax", is_active: true, is_system: false, service: { code: 1 }, specialty: "tax" },
       { activity_id: "tax-1", activity_code: "TAX-1", description: "Tax work", is_active: true, is_system: false, service: { code: 3 } },
     ],
   }),
@@ -131,5 +139,38 @@ describe("ManualEntryDialog activity scope (BUG 0827-184)", () => {
     const activitySelect = screen.getByTestId("activity-select") as HTMLSelectElement;
     expect(activitySelect).toBeDisabled();
     expect(optionValues(activitySelect)).toEqual([]);
+  });
+});
+
+describe("ManualEntryDialog: actividades de Auditoría por rol (BUG 1113-235)", () => {
+  afterEach(() => {
+    authz.status = "ready";
+    authz.roleKey = null;
+  });
+
+  it.each([
+    ["ita_assistant", ["aud-ita"]],
+    ["tax_manager", ["aud-tax"]],
+    ["senior", ["aud-1"]],
+    ["admin", ["aud-1", "aud-ita", "aud-tax"]],
+  ])("%s ve %j", (role, expected) => {
+    authz.roleKey = role;
+    render(<ManualEntryDialog open onOpenChange={vi.fn()} onSubmit={vi.fn()} />);
+    fireEvent.change(screen.getByTestId("engagement-select"), { target: { value: "eng-client" } });
+    expect(optionValues(screen.getByTestId("activity-select") as HTMLSelectElement)).toEqual(expected);
+  });
+
+  it("con el rol cargando no ofrece actividades de Auditoría", () => {
+    authz.status = "loading";
+    render(<ManualEntryDialog open onOpenChange={vi.fn()} onSubmit={vi.fn()} />);
+    fireEvent.change(screen.getByTestId("engagement-select"), { target: { value: "eng-client" } });
+    expect(optionValues(screen.getByTestId("activity-select") as HTMLSelectElement)).toEqual([]);
+  });
+
+  it("encargo administrativo sin cambios para un especialista", () => {
+    authz.roleKey = "ita_manager";
+    render(<ManualEntryDialog open onOpenChange={vi.fn()} onSubmit={vi.fn()} />);
+    fireEvent.change(screen.getByTestId("engagement-select"), { target: { value: "eng-adm" } });
+    expect((screen.getByTestId("activity-select") as HTMLSelectElement).value).toBe("adm-1");
   });
 });

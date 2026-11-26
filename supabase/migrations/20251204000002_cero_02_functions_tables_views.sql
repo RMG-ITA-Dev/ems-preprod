@@ -1487,7 +1487,12 @@ CREATE TABLE public.activity_codes (
     practica_id uuid,
     entity_type text DEFAULT 'A'::text NOT NULL,
     is_system boolean DEFAULT false NOT NULL,
+    -- BUG 1113-235: especialidad de la actividad en encargos de Auditoría. 'ita' = solo especialistas
+    -- ITA (ita_*), 'tax' = solo especialistas Tax (tax_*), NULL = general (el resto de los roles).
+    -- Marca estable por activity_id: los códigos {ABREV}-A{n} se renumeran al reordenar/desactivar.
+    specialty text,
     CONSTRAINT activity_codes_entity_type_check CHECK ((entity_type = 'A'::text)),
+    CONSTRAINT activity_codes_specialty_check CHECK (((specialty IS NULL) OR (specialty = ANY (ARRAY['ita'::text, 'tax'::text])))),
     -- Cambio deliberado de consolidación (informe §5, plan §2.2.1): reemplaza el
     -- `practica_id NOT NULL` del baseline. `is_system` identifica actividades de
     -- sistema (p.ej. ADM) que no cuelgan de ninguna práctica; todo lo demás debe
@@ -2738,6 +2743,85 @@ BEGIN
 
   IF v_cat_practica IS DISTINCT FROM v_practica_id THEN
     RAISE EXCEPTION 'Category % does not belong to the engagement''s practice', NEW.category_id;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+
+--
+--
+-- Name: audit_activity_allowed_for_role(text, text); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- BUG 1113-235: regla de actividades de Auditoría por rol. Espejo exacto de
+-- isAuditActivityAllowedForRole (src/lib/activityFilters.ts). admin ve todas; ita_* solo
+-- specialty 'ita'; tax_* solo 'tax'; cualquier otro rol (o sin rol) solo las generales (NULL).
+CREATE FUNCTION public.audit_activity_allowed_for_role(p_specialty text, p_role_key text) RETURNS boolean
+    LANGUAGE sql IMMUTABLE
+    SET search_path TO 'public'
+    AS $$
+  SELECT COALESCE(p_role_key = 'admin', false)
+      OR p_specialty IS NOT DISTINCT FROM
+         CASE WHEN p_role_key LIKE 'ita\_%' THEN 'ita'
+              WHEN p_role_key LIKE 'tax\_%' THEN 'tax'
+         END
+$$;
+
+
+--
+--
+-- Name: enforce_audit_activity_role(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- BUG 1113-235: en encargos de cliente de Auditoría (funcion = 1, practica = 1) la actividad debe
+-- corresponder al rol del DUEÑO de la hora (staff_id -> auth_user_id -> user_roles.role_key), no al de
+-- quien edita. Corre en INSERT y solo cuando cambia actividad/encargo/staff: los registros históricos
+-- conservan su actividad y se pueden seguir editando (horas, descripción, estado).
+CREATE FUNCTION public.enforce_audit_activity_role() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_funcion   smallint;
+  v_practica  smallint;
+  v_role_key  text;
+  v_specialty text;
+BEGIN
+  IF TG_OP = 'UPDATE'
+     AND NEW.activity_id   IS NOT DISTINCT FROM OLD.activity_id
+     AND NEW.engagement_id IS NOT DISTINCT FROM OLD.engagement_id
+     AND NEW.staff_id      IS NOT DISTINCT FROM OLD.staff_id THEN
+    RETURN NEW;
+  END IF;
+
+  -- Carga histórica del ETL F3: misma exención que enforce_holiday_blocking (solo INSERT, solo la
+  -- sesión propietaria y solo con la marca de la transacción de carga).
+  IF TG_OP = 'INSERT' AND session_user = 'postgres' AND current_setting('etl.f3_historical_hours', true) = 'on' THEN
+    RETURN NEW;
+  END IF;
+
+  SELECT e.funcion, e.practica INTO v_funcion, v_practica
+    FROM public.engagements e
+   WHERE e.engagement_id = NEW.engagement_id;
+
+  IF v_funcion IS DISTINCT FROM 1 OR v_practica IS DISTINCT FROM 1 THEN
+    RETURN NEW;
+  END IF;
+
+  SELECT ur.role_key INTO v_role_key
+    FROM public.staff s
+    LEFT JOIN public.user_roles ur ON ur.user_id = s.auth_user_id
+   WHERE s.staff_id = NEW.staff_id
+   LIMIT 1;
+
+  SELECT ac.specialty INTO v_specialty
+    FROM public.activity_codes ac
+   WHERE ac.activity_id = NEW.activity_id;
+
+  IF NOT public.audit_activity_allowed_for_role(v_specialty, v_role_key) THEN
+    RAISE EXCEPTION 'AUDIT_ACTIVITY_ROLE_MISMATCH' USING ERRCODE = 'P0001';
   END IF;
 
   RETURN NEW;
