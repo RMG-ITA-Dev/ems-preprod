@@ -1,5 +1,6 @@
-import type { ReactNode } from "react";
+import { Component, type ErrorInfo, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
+import { logger } from "@/lib/logger";
 
 /*
  * Piezas visuales del login (Auth.tsx). Todo es decorativo (aria-hidden) y plano: colores sólidos
@@ -20,6 +21,27 @@ export function BrandColorBar({ className }: { className?: string }) {
       <span className="flex-1 bg-brand-purple" />
     </div>
   );
+}
+
+/**
+ * Límite de error para decoración opcional (p. ej. las partículas cargadas con React.lazy): si
+ * falla la descarga del chunk o el render, no muestra nada en vez de reemplazar el login con la
+ * pantalla de error.
+ */
+export class DecorationErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    logger.warn("Decoración del login deshabilitada por un error:", error, info);
+  }
+
+  render() {
+    return this.state.failed ? null : this.props.children;
+  }
 }
 
 /** Tarjeta del login: franja de marca + entrada suave. */

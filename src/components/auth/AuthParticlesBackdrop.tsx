@@ -14,16 +14,23 @@ import { cn } from "@/lib/utils";
  * fuera de vista.
  */
 
-// tsParticles no entiende `hsl(var(--token))`: se leen los tokens de marca ya resueltos.
-function tokenColor(name: string, fallback: string): string {
+// tsParticles no entiende `hsl(var(--token))`: se leen los tokens de marca ya resueltos. Sin
+// colores de respaldo a propósito: si un token falta, ese color se omite (o no se dibuja nada) en
+// vez de pintar una paleta paralela a la de index.css.
+function tokenColor(name: string): string | null {
   const raw = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   const [h, s, l] = raw.split(/\s+/);
-  return h && s && l ? `hsl(${h}, ${s}, ${l})` : fallback;
+  return h && s && l ? `hsl(${h}, ${s}, ${l})` : null;
 }
 
+const PALETTE_TOKENS = ["--success", "--info", "--brand-purple", "--brand-gold"];
+
 export default function AuthParticlesBackdrop({ className }: { className?: string }) {
-  const options = useMemo<ISourceOptions>(
-    () => ({
+  const options = useMemo<ISourceOptions | null>(() => {
+    const palette = PALETTE_TOKENS.map(tokenColor).filter((c): c is string => c !== null);
+    const linkColor = tokenColor("--primary");
+    if (palette.length === 0 || !linkColor) return null;
+    return {
       fullScreen: { enable: false },
       background: { color: { value: "transparent" } },
       fpsLimit: 30,
@@ -35,14 +42,7 @@ export default function AuthParticlesBackdrop({ className }: { className?: strin
         paint: {
           fill: {
             enable: true,
-            color: {
-              value: [
-                tokenColor("--success", "#16a34a"),
-                tokenColor("--info", "#3b82f6"),
-                tokenColor("--brand-purple", "#7c3aed"),
-                tokenColor("--brand-gold", "#c9a040"),
-              ],
-            },
+            color: { value: palette },
           },
         },
         shape: { type: "circle" },
@@ -51,7 +51,7 @@ export default function AuthParticlesBackdrop({ className }: { className?: strin
         links: {
           enable: true,
           distance: 150,
-          color: tokenColor("--primary", "#008795"),
+          color: linkColor,
           opacity: 0.25,
           width: 1,
         },
@@ -80,9 +80,10 @@ export default function AuthParticlesBackdrop({ className }: { className?: strin
           grab: { distance: 170, links: { opacity: 0.45 } },
         },
       },
-    }),
-    [],
-  );
+    };
+  }, []);
+
+  if (!options) return null;
 
   // z-0: el canvas queda detrás de la tarjeta (z-10). Entra con fundido porque aparece diferido.
   return (

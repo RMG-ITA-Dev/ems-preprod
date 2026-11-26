@@ -11,7 +11,7 @@ import { Briefcase, Clock, Wallet, BarChart3, ShieldCheck, Loader2, Mail, Lock, 
 import { z } from "zod";
 import { ForgotPasswordDialog } from "@/components/auth/ForgotPasswordDialog";
 import { readOAuthReturnError, resolveAuthMode } from "@/lib/authMode";
-import { AuthCard } from "@/components/auth/AuthBrandVisuals";
+import { AuthCard, DecorationErrorBoundary } from "@/components/auth/AuthBrandVisuals";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { useIdleReady } from "@/hooks/useIdleReady";
 
@@ -343,9 +343,13 @@ const Auth = ({ forcePasswordLogin = false }: AuthProps) => {
             puntos tenue que se desvanece hacia los bordes. */}
         {particlesAllowed ? (
           showParticles && (
-            <Suspense fallback={null}>
-              <AuthParticlesBackdrop />
-            </Suspense>
+            // Si el chunk no descarga o el motor falla, no se muestra nada: Suspense no atrapa
+            // errores y sin el límite el error subiría y reemplazaría el login.
+            <DecorationErrorBoundary>
+              <Suspense fallback={null}>
+                <AuthParticlesBackdrop />
+              </Suspense>
+            </DecorationErrorBoundary>
           )
         ) : (
           <div
