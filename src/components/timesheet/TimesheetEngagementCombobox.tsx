@@ -16,7 +16,7 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { cn } from "@/lib/utils";
-import { normalizeEngagementCode, selectEngagementOptions } from "@/lib/timesheetEngagementOptions";
+import { normalizeEngagementCode, selectEngagementOptions, trimmedEngagementFilter } from "@/lib/timesheetEngagementOptions";
 import type { ApprovedEngagement } from "@/hooks/useTimesheetWeek";
 
 interface TimesheetEngagementComboboxProps {
@@ -114,7 +114,7 @@ export function TimesheetEngagementCombobox({
         align="start"
         collisionPadding={8}
       >
-        <Command className="min-h-0">
+        <Command className="min-h-0" filter={trimmedEngagementFilter}>
           <CommandInput
             placeholder={t("timesheet.searchEngagement")}
             value={search}

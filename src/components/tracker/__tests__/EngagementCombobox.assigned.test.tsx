@@ -81,6 +81,16 @@ describe("EngagementCombobox (Cronómetro) — filtro por asignación (1113-230)
     expect(optionIds().some((t) => t.includes("Otro Cliente"))).toBe(true);
   });
 
+  // Código pegado con espacios a ambos lados (Excel, correo): cmdk lo ocultaba sin trimmedEngagementFilter.
+  it.each([" 2026.231.099 ", "  2026-231-099  ", "2026.231.099 "])("admite el código completo con espacios alrededor (%j)", (q) => {
+    render(
+      <EngagementCombobox engagements={ENGAGEMENTS} value="" onValueChange={vi.fn()} assignmentRefDate="2026-11-26" />,
+    );
+    open();
+    fireEvent.change(screen.getByPlaceholderText("tracker.searchEngagement"), { target: { value: q } });
+    expect(optionIds().some((t) => t.includes("Otro Cliente"))).toBe(true);
+  });
+
   it("alwaysIncludeId ofrece el encargo actual del registro aunque no esté asignado", () => {
     render(
       <EngagementCombobox

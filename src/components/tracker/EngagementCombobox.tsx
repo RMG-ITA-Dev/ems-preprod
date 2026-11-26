@@ -16,7 +16,7 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { cn } from "@/lib/utils";
-import { normalizeEngagementCode, selectEngagementOptions } from "@/lib/timesheetEngagementOptions";
+import { normalizeEngagementCode, selectEngagementOptions, trimmedEngagementFilter } from "@/lib/timesheetEngagementOptions";
 import { useMyAssignedEngagementIds } from "@/hooks/useAssignedEngagementIds";
 import { useHolidayEngagementId } from "@/hooks/useHolidays";
 
@@ -116,7 +116,7 @@ export function EngagementCombobox({
         align="start"
         collisionPadding={8}
       >
-        <Command className="min-h-0">
+        <Command className="min-h-0" filter={trimmedEngagementFilter}>
           <CommandInput
             placeholder={t("tracker.searchEngagement")}
             value={search}

@@ -1,3 +1,4 @@
+import { defaultFilter } from "cmdk";
 import type { ApprovedEngagement } from "@/hooks/useTimesheetWeek";
 
 export function sortEngagements(
@@ -60,4 +61,13 @@ export function engagementCoversDate(
   dateStr: string
 ): boolean {
   return (!eng.start_date || eng.start_date <= dateStr) && (!eng.end_date || eng.end_date >= dateStr);
+}
+
+/**
+ * Filtro de cmdk para los selectores de encargos (Hoja de Tiempo y Cronómetro). cmdk puntúa con el texto tal cual:
+ * un código pegado con espacios a ambos lados (" 2026.231.068 ", típico al copiar de Excel o de un correo) quedaba
+ * oculto aunque selectEngagementOptions sí lo admitía. Recorta el texto antes de puntuar.
+ */
+export function trimmedEngagementFilter(value: string, search: string, keywords?: string[]): number {
+  return defaultFilter(value, search.trim(), keywords);
 }

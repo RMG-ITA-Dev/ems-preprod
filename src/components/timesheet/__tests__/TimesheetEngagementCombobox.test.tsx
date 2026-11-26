@@ -256,8 +256,9 @@ describe("TimesheetEngagementCombobox — assigned engagements (BUG 1113-230)", 
     expect(screen.queryByText("Precios de Transferencia")).toBeNull();
   });
 
-  it.each(["2026.231.068", "2026231068", "2026-231-068"])(
-    "reveals and selects an unassigned engagement by its full code (%s)",
+  // " 2026.231.068 ": código pegado con espacios a ambos lados; cmdk lo ocultaba sin trimmedEngagementFilter.
+  it.each(["2026.231.068", "2026231068", "2026-231-068", " 2026.231.068 ", "  2026-231-068  "])(
+    "reveals and selects an unassigned engagement by its full code (%j)",
     async (code) => {
       const user = userEvent.setup();
       const { onValueChange } = renderCombobox();
