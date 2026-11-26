@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, ChevronsUpDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -16,17 +16,32 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { cn } from "@/lib/utils";
+import { normalizeEngagementCode, selectEngagementOptions } from "@/lib/timesheetEngagementOptions";
+import { useMyAssignedEngagementIds } from "@/hooks/useAssignedEngagementIds";
+import { useHolidayEngagementId } from "@/hooks/useHolidays";
+
+interface EngagementOption {
+  engagement_id: string;
+  engagement_code: string | null;
+  engagement_name: string;
+  recordedOnly?: boolean;
+  client?: { client_legal_name: string } | null;
+}
 
 interface EngagementComboboxProps {
-  engagements: Array<{
-    engagement_id: string;
-    engagement_code: string | null;
-    engagement_name: string;
-  }>;
+  engagements: EngagementOption[];
   value: string;
   onValueChange: (id: string) => void;
   disabled?: boolean;
   placeholder?: string;
+  /**
+   * Fecha (yyyy-MM-dd) que se carga. Si viene, la lista inicial muestra solo los encargos con asignación propia
+   * en esa fecha ±2 semanas + el de feriados; el resto (administrativos incluidos) aparece al escribir su código
+   * completo -- misma regla que la Hoja de Tiempo (1113-230). undefined = sin filtro.
+   */
+  assignmentRefDate?: string;
+  /** Encargo que se ofrece aunque no esté asignado (Edición de registro: el encargo que ya tiene el registro). */
+  alwaysIncludeId?: string | null;
 }
 
 function formatEngagementLabel(code: string | null, name: string): string {
@@ -39,14 +54,47 @@ export function EngagementCombobox({
   onValueChange,
   disabled = false,
   placeholder,
+  assignmentRefDate,
+  alwaysIncludeId,
 }: EngagementComboboxProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const listRef = useRef<HTMLDivElement>(null);
+
+  const myAssignedIds = useMyAssignedEngagementIds(assignmentRefDate);
+  const holidayEngagementId = useHolidayEngagementId();
+  const assignedIds = useMemo(() => {
+    if (!assignmentRefDate || !myAssignedIds) return undefined;
+    if (!alwaysIncludeId || myAssignedIds.has(alwaysIncludeId)) return myAssignedIds;
+    return new Set([...myAssignedIds, alwaysIncludeId]);
+  }, [assignmentRefDate, myAssignedIds, alwaysIncludeId]);
 
   const selected = engagements.find((e) => e.engagement_id === value);
+  const options = selectEngagementOptions(engagements, assignedIds, search, holidayEngagementId);
+  const normalizedSearch = normalizeEngagementCode(search);
+  const isCodeMatch = (eng: EngagementOption) =>
+    normalizedSearch !== "" &&
+    eng.engagement_code != null &&
+    normalizeEngagementCode(eng.engagement_code) === normalizedSearch;
+
+  // Igual que TimesheetEngagementCombobox: tras cada cambio de texto la lista vuelve al inicio, después del
+  // scrollIntoView que hace cmdk sobre el ítem antes seleccionado.
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    list.scrollTop = 0;
+    const timer = setTimeout(() => { list.scrollTop = 0; }, 0);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  const handleOpenChange = (next: boolean) => {
+    setOpen(next);
+    if (!next) setSearch("");
+  };
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <Button
           variant="outline"
@@ -63,35 +111,58 @@ export function EngagementCombobox({
           <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="min-w-(--radix-popover-trigger-width) w-auto max-w-[600px] p-0" align="start">
-        <Command>
-          <CommandInput placeholder={t("tracker.searchEngagement")} />
-          <CommandList>
+      <PopoverContent
+        className="flex min-w-(--radix-popover-trigger-width) w-auto max-w-[600px] max-h-(--radix-popover-content-available-height) flex-col overflow-hidden p-0"
+        align="start"
+        collisionPadding={8}
+      >
+        <Command className="min-h-0">
+          <CommandInput
+            placeholder={t("tracker.searchEngagement")}
+            value={search}
+            onValueChange={setSearch}
+          />
+          {assignedIds && (
+            <p className="px-3 py-1.5 text-xs text-muted-foreground border-b border-border">
+              {t("timesheet.searchByFullCodeHint")}
+            </p>
+          )}
+          <CommandList ref={listRef} className="min-h-0">
             <CommandEmpty>{t("tracker.noMatchingEngagements")}</CommandEmpty>
             <CommandGroup>
-              {engagements.map((eng) => (
+              {options.map((eng) => (
                 <CommandItem
                   key={eng.engagement_id}
-                  value={`${eng.engagement_code ?? ""} ${eng.engagement_name}`}
+                  value={`${eng.engagement_code ?? ""} ${eng.engagement_name} ${eng.client?.client_legal_name ?? ""}`}
+                  // 1113-230: el filtro difuso de cmdk ocultaría "2026-231-068" contra "2026.231.068"; el ítem que
+                  // coincide por código completo lleva el texto tecleado como keyword.
+                  keywords={isCodeMatch(eng) ? [search] : undefined}
                   onSelect={() => {
                     onValueChange(eng.engagement_id);
-                    setOpen(false);
+                    handleOpenChange(false);
                   }}
                 >
                   <Check
                     className={cn(
-                      "mr-2 h-4 w-4",
+                      "mr-2 h-4 w-4 shrink-0",
                       value === eng.engagement_id ? "opacity-100" : "opacity-0"
                     )}
                   />
-                  {eng.engagement_code ? (
-                    <>
-                      <span className="font-medium">{eng.engagement_code}</span>
-                      <span className="opacity-70 ml-2 whitespace-normal">- {eng.engagement_name}</span>
-                    </>
-                  ) : (
-                    <span>{eng.engagement_name}</span>
-                  )}
+                  <div className="flex flex-col min-w-0">
+                    <div>
+                      {eng.engagement_code ? (
+                        <>
+                          <span className="font-medium">{eng.engagement_code}</span>
+                          <span className="opacity-70 ml-2 whitespace-normal">- {eng.engagement_name}</span>
+                        </>
+                      ) : (
+                        <span>{eng.engagement_name}</span>
+                      )}
+                    </div>
+                    {eng.client?.client_legal_name && (
+                      <span className="text-xs opacity-70">{eng.client.client_legal_name}</span>
+                    )}
+                  </div>
                 </CommandItem>
               ))}
             </CommandGroup>

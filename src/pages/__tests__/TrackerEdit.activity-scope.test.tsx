@@ -87,6 +87,36 @@ vi.mock("@/hooks/useAdminActivity", () => ({
   useAdminActivityId: () => "adm-1",
 }));
 
+// El selector de encargos (EngagementCombobox) consulta asignaciones y feriados; aquí basta un <select> nativo que
+// conserve el orden [encargo, actividad] de los "ui-select".
+vi.mock("@/components/tracker/EngagementCombobox", () => ({
+  EngagementCombobox: ({
+    engagements,
+    value,
+    onValueChange,
+    disabled,
+  }: {
+    engagements: Array<{ engagement_id: string; engagement_code: string | null; engagement_name: string }>;
+    value: string;
+    onValueChange: (id: string) => void;
+    disabled?: boolean;
+  }) => (
+    <select
+      data-testid="ui-select"
+      value={value}
+      disabled={disabled}
+      onChange={(e) => onValueChange(e.target.value)}
+    >
+      <option value="" />
+      {engagements.map((eng) => (
+        <option key={eng.engagement_id} value={eng.engagement_id}>
+          {eng.engagement_code ? `${eng.engagement_code} - ` : ""}{eng.engagement_name}
+        </option>
+      ))}
+    </select>
+  ),
+}));
+
 // Simplified native <select> so options are directly queryable in jsdom.
 vi.mock("@/components/ui/select", () => ({
   Select: ({

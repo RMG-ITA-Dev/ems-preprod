@@ -78,7 +78,8 @@ export function ManualEntryDialog({
   const [date, setDate] = useState<Date>(new Date());
   // BUG 1028-217: la lista depende de la fecha elegida (solo encargos cuyo rango la incluye,
   // Finalizados incluidos) -- misma regla que la Hoja de Tiempo.
-  const { data: engagements = [] } = useManualEntryEngagements(format(date, "yyyy-MM-dd"));
+  const dateStr = format(date, "yyyy-MM-dd");
+  const { data: engagements = [] } = useManualEntryEngagements(dateStr);
   const { data: activityCodes = [] } = useActivityCodes();
   const adminActivityId = useAdminActivityId();
 
@@ -318,6 +319,8 @@ export function ManualEntryDialog({
                 }
               }}
               placeholder={t("tracker.selectEngagement")}
+              // 1113-230: misma regla que la Hoja de Tiempo -- asignados primero, el resto por código completo.
+              assignmentRefDate={dateStr}
             />
           </div>
 
