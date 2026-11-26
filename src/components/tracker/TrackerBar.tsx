@@ -65,7 +65,8 @@ export function TrackerBar({
 }: TrackerBarProps) {
   const { t } = useTranslation();
   // BUG 1028-217: el cronómetro carga hoy -- solo encargos cuyo rango incluye hoy.
-  const { data: engagements = [] } = useApprovedEngagements(format(new Date(), "yyyy-MM-dd"));
+  const todayStr = format(new Date(), "yyyy-MM-dd");
+  const { data: engagements = [] } = useApprovedEngagements(todayStr);
   const { data: activityCodes = [] } = useActivityCodes();
   const adminActivityId = useAdminActivityId();
   // BUG 1113-235: actividades de Auditoría según el rol del usuario.
@@ -149,6 +150,8 @@ export function TrackerBar({
               }}
               disabled={isRunning}
               placeholder={t("tracker.selectEngagement")}
+              // 1113-230: misma regla que la Hoja de Tiempo -- asignados primero, el resto por código completo.
+              assignmentRefDate={todayStr}
             />
           </div>
 

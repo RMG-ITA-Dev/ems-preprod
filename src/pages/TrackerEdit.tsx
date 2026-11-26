@@ -22,6 +22,7 @@ function computeHoursBetween(start: string, end: string): number {
   return Math.max(0, diff);
 }
 import { AppLayout } from "@/components/layout/AppLayout";
+import { EngagementCombobox } from "@/components/tracker/EngagementCombobox";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -94,7 +95,8 @@ const TrackerEdit = () => {
 
   // BUG 1028-217: la lista depende de la fecha del registro (solo encargos cuyo rango la incluye,
   // Finalizados incluidos) -- misma regla que la Hoja de Tiempo.
-  const { data: approvedEngagements = [] } = useApprovedEngagements(date ? format(date, "yyyy-MM-dd") : undefined);
+  const dateStr = date ? format(date, "yyyy-MM-dd") : undefined;
+  const { data: approvedEngagements = [] } = useApprovedEngagements(dateStr);
 
   // Dirty tracking: compare current form values against initial entry values
   const isDirty = useMemo(() => {
@@ -543,18 +545,17 @@ const TrackerEdit = () => {
               {/* Engagement */}
               <div className="space-y-2">
                 <Label>{t("tracker.engagement")}</Label>
-                <Select value={engagementId} onValueChange={handleEngagementChange} disabled={isImported}>
-                  <SelectTrigger>
-                    <SelectValue placeholder={t("tracker.selectEngagement")} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {activeEngagements.map((eng) => (
-                      <SelectItem key={eng.engagement_id} value={eng.engagement_id}>
-                        {eng.engagement_code ? `${eng.engagement_code} - ` : ""}{eng.engagement_name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <EngagementCombobox
+                  engagements={activeEngagements}
+                  value={engagementId}
+                  onValueChange={handleEngagementChange}
+                  disabled={isImported}
+                  placeholder={t("tracker.selectEngagement")}
+                  // 1113-230: misma regla que la Hoja de Tiempo -- asignados primero, el resto por código completo.
+                  // El encargo que ya tiene el registro se ofrece siempre, aunque no esté asignado.
+                  assignmentRefDate={dateStr}
+                  alwaysIncludeId={entry?.engagement_id}
+                />
                 {entry?.engagement_id &&
                   !approvedEngagements.some(e => e.engagement_id === engagementId) && (
                   <Alert variant="destructive" className="mt-2">
