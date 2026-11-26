@@ -309,7 +309,7 @@ const Auth = ({ forcePasswordLogin = false }: AuthProps) => {
                 className="group flex gap-4 motion-safe:animate-fade-in [animation-fill-mode:both] motion-safe:[animation-duration:500ms]"
                 style={{ animationDelay: `${150 + index * 100}ms` }}
               >
-                <div className="h-11 w-11 rounded-xl bg-white shadow-md flex items-center justify-center flex-shrink-0 transition-transform duration-200 group-hover:-translate-y-0.5">
+                <div className="h-11 w-11 rounded-xl bg-primary-foreground shadow-md flex items-center justify-center flex-shrink-0 transition-transform duration-200 group-hover:-translate-y-0.5">
                   <feature.icon className={cn("h-5 w-5", feature.iconClass)} />
                 </div>
                 <div>
@@ -413,7 +413,7 @@ const Auth = ({ forcePasswordLogin = false }: AuthProps) => {
               <Button
                 type="button"
                 size="lg"
-                className="group w-full gap-2 bg-primary hover:bg-primary/90 text-primary-foreground ring-1 ring-black/10 shadow-md hover:shadow-lg hover:-translate-y-px active:translate-y-px active:shadow-sm cursor-pointer"
+                className="group w-full gap-2 bg-primary hover:bg-primary/90 text-primary-foreground shadow-md hover:shadow-lg hover:-translate-y-px active:translate-y-px active:shadow-sm cursor-pointer"
                 onClick={handleMicrosoftSignIn}
                 disabled={microsoftLoading}
               >
@@ -614,7 +614,7 @@ const Auth = ({ forcePasswordLogin = false }: AuthProps) => {
 
               <Button
                 type="submit"
-                className="group w-full gap-2 bg-primary hover:bg-primary/90 text-primary-foreground ring-1 ring-black/10 shadow-md hover:shadow-lg hover:-translate-y-px active:translate-y-px active:shadow-sm"
+                className="group w-full gap-2 bg-primary hover:bg-primary/90 text-primary-foreground shadow-md hover:shadow-lg hover:-translate-y-px active:translate-y-px active:shadow-sm"
                 disabled={loading}
               >
                 {loading ? (
