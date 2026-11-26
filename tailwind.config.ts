@@ -129,6 +129,11 @@ export default {
           "0%, 100%": { opacity: "1" },
           "50%": { opacity: "0.8" },
         },
+        // Login (Entra ID): anillo que se expande y desvanece detrás del escudo.
+        "soft-ping": {
+          "0%": { transform: "scale(1)", opacity: "0.6" },
+          "80%, 100%": { transform: "scale(1.35)", opacity: "0" },
+        },
       },
       animation: {
         "accordion-down": "accordion-down 0.2s ease-out",
@@ -136,6 +141,7 @@ export default {
         "fade-in": "fade-in 0.3s ease-out",
         "slide-in-left": "slide-in-left 0.3s ease-out",
         "pulse-subtle": "pulse-subtle 2s ease-in-out infinite",
+        "soft-ping": "soft-ping 2.8s cubic-bezier(0, 0, 0.2, 1) infinite",
       },
     },
   },

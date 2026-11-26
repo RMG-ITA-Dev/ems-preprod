@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, lazy, Suspense } from "react";
 import { useNavigate, Navigate, useLocation } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -7,10 +7,17 @@ import { Label } from "@/components/ui/label";
 import { useAuth } from "@/hooks/useAuth";
 import { useGlobalSettings } from "@/hooks/useEmsData";
 import { toast } from "sonner";
-import { Briefcase, TrendingUp, Users, Shield, ShieldCheck, Loader2, Mail, Eye, EyeOff, AlertTriangle } from "lucide-react";
+import { Briefcase, Clock, Wallet, BarChart3, ShieldCheck, Loader2, Mail, Lock, Eye, EyeOff, AlertTriangle, ArrowRight } from "lucide-react";
 import { z } from "zod";
 import { ForgotPasswordDialog } from "@/components/auth/ForgotPasswordDialog";
 import { readOAuthReturnError, resolveAuthMode } from "@/lib/authMode";
+import { AuthCard } from "@/components/auth/AuthBrandVisuals";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { useIdleReady } from "@/hooks/useIdleReady";
+
+// Chunk aparte: tsParticles solo se descarga en escritorio y con animaciones permitidas.
+const AuthParticlesBackdrop = lazy(() => import("@/components/auth/AuthParticlesBackdrop"));
+import { cn } from "@/lib/utils";
 
 // Fase 7 (plan v2 §C): schema `message`s are i18n KEYS, not prose — the single
 // catch block below (handleSubmit) resolves whichever key survives via
@@ -52,6 +59,10 @@ const Auth = ({ forcePasswordLogin = false }: AuthProps) => {
   const [sentToEmail, setSentToEmail] = useState("");
   const [microsoftLoading, setMicrosoftLoading] = useState(false);
   const { signIn, signUp, signInWithMicrosoft, user, loading: authLoading } = useAuth();
+  const particlesAllowed = useMediaQuery("(min-width: 1024px) and (prefers-reduced-motion: no-preference)");
+  // Las partículas (chunk + motor + canvas) arrancan cuando el navegador queda libre, no al montar:
+  // así no coinciden con el cierre de sesión, que también termina en esta página.
+  const showParticles = useIdleReady(particlesAllowed);
   const navigate = useNavigate();
   const location = useLocation();
   // BUG 0723-170: ProtectedRoute flags this entry when it redirects a rejected
@@ -224,26 +235,32 @@ const Auth = ({ forcePasswordLogin = false }: AuthProps) => {
   };
 
 
+  // Cada función toma un color del logo del cerebro: el ícono va en ese color sobre una placa
+  // blanca, así se lee sobre el turquesa del panel sin perder contraste.
   const features = [
     {
       icon: Briefcase,
-      title: t("auth.features.engagementManagement"),
-      description: t("auth.features.engagementDesc"),
+      iconClass: "text-brand-navy",
+      title: t("auth.features.engagements"),
+      description: t("auth.features.engagementsDesc"),
     },
     {
-      icon: TrendingUp,
-      title: t("auth.features.multiCurrency"),
-      description: t("auth.features.multiCurrencyDesc"),
+      icon: Clock,
+      iconClass: "text-success",
+      title: t("auth.features.time"),
+      description: t("auth.features.timeDesc"),
     },
     {
-      icon: Users,
-      title: t("auth.features.staffTracking"),
-      description: t("auth.features.staffTrackingDesc"),
+      icon: Wallet,
+      iconClass: "text-brand-blue",
+      title: t("auth.features.funds"),
+      description: t("auth.features.fundsDesc"),
     },
     {
-      icon: Shield,
-      title: t("auth.features.roleBasedAccess"),
-      description: t("auth.features.roleBasedAccessDesc"),
+      icon: BarChart3,
+      iconClass: "text-brand-purple",
+      title: t("auth.features.access"),
+      description: t("auth.features.accessDesc"),
     },
   ];
 
@@ -266,9 +283,9 @@ const Auth = ({ forcePasswordLogin = false }: AuthProps) => {
   return (
     <div className="min-h-screen flex">
       {/* Left Panel - Features */}
-      <div className="hidden lg:flex lg:w-1/2 bg-primary p-12 flex-col justify-between">
-        <div>
-          <div className="mb-16">
+      <div className="relative hidden lg:flex lg:w-1/2 overflow-hidden bg-primary p-12 flex-col justify-between">
+        <div className="relative z-10">
+          <div className="mb-14 motion-safe:animate-fade-in">
             {/* Brand name — identical across Auth.tsx, AppHeader.tsx, NotFound.tsx,
                 ResetPassword.tsx and index.html. Deliberately not i18n. The logo
                 carries it visually; the heading stays for screen readers. */}
@@ -282,25 +299,29 @@ const Auth = ({ forcePasswordLogin = false }: AuthProps) => {
                 it would rename the product, so EN and ES share the same value. Va
                 pegado al logo de EMS: la línea solo significa algo como expansión de
                 la sigla que tiene encima. */}
-            <p className="text-primary-foreground/70 text-sm mt-4">{t("auth.brandTagline")}</p>
+            <p className="text-primary-foreground/80 text-sm mt-4">{t("auth.brandTagline")}</p>
           </div>
 
-          <div className="space-y-8">
+          <div className="max-w-md space-y-6">
             {features.map((feature, index) => (
-              <div key={index} className="flex gap-4">
-                <div className="h-10 w-10 rounded-lg bg-primary-foreground/10 backdrop-blur flex items-center justify-center flex-shrink-0">
-                  <feature.icon className="h-5 w-5 text-primary-foreground" />
+              <div
+                key={feature.title}
+                className="group flex gap-4 motion-safe:animate-fade-in [animation-fill-mode:both] motion-safe:[animation-duration:500ms]"
+                style={{ animationDelay: `${150 + index * 100}ms` }}
+              >
+                <div className="h-11 w-11 rounded-xl bg-white shadow-md flex items-center justify-center flex-shrink-0 transition-transform duration-200 group-hover:-translate-y-0.5">
+                  <feature.icon className={cn("h-5 w-5", feature.iconClass)} />
                 </div>
                 <div>
                   <h3 className="font-semibold text-primary-foreground mb-1">{feature.title}</h3>
-                  <p className="text-primary-foreground/70 text-sm leading-relaxed">{feature.description}</p>
+                  <p className="text-primary-foreground/80 text-sm leading-relaxed">{feature.description}</p>
                 </div>
               </div>
             ))}
           </div>
         </div>
 
-        <div className="space-y-4">
+        <div className="relative z-10 space-y-4">
           <div className="flex items-center gap-3">
             <img src="/brain.png" alt="" className="h-10 w-auto brightness-0 invert" />
             <img
@@ -309,16 +330,31 @@ const Auth = ({ forcePasswordLogin = false }: AuthProps) => {
               className="h-7 w-auto brightness-0 invert"
             />
           </div>
-          <p className="text-primary-foreground/50 text-sm">
+          <p className="text-primary-foreground/70 text-sm">
             {t("auth.trustedBy")}
           </p>
         </div>
       </div>
 
       {/* Right Panel - Auth Form */}
-      <div className="flex-1 flex items-center justify-center p-8 bg-background">
-          <div className="w-full max-w-md">
-          <div className="lg:hidden flex flex-col items-center gap-4 mb-8">
+      <div className="relative flex-1 flex items-center justify-center p-6 sm:p-8 bg-background overflow-hidden">
+        {/* Fondo detrás de la tarjeta: partículas de tsParticles en lg+ con movimiento permitido
+            (chunk aparte, diferidas); mientras esperan, nada. Sin partículas permitidas, grilla de
+            puntos tenue que se desvanece hacia los bordes. */}
+        {particlesAllowed ? (
+          showParticles && (
+            <Suspense fallback={null}>
+              <AuthParticlesBackdrop />
+            </Suspense>
+          )
+        ) : (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 bg-[radial-gradient(hsl(var(--border))_1px,transparent_1px)] [background-size:22px_22px] [mask-image:radial-gradient(ellipse_at_center,black_30%,transparent_75%)]"
+          />
+        )}
+          <div className="relative z-10 w-full max-w-md">
+          <div className="lg:hidden flex flex-col items-center gap-4 mb-8 motion-safe:animate-fade-in">
             <div className="flex flex-col items-center gap-2">
               <img
                 src="/logo.png"
@@ -328,7 +364,7 @@ const Auth = ({ forcePasswordLogin = false }: AuthProps) => {
               <p className="text-muted-foreground text-sm">{t("auth.brandTagline")}</p>
             </div>
             <div className="flex items-center gap-3">
-              <img src="/brain.png" alt="" className="h-9 w-auto dark:brightness-0 dark:invert" />
+              <img src="/brain.png" alt="" className="h-9 w-auto" />
               <img
                 src="/logo-claro.png"
                 alt="Ruizmier Group"
@@ -346,11 +382,17 @@ const Auth = ({ forcePasswordLogin = false }: AuthProps) => {
             // corporativo y Microsoft se nombra solo en la nota de abajo, para que la página de
             // inicio de sesión de Microsoft no sorprenda. Sin el logo de Microsoft a propósito: su
             // guía de marca lo reserva para el texto "Ingresar con Microsoft".
-            <div className="bg-card rounded-2xl border border-border shadow-xl px-8 pt-10 pb-8 text-center">
-              {/* Ícono con doble anillo: diseño plano, sin degradados, como el resto del sistema. */}
-              <div className="mx-auto mb-6 h-20 w-20 rounded-full bg-primary/5 flex items-center justify-center">
-                <div className="h-14 w-14 rounded-full bg-primary/10 ring-1 ring-primary/20 flex items-center justify-center">
-                  <ShieldCheck className="h-7 w-7 text-primary" />
+            <AuthCard className="px-8 pt-12 pb-8 text-center">
+              {/* Ícono con doble anillo y un pulso suave detrás: colores planos, sin degradados. */}
+              <div className="relative mx-auto mb-6 h-20 w-20">
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-0 rounded-full bg-primary/15 motion-safe:animate-soft-ping"
+                />
+                <div className="relative h-20 w-20 rounded-full bg-primary/5 flex items-center justify-center">
+                  <div className="h-14 w-14 rounded-full bg-primary/10 ring-1 ring-primary/20 flex items-center justify-center">
+                    <ShieldCheck className="h-7 w-7 text-primary" />
+                  </div>
                 </div>
               </div>
               <h2 className="text-2xl font-bold text-foreground">{t("auth.welcomeBack")}</h2>
@@ -367,18 +409,23 @@ const Auth = ({ forcePasswordLogin = false }: AuthProps) => {
               <Button
                 type="button"
                 size="lg"
-                className="w-full gap-2 bg-primary hover:bg-primary/90 text-primary-foreground shadow-md transition-transform hover:-translate-y-px active:translate-y-px"
+                className="group w-full gap-2 bg-primary hover:bg-primary/90 text-primary-foreground ring-1 ring-black/10 shadow-md hover:shadow-lg hover:-translate-y-px active:translate-y-px active:shadow-sm cursor-pointer"
                 onClick={handleMicrosoftSignIn}
                 disabled={microsoftLoading}
               >
                 {microsoftLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />}
                 {t("auth.signInWithCorporateEmail")}
+                {!microsoftLoading && (
+                  <ArrowRight className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-0.5" />
+                )}
               </Button>
               <p className="text-xs text-muted-foreground mt-3">{t("auth.microsoftRedirectNotice")}</p>
-              <p className="text-xs text-muted-foreground/80 mt-6">{t("auth.signInHelp")}</p>
-            </div>
+              <div className="mt-6 pt-5 border-t border-border">
+                <p className="text-xs text-muted-foreground/80">{t("auth.signInHelp")}</p>
+              </div>
+            </AuthCard>
           ) : authMode === "invalid" || authMode === "error" ? (
-            <div className="bg-card rounded-2xl border border-border shadow-xl p-8 text-center">
+            <AuthCard className="p-8 pt-10 text-center">
               <div className="mx-auto h-16 w-16 rounded-full bg-destructive/10 flex items-center justify-center mb-6">
                 <AlertTriangle className="h-8 w-8 text-destructive" />
               </div>
@@ -393,9 +440,9 @@ const Auth = ({ forcePasswordLogin = false }: AuthProps) => {
                   {t("common.retry")}
                 </Button>
               )}
-            </div>
+            </AuthCard>
           ) : emailSent ? (
-            <div className="bg-card rounded-2xl border border-border shadow-xl p-8 text-center">
+            <AuthCard className="p-8 pt-10 text-center">
               <div className="mx-auto h-16 w-16 rounded-full bg-primary/10 flex items-center justify-center mb-6">
                 <Mail className="h-8 w-8 text-primary" />
               </div>
@@ -415,33 +462,45 @@ const Auth = ({ forcePasswordLogin = false }: AuthProps) => {
               >
                 {t("auth.backToSignIn")}
               </Button>
-            </div>
+            </AuthCard>
           ) : (
-          <div className="bg-card rounded-2xl border border-border shadow-xl p-8">
-            {/* Slider Toggle */}
-            <div className="flex bg-muted rounded-full p-1 mb-8">
+          <AuthCard className="p-8 pt-10">
+            {/* Slider Toggle: la píldora activa se desliza entre las dos opciones. */}
+            <div className="relative grid grid-cols-2 bg-muted rounded-full p-1 mb-8">
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "absolute inset-y-1 left-1 w-[calc(50%-0.25rem)] rounded-full bg-primary shadow-sm",
+                  "transition-transform duration-300 ease-out motion-reduce:transition-none",
+                  mode === "signup" && "translate-x-full",
+                )}
+              />
               <button
+                type="button"
                 onClick={() => setMode("signin")}
-                className={`flex-1 py-2.5 px-4 rounded-full text-sm font-medium transition-all ${
-                  mode === "signin"
-                    ? "bg-accent text-accent-foreground shadow-sm"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
+                aria-pressed={mode === "signin"}
+                className={cn(
+                  "relative z-10 py-2.5 px-4 rounded-full text-sm font-medium transition-colors duration-300",
+                  mode === "signin" ? "text-primary-foreground" : "text-muted-foreground hover:text-foreground",
+                )}
               >
                 {t("auth.signIn")}
               </button>
               <button
+                type="button"
                 onClick={() => setMode("signup")}
-                className={`flex-1 py-2.5 px-4 rounded-full text-sm font-medium transition-all ${
-                  mode === "signup"
-                    ? "bg-accent text-accent-foreground shadow-sm"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
+                aria-pressed={mode === "signup"}
+                className={cn(
+                  "relative z-10 py-2.5 px-4 rounded-full text-sm font-medium transition-colors duration-300",
+                  mode === "signup" ? "text-primary-foreground" : "text-muted-foreground hover:text-foreground",
+                )}
               >
                 {t("auth.signUp")}
               </button>
             </div>
 
+            {/* key={mode}: al cambiar de pestaña el contenido entra con un fundido corto. */}
+            <div key={mode} className="motion-safe:animate-fade-in">
             <div className="text-center mb-6">
               <h2 className="text-2xl font-bold text-foreground">
                 {mode === "signin" ? t("auth.welcomeBack") : t("auth.createAccount")}
@@ -483,14 +542,22 @@ const Auth = ({ forcePasswordLogin = false }: AuthProps) => {
 
               <div className="space-y-2">
                 <Label htmlFor="email">{t("auth.email")}</Label>
-                <Input
-                  id="email"
-                  type="email"
-                  placeholder={mode === "signup" && allowedDomain ? t("auth.emailPlaceholderWithDomain", { domain: allowedDomain }) : t("auth.emailPlaceholder")}
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  required
-                />
+                <div className="relative">
+                  <Mail
+                    aria-hidden="true"
+                    className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+                  />
+                  <Input
+                    id="email"
+                    type="email"
+                    autoComplete="email"
+                    placeholder={mode === "signup" && allowedDomain ? t("auth.emailPlaceholderWithDomain", { domain: allowedDomain }) : t("auth.emailPlaceholder")}
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    required
+                    className="pl-9"
+                  />
+                </div>
                 {mode === "signup" && allowedDomain && (
                   <p className="text-xs text-muted-foreground">
                     {t("auth.emailHelperWithDomain", { domain: allowedDomain })}
@@ -513,16 +580,21 @@ const Auth = ({ forcePasswordLogin = false }: AuthProps) => {
                   )}
                 </div>
                 <div className="relative">
+                  <Lock
+                    aria-hidden="true"
+                    className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+                  />
                   <Input
                     id="password"
                     type={showPassword ? "text" : "password"}
+                    autoComplete={mode === "signin" ? "current-password" : "new-password"}
                     // Glyph, not language — deliberately not i18n.
                     placeholder="••••••••"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     required
                     minLength={6}
-                    className="pr-10 [&::-ms-reveal]:hidden [&::-ms-clear]:hidden"
+                    className="pl-9 pr-10 [&::-ms-reveal]:hidden [&::-ms-clear]:hidden"
                   />
                   <button
                     type="button"
@@ -538,18 +610,20 @@ const Auth = ({ forcePasswordLogin = false }: AuthProps) => {
 
               <Button
                 type="submit"
-                className="w-full bg-primary hover:bg-primary/90 text-primary-foreground"
+                className="group w-full gap-2 bg-primary hover:bg-primary/90 text-primary-foreground ring-1 ring-black/10 shadow-md hover:shadow-lg hover:-translate-y-px active:translate-y-px active:shadow-sm"
                 disabled={loading}
               >
                 {loading ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
-                ) : mode === "signin" ? (
-                  t("auth.signIn")
                 ) : (
-                  t("auth.createAccount")
+                  <>
+                    {mode === "signin" ? t("auth.signIn") : t("auth.createAccount")}
+                    <ArrowRight className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-0.5" />
+                  </>
                 )}
               </Button>
             </form>
+            </div>
 
 
             <p className="text-center text-sm text-muted-foreground mt-6">
@@ -557,6 +631,7 @@ const Auth = ({ forcePasswordLogin = false }: AuthProps) => {
                 <>
                   {t("auth.dontHaveAccount")}{" "}
                   <button
+                    type="button"
                     onClick={() => setMode("signup")}
                     className="text-primary hover:underline font-medium"
                   >
@@ -567,6 +642,7 @@ const Auth = ({ forcePasswordLogin = false }: AuthProps) => {
                 <>
                   {t("auth.alreadyHaveAccount")}{" "}
                   <button
+                    type="button"
                     onClick={() => setMode("signin")}
                     className="text-primary hover:underline font-medium"
                   >
@@ -575,8 +651,12 @@ const Auth = ({ forcePasswordLogin = false }: AuthProps) => {
                 </>
               )}
             </p>
-          </div>
+          </AuthCard>
           )}
+          {/* Brand name — deliberately not i18n (ver el h1 del panel izquierdo). */}
+          <p className="mt-6 text-center text-xs text-muted-foreground">
+            © {new Date().getFullYear()} RuizmierGroup · EMS 2.0
+          </p>
         </div>
       </div>
     </div>

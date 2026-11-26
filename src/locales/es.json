@@ -2543,14 +2543,14 @@
     "backToSignIn": "Volver a Iniciar Sesión",
     "noEmailFound": "No se encontró un correo para su cuenta",
     "features": {
-      "engagementManagement": "Gestión de Encargos",
-      "engagementDesc": "Busque encargos de clientes, órdenes de trabajo y presupuestos con precisión.",
-      "multiCurrency": "Soporte Multi-Moneda",
-      "multiCurrencyDesc": "Maneje transacciones en BOB y USD con cálculos automáticos de tasas.",
-      "staffTracking": "Personal y Control de Tiempo",
-      "staffTrackingDesc": "Registre horas, gestione categorías de personal y monitoree tasas de utilización.",
-      "roleBasedAccess": "Acceso Basado en Roles",
-      "roleBasedAccessDesc": "Sistema RBAC seguro con permisos de Admin, Personal y Visualizador."
+      "engagements": "Encargos y Órdenes de Trabajo",
+      "engagementsDesc": "Del encargo a la OT: equipo, presupuesto, plan de pagos y aprobaciones en un mismo flujo.",
+      "time": "Horas y Planificación",
+      "timeDesc": "Hoja de tiempo, aprobaciones, cronómetro y planificación del equipo por encargo.",
+      "funds": "Fondos y Cobranzas",
+      "fundsDesc": "Solicitudes de fondos, rendición de gastos y cobro de cuotas en BOB y USD.",
+      "access": "Indicadores y Accesos por Rol",
+      "accessDesc": "Tableros por práctica, cartera y socio; cada rol ve solo lo que le corresponde."
     },
     "firstUserMessage": "¡Bienvenido! Como primer usuario, se te ha asignado el rol de Administrador con acceso completo al sistema.",
     "verifyYourEmail": "Revisa tu Correo Electrónico",
