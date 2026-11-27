@@ -4,6 +4,7 @@ import { render, screen, fireEvent } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { TabErrorBoundary } from "@/components/dashboard/TabErrorBoundary";
+import { DashboardProvider, useDashboard } from "@/contexts/DashboardContext";
 import { emptyPartnerOverviewPayload, type PartnerOverviewPayload } from "@/hooks/usePartnerOverview";
 
 // dash_socio (plan_v2.md §9.1, casos PT1-PT7). Patrón de mocks: PendingHoursAlert.test.tsx.
@@ -33,9 +34,10 @@ const mockSetSelectedIndustryId = vi.fn();
 const mockSetSelectedClientId = vi.fn();
 const mockSetSelectedSocietyId = vi.fn();
 let dashboardState: Record<string, unknown> = {};
-vi.mock("@/contexts/DashboardContext", () => ({
-  useDashboard: () => dashboardState,
-}));
+vi.mock("@/contexts/DashboardContext", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/contexts/DashboardContext")>();
+  return { ...actual, useDashboard: vi.fn() };
+});
 
 const mockUsePartnerOverview = vi.fn();
 const mockUsePartnerOverviewEngagements = vi.fn();
@@ -91,6 +93,7 @@ describe("PartnerTab", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     dashboardState = baseDashboardState();
+    vi.mocked(useDashboard).mockImplementation(() => dashboardState as ReturnType<typeof useDashboard>);
     mockUsePartnerOverviewEngagements.mockReturnValue({
       data: { total: 0, items: [] },
       refetch: vi.fn(),
@@ -115,6 +118,53 @@ describe("PartnerTab", () => {
     fireEvent.keyDown(selector, { key: "Enter" });
     expect(screen.getByRole("option", { name: "Ruizmier Pelaez S.R.L." })).toBeInTheDocument();
     expect(screen.queryByRole("option", { name: "dashboard.socio.filters.societyBoth" })).not.toBeInTheDocument();
+    expect(mockSetSelectedSocietyId).not.toHaveBeenCalled();
+  });
+
+  it("updates both queries when the selected society is deactivated", async () => {
+    const { useDashboard: useRealDashboard } = await vi.importActual<typeof import("@/contexts/DashboardContext")>(
+      "@/contexts/DashboardContext",
+    );
+    vi.mocked(useDashboard).mockImplementation(useRealDashboard);
+
+    const pelaez = { society_id: "pelaez", name: "Ruizmier Pelaez S.R.L." };
+    const jauregui = { society_id: "jauregui", name: "Ruizmier Jauregui S.R.L." };
+    const overview = payloadWith({ meta: { ...emptyPartnerOverviewPayload().meta, role_key: "admin" } });
+    function setSocieties(societies: typeof overview.filters.societies, isPlaceholderData = false) {
+      mockUsePartnerOverview.mockReturnValue({
+        data: { ...overview, filters: { ...overview.filters, societies } },
+        isPlaceholderData,
+      });
+    }
+
+    const renderSocio = () => (
+      <DashboardProvider>
+        <PartnerFilters />
+        <PartnerTab />
+      </DashboardProvider>
+    );
+    setSocieties([jauregui, pelaez]);
+    const { rerender } = render(renderSocio(), { wrapper: createWrapper() });
+
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
+    const selector = screen.getByRole("combobox", { name: "dashboard.socio.filters.society" });
+    fireEvent.keyDown(selector, { key: "Enter" });
+    fireEvent.click(screen.getByRole("option", { name: jauregui.name }));
+
+    expect(mockUsePartnerOverview.mock.lastCall?.[6]).toBe(jauregui.society_id);
+    expect(mockUsePartnerOverviewEngagements.mock.lastCall?.[0].societyId).toBe(jauregui.society_id);
+
+    setSocieties([pelaez], true);
+    rerender(renderSocio());
+    expect(mockUsePartnerOverview.mock.lastCall?.[6]).toBe(jauregui.society_id);
+    expect(mockUsePartnerOverviewEngagements.mock.lastCall?.[0].societyId).toBe(jauregui.society_id);
+
+    setSocieties([pelaez]);
+    rerender(renderSocio());
+
+    expect(selector).toHaveTextContent(pelaez.name);
+    expect(mockUsePartnerOverview.mock.lastCall?.[6]).toBe(pelaez.society_id);
+    expect(mockUsePartnerOverviewEngagements.mock.lastCall?.[0].societyId).toBe(pelaez.society_id);
   });
 
   it("PT1: isLoading -> skeleton con 5 tarjetas KPI", () => {

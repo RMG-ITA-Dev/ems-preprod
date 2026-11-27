@@ -1,4 +1,4 @@
-import { useState, type ReactElement } from "react";
+import { useEffect, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import { useDashboard } from "@/contexts/DashboardContext";
@@ -397,13 +397,24 @@ export function PartnerFilters() {
     selectedSocietyId,
     setSelectedSocietyId,
   } = useDashboard();
-  const { data } = useScopedPartnerOverview();
+  const { data, isPlaceholderData } = useScopedPartnerOverview();
   const filters = data?.filters ?? { clients: [], managers: [], industries: [], societies: [] };
   const selectedIndustryName = filters.industries.find((i) => i.industry_id === selectedIndustryId)?.industry_name;
   // dash_socio (2026-09-17): filtro de Sociedad, exacto al predicado que ya usa el rol
   // `partner` (engagements.society_id = X) -- solo admin/senior_partner lo ven, porque
   // son los únicos roles con alcance "toda la firma" (decisiones.md §2).
   const showSocietyFilter = data?.meta.role_key === "admin" || data?.meta.role_key === "senior_partner";
+  const soleSocietyId = filters.societies.length === 1 ? filters.societies[0].society_id : null;
+
+  useEffect(() => {
+    // La selección global ya incluye la única sociedad. Solo reemplazamos un filtro explícito obsoleto.
+    if (
+      showSocietyFilter && !isPlaceholderData && selectedSocietyId && soleSocietyId &&
+      selectedSocietyId !== soleSocietyId
+    ) {
+      setSelectedSocietyId(soleSocietyId);
+    }
+  }, [isPlaceholderData, selectedSocietyId, setSelectedSocietyId, showSocietyFilter, soleSocietyId]);
 
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -426,14 +437,14 @@ export function PartnerFilters() {
 
       {showSocietyFilter && (
         <Select
-          value={filters.societies.length === 1 ? filters.societies[0].society_id : selectedSocietyId ?? "__both__"}
+          value={soleSocietyId ?? selectedSocietyId ?? "__both__"}
           onValueChange={(v) => setSelectedSocietyId(v === "__both__" ? null : v)}
         >
           <SelectTrigger aria-label={t("dashboard.socio.filters.society")} className="h-9 w-[220px] bg-card/80 backdrop-blur-sm">
             <SelectValue placeholder={t("dashboard.socio.filters.society")} />
           </SelectTrigger>
           <SelectContent>
-            {filters.societies.length !== 1 && (
+            {soleSocietyId === null && (
               <SelectItem value="__both__">{t("dashboard.socio.filters.societyBoth")}</SelectItem>
             )}
             {filters.societies.map((s) => (
