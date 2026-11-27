@@ -279,8 +279,9 @@ BEGIN
   -- + 60 de 1110-220 (review de Codex): los avisos de fondos que van al gerente de la OT (55) y la reversión ejecutada
   --   (senior, ita_senior, tax_senior, hr_analyst) y rechazada (hr_analyst) para los Aprobadores de horas posibles.
   -- + 11 de risk_partner como Aprobador de horas posible (2026-11-16): 10 avisos de fondos y el envío de horas a aprobar.
-  IF v_grants <> 799 THEN
-    RAISE EXCEPTION 'TEST FAIL — % concesiones, se esperaban 799', v_grants;
+  -- - 2 de 2026-11-27: senior pierde wo.submitted_partner y wo.payment_plan.pending_approval (los avisos de OT son del Socio y el Gerente).
+  IF v_grants <> 797 THEN
+    RAISE EXCEPTION 'TEST FAIL — % concesiones, se esperaban 797', v_grants;
   END IF;
   -- 1110-220: los tres Gerentes de encargos administrativos reciben el envío de horas a aprobar.
   IF (SELECT count(*) FROM public.notification_role_types
@@ -4473,6 +4474,181 @@ BEGIN
     RAISE EXCEPTION 'TEST FAIL - pasada la semana, el dedupe siguio exento (sobreviven %)', v_n;
   END IF;
   RAISE NOTICE 'PASS - pasada la semana de facturacion, el registro caduca como cualquier otro';
+
+END $$;
+
+-- -- Grupo 19 -- 2026-11-27: los avisos de OT y plan de pagos son del Socio y el Gerente --------------
+-- El Gerente ESPECIALISTA ITA/TAX recibia la aprobacion/rechazo/reversion de la OT y los avisos del plan de
+-- pagos porque notif_engagement_managers() devolvia los tres gerentes. Ahora devuelve solo al general, y los
+-- dos avisos que si son de los tres (staffing y envio de boleta) usan notif_engagement_managers_all().
+-- Parte A: lo que se emite ahora. Parte B: la migracion limpia lo que ya estaba emitido.
+DO $$
+DECLARE
+  v_eng  uuid := 'e9f00000-0000-4000-8000-0000000000f1';
+  v_wo   uuid;
+  v_plan uuid;
+  v_inst uuid;
+  v_n    int;
+  v_hoy  date := (now() AT TIME ZONE 'America/La_Paz')::date;
+  c_part constant uuid := '59f00000-0000-4000-8000-000000000004';
+  c_mgr  constant uuid := '59f00000-0000-4000-8000-000000000002';
+  c_ita  constant uuid := '59f00000-0000-4000-8000-0000000000c1';
+  c_tax  constant uuid := '59f00000-0000-4000-8000-0000000000c2';
+BEGIN
+  PERFORM set_config('request.jwt.claims', '', true);
+  DELETE FROM public.notifications;
+
+  INSERT INTO public.engagements (engagement_id, client_id, engagement_name, engagement_code,
+                                  partner_id, manager_id, specialist_it_id, specialist_tax_id,
+                                  created_by_staff_id, fecha_cierre, society_id)
+  VALUES (v_eng, 'c9f00000-0000-4000-8000-000000000001', 'NOTIF Encargo OT Gerente', '9F19',
+          c_part, c_mgr, c_ita, c_tax, c_mgr, '2026-12-31',
+          (SELECT society_id FROM public.society ORDER BY name LIMIT 1));
+
+  -- 19.a Los resolutores.
+  IF (SELECT array_agg(staff_id ORDER BY staff_id) FROM public.notif_engagement_managers(v_eng))
+       IS DISTINCT FROM ARRAY[c_mgr] THEN
+    RAISE EXCEPTION 'TEST FAIL - notif_engagement_managers debe devolver solo al gerente general';
+  END IF;
+  IF (SELECT array_agg(staff_id ORDER BY staff_id) FROM public.notif_engagement_managers_all(v_eng))
+       IS DISTINCT FROM (SELECT array_agg(x ORDER BY x) FROM unnest(ARRAY[c_mgr, c_ita, c_tax]) x) THEN
+    RAISE EXCEPTION 'TEST FAIL - notif_engagement_managers_all debe devolver los tres gerentes';
+  END IF;
+  RAISE NOTICE 'PASS - el resolutor de OT es solo el gerente; el de los tres gerentes sigue existiendo';
+
+  -- 19.b La aprobacion de la OT llega al gerente y NO a los especialistas.
+  PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-000000000006');  -- S_ADMIN
+  INSERT INTO public.work_orders (engagement_id, currency, season_mode, approval_status)
+  VALUES (v_eng, 'BOB', 'High', 'Draft') RETURNING wo_id INTO v_wo;
+  PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-000000000002');  -- S_MGR: el guard de TC lo exige
+  INSERT INTO public.wo_payment_plan (wo_id, payment_days, exchange_rate)
+  VALUES (v_wo, 30, 6.96) RETURNING plan_id INTO v_plan;
+  PERFORM set_config('request.jwt.claims', '', true);
+
+  INSERT INTO public.wo_payment_installments (plan_id, wo_id, installment_number, percentage,
+                                              amount, status, agreed_invoice_date,
+                                              agreed_payment_date, invoice_exchange_rate,
+                                              payment_exchange_rate)
+  VALUES (v_plan, v_wo, 1, 60, 600, 'Pending', v_hoy - 14, v_hoy - 7, 6.96, 6.96)
+  RETURNING installment_id INTO v_inst;
+  INSERT INTO public.wo_payment_installments (plan_id, wo_id, installment_number, percentage,
+                                              amount, status, agreed_invoice_date,
+                                              agreed_payment_date, invoice_exchange_rate,
+                                              payment_exchange_rate)
+  VALUES (v_plan, v_wo, 2, 40, 400, 'Pending',
+          date_trunc('week', v_hoy)::date + 2, v_hoy + 30, 6.96, 6.96);
+  PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-000000000006');  -- de vuelta al ADMIN
+  UPDATE public.work_orders SET approval_status = 'Pending_Approval' WHERE wo_id = v_wo;
+  UPDATE public.work_orders SET approved_by = c_part, approved_at = now() WHERE wo_id = v_wo;
+  UPDATE public.work_orders SET risk_status = 'Rejected', risk_notes = 'faltan datos' WHERE wo_id = v_wo;
+
+  SELECT COUNT(*) INTO v_n FROM public.notifications
+   WHERE type_key IN ('wo.approved_partner', 'wo.rejected_risk') AND recipient_staff_id = c_mgr;
+  IF v_n <> 2 THEN
+    RAISE EXCEPTION 'TEST FAIL - el gerente general debia recibir la aprobacion y el rechazo de Riesgos (hubo %)', v_n;
+  END IF;
+  SELECT COUNT(*) INTO v_n FROM public.notifications
+   WHERE type_key LIKE 'wo.%' AND recipient_staff_id IN (c_ita, c_tax);
+  IF v_n <> 0 THEN
+    RAISE EXCEPTION 'TEST FAIL - un gerente especialista recibio % avisos de OT', v_n;
+  END IF;
+  RAISE NOTICE 'PASS - aprobacion y rechazo de la OT: gerente si, especialistas no';
+
+  -- 19.c Plan de pagos: la mora y la semana de facturacion son del gerente general.
+
+  -- Una cuota solo 'Pending' no es mora (es facturacion atrasada, Cobranzas Fase 1): se la pasa por las
+  -- transiciones legales Pending -> Invoiced -> Overdue, como hace el Grupo 9.
+  UPDATE public.wo_payment_installments
+     SET status = 'Invoiced',
+         collection_invoice_date = v_hoy - 37,
+         collection_payment_date = v_hoy - 7
+   WHERE installment_id = v_inst;
+  UPDATE public.wo_payment_installments SET status = 'Overdue'  WHERE installment_id = v_inst;
+
+  IF (public.notif_agg_wo_installment_overdue(c_mgr, 'assigned')->>'count')::int < 1 THEN
+    RAISE EXCEPTION 'TEST FAIL - el gerente general dejo de ver la mora de su encargo';
+  END IF;
+  IF (public.notif_agg_wo_installment_overdue(c_ita, 'assigned')->>'count')::int <> 0
+     OR (public.notif_agg_wo_installment_overdue(c_tax, 'assigned')->>'count')::int <> 0 THEN
+    RAISE EXCEPTION 'TEST FAIL - un gerente especialista cuenta la mora del encargo';
+  END IF;
+
+  PERFORM public.notif_wo_daily_scheduled();
+  SELECT COUNT(*) INTO v_n FROM public.notifications
+   WHERE type_key = 'wo.client.billing_week' AND entity_id = v_wo::text AND recipient_staff_id = c_mgr;
+  IF v_n <> 1 THEN
+    RAISE EXCEPTION 'TEST FAIL - el gerente general no recibio la semana de facturacion (hubo %)', v_n;
+  END IF;
+  SELECT COUNT(*) INTO v_n FROM public.notifications
+   WHERE type_key LIKE 'wo.%' AND entity_id = v_wo::text AND recipient_staff_id IN (c_ita, c_tax);
+  IF v_n <> 0 THEN
+    RAISE EXCEPTION 'TEST FAIL - un especialista recibio % avisos del plan de pagos', v_n;
+  END IF;
+  RAISE NOTICE 'PASS - mora y semana de facturacion: gerente si, especialistas no';
+
+  -- 19.d Lo que SI es de los tres gerentes no cambia: el cambio de staffing sigue llegando al especialista.
+  DELETE FROM public.notifications;
+  INSERT INTO public.engagement_assignments (engagement_id, staff_id, category_id, start_date, end_date,
+                                             hours_per_week, allocation_percent, status)
+  SELECT v_eng, '59f00000-0000-4000-8000-000000000001', 'c9f00000-0000-4000-8000-0000000000c1',
+         '2026-01-01', '2026-12-31', 10, 25, 'CONFIRMED';
+  SELECT COUNT(*) INTO v_n FROM public.notifications
+   WHERE type_key = 'engagement.staffing.changed' AND recipient_staff_id IN (c_mgr, c_ita, c_tax);
+  IF v_n <> 3 THEN
+    RAISE EXCEPTION 'TEST FAIL - el cambio de staffing debe llegar a los tres gerentes (llego a %)', v_n;
+  END IF;
+  RAISE NOTICE 'PASS - el aviso de staffing sigue llegando a los tres gerentes';
+
+  -- 19.e Parte A de la limpieza: restos de lo que el codigo viejo emitia, escritos a mano.
+  DELETE FROM public.notifications;
+  INSERT INTO public.notifications (notification_id, recipient_staff_id, type_key, entity_id, payload) VALUES
+    -- sobran: especialista que no es socio ni gerente
+    ('b9f00000-0000-4000-8000-000000000001', c_ita, 'wo.approved_partner', v_wo::text, '{}'),
+    ('b9f00000-0000-4000-8000-000000000002', c_tax, 'wo.installment.confirmation_pending', v_wo::text, '{}'),
+    -- sobra: senior ya no tiene el tipo en la matriz
+    ('b9f00000-0000-4000-8000-000000000003', '59f00000-0000-4000-8000-00000000000b', 'wo.submitted_partner', v_wo::text, '{}'),
+    -- se quedan: el gerente general, el socio, y un aviso del especialista que NO es de OT
+    ('b9f00000-0000-4000-8000-000000000004', c_mgr, 'wo.approved_partner', v_wo::text, '{}'),
+    ('b9f00000-0000-4000-8000-000000000005', c_part, 'wo.submitted_partner', v_wo::text, '{}'),
+    ('b9f00000-0000-4000-8000-000000000006', c_ita, 'engagement.specialist_assigned', v_eng::text, '{}');
+  INSERT INTO public.notification_emails (dedupe_key, notification_id, recipient_staff_id, to_email, type_key, entity_id, status) VALUES
+    ('t19-pend-ita', 'b9f00000-0000-4000-8000-000000000001', c_ita, 'ita@x.com', 'wo.approved_partner', v_wo::text, 'pending'),
+    ('t19-fail-tax', 'b9f00000-0000-4000-8000-000000000002', c_tax, 'tax@x.com', 'wo.installment.confirmation_pending', v_wo::text, 'failed'),
+    ('t19-sent-ita', NULL, c_ita, 'ita@x.com', 'wo.approved_partner', v_wo::text, 'sent'),
+    ('t19-pend-mgr', 'b9f00000-0000-4000-8000-000000000004', c_mgr, 'mgr@x.com', 'wo.approved_partner', v_wo::text, 'pending');
+END $$;
+
+-- La propia migracion hace la limpieza. \ir resuelve relativo a ESTE archivo (supabase/tests/).
+\ir ../migrations/20261127150000_notif_ot_solo_socio_y_gerente.sql
+
+-- Parte B: lo que la migracion tenia que borrar y lo que tenia que respetar.
+DO $$
+DECLARE
+  v_n int;
+BEGIN
+  SELECT COUNT(*) INTO v_n FROM public.notifications
+   WHERE notification_id IN ('b9f00000-0000-4000-8000-000000000001', 'b9f00000-0000-4000-8000-000000000002',
+                             'b9f00000-0000-4000-8000-000000000003');
+  IF v_n <> 0 THEN
+    RAISE EXCEPTION 'TEST FAIL - la migracion dejo % avisos que no le corresponden a su destinatario', v_n;
+  END IF;
+  SELECT COUNT(*) INTO v_n FROM public.notifications
+   WHERE notification_id IN ('b9f00000-0000-4000-8000-000000000004', 'b9f00000-0000-4000-8000-000000000005',
+                             'b9f00000-0000-4000-8000-000000000006');
+  IF v_n <> 3 THEN
+    RAISE EXCEPTION 'TEST FAIL - la migracion borro avisos que SI corresponden (quedaron % de 3)', v_n;
+  END IF;
+  RAISE NOTICE 'PASS - la migracion borra los avisos que no corresponden y respeta los que si';
+
+  -- Los correos en cola de esos avisos se van con ellos; el enviado queda como registro; el legitimo sigue.
+  IF EXISTS (SELECT 1 FROM public.notification_emails WHERE dedupe_key IN ('t19-pend-ita', 't19-fail-tax')) THEN
+    RAISE EXCEPTION 'TEST FAIL - quedo un correo en cola de un aviso eliminado (saldria en el proximo drenaje)';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.notification_emails WHERE dedupe_key = 't19-sent-ita' AND status = 'sent')
+     OR NOT EXISTS (SELECT 1 FROM public.notification_emails WHERE dedupe_key = 't19-pend-mgr' AND status = 'pending') THEN
+    RAISE EXCEPTION 'TEST FAIL - la limpieza toco un correo ya enviado o uno legitimo';
+  END IF;
+  RAISE NOTICE 'PASS - los correos en cola se eliminan con su aviso; los enviados se conservan';
 
   RAISE NOTICE 'NOTIFICACIONES FASE 1: ALL CHECKS PASSED (rolled back)';
 END $$;
