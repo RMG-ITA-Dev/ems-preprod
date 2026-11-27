@@ -204,4 +204,59 @@ describe("ScrollToTopButton + useScrollToTopVisibility", () => {
     scrollTo(1200);
     expect(header()).toHaveAttribute("data-hidden", "false");
   });
+
+  describe("frames pendientes de requestAnimationFrame", () => {
+    // rAF en cola con IDs distintos de cero: el callback espera hasta flush(), como en el navegador.
+    let pending: Map<number, FrameRequestCallback>;
+    let rafSpy: ReturnType<typeof vi.spyOn>;
+    let cancelSpy: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(() => {
+      pending = new Map();
+      let nextId = 1;
+      rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+        const id = nextId++;
+        pending.set(id, cb);
+        return id;
+      });
+      cancelSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+        pending.delete(id);
+      });
+    });
+
+    function flush() {
+      act(() => {
+        const callbacks = [...pending.values()];
+        pending.clear();
+        callbacks.forEach((cb) => cb(0));
+      });
+    }
+
+    it("agrupa varios eventos de scroll en un solo frame", () => {
+      renderHarness();
+      scrollTo(300);
+      scrollTo(600);
+      scrollTo(900);
+      expect(rafSpy).toHaveBeenCalledTimes(1);
+      expect(button()).toHaveAttribute("data-visible", "false");
+
+      flush();
+      expect(button()).toHaveAttribute("data-visible", "true");
+
+      // Ya procesado el frame, el siguiente scroll agenda uno nuevo.
+      scrollTo(100);
+      expect(rafSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it("al desmontar cancela el frame pendiente", () => {
+      const { unmount } = renderHarness();
+      scrollTo(900);
+      const frameId = rafSpy.mock.results[0]?.value;
+      expect(frameId).toBeGreaterThan(0);
+
+      unmount();
+      expect(cancelSpy).toHaveBeenCalledWith(frameId);
+      expect(pending.size).toBe(0);
+    });
+  });
 });
