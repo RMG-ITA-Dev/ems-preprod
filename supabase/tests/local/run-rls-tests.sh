@@ -480,12 +480,6 @@ run supabase/migrations/20261020000000_rls_d1_lecturas_por_conjunto.sql
 run supabase/migrations/20261125121050_1125-242_dash_hours_tracking_overview.sql
 run supabase/migrations/20261125121050_1125-242_dash_hours_tracking_overview.sql
 
-# 2026-11-27: avisos de OT y plan de pagos solo al Socio y al Gerente general (los especialistas quedan fuera), contador de mora sin especialistas,
-# y limpieza de avisos y correos en cola que ya no corresponden. Va despues de las de notificaciones. Tambien dos veces: tiene que ser idempotente.
-# Ejercitada por el Grupo 19 de rpc-notificaciones-fase1.sql.
-run supabase/migrations/20261127150000_notif_ot_solo_socio_y_gerente.sql
-run supabase/migrations/20261127150000_notif_ot_solo_socio_y_gerente.sql
-
 # B5 dejo el privilegio POR DEFECTO de funciones del dueño sin EXECUTE para PUBLIC (lo que cree `postgres` nace cerrado). Se verifica AQUI, con el
 # estado de produccion, y despues se restaura SOLO para lo que creen las suites: ellas definen auxiliares en pg_temp (impersonate, try_as...) como
 # `postgres` y los llaman estando en el rol authenticated o anon; sin EXECUTE para PUBLIC darian "permission denied for function impersonate" (fallo

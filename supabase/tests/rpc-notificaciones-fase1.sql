@@ -4481,7 +4481,8 @@ END $$;
 -- El Gerente ESPECIALISTA ITA/TAX recibia la aprobacion/rechazo/reversion de la OT y los avisos del plan de
 -- pagos porque notif_engagement_managers() devolvia los tres gerentes. Ahora devuelve solo al general, y los
 -- dos avisos que si son de los tres (staffing y envio de boleta) usan notif_engagement_managers_all().
--- Parte A: lo que se emite ahora. Parte B: la migracion limpia lo que ya estaba emitido.
+-- La limpieza de avisos ya emitidos NO es migracion (politica from-zero): va en el script de pegado de
+-- bugs/notif-ot/ para los proyectos que ya tienen ledger, asi que aqui solo se prueba lo que se emite ahora.
 DO $$
 DECLARE
   v_eng  uuid := 'e9f00000-0000-4000-8000-0000000000f1';
@@ -4598,57 +4599,6 @@ BEGIN
     RAISE EXCEPTION 'TEST FAIL - el cambio de staffing debe llegar a los tres gerentes (llego a %)', v_n;
   END IF;
   RAISE NOTICE 'PASS - el aviso de staffing sigue llegando a los tres gerentes';
-
-  -- 19.e Parte A de la limpieza: restos de lo que el codigo viejo emitia, escritos a mano.
-  DELETE FROM public.notifications;
-  INSERT INTO public.notifications (notification_id, recipient_staff_id, type_key, entity_id, payload) VALUES
-    -- sobran: especialista que no es socio ni gerente
-    ('b9f00000-0000-4000-8000-000000000001', c_ita, 'wo.approved_partner', v_wo::text, '{}'),
-    ('b9f00000-0000-4000-8000-000000000002', c_tax, 'wo.installment.confirmation_pending', v_wo::text, '{}'),
-    -- sobra: senior ya no tiene el tipo en la matriz
-    ('b9f00000-0000-4000-8000-000000000003', '59f00000-0000-4000-8000-00000000000b', 'wo.submitted_partner', v_wo::text, '{}'),
-    -- se quedan: el gerente general, el socio, y un aviso del especialista que NO es de OT
-    ('b9f00000-0000-4000-8000-000000000004', c_mgr, 'wo.approved_partner', v_wo::text, '{}'),
-    ('b9f00000-0000-4000-8000-000000000005', c_part, 'wo.submitted_partner', v_wo::text, '{}'),
-    ('b9f00000-0000-4000-8000-000000000006', c_ita, 'engagement.specialist_assigned', v_eng::text, '{}');
-  INSERT INTO public.notification_emails (dedupe_key, notification_id, recipient_staff_id, to_email, type_key, entity_id, status) VALUES
-    ('t19-pend-ita', 'b9f00000-0000-4000-8000-000000000001', c_ita, 'ita@x.com', 'wo.approved_partner', v_wo::text, 'pending'),
-    ('t19-fail-tax', 'b9f00000-0000-4000-8000-000000000002', c_tax, 'tax@x.com', 'wo.installment.confirmation_pending', v_wo::text, 'failed'),
-    ('t19-sent-ita', NULL, c_ita, 'ita@x.com', 'wo.approved_partner', v_wo::text, 'sent'),
-    ('t19-pend-mgr', 'b9f00000-0000-4000-8000-000000000004', c_mgr, 'mgr@x.com', 'wo.approved_partner', v_wo::text, 'pending');
-END $$;
-
--- La propia migracion hace la limpieza. \ir resuelve relativo a ESTE archivo (supabase/tests/).
-\ir ../migrations/20261127150000_notif_ot_solo_socio_y_gerente.sql
-
--- Parte B: lo que la migracion tenia que borrar y lo que tenia que respetar.
-DO $$
-DECLARE
-  v_n int;
-BEGIN
-  SELECT COUNT(*) INTO v_n FROM public.notifications
-   WHERE notification_id IN ('b9f00000-0000-4000-8000-000000000001', 'b9f00000-0000-4000-8000-000000000002',
-                             'b9f00000-0000-4000-8000-000000000003');
-  IF v_n <> 0 THEN
-    RAISE EXCEPTION 'TEST FAIL - la migracion dejo % avisos que no le corresponden a su destinatario', v_n;
-  END IF;
-  SELECT COUNT(*) INTO v_n FROM public.notifications
-   WHERE notification_id IN ('b9f00000-0000-4000-8000-000000000004', 'b9f00000-0000-4000-8000-000000000005',
-                             'b9f00000-0000-4000-8000-000000000006');
-  IF v_n <> 3 THEN
-    RAISE EXCEPTION 'TEST FAIL - la migracion borro avisos que SI corresponden (quedaron % de 3)', v_n;
-  END IF;
-  RAISE NOTICE 'PASS - la migracion borra los avisos que no corresponden y respeta los que si';
-
-  -- Los correos en cola de esos avisos se van con ellos; el enviado queda como registro; el legitimo sigue.
-  IF EXISTS (SELECT 1 FROM public.notification_emails WHERE dedupe_key IN ('t19-pend-ita', 't19-fail-tax')) THEN
-    RAISE EXCEPTION 'TEST FAIL - quedo un correo en cola de un aviso eliminado (saldria en el proximo drenaje)';
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM public.notification_emails WHERE dedupe_key = 't19-sent-ita' AND status = 'sent')
-     OR NOT EXISTS (SELECT 1 FROM public.notification_emails WHERE dedupe_key = 't19-pend-mgr' AND status = 'pending') THEN
-    RAISE EXCEPTION 'TEST FAIL - la limpieza toco un correo ya enviado o uno legitimo';
-  END IF;
-  RAISE NOTICE 'PASS - los correos en cola se eliminan con su aviso; los enviados se conservan';
 
   RAISE NOTICE 'NOTIFICACIONES FASE 1: ALL CHECKS PASSED (rolled back)';
 END $$;
