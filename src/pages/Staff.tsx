@@ -2,7 +2,7 @@ import { useTranslation } from "react-i18next";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { useStaffFull, useEngagements, useCategories, StaffFull } from "@/hooks/useEmsData";
+import { useStaffFull, useEngagements, useCategories, useServices, StaffFull } from "@/hooks/useEmsData";
 import { useCanSeeAllEngagements } from "@/hooks/useCanSeeAllEngagements";
 import { DataTable, Column } from "@/components/data-table/DataTable";
 import { useNavigate } from "react-router-dom";
@@ -29,6 +29,7 @@ const Staff = () => {
   // usuario los lee todos. Si no (hr_*, gerente, socio...), se muestra «-» en vez de un número parcial.
   const canSeeAllEngagements = useCanSeeAllEngagements();
   const { data: categories } = useCategories();
+  const { data: practices } = useServices();
 
   const getInitials = (row: StaffFull) => {
     // Use stored initials if available, otherwise compute from names
@@ -47,10 +48,14 @@ const Staff = () => {
     ).length || 0;
   };
 
-  const categoryOptions = (categories || []).map((cat) => ({
-    value: cat.category_id,
-    label: cat.category_name,
-  }));
+  const inactivePracticeIds = new Set(practices?.filter((practice) => practice.is_active === false)
+    .map((practice) => practice.practica_id));
+  const categoryOptions = (categories ?? [])
+    .filter((category) => !inactivePracticeIds.has(category.practica_id))
+    .map((category) => ({
+      value: category.category_id,
+      label: category.category_name,
+    }));
 
   const columns: Column<StaffFull>[] = [
     {

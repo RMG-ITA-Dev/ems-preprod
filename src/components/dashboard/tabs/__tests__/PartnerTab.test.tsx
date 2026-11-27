@@ -97,6 +97,26 @@ describe("PartnerTab", () => {
     });
   });
 
+  it("offers only Pelaez when it is the sole active society", () => {
+    mockUsePartnerOverview.mockReturnValue({
+      data: payloadWith({
+        filters: {
+          clients: [], managers: [], industries: [],
+          societies: [{ society_id: "pelaez", name: "Ruizmier Pelaez S.R.L." }],
+        },
+        meta: { ...emptyPartnerOverviewPayload().meta, role_key: "admin" },
+      }),
+    });
+    render(<PartnerFilters />, { wrapper: createWrapper() });
+
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
+    const selector = screen.getByRole("combobox", { name: "dashboard.socio.filters.society" });
+    expect(selector).toHaveTextContent("Ruizmier Pelaez S.R.L.");
+    fireEvent.keyDown(selector, { key: "Enter" });
+    expect(screen.getByRole("option", { name: "Ruizmier Pelaez S.R.L." })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "dashboard.socio.filters.societyBoth" })).not.toBeInTheDocument();
+  });
+
   it("PT1: isLoading -> skeleton con 5 tarjetas KPI", () => {
     mockUsePartnerOverview.mockReturnValue({ isLoading: true, isError: false, data: undefined });
     render(<PartnerTab />, { wrapper: createWrapper() });

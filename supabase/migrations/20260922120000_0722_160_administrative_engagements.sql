@@ -11,9 +11,10 @@ BEGIN
   -- antes de resolver los clientes internos contra ellas.
   INSERT INTO public.society (name, is_active) VALUES
     ('Ruizmier Pelaez S.R.L.', true),
-    ('Ruizmier Jauregui S.R.L.', true)
+    ('Ruizmier Jauregui S.R.L.', false)
   ON CONFLICT (name) DO UPDATE
-    SET is_active = true;
+    SET is_active = CASE WHEN society.name = 'Ruizmier Pelaez S.R.L.' THEN true
+                         ELSE society.is_active OR EXCLUDED.is_active END;
 
   -- Corrección de la primera versión de 0722-160: "Juaregui" fue un error
   -- ortográfico. Se conserva la fila antigua (no se borra: staff/engagements

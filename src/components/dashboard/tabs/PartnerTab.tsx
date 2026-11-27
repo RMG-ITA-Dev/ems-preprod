@@ -426,14 +426,16 @@ export function PartnerFilters() {
 
       {showSocietyFilter && (
         <Select
-          value={selectedSocietyId ?? "__both__"}
+          value={filters.societies.length === 1 ? filters.societies[0].society_id : selectedSocietyId ?? "__both__"}
           onValueChange={(v) => setSelectedSocietyId(v === "__both__" ? null : v)}
         >
-          <SelectTrigger className="h-9 w-[220px] bg-card/80 backdrop-blur-sm">
+          <SelectTrigger aria-label={t("dashboard.socio.filters.society")} className="h-9 w-[220px] bg-card/80 backdrop-blur-sm">
             <SelectValue placeholder={t("dashboard.socio.filters.society")} />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="__both__">{t("dashboard.socio.filters.societyBoth")}</SelectItem>
+            {filters.societies.length !== 1 && (
+              <SelectItem value="__both__">{t("dashboard.socio.filters.societyBoth")}</SelectItem>
+            )}
             {filters.societies.map((s) => (
               <SelectItem key={s.society_id} value={s.society_id}>
                 {s.name}

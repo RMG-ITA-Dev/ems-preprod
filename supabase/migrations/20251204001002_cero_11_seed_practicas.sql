@@ -7,15 +7,16 @@
 -- 1. Practicas (8) — códigos 0-7. Firmwide no tiene categorías propias, por eso
 -- allows_rates_activities queda en false para ella; las 7 restantes sí ofrecen tarifas y
 -- actividades (categories/activity_codes sembradas más abajo), por eso true.
+-- Baja Jauregui (26/11/2026, D-8): las prácticas 2–7 quedan inactivas.
 INSERT INTO public.practicas (code, name, abbreviation, allows_rates_activities, is_active) VALUES
   (0, 'Firmwide',                    'FIR', false, true),
   (1, 'Auditoría',                   'AUD', true,  true),
-  (2, 'Compliance',                  'COM', true,  true),
-  (3, 'Tax & Advisory',              'TAX', true,  true),
-  (4, 'Precios de Transferencias',   'PTR', true,  true),
-  (5, 'M&A',                         'MYA', true,  true),
-  (6, 'Legal',                       'LEG', true,  true),
-  (7, 'Growth & Strategy',           'GYS', true,  true)
+  (2, 'Compliance',                  'COM', true,  false),
+  (3, 'Tax & Advisory',              'TAX', true,  false),
+  (4, 'Precios de Transferencias',   'PTR', true,  false),
+  (5, 'M&A',                         'MYA', true,  false),
+  (6, 'Legal',                       'LEG', true,  false),
+  (7, 'Growth & Strategy',           'GYS', true,  false)
 ON CONFLICT (code) DO NOTHING;
 
 -- 2. Categories (61) — AUD 15 + COM 8 + TAX 8 + PTR 8 + MYA 8 + LEG 6 + GYS 8. Firmwide sin

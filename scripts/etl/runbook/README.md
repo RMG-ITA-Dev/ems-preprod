@@ -202,3 +202,29 @@ El contrato `legacy-agreed-total-v1` usa `legacy_fee_bob` para OT BOB y `legacy_
 La simulación aislada de las entradas y el preparador reales cubrió 155 OT y 414 cuotas: cero diferencias frente al total original; los 155 ajustes son representables. Hay 317 cuotas distintas de la simulación anterior con gastos, incluidas 20 de 27 marcadas facturadas (en cinco COT); frente a los importes del ensayo v3b cambian 329. Sus importes en v3b fueron calculados por el ETL anterior, no son comprobantes de factura. Las 27 marcas proceden del texto de PlanPago; el extracto no contiene un importe individual acreditado. Obtener y revisar comprobantes si existen antes del ensayo; si revelan un conflicto, decidirlo antes de cambiar hechos históricos. No se alteraron los datos existentes.
 
 Usar solo tras orden expresa para un nuevo ensayo la configuración local privada `fase3.local-v6-total-legacy.config.json`, con un `run-id` y journals nuevos, y el manifiesto `TimeControlDB_20261106_1600_d41_legacy_total_v1`. Mantener el origen `TimeControlDB_20261106_1600`, D41 Parte I, notas del plan, fechas y contratos anteriores. No ejecutar cargas ni L9 sobre v3b y no registrar baseline. Los resultados son simulación y pruebas aisladas, no validación de una carga completa.
+
+## Paso 90 — Baja Jauregui
+
+El paso se ejecuta a mano, fuera de `run.sh`. La secuencia es réplica local → Test → producción. Cada ambiente requiere orden explícita de Marcelo. La etapa 0 ya dejó un respaldo de archivo restaurado en un contenedor aparte y detenido.
+
+Use Git Bash y el mismo `--env` y `--run-id` para los tres modos de la corrida autorizada.
+
+~~~bash
+bash scripts/etl/runbook/90-baja-jauregui.sh --env <local|test|production> --run-id <id> --mode preflight
+bash scripts/etl/runbook/90-baja-jauregui.sh --env <local|test|production> --run-id <id> --mode rehearse
+bash scripts/etl/runbook/90-baja-jauregui.sh --env <local|test|production> --run-id <id> --mode apply
+~~~
+
+1. **Preflight.** Lee el destino con una transacción de solo lectura, muestra medidas y pide `APRUEBO jauregui <12 hex del SHA-256 del CSV>`. Revise `bugs/jauregui/personas_baja.csv`, la lista local de 33 bajas y ocho personas que pasan a Auditoría/Pelaez. El manifiesto con UUID, huellas y medidas queda en `$STATE_BASE_POSIX/jauregui/manifest.json`, fuera de Git.
+2. **Rehearse.** Vuelve a pedir la aprobación del CSV, congela el inventario bajo bloqueo, ejecuta la transacción y termina con `ROLLBACK`. Revise cualquier excepción. Un ensayo exitoso registra el SHA del inventario y del código de SQL.
+3. **Apply.** Requiere el ensayo exitoso de la misma corrida con el mismo CSV, código e inventario, vuelve a pedir la aprobación del CSV y exige además `COMMIT jauregui <12 hex del SHA-256 de 90-baja-jauregui.sql>`. Ejecute el checklist de `bugs/jauregui/plan_v2.md §12` tras confirmar.
+
+En **Test**, el destino debe coincidir con el project-ref de Test. El ensayo y apply requieren la frase de ventana `VENTANA <ref>`. Se recomienda un dump restaurable.
+
+En **producción**, use el Session pooler de producción, el código promovido con CI verde, la frase `PRODUCCION <ref> <AAAA-MM-DD> <run-id>`, los crones `notif-%` pausados y un dump custom verificable de las últimas 48 h que incluya `auth`. El paso valida estos requisitos y usa la ruta del dump suministrada por el operador.
+
+D-25 cubre únicamente cuotas de honorarios de las OT de Jauregui, con 216 `Pending` y 27 `Invoiced` esperadas. El guard de borrado de cuotas y los otros tres triggers aprobados se rearman dentro de la misma transacción. Si falla otro guard, detenga la etapa y registre el error. Fondos, gastos, reembolsos, correos pendientes para destinatarios conservados y referencias de personal fuera del conjunto aprobado bloquean la corrida. El inventario informa contratos, enlaces de notificaciones, eventos de cartera y descuadres previos de horas.
+
+Si se pierde la respuesta del `COMMIT`, ejecute nuevamente `preflight`. «Ya aplicado» indica que el destino observado quedó sin encargos ni personal de Jauregui y con sus catálogos inactivos. Si el preflight aún muestra los 148 encargos y el resto del inventario coincide, revise la evidencia antes de reintentar. Un estado intermedio exige revisión.
+
+F3, la conciliación del paso 50 y las huellas históricas del ETL dejan de aplicar a Jauregui tras la baja. Para recuperar datos, use el procedimiento de restauración del ambiente con una orden explícita. Los objetos de Storage quedan fuera de la baja.

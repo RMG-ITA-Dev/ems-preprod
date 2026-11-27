@@ -221,7 +221,9 @@ rb_setup_env() {
     # El contenedor Kong de este stack publica la API en 55321, no en el 54321 que anuncia el status.
     SUPABASE_URL="${LOCAL_API_URL:-$(node -e 'try{console.log(JSON.parse(require("fs").readFileSync("scripts/etl/fase1.local.config.json","utf8")).supabaseUrl)}catch{console.log("http://127.0.0.1:55321")}')}"
     export SUPABASE_URL SUPABASE_ANON_KEY="$ANON_KEY" SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" DB_URL
-    export PGHOST=127.0.0.1 PGPORT=54322 PGUSER=postgres PGPASSWORD=postgres PGDATABASE=postgres
+    # LOCAL_PGPORT (opcional): apunta el ensayo local a otra base en 127.0.0.1, p. ej. un clon del respaldo de producción (baja Jauregui). Por defecto, el stack de Supabase.
+    [[ "${LOCAL_PGPORT:-54322}" =~ ^[0-9]{4,5}$ ]] || rb_die "LOCAL_PGPORT debe ser un puerto numérico"
+    export PGHOST=127.0.0.1 PGPORT="${LOCAL_PGPORT:-54322}" PGUSER=postgres PGPASSWORD=postgres PGDATABASE=postgres
     export ETL_F1_SIGNUP_CLOSED=1 ETL_F1_WINDOW_CONFIRMED=local ETL_F2_WINDOW_CONFIRMED=local ETL_F3_WINDOW_CONFIRMED=local
   else
     local envfile other_ref label vetoed_list
