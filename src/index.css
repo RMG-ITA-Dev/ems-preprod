@@ -201,6 +201,12 @@
     @apply border-border;
   }
 
+  /* AppHeader es sticky (h-16): Tab, anclas y scrollIntoView dejan el elemento debajo de él,
+     no tapado (WCAG 2.4.11). */
+  html {
+    scroll-padding-top: 4rem;
+  }
+
   body {
     @apply bg-background text-foreground font-sans antialiased;
     font-family: var(--app-font), system-ui, sans-serif;

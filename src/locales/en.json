@@ -20,6 +20,7 @@
   },
   "common": {
     "user": "User",
+    "backToTop": "Back to top",
     "more": "More",
     "menu": "Menu",
     "save": "Save",
