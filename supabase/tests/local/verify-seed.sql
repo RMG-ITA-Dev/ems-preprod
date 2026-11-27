@@ -60,8 +60,9 @@ BEGIN
   -- 1. Conteos por catálogo (plan §4.2) y contenido exacto de los definitivos de ETL fase 1.
   SELECT count(*) INTO n FROM public.society;
   IF n <> 2 THEN RAISE EXCEPTION 'FAIL — society: esperado 2, encontrado %', n; END IF;
-  IF (SELECT count(*) FROM public.society WHERE name IN ('Ruizmier Pelaez S.R.L.', 'Ruizmier Jauregui S.R.L.') AND is_active) <> 2 THEN
-    RAISE EXCEPTION 'FAIL — society: deben ser exactamente las dos sociedades canónicas, activas';
+  IF NOT EXISTS (SELECT FROM public.society WHERE name = 'Ruizmier Pelaez S.R.L.' AND is_active)
+     OR NOT EXISTS (SELECT FROM public.society WHERE name = 'Ruizmier Jauregui S.R.L.' AND NOT is_active) THEN
+    RAISE EXCEPTION 'FAIL — society: se espera Pelaez activa y Jauregui inactiva';
   END IF;
   RAISE NOTICE 'PASS — society: 2 filas canónicas (Pelaez y Jauregui)';
 
@@ -122,7 +123,11 @@ BEGIN
 
   SELECT count(*) INTO n FROM public.practicas;
   IF n <> 8 THEN RAISE EXCEPTION 'FAIL — practicas: esperado 8, encontrado %', n; END IF;
-  RAISE NOTICE 'PASS — practicas: 8 filas';
+  IF (SELECT count(*) FROM public.practicas WHERE code IN (0, 1) AND is_active) <> 2
+     OR (SELECT count(*) FROM public.practicas WHERE code BETWEEN 2 AND 7 AND NOT is_active) <> 6 THEN
+    RAISE EXCEPTION 'FAIL — practicas: se esperan 0 y 1 activas y 2–7 inactivas';
+  END IF;
+  RAISE NOTICE 'PASS — practicas: 8 filas con los estados esperados';
 
   SELECT count(*) INTO n FROM public.categories;
   IF n <> 61 THEN RAISE EXCEPTION 'FAIL — categories: esperado 61, encontrado %', n; END IF;

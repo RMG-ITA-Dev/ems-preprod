@@ -62,6 +62,7 @@ vi.mock("@/hooks/useEmsData", () => ({
     ],
   }),
   useCategories: () => ({ data: [{ category_id: "cat-1", category_name: "Socio" }] }),
+  useServices: () => ({ data: [] }),
 }));
 
 import Staff from "@/pages/Staff";

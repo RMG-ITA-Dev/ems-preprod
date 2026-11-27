@@ -613,7 +613,11 @@ echo "$AJUSTE_CONCURRENCY_OUT"
 # NO_COLOR=1 arriba lo evita y aquí además se quitan los escapes por si otra herramienta los reinyecta (FORCE_COLOR).
 AJUSTE_CONCURRENCY_PLAIN="$(sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' <<<"$AJUSTE_CONCURRENCY_OUT")"
 if ! grep -Eq 'Tests +[0-9]+ passed' <<<"$AJUSTE_CONCURRENCY_PLAIN" || grep -Eq 'Tests .*skipped' <<<"$AJUSTE_CONCURRENCY_PLAIN"; then echo "FAIL: la prueba de concurrencia del ajuste contractual no corrió (omitida o sin resultados)" >&2; exit 1; fi
-# Prueba de humo del adaptador SQL de la consola. Confirma su fixture (COMMIT) para que Node lo vea, por eso va el ÚLTIMO.
+# Prueba de humo del adaptador SQL de la consola. Confirma su fixture (COMMIT) para que Node lo vea, por eso va al final.
 assert_suite supabase/tests/etl-f3-d41-adapter.sql 'ETL F3 D41 ADAPTER: ALL CHECKS PASSED'
+
+# Primero se completan las suites de regresión. Esta suite confirma su propio fixture y la
+# baja sintética en la base desechable para probar el reintento tras un COMMIT.
+assert_suite supabase/tests/runbook-90-baja-jauregui.sql 'RUNBOOK 90 JAUREGUI: ALL CHECKS PASSED'
 
 echo "OK: set consolidado (cero_01..cero_06) + migraciones incrementales, 0722-160 y notificaciones/correos aplicadas sobre base scratch; las suites de RLS/RPC/schema-convergence/trigger y la contractual ETL fase 1 pasaron"

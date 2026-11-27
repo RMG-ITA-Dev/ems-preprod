@@ -207,7 +207,7 @@ export function TaxonomyForm({ open, onOpenChange, taxonomy, usedCodes }: Taxono
                       </FormControl>
                       <SelectContent>
                         <SelectItem value={GLOBAL_SERVICE_VALUE}>{t("taxonomy.global")}</SelectItem>
-                        {(allServices ?? []).map((s) => (
+                        {(allServices ?? []).filter((s) => s.is_active || s.practica_id === field.value).map((s) => (
                           <SelectItem key={s.practica_id} value={s.practica_id}>
                             {s.name}
                           </SelectItem>

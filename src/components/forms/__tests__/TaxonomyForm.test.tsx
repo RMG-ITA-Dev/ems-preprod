@@ -1,6 +1,6 @@
 import React from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@/test/utils";
+import { fireEvent, render, screen, waitFor } from "@/test/utils";
 import userEvent from "@testing-library/user-event";
 
 // Radix UI Sheet uses ResizeObserver internally
@@ -10,6 +10,7 @@ class MockResizeObserver {
   disconnect() {}
 }
 (globalThis as any).ResizeObserver = MockResizeObserver;
+Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
 
 /**
  * 0602-136: TaxonomyForm
@@ -25,7 +26,13 @@ vi.mock("react-i18next", () => ({
 }));
 
 vi.mock("@/hooks/useEmsData", () => ({
-  useServices: () => ({ data: [] }),
+  useServices: () => ({
+    data: [
+      { practica_id: "aud", name: "Auditoría", is_active: true },
+      { practica_id: "com", name: "Compliance", is_active: false },
+      { practica_id: "tax", name: "Tax & Advisory", is_active: false },
+    ],
+  }),
 }));
 
 const updateMutateAsync = vi.hoisted(() => vi.fn());
@@ -141,5 +148,23 @@ describe("TaxonomyForm — service selector (0602-136)", () => {
   it("defaults to Global when creating a new taxonomy", () => {
     render(<TaxonomyForm open={true} onOpenChange={vi.fn()} taxonomy={null} usedCodes={usedCodes} />);
     expect(screen.getAllByText("taxonomy.global").length).toBeGreaterThan(0);
+  });
+
+  it("offers active practices when creating a service", () => {
+    render(<TaxonomyForm open onOpenChange={vi.fn()} taxonomy={null} usedCodes={usedCodes} />);
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "taxonomy.service" }), { key: "Enter" });
+
+    expect(screen.getByRole("option", { name: "Auditoría" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "Compliance" })).not.toBeInTheDocument();
+  });
+
+  it("keeps the current inactive practice available when editing", () => {
+    render(<TaxonomyForm open onOpenChange={vi.fn()} taxonomy={{ ...editTaxonomy, practica_id: "com" }} usedCodes={usedCodes} />);
+    const selector = screen.getByRole("combobox", { name: "taxonomy.service" });
+    expect(selector).toHaveTextContent("Compliance");
+    fireEvent.keyDown(selector, { key: "Enter" });
+
+    expect(screen.getByRole("option", { name: "Compliance" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "Tax & Advisory" })).not.toBeInTheDocument();
   });
 });

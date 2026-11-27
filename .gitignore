@@ -37,6 +37,7 @@ supabase/functions/.env.*
 *.sw?
 bugs/*
 work/*
+outputs/*
 
 # Claude Code session artifacts
 .claude/scheduled_tasks.lock

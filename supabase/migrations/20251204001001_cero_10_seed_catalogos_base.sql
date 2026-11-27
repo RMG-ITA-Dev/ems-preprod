@@ -9,9 +9,10 @@
 -- migración no pasa al set consolidado (plan §2.1: cero datos fuera de Fase 4).
 -- 2026-09-17: corrige el nombre de la segunda sociedad -- "Juaregui" (u antes de la
 -- a) era un typo de transposición; el nombre correcto es "Jauregui", sin tilde.
+-- Baja Jauregui (26/11/2026, D-10): conserva la sociedad histórica inactiva.
 INSERT INTO public.society (name, is_active) VALUES
   ('Ruizmier Pelaez S.R.L.',   true),
-  ('Ruizmier Jauregui S.R.L.', true)
+  ('Ruizmier Jauregui S.R.L.', false)
 ON CONFLICT (name) DO NOTHING;
 
 -- 2. Industrias (public.industries) — 32 filas de ETL 01 (26 activas, 6 inactivas), que SUSTITUYEN

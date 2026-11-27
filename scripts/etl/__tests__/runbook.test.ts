@@ -14,9 +14,11 @@ const fnText = (fn: string) => { const lib = read("lib.sh").replace(/\r\n/g, "\n
 const hasBash = (() => { try { execFileSync("bash", ["-c", "true"], { stdio: "ignore" }); return true; } catch { return false; } })();
 
 describe("runbook ETL F1→F3: guardas estáticas", () => {
-  it("existen los pasos 00–55 y 60–85 del ajuste, la biblioteca y el orquestador", () => {
+  it("existen los pasos 00–85, la baja manual 90, la biblioteca y el orquestador", () => {
     expect(scripts).toEqual(["00-preflight.sh", "10-reset.sh", "11-recover-reset.sh", "15-crones.sh", "20-f1.sh", "30-f2.sh", "35-bajas.sh", "40-f3.sh", "50-reconcile.sh", "55-asignaciones.sh",
-      "60-ajuste-preflight.sh", "65-ajuste-honorarios.sh", "70-ajuste-plan.sh", "75-ajuste-cobranza.sh", "80-ajuste-reprogramacion.sh", "85-ajuste-cierre.sh", "lib.sh", "run.sh"]);
+      "60-ajuste-preflight.sh", "65-ajuste-honorarios.sh", "70-ajuste-plan.sh", "75-ajuste-cobranza.sh", "80-ajuste-reprogramacion.sh", "85-ajuste-cierre.sh",
+      "90-baja-jauregui.sh", "lib.sh", "run.sh"]);
+    expect(read("run.sh")).not.toMatch(/\b90\b|baja-jauregui/);
   });
   it.skipIf(!hasBash)("todos los scripts pasan bash -n", () => {
     for (const name of scripts) expect(() => execFileSync("bash", ["-n", path.join(dir, name)], { stdio: "pipe" }), name).not.toThrow();

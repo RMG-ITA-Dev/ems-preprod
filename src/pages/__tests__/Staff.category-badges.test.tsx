@@ -77,6 +77,7 @@ const { staffRows } = vi.hoisted(() => {
 vi.mock("@/hooks/useEmsData", () => ({
   useStaffFull: () => ({ data: staffRows, isLoading: false }),
   useEngagements: () => ({ data: [] }),
+  useServices: () => ({ data: [] }),
   useCategories: () => ({
     data: [
       { category_id: "cat-Socio", category_name: "Socio" },
