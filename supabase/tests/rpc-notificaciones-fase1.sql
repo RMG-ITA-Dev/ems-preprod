@@ -4600,6 +4600,24 @@ BEGIN
   END IF;
   RAISE NOTICE 'PASS - el aviso de staffing sigue llegando a los tres gerentes';
 
+  -- 19.e El informativo de envio de boleta (quien cargo horas en el encargo) es del socio y del gerente general:
+  -- los gerentes especialistas quedan fuera. Se escribe con triggers apagados, como en el Grupo 0.
+  EXECUTE 'SET LOCAL session_replication_role = replica';
+  INSERT INTO public.time_entries (staff_id, engagement_id, activity_id, date_worked, hours_logged, period_id, is_forecast)
+  VALUES ('59f00000-0000-4000-8000-000000000001', v_eng, '79f00000-0000-4000-8000-000000000001',
+          (date_trunc('week', CURRENT_DATE)::date - 14), 8, '79f00000-0000-4000-8000-0000000000f1', false);
+  EXECUTE 'SET LOCAL session_replication_role = origin';
+
+  IF NOT EXISTS (SELECT 1 FROM public.notif_timesheet_period_leads('79f00000-0000-4000-8000-0000000000f1') WHERE staff_id = c_mgr)
+     OR NOT EXISTS (SELECT 1 FROM public.notif_timesheet_period_leads('79f00000-0000-4000-8000-0000000000f1') WHERE staff_id = c_part) THEN
+    RAISE EXCEPTION 'TEST FAIL - el informativo de boleta debe llegar al gerente general y al socio';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.notif_timesheet_period_leads('79f00000-0000-4000-8000-0000000000f1')
+              WHERE staff_id IN (c_ita, c_tax)) THEN
+    RAISE EXCEPTION 'TEST FAIL - un gerente especialista recibe el informativo de quien cargo horas en el encargo';
+  END IF;
+  RAISE NOTICE 'PASS - el informativo de boleta es del socio y el gerente general, no de los especialistas';
+
   RAISE NOTICE 'NOTIFICACIONES FASE 1: ALL CHECKS PASSED (rolled back)';
 END $$;
 

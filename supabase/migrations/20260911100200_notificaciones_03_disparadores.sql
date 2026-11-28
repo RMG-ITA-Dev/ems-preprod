@@ -439,8 +439,7 @@ CREATE FUNCTION public.notif_engagement_managers(p_engagement_id uuid)
     AS $BODY$
   -- 2026-11-27: SOLO el gerente general. Los Gerentes ESPECIALISTA ITA/TAX no reciben los avisos de aprobación de
   -- OT ni los del plan de pagos (decisión del operador: solo le deben llegar al gerente y al socio del encargo).
-  -- Los dos avisos que sí son de los tres gerentes (staffing del encargo y envío de boleta) usan
-  -- notif_engagement_managers_all().
+  -- El aviso que sí es de los tres gerentes (staffing del encargo) usa notif_engagement_managers_all().
   -- 1110-220 (plan_v5 §6.7): en un no-Cliente manager_id es el "Aprobador de horas", no el Gerente: no recibe los avisos
   -- gerenciales (OT, plan de pagos). Sus avisos son los de horas (get_timesheet_approvers) y los de Fondos
   -- (fund_request_work_orders.manager_staff_id). La gestión es del Talento Humano que lo creó, que ocupa ese lugar aquí.
@@ -451,7 +450,7 @@ CREATE FUNCTION public.notif_engagement_managers(p_engagement_id uuid)
 $BODY$;
 
 COMMENT ON FUNCTION public.notif_engagement_managers(uuid) IS
-  'Alcance `assigned` de la banda gerencial de un encargo para los avisos de OT y plan de pagos: SOLO el gerente general (manager_id; en no-Cliente, el creador). Los especialistas ITA/TAX quedan fuera (2026-11-27); para los avisos que sí son de los tres gerentes existe notif_engagement_managers_all(). Lo usan los disparadores de notificación del módulo Órdenes de Trabajo.';
+  'Alcance `assigned` de la banda gerencial de un encargo para los avisos de OT y plan de pagos: SOLO el gerente general (manager_id; en no-Cliente, el creador). Los especialistas ITA/TAX quedan fuera (2026-11-27); para el aviso que sí es de los tres gerentes (staffing) existe notif_engagement_managers_all(). Lo usan los disparadores de notificación del módulo Órdenes de Trabajo.';
 
 DROP FUNCTION IF EXISTS public.notif_engagement_managers_all(uuid);
 
@@ -460,9 +459,9 @@ CREATE FUNCTION public.notif_engagement_managers_all(p_engagement_id uuid)
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'public'
     AS $BODY$
-  -- Los tres gerentes del encargo: el general y los dos especialistas. Solo para los avisos que de verdad son de los
-  -- tres: el cambio de staffing del encargo (notify_engagement_staffing_events) y el envío de boleta
-  -- (notif_timesheet_period_leads). Mismo criterio de no-Cliente que notif_engagement_managers().
+  -- Los tres gerentes del encargo: el general y los dos especialistas. Solo para el aviso que de verdad es de los tres:
+  -- el cambio de staffing del encargo (notify_engagement_staffing_events). Mismo criterio de no-Cliente que
+  -- notif_engagement_managers().
   SELECT s FROM (
     SELECT CASE WHEN COALESCE(e.funcion, 1) <> 1 THEN e.created_by_staff_id ELSE e.manager_id END AS s
       FROM public.engagements e WHERE e.engagement_id = p_engagement_id
@@ -474,7 +473,7 @@ CREATE FUNCTION public.notif_engagement_managers_all(p_engagement_id uuid)
 $BODY$;
 
 COMMENT ON FUNCTION public.notif_engagement_managers_all(uuid) IS
-  'Los tres gerentes de un encargo (general + especialistas ITA/TAX). Solo para avisos que de verdad son de los tres: staffing del encargo y envío de boleta. Los avisos de OT y plan de pagos usan notif_engagement_managers() (solo el general).';
+  'Los tres gerentes de un encargo (general + especialistas ITA/TAX). Solo para el aviso que de verdad es de los tres: el cambio de staffing del encargo. Los avisos de OT, plan de pagos y envío de boleta usan notif_engagement_managers() (solo el general).';
 
 -- ── Cobranzas Fase 3 (issue #352): aviso de reprogramación ───────────────────
 -- Lo llama reschedule_installment() en vez de un trigger, por una razón concreta: hay que
@@ -1801,13 +1800,15 @@ CREATE FUNCTION public.notif_timesheet_period_leads(p_period_id uuid)
       -- 1028-213: notif_engagement_partners ya no incluye al SQR; el aviso de envío de la boleta sí lo conserva.
       SELECT e.sqr_id FROM public.engagements e WHERE e.engagement_id = g.engagement_id
       UNION
-      SELECT staff_id FROM public.notif_engagement_managers_all(g.engagement_id)
+      -- 2026-11-27: solo el gerente general. Los gerentes especialistas ITA/TAX no reciben el informativo de quien
+      -- cargó horas en el encargo (decisión del operador: solo al gerente y al socio).
+      SELECT staff_id FROM public.notif_engagement_managers(g.engagement_id)
     ) r
    WHERE r.staff_id IS NOT NULL
 $BODY$;
 
 COMMENT ON FUNCTION public.notif_timesheet_period_leads(uuid) IS
-  'Conduccion (socio/SQR/gerentes) de los encargos con horas reales en un periodo de timesheet. Alcance `assigned` del aviso informativo de envio; excluye encargado_id, que la matriz no incluye en ese tipo.';
+  'Conduccion (socio/SQR/gerente general; los gerentes especialistas quedan fuera, 2026-11-27) de los encargos con horas reales en un periodo de timesheet. Alcance `assigned` del aviso informativo de envio; excluye encargado_id, que la matriz no incluye en ese tipo.';
 
 -- =====================================================================
 -- B) timesheet_periods — envío y retiro de la boleta
