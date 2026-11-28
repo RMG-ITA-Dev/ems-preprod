@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict psa4baDwIt4g6c9ZATYCfnLzSajssNeYhcGs1y3hNJhHRf3SebvNqfakaFQW4tb
+\restrict 9p5HHonevFNrybN3FOkKa7E5hzhx3oDtggg8NIZbbSuPhzIzGRg2QyncrLjeCCI
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.12 (Ubuntu 17.12-1.pgdg26.04+1)
@@ -12330,7 +12330,8 @@ CREATE FUNCTION public.notif_agg_wo_installment_overdue(p_staff_id uuid, p_scope
                i.status, i.agreed_invoice_date, i.current_invoice_date,
                i.agreed_payment_date, i.collection_payment_date) = 'overdue'
          AND (p_scope <> 'assigned'
-              OR p_staff_id IN (e.manager_id, e.specialist_it_id, e.specialist_tax_id))
+              -- 2026-11-27: solo el gerente general; los especialistas ITA/TAX ya no cuentan la mora del encargo.
+              OR p_staff_id = e.manager_id)
          -- Alcance por sociedad (2026-10-28): p_society_id NULL = sin limite; con valor, solo esa sociedad.
          AND (p_society_id IS NULL OR e.society_id = p_society_id)
     ) q;
@@ -12341,7 +12342,7 @@ $$;
 -- Name: FUNCTION notif_agg_wo_installment_overdue(p_staff_id uuid, p_scope text, p_society_id uuid); Type: COMMENT; Schema: public; Owner: -
 --
 
-COMMENT ON FUNCTION public.notif_agg_wo_installment_overdue(p_staff_id uuid, p_scope text, p_society_id uuid) IS 'Contador "Cuotas vencidas" (mora segun wo_installment_calendar_state: manual, o facturada y pasada su fecha de vencimiento vigente). Respeta el scope_key de la matriz: `assigned` limita a los encargos donde el staff es gerente (general o especialista); cualquier otro alcance cuenta toda la firma.';
+COMMENT ON FUNCTION public.notif_agg_wo_installment_overdue(p_staff_id uuid, p_scope text, p_society_id uuid) IS 'Contador "Cuotas vencidas" (mora segun wo_installment_calendar_state: manual, o facturada y pasada su fecha de vencimiento vigente). Respeta el scope_key de la matriz: `assigned` limita a los encargos donde el staff es el gerente general (los especialistas ITA/TAX ya no cuentan, 2026-11-27); cualquier otro alcance cuenta toda la firma.';
 
 
 --
@@ -12969,12 +12970,38 @@ CREATE FUNCTION public.notif_engagement_managers(p_engagement_id uuid) RETURNS T
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'public'
     AS $$
-  -- Los tres gerentes del encargo: el general y los dos especialistas. En la matriz las
-  -- columnas Gerente / Gerente ESPECIALISTA ITA / Gerente ESPECIALISTA TAX se mueven siempre
-  -- juntas, así que se resuelven juntas.
+  -- 2026-11-27: SOLO el gerente general. Los Gerentes ESPECIALISTA ITA/TAX no reciben los avisos de aprobación de
+  -- OT ni los del plan de pagos (decisión del operador: solo le deben llegar al gerente y al socio del encargo).
+  -- Los dos avisos que sí son de los tres gerentes (staffing del encargo y envío de boleta) usan
+  -- notif_engagement_managers_all().
   -- 1110-220 (plan_v5 §6.7): en un no-Cliente manager_id es el "Aprobador de horas", no el Gerente: no recibe los avisos
-  -- gerenciales (OT, plan de pagos, staffing). Sus avisos son los de horas (get_timesheet_approvers) y los de Fondos
+  -- gerenciales (OT, plan de pagos). Sus avisos son los de horas (get_timesheet_approvers) y los de Fondos
   -- (fund_request_work_orders.manager_staff_id). La gestión es del Talento Humano que lo creó, que ocupa ese lugar aquí.
+  SELECT CASE WHEN COALESCE(e.funcion, 1) <> 1 THEN e.created_by_staff_id ELSE e.manager_id END
+    FROM public.engagements e
+   WHERE e.engagement_id = p_engagement_id
+     AND CASE WHEN COALESCE(e.funcion, 1) <> 1 THEN e.created_by_staff_id ELSE e.manager_id END IS NOT NULL
+$$;
+
+
+--
+-- Name: FUNCTION notif_engagement_managers(p_engagement_id uuid); Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON FUNCTION public.notif_engagement_managers(p_engagement_id uuid) IS 'Alcance `assigned` de la banda gerencial de un encargo para los avisos de OT y plan de pagos: SOLO el gerente general (manager_id; en no-Cliente, el creador). Los especialistas ITA/TAX quedan fuera (2026-11-27); para los avisos que sí son de los tres gerentes existe notif_engagement_managers_all(). Lo usan los disparadores de notificación del módulo Órdenes de Trabajo.';
+
+
+--
+-- Name: notif_engagement_managers_all(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.notif_engagement_managers_all(p_engagement_id uuid) RETURNS TABLE(staff_id uuid)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+  -- Los tres gerentes del encargo: el general y los dos especialistas. Solo para los avisos que de verdad son de los
+  -- tres: el cambio de staffing del encargo (notify_engagement_staffing_events) y el envío de boleta
+  -- (notif_timesheet_period_leads). Mismo criterio de no-Cliente que notif_engagement_managers().
   SELECT s FROM (
     SELECT CASE WHEN COALESCE(e.funcion, 1) <> 1 THEN e.created_by_staff_id ELSE e.manager_id END AS s
       FROM public.engagements e WHERE e.engagement_id = p_engagement_id
@@ -12987,10 +13014,10 @@ $$;
 
 
 --
--- Name: FUNCTION notif_engagement_managers(p_engagement_id uuid); Type: COMMENT; Schema: public; Owner: -
+-- Name: FUNCTION notif_engagement_managers_all(p_engagement_id uuid); Type: COMMENT; Schema: public; Owner: -
 --
 
-COMMENT ON FUNCTION public.notif_engagement_managers(p_engagement_id uuid) IS 'Alcance `assigned` de la banda gerencial de un encargo: manager_id (en no-Cliente, 1110-220 plan_v5: el creador, no el Aprobador de horas) + specialist_it_id + specialist_tax_id. Lo usan los disparadores de notificación del módulo Órdenes de Trabajo.';
+COMMENT ON FUNCTION public.notif_engagement_managers_all(p_engagement_id uuid) IS 'Los tres gerentes de un encargo (general + especialistas ITA/TAX). Solo para avisos que de verdad son de los tres: staffing del encargo y envío de boleta. Los avisos de OT y plan de pagos usan notif_engagement_managers() (solo el general).';
 
 
 --
@@ -13621,7 +13648,7 @@ CREATE FUNCTION public.notif_timesheet_period_leads(p_period_id uuid) RETURNS TA
       -- 1028-213: notif_engagement_partners ya no incluye al SQR; el aviso de envío de la boleta sí lo conserva.
       SELECT e.sqr_id FROM public.engagements e WHERE e.engagement_id = g.engagement_id
       UNION
-      SELECT staff_id FROM public.notif_engagement_managers(g.engagement_id)
+      SELECT staff_id FROM public.notif_engagement_managers_all(g.engagement_id)
     ) r
    WHERE r.staff_id IS NOT NULL
 $$;
@@ -14368,7 +14395,7 @@ BEGIN
               v_base || jsonb_build_object('context',
                 CASE WHEN v_es_alta THEN 'assigned' ELSE 'unassigned' END));
 
-    FOR v_rec IN SELECT staff_id FROM public.notif_engagement_managers(v_eng)
+    FOR v_rec IN SELECT staff_id FROM public.notif_engagement_managers_all(v_eng)
     LOOP
       -- Al propio afectado no se le manda dos veces si además es gerente del encargo.
       IF v_rec.staff_id IS DISTINCT FROM v_staff THEN
@@ -26983,22 +27010,6 @@ PARTITION BY RANGE (inserted_at);
 
 
 --
--- Name: messages_2026_11_25; Type: TABLE; Schema: realtime; Owner: -
---
-
-CREATE TABLE realtime.messages_2026_11_25 (
-    topic text NOT NULL,
-    extension text NOT NULL,
-    payload jsonb,
-    event text,
-    private boolean DEFAULT false,
-    updated_at timestamp without time zone DEFAULT now() NOT NULL,
-    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
-    id uuid DEFAULT gen_random_uuid() NOT NULL
-);
-
-
---
 -- Name: messages_2026_11_26; Type: TABLE; Schema: realtime; Owner: -
 --
 
@@ -27051,6 +27062,38 @@ CREATE TABLE realtime.messages_2026_11_28 (
 --
 
 CREATE TABLE realtime.messages_2026_11_29 (
+    topic text NOT NULL,
+    extension text NOT NULL,
+    payload jsonb,
+    event text,
+    private boolean DEFAULT false,
+    updated_at timestamp without time zone DEFAULT now() NOT NULL,
+    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL
+);
+
+
+--
+-- Name: messages_2026_11_30; Type: TABLE; Schema: realtime; Owner: -
+--
+
+CREATE TABLE realtime.messages_2026_11_30 (
+    topic text NOT NULL,
+    extension text NOT NULL,
+    payload jsonb,
+    event text,
+    private boolean DEFAULT false,
+    updated_at timestamp without time zone DEFAULT now() NOT NULL,
+    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL
+);
+
+
+--
+-- Name: messages_2026_12_01; Type: TABLE; Schema: realtime; Owner: -
+--
+
+CREATE TABLE realtime.messages_2026_12_01 (
     topic text NOT NULL,
     extension text NOT NULL,
     payload jsonb,
@@ -27343,13 +27386,6 @@ CREATE TABLE supabase_migrations.schema_migrations (
 
 
 --
--- Name: messages_2026_11_25; Type: TABLE ATTACH; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_11_25 FOR VALUES FROM ('2026-11-25 00:00:00') TO ('2026-11-26 00:00:00');
-
-
---
 -- Name: messages_2026_11_26; Type: TABLE ATTACH; Schema: realtime; Owner: -
 --
 
@@ -27375,6 +27411,20 @@ ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_11_28
 --
 
 ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_11_29 FOR VALUES FROM ('2026-11-29 00:00:00') TO ('2026-11-30 00:00:00');
+
+
+--
+-- Name: messages_2026_11_30; Type: TABLE ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_11_30 FOR VALUES FROM ('2026-11-30 00:00:00') TO ('2026-12-01 00:00:00');
+
+
+--
+-- Name: messages_2026_12_01; Type: TABLE ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_01 FOR VALUES FROM ('2026-12-01 00:00:00') TO ('2026-12-02 00:00:00');
 
 
 --
@@ -28344,14 +28394,6 @@ ALTER TABLE ONLY realtime.messages
 
 
 --
--- Name: messages_2026_11_25 messages_2026_11_25_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages_2026_11_25
-    ADD CONSTRAINT messages_2026_11_25_pkey PRIMARY KEY (id, inserted_at);
-
-
---
 -- Name: messages_2026_11_26 messages_2026_11_26_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
 --
 
@@ -28381,6 +28423,22 @@ ALTER TABLE ONLY realtime.messages_2026_11_28
 
 ALTER TABLE ONLY realtime.messages_2026_11_29
     ADD CONSTRAINT messages_2026_11_29_pkey PRIMARY KEY (id, inserted_at);
+
+
+--
+-- Name: messages_2026_11_30 messages_2026_11_30_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages_2026_11_30
+    ADD CONSTRAINT messages_2026_11_30_pkey PRIMARY KEY (id, inserted_at);
+
+
+--
+-- Name: messages_2026_12_01 messages_2026_12_01_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages_2026_12_01
+    ADD CONSTRAINT messages_2026_12_01_pkey PRIMARY KEY (id, inserted_at);
 
 
 --
@@ -29513,13 +29571,6 @@ CREATE INDEX messages_inserted_at_topic_index ON ONLY realtime.messages USING bt
 
 
 --
--- Name: messages_2026_11_25_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
---
-
-CREATE INDEX messages_2026_11_25_inserted_at_topic_idx ON realtime.messages_2026_11_25 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
-
-
---
 -- Name: messages_2026_11_26_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
 --
 
@@ -29545,6 +29596,20 @@ CREATE INDEX messages_2026_11_28_inserted_at_topic_idx ON realtime.messages_2026
 --
 
 CREATE INDEX messages_2026_11_29_inserted_at_topic_idx ON realtime.messages_2026_11_29 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
+
+
+--
+-- Name: messages_2026_11_30_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
+--
+
+CREATE INDEX messages_2026_11_30_inserted_at_topic_idx ON realtime.messages_2026_11_30 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
+
+
+--
+-- Name: messages_2026_12_01_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
+--
+
+CREATE INDEX messages_2026_12_01_inserted_at_topic_idx ON realtime.messages_2026_12_01 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
 
 
 --
@@ -29646,20 +29711,6 @@ CREATE INDEX supabase_functions_hooks_request_id_idx ON supabase_functions.hooks
 
 
 --
--- Name: messages_2026_11_25_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_11_25_inserted_at_topic_idx;
-
-
---
--- Name: messages_2026_11_25_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_11_25_pkey;
-
-
---
 -- Name: messages_2026_11_26_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
 --
 
@@ -29713,6 +29764,34 @@ ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.
 --
 
 ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_11_29_pkey;
+
+
+--
+-- Name: messages_2026_11_30_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_11_30_inserted_at_topic_idx;
+
+
+--
+-- Name: messages_2026_11_30_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_11_30_pkey;
+
+
+--
+-- Name: messages_2026_12_01_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_01_inserted_at_topic_idx;
+
+
+--
+-- Name: messages_2026_12_01_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_01_pkey;
 
 
 --
@@ -34149,5 +34228,5 @@ CREATE EVENT TRIGGER pgrst_drop_watch ON sql_drop
 -- PostgreSQL database dump complete
 --
 
-\unrestrict psa4baDwIt4g6c9ZATYCfnLzSajssNeYhcGs1y3hNJhHRf3SebvNqfakaFQW4tb
+\unrestrict 9p5HHonevFNrybN3FOkKa7E5hzhx3oDtggg8NIZbbSuPhzIzGRg2QyncrLjeCCI
 
