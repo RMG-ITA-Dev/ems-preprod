@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict 9p5HHonevFNrybN3FOkKa7E5hzhx3oDtggg8NIZbbSuPhzIzGRg2QyncrLjeCCI
+\restrict BuBQnno3GGeR8nJaxIvJAbbJguXmLFTUGLFT0uhsSf9uMzlbkc5L8IKITSkclWU
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.12 (Ubuntu 17.12-1.pgdg26.04+1)
@@ -27010,22 +27010,6 @@ PARTITION BY RANGE (inserted_at);
 
 
 --
--- Name: messages_2026_11_26; Type: TABLE; Schema: realtime; Owner: -
---
-
-CREATE TABLE realtime.messages_2026_11_26 (
-    topic text NOT NULL,
-    extension text NOT NULL,
-    payload jsonb,
-    event text,
-    private boolean DEFAULT false,
-    updated_at timestamp without time zone DEFAULT now() NOT NULL,
-    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
-    id uuid DEFAULT gen_random_uuid() NOT NULL
-);
-
-
---
 -- Name: messages_2026_11_27; Type: TABLE; Schema: realtime; Owner: -
 --
 
@@ -27383,13 +27367,6 @@ CREATE TABLE supabase_migrations.schema_migrations (
     statements text[],
     name text
 );
-
-
---
--- Name: messages_2026_11_26; Type: TABLE ATTACH; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_11_26 FOR VALUES FROM ('2026-11-26 00:00:00') TO ('2026-11-27 00:00:00');
 
 
 --
@@ -28391,14 +28368,6 @@ ALTER TABLE ONLY public.work_orders
 
 ALTER TABLE ONLY realtime.messages
     ADD CONSTRAINT messages_pkey PRIMARY KEY (id, inserted_at);
-
-
---
--- Name: messages_2026_11_26 messages_2026_11_26_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages_2026_11_26
-    ADD CONSTRAINT messages_2026_11_26_pkey PRIMARY KEY (id, inserted_at);
 
 
 --
@@ -29571,13 +29540,6 @@ CREATE INDEX messages_inserted_at_topic_index ON ONLY realtime.messages USING bt
 
 
 --
--- Name: messages_2026_11_26_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
---
-
-CREATE INDEX messages_2026_11_26_inserted_at_topic_idx ON realtime.messages_2026_11_26 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
-
-
---
 -- Name: messages_2026_11_27_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
 --
 
@@ -29708,20 +29670,6 @@ CREATE INDEX supabase_functions_hooks_h_table_id_h_name_idx ON supabase_function
 --
 
 CREATE INDEX supabase_functions_hooks_request_id_idx ON supabase_functions.hooks USING btree (request_id);
-
-
---
--- Name: messages_2026_11_26_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_11_26_inserted_at_topic_idx;
-
-
---
--- Name: messages_2026_11_26_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_11_26_pkey;
 
 
 --
@@ -34228,5 +34176,5 @@ CREATE EVENT TRIGGER pgrst_drop_watch ON sql_drop
 -- PostgreSQL database dump complete
 --
 
-\unrestrict 9p5HHonevFNrybN3FOkKa7E5hzhx3oDtggg8NIZbbSuPhzIzGRg2QyncrLjeCCI
+\unrestrict BuBQnno3GGeR8nJaxIvJAbbJguXmLFTUGLFT0uhsSf9uMzlbkc5L8IKITSkclWU
 
