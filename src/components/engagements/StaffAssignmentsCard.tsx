@@ -476,6 +476,9 @@ export function StaffAssignmentsCard({ engagement, onDirtyChange, canWriteAdmini
   const [teamPrefilled, setTeamPrefilled] = useState(false);
   useEffect(() => {
     if (teamPrefilled) return;
+    // En un no-Cliente (administrativo/Calidad) el Equipo solo lleva Socio firmante y Aprobador de
+    // horas: no son quienes cargan horas, así que no se precargan ni se avisa que se omitieron.
+    if (isNonClient) return;
     if (isLoading || isError || !assignments || assignments.length > 0) return;
     if (!canEdit || !categoriesResolved || !staffOptions) return;
     if (drafts.length > 0 || dirtyRef.current) return;
@@ -520,6 +523,7 @@ export function StaffAssignmentsCard({ engagement, onDirtyChange, canWriteAdmini
     }
   }, [
     teamPrefilled,
+    isNonClient,
     engagementId,
     engagement,
     isLoading,
