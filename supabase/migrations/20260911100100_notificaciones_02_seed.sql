@@ -8,6 +8,9 @@
 -- recibía, p. ej., fund.request.submitted_for_approval. Quedan fuera Riesgos, cuotas/cobranza y clientes.
 -- 1028-213 (D-22): el SQR deja de recibir wo.submitted_partner y wo.payment_plan.pending_approval (-2 concesiones);
 -- conserva engagement.sqr_assigned y los demás avisos de encargo.
+-- 2026-11-27 (D-31/D-42 superadas por 1110-220): approval.training_pending queda solo para admin (-2 concesiones).
+-- hr_manager y hr_analyst lo veían sin poder aprobar: la capacitación es un encargo administrativo y la aprueba
+-- su Aprobador (manager_id), que ya recibe sus líneas por timesheet.team_submitted_for_approval.
 
 insert into public.notification_types
   (type_key, module_key, label_key, delivery, display_order, is_active, email_enabled) values
@@ -620,8 +623,6 @@ insert into public.notification_role_types (role_key, type_key, scope_key) value
   ('tax_senior', 'approval.revision_requested', 'own'),
   ('tax_assistant', 'approval.revision_requested', 'own'),
   ('admin', 'approval.training_pending', 'firm'),
-  ('hr_manager', 'approval.training_pending', 'department'),
-  ('hr_analyst', 'approval.training_pending', 'department'),
   ('manager', 'engagement.rejected_by_partner', 'assigned'),
   ('hr_manager', 'engagement.rejected_by_partner', 'assigned'),
   ('ita_manager', 'engagement.rejected_by_partner', 'assigned'),
@@ -1404,8 +1405,6 @@ delete from public.notification_role_types
    ('tax_senior', 'approval.revision_requested'),
    ('tax_assistant', 'approval.revision_requested'),
    ('admin', 'approval.training_pending'),
-   ('hr_manager', 'approval.training_pending'),
-   ('hr_analyst', 'approval.training_pending'),
    ('manager', 'engagement.rejected_by_partner'),
    ('hr_manager', 'engagement.rejected_by_partner'),
    ('ita_manager', 'engagement.rejected_by_partner'),

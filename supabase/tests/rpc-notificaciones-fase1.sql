@@ -279,8 +279,10 @@ BEGIN
   -- + 60 de 1110-220 (review de Codex): los avisos de fondos que van al gerente de la OT (55) y la reversión ejecutada
   --   (senior, ita_senior, tax_senior, hr_analyst) y rechazada (hr_analyst) para los Aprobadores de horas posibles.
   -- + 11 de risk_partner como Aprobador de horas posible (2026-11-16): 10 avisos de fondos y el envío de horas a aprobar.
-  IF v_grants <> 799 THEN
-    RAISE EXCEPTION 'TEST FAIL — % concesiones, se esperaban 799', v_grants;
+  -- - 2 de 2026-11-27: approval.training_pending sale de hr_manager y hr_analyst (solo admin). La capacitación la
+  --   aprueba el Aprobador del encargo administrativo (1110-220); Talento Humano veía un número sin acción posible.
+  IF v_grants <> 797 THEN
+    RAISE EXCEPTION 'TEST FAIL — % concesiones, se esperaban 797', v_grants;
   END IF;
   -- 1110-220: los tres Gerentes de encargos administrativos reciben el envío de horas a aprobar.
   IF (SELECT count(*) FROM public.notification_role_types
@@ -312,7 +314,7 @@ BEGIN
   IF v_roles <> 24 THEN
     RAISE EXCEPTION 'TEST FAIL — % roles con notificaciones, se esperaban los 24', v_roles;
   END IF;
-  RAISE NOTICE 'PASS — seed converge a la matriz: 99 tipos, 799 concesiones, 24 roles';
+  RAISE NOTICE 'PASS — seed converge a la matriz: 99 tipos, 797 concesiones, 24 roles';
 
   -- La FK a authorization_roles ya lo garantiza, pero un seed mal generado podría
   -- referenciar un role_key que exista y no corresponda: esto lo hace explícito.
@@ -2749,10 +2751,12 @@ BEGIN
   INSERT INTO public.timesheet_line_approvals (period_id, engagement_id, activity_id, status)
   VALUES (v_per, v_eng, c_act, 'pending');
 
-  PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-00000000000a');  -- Talento Humano
+  -- 2026-11-27: el contador es solo de admin. Talento Humano dejó de recibirlo (lo aprueba el
+  -- Aprobador del encargo administrativo, 1110-220), y se verifica más abajo.
+  PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-000000000006');  -- ADM
   v_agg := public.get_my_notification_aggregates();
   IF (v_agg->'approval.training_pending'->>'count')::int <> 1 THEN
-    RAISE EXCEPTION 'TEST FAIL - Talento Humano ve % capacitaciones por aprobar, se esperaba 1',
+    RAISE EXCEPTION 'TEST FAIL - ADM ve % capacitaciones por aprobar, se esperaba 1',
       v_agg->'approval.training_pending'->>'count';
   END IF;
   RAISE NOTICE 'PASS - el contador de capacitacion cuenta las lineas pendientes de funcion = 2';
@@ -2779,11 +2783,17 @@ BEGIN
   RAISE NOTICE 'PASS - el contador solo mira encargos de capacitacion y periodos enviados';
 
   -- 12.d El porton, del lado de los contadores: el dueno de las horas NO recibe el contador
-  -- de capacitacion (la matriz lo da solo a ADM y Talento Humano).
+  -- de capacitacion (la matriz lo da solo a ADM).
   PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-00000000000b');  -- S_SENIOR
   v_agg := public.get_my_notification_aggregates();
   IF v_agg ? 'approval.training_pending' THEN
     RAISE EXCEPTION 'TEST FAIL - el contador de capacitacion llego a un rol fuera de la matriz';
+  END IF;
+  -- Ni Talento Humano: veia la cola de toda la firma sin poder aprobar nada de ella.
+  PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-00000000000a');  -- Talento Humano
+  v_agg := public.get_my_notification_aggregates();
+  IF v_agg ? 'approval.training_pending' THEN
+    RAISE EXCEPTION 'TEST FAIL - Talento Humano sigue recibiendo el contador de capacitacion';
   END IF;
   RAISE NOTICE 'PASS - el contador de capacitacion esta gateado por la matriz, como los eventos';
 
