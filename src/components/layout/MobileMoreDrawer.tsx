@@ -36,7 +36,7 @@ import { useManagesAnyOt } from "@/hooks/useFundRequests";
 import { canSeeGaps, canSeePlanning } from "@/lib/schedulerAccess";
 import { isSchedulerEnabled } from "@/lib/schedulerFeature";
 import { ThemeToggle } from "@/components/theme/ThemeToggle";
-import { accountDisplayName, accountInitials } from "@/lib/userDisplay";
+import { accountDisplayName, accountInitials, roleReplacesCategory } from "@/lib/userDisplay";
 import { useProfilePhoto } from "@/hooks/useProfilePhoto";
 
 interface MobileMoreDrawerProps {
@@ -59,6 +59,10 @@ export function MobileMoreDrawer({ open, onOpenChange }: MobileMoreDrawerProps) 
   const profilePhoto = useProfilePhoto(user?.id);
   const { data: staffRecord } = useCurrentStaff();
   const { can, roleKey } = useAuthorization();
+  // Roles de soporte: su categoría es solo de tarifa ("Asistente" para TH), se muestra el rol.
+  const staffChipLabel = roleReplacesCategory(roleKey)
+    ? t(`authz.role.${roleKey}`)
+    : staffRecord?.category?.category_name;
   const isAdmin = roleKey === "admin";
   const { data: managesAnyOt } = useManagesAnyOt(staffRecord?.staff_id);
   // Fase 3 — Scheduler: mismos predicados que AppSidebar/App.tsx
@@ -189,9 +193,9 @@ export function MobileMoreDrawer({ open, onOpenChange }: MobileMoreDrawerProps) 
               <div className="flex items-center gap-2 text-xs">
                 <UserCheck className="h-3.5 w-3.5 text-success" />
                 <span className="text-muted-foreground">{t("header.linkedToStaff")} </span>
-                {staffRecord.category?.category_name && (
+                {staffChipLabel && (
                   <Badge variant="secondary" className="text-xs">
-                    {staffRecord.category.category_name}
+                    {staffChipLabel}
                   </Badge>
                 )}
               </div>
