@@ -146,7 +146,7 @@ export function writeSqlInputs({ manifest, targetByCot, report, inventory, outDi
   writeFileSync(path.join(outDir, "report.json"), JSON.stringify({ verdict: report.verdict, tally: report.tally, totals: report.totals, problems: report.problems, finalized: report.finalized }, null, 2), "utf8");
 }
 
-function printReport(report) {
+export function printReport(report) {
   const t = report.totals;
   console.log(`Veredicto: ${report.verdict} · clases a/b/c = ${report.tally.a}/${report.tally.b}/${report.tally.c}`);
   console.table({ OT: t.ot, "líneas después": t.lines, "con horas": t.linesWithHours, "en 0 h": t.zeroLines, "SQR nuevas": t.lineInserts, "líneas modificadas": t.lineUpdates, "celdas después": t.cells, "celdas UPDATE": t.cellUpdates, "celdas DELETE": t.cellDeletes, "celdas INSERT": t.cellInserts, "horas": t.hours, "OT con honorario distinto": t.feeDifferences });
