@@ -39,7 +39,11 @@ scope_json="$(node -e 'console.log(JSON.stringify(JSON.parse(require("fs").readF
 preflight_sql="$RB_DIR/95-horas-categoria-preflight.sql"
 apply_sql="$RB_DIR/95-horas-categoria.sql"
 revert_sql="$RB_DIR/95-horas-categoria-revert.sql"
-sql_sha="$(cat "$preflight_sql" "$apply_sql" "$revert_sql" | sha256sum | cut -d' ' -f1)"
+# Los hashes se calculan sin los retornos de carro (tr -d '\r'): el mismo código da el mismo hash en un checkout con CRLF (Windows, core.autocrlf) y en uno con LF.
+sql_sha="$(cat "$preflight_sql" "$apply_sql" "$revert_sql" | tr -d '\r' | sha256sum | cut -d' ' -f1)"
+# code_sha cubre TODO el código ejecutable del paso (este envoltorio, la biblioteca, el CLI, el mapeo y el planificador): si cambia entre el preflight, el ensayo y el apply
+# (por ejemplo un git pull), el token ya no coincide y hay que repetir desde el preflight. El ensayo solo vale para el mismo código.
+code_sha="$(cat "${BASH_SOURCE[0]}" "$RB_DIR/lib.sh" "$REPO_ROOT/scripts/etl/horas-categoria.mjs" "$REPO_ROOT/scripts/etl/horas-categoria-plan.mjs" "$REPO_ROOT/scripts/etl/legacy-casillas-v1.mjs" | tr -d '\r' | sha256sum | cut -d' ' -f1)"
 sql_sha12="${sql_sha:0:12}"
 
 rb_init --env "$target" --run-id "$run_id"
@@ -72,7 +76,7 @@ take_inventory() { rb_psql -q -v "h95_scope=$scope_json" -f "$(mixed_path "$pref
 # El token de aprobación cubre también los archivos generados que alimentan el SQL (objetivo, preimagen y conteos esperados): si alguien los edita después del preflight,
 # el rehearse y el apply se niegan y hay que repetirlo.
 out_sha() { cat "$state/out/target.sql" "$state/out/pre.sql" "$state/out/report.json" | sha256sum | cut -d' ' -f1; }
-review_token() { printf '%s\n' "$PROJECT_REF:$manifest_sha:$sql_sha:$1:$2"; }
+review_token() { printf '%s\n' "$PROJECT_REF:$manifest_sha:$sql_sha:$code_sha:$1:$2"; }
 
 # --- preflight (solo lectura) -------------------------------------------------------------------------------------------------------------
 if [[ "$mode" == "preflight" ]]; then
@@ -126,7 +130,7 @@ fi
 [[ ! -f "$applied/after.md5" ]] || rb_die "esta corrida ya aplicó el paso 95; para deshacerlo use --mode revert"
 inv_md5="$(inv_md5_of "$state/inventory.json")"
 token="$(review_token "$inv_md5" "$(out_sha)")"
-[[ "$(cat "$review")" == "$token" ]] || rb_die "el manifiesto, el SQL, el inventario o los archivos generados (objetivo, preimagen, conteos) cambiaron desde el preflight: repítalo"
+[[ "$(cat "$review")" == "$token" ]] || rb_die "el manifiesto, el SQL, el inventario o los archivos generados (objetivo, preimagen, conteos) cambiaron desde el preflight, o el código del paso (envoltorio, lib.sh, CLI, mapeo, planificador) ya no es el del ensayo: repita desde el preflight"
 exp_json="$(node -e 'console.log(JSON.stringify(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).totals))' "$(rb_win_path "$state/out/report.json")")"
 rb_confirm "APRUEBO horas95 ${inv_md5:0:12}" "Se usará el inventario ${inv_md5:0:12} de la corrida $RUN_ID."
 if [[ "$mode" == "apply" ]]; then

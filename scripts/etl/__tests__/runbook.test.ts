@@ -39,6 +39,12 @@ describe("runbook ETL F1→F3: guardas estáticas", () => {
     expect(step).toContain('out_sha() { cat "$state/out/target.sql" "$state/out/pre.sql" "$state/out/report.json"');
     expect(step.split('review_token "$inv_md5" "$(out_sha)"').length - 1).toBe(2);
     expect(step).toContain("pre.sha256");
+    // el token cubre todo el código ejecutable del paso y los hashes no dependen de los saltos de línea
+    expect(step).toContain("code_sha=");
+    expect(step).toContain('"$REPO_ROOT/scripts/etl/legacy-casillas-v1.mjs"');
+    expect(step).toContain('"$RB_DIR/lib.sh"');
+    expect(step).toContain('"$PROJECT_REF:$manifest_sha:$sql_sha:$code_sha:$1:$2"');
+    expect(step.split("tr -d '\\r' | sha256sum").length - 1).toBe(2);
     // el registro pendiente se conserva si el informe no está en verde (solo se descarta con el informe en verde) y un apply pendiente bloquea otro apply
     expect(step.indexOf('[[ "$rc" == "0" ]] || rb_die')).toBeLessThan(step.indexOf('rm -f -- "$applied/pending"; rb_info "Un apply anterior quedó pendiente y NO llegó'));
     expect(step).toContain('[[ ! -f "$applied/pending" ]] || rb_die "hay un apply anterior pendiente sin resolver');
