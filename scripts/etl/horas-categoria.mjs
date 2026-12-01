@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseCsv } from "./fase2-input.mjs";
 import { ENGAGEMENT_HEADERS, PLAN_HEADERS } from "./fase3-matrix.mjs";
 import { MAPPING_VERSION, buildCasillas, d35Projection, textOf, unitsOf } from "./legacy-casillas-v1.mjs";
@@ -176,6 +176,7 @@ export function run(args = process.argv.slice(2)) {
   console.error("uso: horas-categoria.mjs manifest|verify-manifest|report ..."); return 64;
 }
 
-if (process.argv[1] && import.meta.url === new URL(`file:///${process.argv[1].replaceAll("\\", "/")}`).href) {
+// pathToFileURL arma bien la URL en Windows (C:\...) y en Linux/macOS (/home/...); concatenar «file:///» rompía las rutas que ya empiezan con «/».
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   try { process.exitCode = run(); } catch (error) { console.error(`ERROR: ${error.message}`); process.exitCode = 1; }
 }

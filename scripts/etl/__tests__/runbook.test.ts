@@ -29,6 +29,12 @@ describe("runbook ETL F1→F3: guardas estáticas", () => {
     expect(step).toContain("rb_confirm_window");
     expect(step).toContain("rb_require_prod_dump");
     expect(step).toContain("l9-antes.json");
+    // COMMIT con respuesta incierta: la preimagen y el registro «pendiente» se guardan ANTES de la transacción y el preflight lo resuelve
+    const beforeTransaction = step.slice(step.indexOf("# La preimagen y un registro"), step.indexOf('result="$(rb_psql'));
+    expect(beforeTransaction.length).toBeGreaterThan(0);
+    expect(beforeTransaction).toContain('"$applied/pre.sql"');
+    expect(beforeTransaction).toContain('"$applied/pending"');
+    expect(step).toContain("Se CONFIRMÓ una aplicación cuyo resultado se perdió");
     for (const text of [step, sql, revert, pre]) expect(text).not.toMatch(/DISABLE TRIGGER|session_replication_role|ALTER TABLE .* DISABLE/i);
     // opción D: sin DELETE de líneas en la aplicación, ninguna escritura sobre OT, hojas ni tarifas existentes
     expect(sql).not.toMatch(/DELETE FROM public\.wo_budget_lines/);

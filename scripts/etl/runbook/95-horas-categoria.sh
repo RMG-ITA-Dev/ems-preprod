@@ -78,7 +78,16 @@ if [[ "$mode" == "preflight" ]]; then
   inv_md5="$(inv_md5_of "$tmp")"
   rb_info "Inventario (md5 ${inv_md5:0:12} · manifiesto sha256 ${manifest_sha:0:12} · SQL ${sql_sha12})"
   rc=0; run_report "$tmp" "$state/out-preview" || rc=$?
-  if [[ "$rc" == "10" ]]; then rb_pass "Las 71 OT ya tienen el presupuesto corregido (clase b): no hay nada que aplicar"; exit 0; fi
+  if [[ "$rc" == "10" ]]; then
+    if [[ -f "$applied/pending" ]]; then
+      # Un apply anterior dejó su registro «pendiente» y el COMMIT sí ocurrió (la respuesta se perdió): se completa el registro de reversa con el inventario actual.
+      printf '%s\n' "$inv_md5" > "$applied/after.md5"; date -u +%FT%TZ > "$applied/applied.at"; rm -f -- "$applied/pending"
+      rb_warn "Se CONFIRMÓ una aplicación cuyo resultado se perdió: el COMMIT sí se hizo. El registro de reversa quedó completo (--mode revert disponible)."
+      rb_warn "FALTA la comprobación de la huella L9 posterior (la corrida se interrumpió antes): tómela con el paso 85 / fase3 fingerprint y compárela con $state/l9-antes.json."
+    fi
+    rb_pass "Las 71 OT ya tienen el presupuesto corregido (clase b): no hay nada que aplicar"; exit 0
+  fi
+  if [[ -f "$applied/pending" ]]; then rm -f -- "$applied/pending"; rb_info "Un apply anterior quedó pendiente y NO llegó a confirmarse (el estado sigue sin corregir): se descarta el registro pendiente"; fi
   [[ "$rc" == "0" ]] || rb_die "el informe no está en verde (código $rc): revise los problemas de arriba. No se aprueba nada"
   rb_confirm "APRUEBO horas95 ${inv_md5:0:12}" "Revise el informe: 71 OT, líneas y celdas antes y después, honorario idéntico."
   rm -rf -- "$state/out"; mv -- "$state/out-preview" "$state/out"
@@ -125,6 +134,12 @@ if [[ "$mode" == "apply" ]]; then
   cp -f -- "$fp_now" "$state/l9-antes.json"
 fi
 
+if [[ "$mode" == "apply" ]]; then
+  # La preimagen y un registro «pendiente» se guardan ANTES de enviar la transacción: si se pierde la conexión con el COMMIT en vuelo (resultado incierto), el
+  # siguiente preflight lo resuelve (71×b = se aplicó, y completa el registro; 71×a = no se aplicó, y lo descarta) y --mode revert sigue disponible.
+  cp -n -- "$state/out/pre.sql" "$applied/pre.sql"; cp -n -- "$state/inventory.json" "$applied/inventory.json"
+  printf '%s\n' "$inv_md5" > "$applied/orig.md5"; date -u +%FT%TZ > "$applied/pending"
+fi
 result="$(rb_psql -v "mode=$mode" -v "h95_req_p90=$req_p90" -v "h95_scope=$scope_json" -v "h95_inv_md5=$inv_md5" -v "h95_target_sql=$(mixed_path "$state/out/target.sql")" -v "h95_exp=$exp_json" -f "$(mixed_path "$apply_sql")")"
 after_md5="$(printf '%s\n' "$result" | sed -n 's/^HORAS95_AFTER_MD5=//p' | tail -1)"
 [[ "$after_md5" =~ ^[0-9a-f]{32}$ ]] || rb_die "la transacción no devolvió el inventario posterior"
@@ -135,9 +150,8 @@ if [[ "$mode" == "rehearse" ]]; then
   exit 0
 fi
 
-# apply: se guarda la preimagen de forma permanente (los preflight posteriores ya no la reemplazan) y se verifica la huella L9.
-cp -n -- "$state/out/pre.sql" "$applied/pre.sql"; cp -n -- "$state/inventory.json" "$applied/inventory.json"
-printf '%s\n' "$inv_md5" > "$applied/orig.md5"; printf '%s\n' "$after_md5" > "$applied/after.md5"; date -u +%FT%TZ > "$applied/applied.at"
+# apply confirmado: se completa el registro de reversa (la preimagen ya se guardó antes de la transacción) y se verifica la huella L9.
+printf '%s\n' "$after_md5" > "$applied/after.md5"; date -u +%FT%TZ > "$applied/applied.at"; rm -f -- "$applied/pending"
 rb_pass "Aplicado: la transacción terminó en COMMIT (inventario ${inv_md5:0:12} → ${after_md5:0:12})"
 
 rb_info "Huella L9 DESPUÉS de la corrección (solo pueden cambiar las 71 OT)"
