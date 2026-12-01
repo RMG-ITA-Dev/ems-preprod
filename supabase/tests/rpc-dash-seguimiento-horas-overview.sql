@@ -462,6 +462,32 @@ BEGIN
   RAISE NOTICE 'OK 2: hr_analyst, accounting_analyst, eliminados y sin cuenta quedan fuera del seguimiento';
 END $$;
 
+-- ── 2b. admin e it_security_manager no cargan horas: sin timesheet.create, fuera del envio (2026-12-01) ──
+-- s7 y s8 toman esos roles solo dentro de este bloque; despues vuelven a hr_analyst / accounting_analyst.
+RESET ROLE;
+UPDATE public.user_roles SET role_key = 'admin'               WHERE user_id = pg_temp.u(7)::uuid;
+UPDATE public.user_roles SET role_key = 'it_security_manager' WHERE user_id = pg_temp.u(8)::uuid;
+SET LOCAL ROLE authenticated;
+DO $$
+DECLARE v jsonb; n int;
+BEGIN
+  PERFORM pg_temp.impersonate(pg_temp.u(21));
+  v := public.hours_tracking_overview(pg_temp.p_start(), pg_temp.p_end(), 'f1125242-0000-4000-8000-00000000000a');
+  SELECT count(*) INTO n FROM jsonb_array_elements(v #> '{submission,people}') p
+   WHERE p ->> 'staff_id' IN (pg_temp.st(7)::text, pg_temp.st(8)::text);
+  IF n <> 0 THEN
+    RAISE EXCEPTION 'FAIL 2b: admin/it_security_manager no debian aparecer en el envio (% filas)', n;
+  END IF;
+  IF (v #>> '{submission,summary,tracked_people}')::int <> 6 THEN
+    RAISE EXCEPTION 'FAIL 2b: SA debia seguir con 6 personas en seguimiento, tuvo %', v #>> '{submission,summary,tracked_people}';
+  END IF;
+  RAISE NOTICE 'OK 2b: admin e it_security_manager quedan fuera del seguimiento';
+END $$;
+RESET ROLE;
+UPDATE public.user_roles SET role_key = 'hr_analyst'         WHERE user_id = pg_temp.u(7)::uuid;
+UPDATE public.user_roles SET role_key = 'accounting_analyst' WHERE user_id = pg_temp.u(8)::uuid;
+SET LOCAL ROLE authenticated;
+
 -- ── 3. Fechas de ingreso y salida ────────────────────────────────────────────────────────
 DO $$
 DECLARE v jsonb; p jsonb;

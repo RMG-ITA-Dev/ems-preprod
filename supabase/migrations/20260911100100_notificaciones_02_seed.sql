@@ -8,6 +8,9 @@
 -- recibía, p. ej., fund.request.submitted_for_approval. Quedan fuera Riesgos, cuotas/cobranza y clientes.
 -- 1028-213 (D-22): el SQR deja de recibir wo.submitted_partner y wo.payment_plan.pending_approval (-2 concesiones);
 -- conserva engagement.sqr_assigned y los demás avisos de encargo.
+-- 2026-12-01 (seguimiento de horas): it_security_manager no carga horas; sale de timesheet.overdue, timesheet.reverted,
+-- timesheet.pending_approval y timesheet.reminder.daily (-4 concesiones), igual que admin. Espejo de cero_13, que le
+-- quita timesheet.create.
 -- 2026-11-27 (D-31/D-42 superadas por 1110-220): approval.training_pending queda solo para admin (-2 concesiones).
 -- hr_manager y hr_analyst lo veían sin poder aprobar: la capacitación es un encargo administrativo y la aprueba
 -- su Aprobador (manager_id), que ya recibe sus líneas por timesheet.team_submitted_for_approval.
@@ -546,7 +549,6 @@ insert into public.notification_role_types (role_key, type_key, scope_key) value
   ('senior', 'timesheet.team_submitted_for_approval', 'assigned'),
   ('ita_manager', 'timesheet.team_submitted_for_approval', 'assigned'),
   ('tax_manager', 'timesheet.team_submitted_for_approval', 'assigned'),
-  ('it_security_manager', 'timesheet.overdue', 'own'),
   ('senior_partner', 'timesheet.overdue', 'own'),
   ('partner', 'timesheet.overdue', 'own'),
   ('sqr', 'timesheet.overdue', 'own'),
@@ -562,7 +564,6 @@ insert into public.notification_role_types (role_key, type_key, scope_key) value
   ('tax_senior', 'timesheet.overdue', 'own'),
   ('tax_assistant', 'timesheet.overdue', 'own'),
   ('risk_partner', 'timesheet.overdue', 'own'),
-  ('it_security_manager', 'timesheet.reverted', 'own'),
   ('senior_partner', 'timesheet.reverted', 'own'),
   ('partner', 'timesheet.reverted', 'own'),
   ('sqr', 'timesheet.reverted', 'own'),
@@ -578,7 +579,6 @@ insert into public.notification_role_types (role_key, type_key, scope_key) value
   ('tax_senior', 'timesheet.reverted', 'own'),
   ('tax_assistant', 'timesheet.reverted', 'own'),
   ('risk_partner', 'timesheet.reverted', 'own'),
-  ('it_security_manager', 'timesheet.pending_approval', 'own'),
   ('senior_partner', 'timesheet.pending_approval', 'own'),
   ('partner', 'timesheet.pending_approval', 'own'),
   ('sqr', 'timesheet.pending_approval', 'own'),
@@ -647,7 +647,6 @@ insert into public.notification_role_types (role_key, type_key, scope_key) value
   ('ita_assistant', 'scheduler.own_assignment_changed', 'own'),
   ('tax_senior', 'scheduler.own_assignment_changed', 'own'),
   ('tax_assistant', 'scheduler.own_assignment_changed', 'own'),
-  ('it_security_manager', 'timesheet.reminder.daily', 'own'),
   ('senior_partner', 'timesheet.reminder.daily', 'own'),
   ('partner', 'timesheet.reminder.daily', 'own'),
   ('sqr', 'timesheet.reminder.daily', 'own'),
@@ -1328,7 +1327,6 @@ delete from public.notification_role_types
    ('senior', 'timesheet.team_submitted_for_approval'),
    ('ita_manager', 'timesheet.team_submitted_for_approval'),
    ('tax_manager', 'timesheet.team_submitted_for_approval'),
-   ('it_security_manager', 'timesheet.overdue'),
    ('senior_partner', 'timesheet.overdue'),
    ('partner', 'timesheet.overdue'),
    ('sqr', 'timesheet.overdue'),
@@ -1344,7 +1342,6 @@ delete from public.notification_role_types
    ('tax_senior', 'timesheet.overdue'),
    ('tax_assistant', 'timesheet.overdue'),
    ('risk_partner', 'timesheet.overdue'),
-   ('it_security_manager', 'timesheet.reverted'),
    ('senior_partner', 'timesheet.reverted'),
    ('partner', 'timesheet.reverted'),
    ('sqr', 'timesheet.reverted'),
@@ -1360,7 +1357,6 @@ delete from public.notification_role_types
    ('tax_senior', 'timesheet.reverted'),
    ('tax_assistant', 'timesheet.reverted'),
    ('risk_partner', 'timesheet.reverted'),
-   ('it_security_manager', 'timesheet.pending_approval'),
    ('senior_partner', 'timesheet.pending_approval'),
    ('partner', 'timesheet.pending_approval'),
    ('sqr', 'timesheet.pending_approval'),
@@ -1429,7 +1425,6 @@ delete from public.notification_role_types
    ('ita_assistant', 'scheduler.own_assignment_changed'),
    ('tax_senior', 'scheduler.own_assignment_changed'),
    ('tax_assistant', 'scheduler.own_assignment_changed'),
-   ('it_security_manager', 'timesheet.reminder.daily'),
    ('senior_partner', 'timesheet.reminder.daily'),
    ('partner', 'timesheet.reminder.daily'),
    ('sqr', 'timesheet.reminder.daily'),
