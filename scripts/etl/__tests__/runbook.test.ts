@@ -35,6 +35,10 @@ describe("runbook ETL F1→F3: guardas estáticas", () => {
     expect(beforeTransaction).toContain('"$applied/pre.sql"');
     expect(beforeTransaction).toContain('"$applied/pending"');
     expect(step).toContain("Se CONFIRMÓ una aplicación cuyo resultado se perdió");
+    // el token de aprobación cubre los archivos generados (objetivo, preimagen y conteos) y la reversa verifica el SHA de la preimagen guardada
+    expect(step).toContain('out_sha() { cat "$state/out/target.sql" "$state/out/pre.sql" "$state/out/report.json"');
+    expect(step.split('review_token "$inv_md5" "$(out_sha)"').length - 1).toBe(2);
+    expect(step).toContain("pre.sha256");
     for (const text of [step, sql, revert, pre]) expect(text).not.toMatch(/DISABLE TRIGGER|session_replication_role|ALTER TABLE .* DISABLE/i);
     // opción D: sin DELETE de líneas en la aplicación, ninguna escritura sobre OT, hojas ni tarifas existentes
     expect(sql).not.toMatch(/DELETE FROM public\.wo_budget_lines/);

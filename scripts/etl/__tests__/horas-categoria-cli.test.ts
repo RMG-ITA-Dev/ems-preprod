@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { exitCodeOf } from "../horas-categoria.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const etl = path.resolve(here, "..");
@@ -31,5 +32,14 @@ describe("horas-categoria.mjs (CLI)", () => {
     const m = JSON.parse(readFileSync(manifest, "utf8"));
     expect(m.expected).toEqual({ ot: 71, linesWithHours: 600, cells: 869, hours: "75034", sqrLines: 66 });
     expect(m.cots).toHaveLength(71);
+  });
+
+  it("el código de salida: 0 aplicar, 10 ya aplicado, y 2 siempre que haya problemas o una mezcla, también con la forma ya corregida", () => {
+    expect(exitCodeOf({ verdict: "aplicar", problems: [] })).toBe(0);
+    expect(exitCodeOf({ verdict: "ya-aplicado", problems: [] })).toBe(10);
+    expect(exitCodeOf({ verdict: "ya-aplicado", problems: ["wo_not_approved = 1 (debe ser 0)"] })).toBe(2);
+    expect(exitCodeOf({ verdict: "aplicar", problems: ["D10 2026.11.128: horasSQR > 0 pero sqr_id vacío"] })).toBe(2);
+    expect(exitCodeOf({ verdict: "mezcla", problems: [] })).toBe(2);
+    expect(exitCodeOf({ verdict: "deriva", problems: [] })).toBe(2);
   });
 });

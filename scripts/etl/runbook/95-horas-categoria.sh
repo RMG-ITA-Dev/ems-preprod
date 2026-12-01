@@ -69,7 +69,10 @@ req_p90=1; paso90_flag=()
 if [[ "$ENV_NAME" == "local" ]]; then req_p90=0; paso90_flag=(--paso90 omitir); rb_warn "local: no se exige el paso 90 (la base local no es un clon de producción). Test y producción sí lo exigen"; fi
 run_report() { node "$cli" report --manifest "$manifest_win" --inventory "$(rb_win_path "$1")" "${paso90_flag[@]}" ${2:+--out-dir "$(rb_win_path "$2")"}; }
 take_inventory() { rb_psql -q -v "h95_scope=$scope_json" -f "$(mixed_path "$preflight_sql")" > "$1"; }
-review_token() { printf '%s\n' "$PROJECT_REF:$manifest_sha:$sql_sha:$1"; }
+# El token de aprobación cubre también los archivos generados que alimentan el SQL (objetivo, preimagen y conteos esperados): si alguien los edita después del preflight,
+# el rehearse y el apply se niegan y hay que repetirlo.
+out_sha() { cat "$state/out/target.sql" "$state/out/pre.sql" "$state/out/report.json" | sha256sum | cut -d' ' -f1; }
+review_token() { printf '%s\n' "$PROJECT_REF:$manifest_sha:$sql_sha:$1:$2"; }
 
 # --- preflight (solo lectura) -------------------------------------------------------------------------------------------------------------
 if [[ "$mode" == "preflight" ]]; then
@@ -92,7 +95,7 @@ if [[ "$mode" == "preflight" ]]; then
   rb_confirm "APRUEBO horas95 ${inv_md5:0:12}" "Revise el informe: 71 OT, líneas y celdas antes y después, honorario idéntico."
   rm -rf -- "$state/out"; mv -- "$state/out-preview" "$state/out"
   mv -- "$tmp" "$state/inventory.json"
-  review_token "$inv_md5" > "$review"; rm -f -- "$receipt"
+  review_token "$inv_md5" "$(out_sha)" > "$review"; rm -f -- "$receipt"
   rb_pass "Inventariado y aprobado: $state/inventory.json"
   exit 0
 fi
@@ -100,6 +103,7 @@ fi
 # --- reversa exacta -----------------------------------------------------------------------------------------------------------------------
 if [[ "$mode" == "revert" ]]; then
   [[ -f "$applied/pre.sql" && -f "$applied/orig.md5" && -f "$applied/after.md5" ]] || rb_die "no hay una aplicación registrada de esta corrida: no hay preimagen que restaurar"
+  [[ -f "$applied/pre.sha256" && "$(sha256sum "$applied/pre.sql" | cut -d' ' -f1)" == "$(cat "$applied/pre.sha256")" ]] || rb_die "la preimagen guardada (applied/pre.sql) no coincide con su SHA-256 registrado: no se revierte con un archivo alterado"
   orig_md5="$(cat "$applied/orig.md5")"; after_md5="$(cat "$applied/after.md5")"
   tmp="$(mktemp "$state/.inventory.XXXXXXXX")"; trap 'rm -f -- "$tmp"' EXIT
   take_inventory "$tmp"; cur_md5="$(inv_md5_of "$tmp")"
@@ -119,8 +123,8 @@ fi
 [[ -f "$state/inventory.json" && -f "$review" && -f "$state/out/target.sql" && -f "$state/out/report.json" ]] || rb_die "ejecute y apruebe primero el preflight de la misma corrida"
 [[ ! -f "$applied/after.md5" ]] || rb_die "esta corrida ya aplicó el paso 95; para deshacerlo use --mode revert"
 inv_md5="$(inv_md5_of "$state/inventory.json")"
-token="$(review_token "$inv_md5")"
-[[ "$(cat "$review")" == "$token" ]] || rb_die "el manifiesto, el SQL o el inventario cambió desde el preflight: repítalo"
+token="$(review_token "$inv_md5" "$(out_sha)")"
+[[ "$(cat "$review")" == "$token" ]] || rb_die "el manifiesto, el SQL, el inventario o los archivos generados (objetivo, preimagen, conteos) cambiaron desde el preflight: repítalo"
 exp_json="$(node -e 'console.log(JSON.stringify(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).totals))' "$(rb_win_path "$state/out/report.json")")"
 rb_confirm "APRUEBO horas95 ${inv_md5:0:12}" "Se usará el inventario ${inv_md5:0:12} de la corrida $RUN_ID."
 if [[ "$mode" == "apply" ]]; then
@@ -138,6 +142,7 @@ if [[ "$mode" == "apply" ]]; then
   # La preimagen y un registro «pendiente» se guardan ANTES de enviar la transacción: si se pierde la conexión con el COMMIT en vuelo (resultado incierto), el
   # siguiente preflight lo resuelve (71×b = se aplicó, y completa el registro; 71×a = no se aplicó, y lo descarta) y --mode revert sigue disponible.
   cp -n -- "$state/out/pre.sql" "$applied/pre.sql"; cp -n -- "$state/inventory.json" "$applied/inventory.json"
+  sha256sum "$applied/pre.sql" | cut -d' ' -f1 > "$applied/pre.sha256"   # la reversa verifica que la preimagen guardada no se alteró
   printf '%s\n' "$inv_md5" > "$applied/orig.md5"; date -u +%FT%TZ > "$applied/pending"
 fi
 result="$(rb_psql -v "mode=$mode" -v "h95_req_p90=$req_p90" -v "h95_scope=$scope_json" -v "h95_inv_md5=$inv_md5" -v "h95_target_sql=$(mixed_path "$state/out/target.sql")" -v "h95_exp=$exp_json" -f "$(mixed_path "$apply_sql")")"

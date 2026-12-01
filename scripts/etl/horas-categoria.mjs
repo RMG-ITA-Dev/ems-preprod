@@ -149,6 +149,15 @@ function printReport(report) {
   if (report.outside?.length) console.log(`  AUDITORÍA fuera del manifiesto (no se tocan): ${report.outside.length} → ${report.outside.slice(0, 10).join(", ")}${report.outside.length > 10 ? "…" : ""}`);
 }
 
+// 0 = aplicar (todo en verde) · 10 = ya aplicado (todo en verde) · 2 = cualquier otra cosa. Una precondición incumplida bloquea también el «ya aplicado»:
+// una base con la forma corregida pero con una OT sin aprobar, el control D10 en rojo o sin el paso 90 no se informa como éxito.
+export function exitCodeOf(report) {
+  if (report.problems.length > 0) return 2;
+  if (report.verdict === "aplicar") return 0;
+  if (report.verdict === "ya-aplicado") return 10;
+  return 2;
+}
+
 export function run(args = process.argv.slice(2)) {
   const [command] = args;
   if (command === "manifest") {
@@ -171,7 +180,7 @@ export function run(args = process.argv.slice(2)) {
     printReport(report);
     const outDir = arg(args, "--out-dir", true);
     if (outDir) writeSqlInputs({ manifest, targetByCot, report, inventory, outDir });
-    return report.verdict === "aplicar" && report.problems.length === 0 ? 0 : report.verdict === "ya-aplicado" ? 10 : 2;
+    return exitCodeOf(report);
   }
   console.error("uso: horas-categoria.mjs manifest|verify-manifest|report ..."); return 64;
 }
