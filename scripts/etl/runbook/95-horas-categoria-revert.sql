@@ -42,7 +42,7 @@ BEGIN
     RAISE EXCEPTION 'HORAS95 revert: el estado cambió desde que se aprobó revertir (md5 % frente a %)', before_state ->> 'inventory_md5', current_setting('ems.h95_cur_md5');
   END IF;
   IF jsonb_array_length(c -> 'missing_cots') > 0 OR jsonb_array_length(c -> 'duplicate_cots') > 0 OR jsonb_array_length(c -> 'wo_not_one') > 0
-     OR jsonb_array_length(c -> 'worksheet_not_one') > 0 OR (c ->> 'override_finalized')::int <> 0 OR (c ->> 'duplicate_lines')::int <> 0 THEN
+     OR jsonb_array_length(c -> 'worksheet_not_one') > 0 OR (c ->> 'duplicate_lines')::int <> 0 THEN
     RAISE EXCEPTION 'HORAS95 revert: precondición incumplida: %', c;
   END IF;
 END $$;

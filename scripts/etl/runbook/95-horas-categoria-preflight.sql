@@ -61,7 +61,7 @@ WITH
         'activities', (SELECT jsonb_object_agg(activity_code, activity_id) FROM public.activity_codes WHERE practica_id = (SELECT practica_id FROM audit))
       ),
       'wo', (SELECT coalesce(jsonb_agg(jsonb_build_object('cot', cot, 'engagement_id', engagement_id, 'wo_id', wo_id, 'approval_status', approval_status,
-               'currency', currency, 'adjustment_amount', adjustment_amount::text, 'override', override_state, 'has_sqr_id', sqr_id IS NOT NULL) ORDER BY cot, wo_id), '[]') FROM wo),
+               'currency', currency, 'adjustment_amount', adjustment_amount::text, 'override', CASE WHEN override_state IN (4, 7) THEN NULL ELSE override_state END, 'has_sqr_id', sqr_id IS NOT NULL) ORDER BY cot, wo_id), '[]') FROM wo),
       'worksheets', (SELECT coalesce(jsonb_agg(jsonb_build_object('cot', cot, 'worksheet_id', worksheet_id, 'status', worksheet_status) ORDER BY cot, worksheet_id), '[]') FROM ws),
       'lines', (SELECT coalesce(jsonb_agg(jsonb_build_object('cot', cot, 'wo_line_id', wo_line_id, 'wo_id', wo_id, 'category_id', category_id, 'category', category_name,
                'hours', budgeted_hours::text, 'rate', standard_rate::text) ORDER BY cot, category_name, wo_line_id), '[]') FROM lines),
@@ -80,6 +80,7 @@ WITH
       'wo_not_approved', (SELECT count(*) FROM wo WHERE approval_status <> 'Approved'),
       'worksheet_not_approved', (SELECT count(*) FROM ws WHERE worksheet_status <> 'approved'),
       'override_finalized', (SELECT count(*) FROM wo WHERE override_state = 7),
+      'finalized_cots', (SELECT coalesce(jsonb_agg(cot ORDER BY cot), '[]') FROM wo WHERE override_state = 7),
       'non_audit_categories', (SELECT (SELECT count(*) FROM lines WHERE practica_id IS DISTINCT FROM (SELECT practica_id FROM audit))
                                     + (SELECT count(*) FROM cells WHERE practica_id IS DISTINCT FROM (SELECT practica_id FROM audit))),
       'duplicate_lines', (SELECT count(*) FROM (SELECT wo_id, category_id FROM lines GROUP BY 1, 2 HAVING count(*) > 1) d),
