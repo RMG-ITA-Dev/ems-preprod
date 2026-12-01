@@ -1076,7 +1076,10 @@ export function WorkOrderForm({
                 </tr>
               </thead>
               <tbody>
-                {budgetLines.map((line) => {
+                {/* Las líneas de 0 h (p. ej. Director o Supervisor tras la corrección del presupuesto por categoría) se
+                    conservan en la base para valorar las horas ejecutadas a su tarifa, pero no se muestran: los totales
+                    y porcentajes no cambian porque aportan 0. */}
+                {budgetLines.filter((line) => line.budgeted_hours > 0).map((line) => {
                   const lineTotal = line.budgeted_hours * line.standard_rate;
                   const adjustedRate =
                     line.standard_rate * (realizationPercent / 100);
