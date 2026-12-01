@@ -54,6 +54,11 @@ export function planWorkOrder({ cot, current, target, d35 }) {
   // --- tarifas de destino (F1/F2/D7): salen siempre de las líneas actuales, sin promediar
   const destinationRate = new Map();
   const socioRate = rates.get("Socio");
+  // D7: la línea SQR hereda SIEMPRE la tarifa de Socio. Si ya existe (estado corregido o con deriva) y su tarifa difiere, es deriva: sin esta comprobación una OT con la
+  // SQR alterada a mano seguiría pasando por «ya aplicada» (clase b), porque el honorario antes y después usaría la misma tarifa equivocada.
+  if (rates.has("SQR") && socioRate !== undefined && rates.get("SQR") !== socioRate) {
+    fail(`la línea SQR existente tiene tarifa ${textOf(rates.get("SQR"), RATE_SCALE)} y debería heredar la de Socio (${textOf(socioRate, RATE_SCALE)}) (D7)`);
+  }
   const originRates = new Map(); // categoría destino sin línea → tarifas de origen
   for (const row of target.rows) {
     const origin = row.origin;

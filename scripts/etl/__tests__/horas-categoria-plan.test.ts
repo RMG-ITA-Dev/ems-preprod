@@ -80,6 +80,20 @@ describe("horas-categoria-plan: opción D", () => {
     expect(second.lineActions.every((a: { action: string }) => a.action === "keep")).toBe(true);
     expect(second.cellActions.every((a: { action: string }) => a.action === "keep")).toBe(true);
   });
+
+  it("D7 sobre el estado ya corregido: una línea SQR con tarifa distinta de Socio es deriva (clase c), no «ya aplicada»", () => {
+    const first = plan();
+    const corrected = () => ({
+      lines: first.lineActions.map((a: { category: string; to: bigint; rate: bigint; wo_line_id?: string }, i: number) => ({ wo_line_id: a.wo_line_id ?? `N${i}`, category: a.category, hours: String(Number(a.to) / 10000), rate: String(Number(a.rate) / 10000) })),
+      cells: first.cellActions.filter((a: { action: string }) => a.action !== "delete").map((a: { category: string; activity: string; to: bigint }, i: number) => ({ id: `K${i}`, category: a.category, activity: a.activity, hours: String(Number(a.to) / 10000) })),
+    });
+    expect(plan(corrected()).class).toBe("b");
+    const drifted = corrected();
+    drifted.lines = drifted.lines.map((l: { category: string; rate: string }) => (l.category === "SQR" ? { ...l, rate: "180.00" } : l));
+    const result = plan(drifted);
+    expect(result.class).toBe("c");
+    expect(result.reasons.join(" ")).toMatch(/SQR existente.*Socio/);
+  });
 });
 
 describe("horas-categoria-plan: errores y deriva", () => {
