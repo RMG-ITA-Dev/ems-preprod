@@ -37,7 +37,9 @@ export function planWorkOrder({ cot, current, target, d35 }) {
   // --- objetivo
   const targetCells = target.cells; const targetLinesWithHours = target.lines;
   const targetLines = new Map(targetLinesWithHours);
-  for (const category of lines.keys()) if (!targetLines.has(category)) targetLines.set(category, 0n); // opción D
+  // Opción D: las líneas que se quedan sin horas se conservan con 0 h. El conjunto de líneas esperado sale de la línea base CONGELADA (las categorías de la proyección D35) y no
+  // del estado actual: si se tomara de las líneas vivas, una línea de 0 h borrada después de la corrección, o una línea de 0 h ajena añadida, pasarían por «ya aplicada».
+  for (const category of d35 ? d35.lines.keys() : lines.keys()) if (!targetLines.has(category)) targetLines.set(category, 0n);
 
   // --- clase
   const isB = reasons.length === 0 && sameMap(lines, targetLines) && sameMap(cells, targetCells);
@@ -45,7 +47,10 @@ export function planWorkOrder({ cot, current, target, d35 }) {
   let klass = isB ? "b" : isA ? "a" : "c";
   if (klass === "c") {
     if (!d35) reasons.push("sin proyección D35 para comparar");
-    else {
+    else if (sameMap(cells, targetCells)) {
+      // Las celdas ya son las corregidas: es un estado corregido con deriva en las líneas (p. ej. una línea de 0 h borrada); se explica contra el objetivo.
+      for (const key of diffKeys(lines, targetLines)) reasons.push(`línea ${key}: ${lines.has(key) ? textOf(lines.get(key)) : "ausente"} h frente a ${targetLines.has(key) ? textOf(targetLines.get(key)) : "ausente"} h esperadas tras la corrección`);
+    } else {
       for (const key of diffKeys(lines, d35.lines)) reasons.push(`línea ${key}: ${lines.has(key) ? textOf(lines.get(key)) : "ausente"} h frente a ${d35.lines.has(key) ? textOf(d35.lines.get(key)) : "ausente"} h esperadas`);
       for (const key of diffKeys(cells, d35.cells)) reasons.push(`celda ${key}: ${cells.has(key) ? textOf(cells.get(key)) : "ausente"} h frente a ${d35.cells.has(key) ? textOf(d35.cells.get(key)) : "ausente"} h esperadas`);
     }

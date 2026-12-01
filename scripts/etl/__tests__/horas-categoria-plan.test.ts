@@ -94,6 +94,23 @@ describe("horas-categoria-plan: opción D", () => {
     expect(result.class).toBe("c");
     expect(result.reasons.join(" ")).toMatch(/SQR existente.*Socio/);
   });
+
+  it("deriva en un estado corregido: una línea de 0 h borrada, o una línea de 0 h ajena añadida, ya no pasan por «ya aplicada»", () => {
+    const first = plan();
+    const corrected = () => ({
+      lines: first.lineActions.map((a: { category: string; to: bigint; rate: bigint; wo_line_id?: string }, i: number) => ({ wo_line_id: a.wo_line_id ?? `N${i}`, category: a.category, hours: String(Number(a.to) / 10000), rate: String(Number(a.rate) / 10000) })),
+      cells: first.cellActions.filter((a: { action: string }) => a.action !== "delete").map((a: { category: string; activity: string; to: bigint }, i: number) => ({ id: `K${i}`, category: a.category, activity: a.activity, hours: String(Number(a.to) / 10000) })),
+    });
+    expect(plan(corrected()).class).toBe("b");
+    const missing = corrected(); missing.lines = missing.lines.filter((l: { category: string }) => l.category !== "Director");
+    const missingResult = plan(missing);
+    expect(missingResult.class).toBe("c");
+    expect(missingResult.reasons.join(" ")).toMatch(/línea Director: ausente/);
+    const extra = corrected(); extra.lines.push({ wo_line_id: "X", category: "Pasante", hours: "0", rate: "10.00" });
+    const extraResult = plan(extra);
+    expect(extraResult.class).toBe("c");
+    expect(extraResult.reasons.join(" ")).toMatch(/línea Pasante/);
+  });
 });
 
 describe("horas-categoria-plan: errores y deriva", () => {
