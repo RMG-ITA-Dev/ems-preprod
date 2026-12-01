@@ -85,8 +85,8 @@ describe("horas-categoria.mjs (CLI)", () => {
     const preflight = readFileSync(path.join(etl, "runbook", "95-horas-categoria-preflight.sql"), "utf8");
     expect(preflight).toContain("override_finalized");
     expect(preflight).toContain("finalized_cots");
-    // el inventario normaliza SOLO el override 7 (lo mueve el cron, también después del apply, sin impedir la reversa); 6, 8 y 9 siguen dentro del md5
-    expect(preflight).toMatch(/'override', CASE WHEN override_state = 7 THEN NULL ELSE override_state END/);
+    // el inventario trata NULL, 4 (Aprobado explícito) y 7 (Finalizado) como lo mismo: el cron pasa a 7 los encargos con override NULL o 4, también después del apply, sin impedir la reversa; el resto de overrides sigue dentro del md5
+    expect(preflight).toMatch(/'override', CASE WHEN override_state IN \(4, 7\) THEN NULL ELSE override_state END/);
   });
 
   it("textSha da el mismo hash con CRLF y con LF (el manifiesto verifica igual en Windows con autocrlf y en Linux/macOS)", () => {
