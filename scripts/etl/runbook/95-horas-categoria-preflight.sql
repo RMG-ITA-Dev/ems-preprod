@@ -61,7 +61,7 @@ WITH
         'activities', (SELECT jsonb_object_agg(activity_code, activity_id) FROM public.activity_codes WHERE practica_id = (SELECT practica_id FROM audit))
       ),
       'wo', (SELECT coalesce(jsonb_agg(jsonb_build_object('cot', cot, 'engagement_id', engagement_id, 'wo_id', wo_id, 'approval_status', approval_status,
-               'currency', currency, 'adjustment_amount', adjustment_amount::text, 'has_sqr_id', sqr_id IS NOT NULL) ORDER BY cot, wo_id), '[]') FROM wo),
+               'currency', currency, 'adjustment_amount', adjustment_amount::text, 'override', CASE WHEN override_state = 7 THEN NULL ELSE override_state END, 'has_sqr_id', sqr_id IS NOT NULL) ORDER BY cot, wo_id), '[]') FROM wo),
       'worksheets', (SELECT coalesce(jsonb_agg(jsonb_build_object('cot', cot, 'worksheet_id', worksheet_id, 'status', worksheet_status) ORDER BY cot, worksheet_id), '[]') FROM ws),
       'lines', (SELECT coalesce(jsonb_agg(jsonb_build_object('cot', cot, 'wo_line_id', wo_line_id, 'wo_id', wo_id, 'category_id', category_id, 'category', category_name,
                'hours', budgeted_hours::text, 'rate', standard_rate::text) ORDER BY cot, category_name, wo_line_id), '[]') FROM lines),
