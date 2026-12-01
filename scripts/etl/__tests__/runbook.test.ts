@@ -17,8 +17,27 @@ describe("runbook ETL F1→F3: guardas estáticas", () => {
   it("existen los pasos 00–85, la baja manual 90, la biblioteca y el orquestador", () => {
     expect(scripts).toEqual(["00-preflight.sh", "10-reset.sh", "11-recover-reset.sh", "15-crones.sh", "20-f1.sh", "30-f2.sh", "35-bajas.sh", "40-f3.sh", "50-reconcile.sh", "55-asignaciones.sh",
       "60-ajuste-preflight.sh", "65-ajuste-honorarios.sh", "70-ajuste-plan.sh", "75-ajuste-cobranza.sh", "80-ajuste-reprogramacion.sh", "85-ajuste-cierre.sh",
-      "90-baja-jauregui.sh", "lib.sh", "run.sh"]);
-    expect(read("run.sh")).not.toMatch(/\b90\b|baja-jauregui/);
+      "90-baja-jauregui.sh", "95-horas-categoria.sh", "lib.sh", "run.sh"]);
+    expect(read("run.sh")).not.toMatch(/\b90\b|baja-jauregui|\b95\b|horas-categoria/);
+  });
+  it("el paso 95 (presupuesto de horas por categoría) es manual, de cuatro modos, con frases propias, sin desactivar triggers y sin tocar honorarios", () => {
+    const step = read("95-horas-categoria.sh"); const sql = read("95-horas-categoria.sql"); const revert = read("95-horas-categoria-revert.sql"); const pre = read("95-horas-categoria-preflight.sql");
+    expect(step).toMatch(/preflight\|rehearse\|apply\|revert/);
+    expect(step).toContain('rb_confirm "APRUEBO horas95');
+    expect(step).toContain('rb_confirm "COMMIT horas95');
+    expect(step).toContain('rb_confirm "REVIERTO horas95');
+    expect(step).toContain("rb_confirm_window");
+    expect(step).toContain("rb_require_prod_dump");
+    expect(step).toContain("l9-antes.json");
+    for (const text of [step, sql, revert, pre]) expect(text).not.toMatch(/DISABLE TRIGGER|session_replication_role|ALTER TABLE .* DISABLE/i);
+    // opción D: sin DELETE de líneas en la aplicación, ninguna escritura sobre OT, hojas ni tarifas existentes
+    expect(sql).not.toMatch(/DELETE FROM public\.wo_budget_lines/);
+    expect(sql).not.toMatch(/UPDATE public\.(work_orders|activity_worksheets|wo_payment)/);
+    expect(sql).not.toMatch(/\bSET\s+(?:\w+\s*=[^,;]*,\s*)*standard_rate\s*=/i);
+    expect(sql).toContain("pg_try_advisory_xact_lock");
+    expect(sql).toContain("IN SHARE ROW EXCLUSIVE MODE");
+    expect(pre).toContain("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    expect(read("95-horas-categoria.sh")).not.toContain(KNOWN_REFS.production);
   });
   it.skipIf(!hasBash)("todos los scripts pasan bash -n", () => {
     for (const name of scripts) expect(() => execFileSync("bash", ["-n", path.join(dir, name)], { stdio: "pipe" }), name).not.toThrow();
