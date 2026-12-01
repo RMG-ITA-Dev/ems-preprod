@@ -41,6 +41,13 @@ describe("runbook ETL F1→F3: guardas estáticas", () => {
     expect(step).toContain("pre.sha256");
     // el token cubre todo el código ejecutable del paso y los hashes no dependen de los saltos de línea
     expect(step).toContain("code_sha=");
+    // lib.sh hace cd a la raíz del repositorio: el hash del propio envoltorio se lee con la ruta absoluta, no con BASH_SOURCE relativo (fallaba al lanzarlo desde su carpeta)
+    expect(step).toContain('code_sha="$(cat "$RB_DIR/95-horas-categoria.sh"');
+    expect(step).not.toMatch(/code_sha="\$\(cat "\$\{BASH_SOURCE/);
+    // reversa con COMMIT incierto: el registro se escribe antes del psql y el preflight lo resuelve en los dos sentidos
+    expect(step.indexOf('> "$applied/pending-revert"')).toBeLessThan(step.indexOf('rb_psql -v mode=apply "${revert_args[@]}"'));
+    expect(step).toContain("Se CONFIRMÓ una reversa cuyo resultado se perdió");
+    expect(step).toContain("Una reversa anterior quedó pendiente y NO llegó a confirmarse");
     expect(step).toContain('"$REPO_ROOT/scripts/etl/legacy-casillas-v1.mjs"');
     expect(step).toContain('"$RB_DIR/lib.sh"');
     expect(step).toContain('"$PROJECT_REF:$manifest_sha:$sql_sha:$code_sha:$1:$2"');

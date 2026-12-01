@@ -43,7 +43,7 @@ revert_sql="$RB_DIR/95-horas-categoria-revert.sql"
 sql_sha="$(cat "$preflight_sql" "$apply_sql" "$revert_sql" | tr -d '\r' | sha256sum | cut -d' ' -f1)"
 # code_sha cubre TODO el código ejecutable del paso (este envoltorio, la biblioteca, el CLI, el mapeo y el planificador): si cambia entre el preflight, el ensayo y el apply
 # (por ejemplo un git pull), el token ya no coincide y hay que repetir desde el preflight. El ensayo solo vale para el mismo código.
-code_sha="$(cat "${BASH_SOURCE[0]}" "$RB_DIR/lib.sh" "$REPO_ROOT/scripts/etl/horas-categoria.mjs" "$REPO_ROOT/scripts/etl/horas-categoria-plan.mjs" "$REPO_ROOT/scripts/etl/legacy-casillas-v1.mjs" | tr -d '\r' | sha256sum | cut -d' ' -f1)"
+code_sha="$(cat "$RB_DIR/95-horas-categoria.sh" "$RB_DIR/lib.sh" "$REPO_ROOT/scripts/etl/horas-categoria.mjs" "$REPO_ROOT/scripts/etl/horas-categoria-plan.mjs" "$REPO_ROOT/scripts/etl/legacy-casillas-v1.mjs" | tr -d '\r' | sha256sum | cut -d' ' -f1)"
 sql_sha12="${sql_sha:0:12}"
 
 rb_init --env "$target" --run-id "$run_id"
@@ -92,12 +92,19 @@ if [[ "$mode" == "preflight" ]]; then
       rb_warn "Se CONFIRMÓ una aplicación cuyo resultado se perdió: el COMMIT sí se hizo. El registro de reversa quedó completo (--mode revert disponible)."
       rb_warn "FALTA la comprobación de la huella L9 posterior (la corrida se interrumpió antes): tómela con el paso 85 / fase3 fingerprint y compárela con $state/l9-antes.json."
     fi
+    # Una reversa pendiente con las 71 todavía corregidas: el COMMIT de la reversa NO se hizo; se descarta solo el registro de la reversa y el de la aplicación sigue vigente.
+    if [[ -f "$applied/pending-revert" ]]; then rm -f -- "$applied/pending-revert"; rb_info "Una reversa anterior quedó pendiente y NO llegó a confirmarse (la corrección sigue aplicada): se descarta el registro de la reversa"; fi
     rb_pass "Las 71 OT ya tienen el presupuesto corregido (clase b): no hay nada que aplicar"; exit 0
   fi
   # Con cualquier resultado que no sea «todo en verde» el registro pendiente se CONSERVA: un apply cuyo COMMIT se perdió puede haberse aplicado aunque otra comprobación falle ahora;
   # se descarta solo cuando el informe está en verde y confirma que la corrección NO se aplicó (clase a en las 71).
   [[ "$rc" == "0" ]] || rb_die "el informe no está en verde (código $rc): revise los problemas de arriba. No se aprueba nada (el registro de un apply pendiente, si existe, se conserva)"
   if [[ -f "$applied/pending" ]]; then rm -f -- "$applied/pending"; rb_info "Un apply anterior quedó pendiente y NO llegó a confirmarse (el estado sigue sin corregir): se descarta el registro pendiente"; fi
+  # Una reversa pendiente con las 71 en el estado previo (clase a): el COMMIT de la reversa SÍ se hizo (la respuesta se perdió); se archiva el registro de la aplicación revertida.
+  if [[ -f "$applied/pending-revert" ]]; then
+    mv -- "$applied" "$state/applied.revertido.$(date +%Y%m%d-%H%M%S)"; mkdir -p "$applied"; rm -f -- "$receipt"
+    rb_warn "Se CONFIRMÓ una reversa cuyo resultado se perdió: el COMMIT sí se hizo. El registro de la aplicación revertida se archivó y se puede volver a aplicar."
+  fi
   rb_confirm "APRUEBO horas95 ${inv_md5:0:12}" "Revise el informe: 71 OT, líneas y celdas antes y después, honorario idéntico."
   rm -rf -- "$state/out"; mv -- "$state/out-preview" "$state/out"
   mv -- "$tmp" "$state/inventory.json"
@@ -113,12 +120,14 @@ if [[ "$mode" == "revert" ]]; then
   orig_md5="$(cat "$applied/orig.md5")"; after_md5="$(cat "$applied/after.md5")"
   tmp="$(mktemp "$state/.inventory.XXXXXXXX")"; trap 'rm -f -- "$tmp"' EXIT
   take_inventory "$tmp"; cur_md5="$(inv_md5_of "$tmp")"
-  [[ "$cur_md5" == "$after_md5" ]] || rb_die "el estado actual (${cur_md5:0:12}) no es el que dejó la corrección (${after_md5:0:12}): alguien cambió líneas o celdas. No se revierte"
+  [[ "$cur_md5" == "$after_md5" ]] || rb_die "el estado actual (${cur_md5:0:12}) no es el que dejó la corrección (${after_md5:0:12}): alguien cambió líneas o celdas (o una reversa anterior se confirmó y su resultado se perdió: ejecute --mode preflight, que lo resuelve). No se revierte"
   rb_confirm "REVIERTO horas95 ${orig_md5:0:12}" "Se restaurará la preimagen guardada (líneas y celdas de las 71 OT) en $ENV_NAME."
   revert_args=(-v "h95_scope=$scope_json" -v "h95_cur_md5=$cur_md5" -v "h95_orig_md5=$orig_md5" -v "h95_pre_sql=$(mixed_path "$applied/pre.sql")" -f "$(mixed_path "$revert_sql")")
   rb_psql -v mode=rehearse "${revert_args[@]}"
   rb_pass "Ensayo de la reversa en verde (ROLLBACK)"
   rb_confirm "COMMIT REVERT horas95 ${sql_sha12}" "La reversa se confirmará en $ENV_NAME."
+  # Registro «reversa pendiente» ANTES de enviar el COMMIT: si se pierde la respuesta, el siguiente preflight lo resuelve (71×a = la reversa se hizo y archiva la aplicación; 71×b = no se hizo y descarta el registro).
+  date -u +%FT%TZ > "$applied/pending-revert"
   rb_psql -v mode=apply "${revert_args[@]}"
   mv -- "$applied" "$state/applied.revertido.$(date +%Y%m%d-%H%M%S)"; rm -f -- "$receipt"
   rb_pass "Revertido: líneas y celdas de las 71 OT vuelven a la preimagen (inventario ${orig_md5:0:12})"
