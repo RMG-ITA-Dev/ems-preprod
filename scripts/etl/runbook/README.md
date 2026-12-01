@@ -228,3 +228,25 @@ D-25 cubre únicamente cuotas de honorarios de las OT de Jauregui, con 216 `Pend
 Si se pierde la respuesta del `COMMIT`, ejecute nuevamente `preflight`. «Ya aplicado» indica que el destino observado quedó sin encargos ni personal de Jauregui y con sus catálogos inactivos. Si el preflight aún muestra los 148 encargos y el resto del inventario coincide, revise la evidencia antes de reintentar. Un estado intermedio exige revisión.
 
 F3, la conciliación del paso 50 y las huellas históricas del ETL dejan de aplicar a Jauregui tras la baja. Para recuperar datos, use el procedimiento de restauración del ambiente con una orden explícita. Los objetos de Storage quedan fuera de la baja.
+
+## Paso 95 — Presupuesto de horas por categoría (después del 90)
+
+Corrige, en las 71 OT de Auditoría de Pelaez, la distribución por categoría del presupuesto de horas para que coincida con las 10 casillas del legacy (mapeo `legacy_casillas_v1`, `scripts/etl/legacy-casillas-v1.mjs`; D35 en `fase3-matrix.mjs` no se modifica). **Opción D:** toda línea que se queda sin horas se conserva con 0 h y su misma tarifa; la única línea nueva es SQR, con la tarifa de la línea Socio. No toca honorarios, monedas, ajuste contractual, plan de pagos, hojas de actividades ni horas ejecutadas. Es un paso manual, fuera de `run.sh`, y va **después del 90**.
+
+Diseño y decisiones: `bugs/ETL/deploy/horas_categoria_plan.md` y `bugs/ETL/deploy/horas_categoria_prototipo/decisiones.md`. El manifiesto cerrado de las 71 COT (con SHA-256 y los SHA de D35 y de los snapshots que congela) es `scripts/etl/manifests/horas_categoria_v1.json`.
+
+~~~bash
+bash scripts/etl/runbook/95-horas-categoria.sh --env <local|test|production> --run-id <corrida de carga> --mode preflight
+bash scripts/etl/runbook/95-horas-categoria.sh --env <local|test|production> --run-id <corrida de carga> --mode rehearse
+bash scripts/etl/runbook/95-horas-categoria.sh --env <local|test|production> --run-id <corrida de carga> --mode apply
+bash scripts/etl/runbook/95-horas-categoria.sh --env <local|test|production> --run-id <corrida de carga> --mode revert   # reversa exacta
+~~~
+
+`--run-id` es el de la corrida de **carga y ajuste** de ese ambiente (allí están la configuración F3 y el journal de la huella L9).
+
+1. **Preflight** (solo lectura). Mide el inventario (líneas, celdas, OT, hojas, precondiciones, estado del paso 90), planifica cada OT (clase `a` = estado esperado, `b` = ya corregida, `c` = deriva) y muestra el informe: líneas y celdas antes/después, honorario idéntico por OT. Pide `APRUEBO horas95 <12 hex del md5 del inventario>`. Si las 71 ya son clase `b`, termina sin nada que hacer. Una mezcla o una deriva detiene todo.
+2. **Rehearse.** Toda la transacción con sus aserciones (G1–G14) y `ROLLBACK`.
+3. **Apply.** Exige el ensayo de la misma corrida con el mismo código, manifiesto e inventario, y la frase `COMMIT horas95 <12 hex del SHA-256 de los tres .sql>`. Toma la huella L9 antes y después y verifica que solo cambien las 71 OT; la huella posterior es la nueva línea base. Guarda la preimagen en `<estado>/horas95/applied/`.
+4. **Revert.** Restaura la preimagen (mismos `wo_line_id` y `id` de celdas) y exige que el inventario resultante tenga el mismo md5 que el original. Pide `REVIERTO horas95 …` y `COMMIT REVERT horas95 …`.
+
+En Test y producción el código debe estar integrado en `development` (`ETL_PRODUCTION_BASE_BRANCH=development`, excepción declarada) y sin cambios sin commit. Producción exige además la frase `PRODUCCION <ref> <AAAA-MM-DD> <run-id>`, el pg_dump de menos de 48 h y los crones `notif-%` pausados. La transacción bloquea escrituras en presupuesto, horas y personal durante unos segundos y no dispara notificaciones (no actualiza `work_orders` ni `activity_worksheets`).
