@@ -10,6 +10,7 @@
 -- tax_manager) y risk_partner worksheet.read pasa de department a assigned_engagements. Total 736.
 -- Ajuste 1110-220 (D3): rol 24 `secretariat_head` + 24 concesiones (bloque C.2, espejo de cero_13). Total 760.
 -- Ajuste 1110-220 plan_v3 (N4/N6): Secretaría sin crear ni editar encargos/OTs: -6 concesiones (quedan 18). Total 754.
+-- Ajuste seguimiento de horas (2026-12-01): admin e it_security_manager sin timesheet.create (no cargan horas). Total 752.
 -- =====================================================================
 
 -- A) Roles (23). legacy_app_role: nivel jerárquico equivalente (drift real de Dev 2.0, nunca
@@ -573,8 +574,6 @@ insert into public.authorization_role_permissions (role_key, permission_key, sco
   ('tax_senior', 'timesheet.read', 'own'),
   ('tax_assistant', 'timesheet.read', 'own'),
   ('risk_partner', 'timesheet.read', 'own'),
-  ('admin', 'timesheet.create', 'own'),
-  ('it_security_manager', 'timesheet.create', 'own'),
   ('senior_partner', 'timesheet.create', 'own'),
   ('partner', 'timesheet.create', 'own'),
   ('sqr', 'timesheet.create', 'own'),
