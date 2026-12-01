@@ -81,7 +81,9 @@ export function checkProblems({ checks, inventory, targetByCot, requirePaso90 = 
   const problems = [];
   if (!checks) return ["el inventario no trae las comprobaciones (checks)"];
   for (const key of ["missing_cots", "duplicate_cots", "wo_not_one", "worksheet_not_one"]) if ((checks[key] ?? []).length) problems.push(`${key}: ${checks[key].slice(0, 5).join(", ")}${checks[key].length > 5 ? "…" : ""}`);
-  for (const key of ["wo_not_approved", "worksheet_not_approved", "override_finalized", "non_audit_categories", "duplicate_lines", "sqr_category_with_hours"]) if (Number(checks[key]) !== 0) problems.push(`${key} = ${checks[key]} (debe ser 0)`);
+  // Un encargo Finalizado (override 7) NO es un problema: el cron finalize-engagements finaliza a diario los encargos vencidos y esta corrección solo reparte las mismas horas
+  // y el mismo honorario entre categorías. Se informa como aviso (report.finalized) y el estado de cada OT sigue dentro del inventario aprobado (inventory.wo[].override).
+  for (const key of ["wo_not_approved", "worksheet_not_approved", "non_audit_categories", "duplicate_lines", "sqr_category_with_hours"]) if (Number(checks[key]) !== 0) problems.push(`${key} = ${checks[key]} (debe ser 0)`);
   const p = checks.paso90 ?? {};
   if (requirePaso90 && (p.practicas_2_7_inactive !== 6 || p.practicas_0_1_active !== 2 || !p.jauregui_inactive || !p.pelaez_active || p.engagements_jauregui !== 0 || p.engagements_practica_2_7 !== 0)) {
     problems.push(`el paso 90 (baja de Jauregui) no está aplicado en esta base: ${JSON.stringify(p)}`);
@@ -108,7 +110,8 @@ export function buildReport({ manifest, targetByCot, d35ByCot, inventory, checks
     if (totals.lineInserts !== e.sqrLines) problems.push(`líneas nuevas ${totals.lineInserts} ≠ SQR esperadas ${e.sqrLines}`);
     if (totals.feeDifferences !== 0) problems.push(`${totals.feeDifferences} OT con honorario distinto`);
   }
-  return { ...result, totals, problems, outside };
+  const finalized = inventory.wo.filter((w) => Number(w.override) === 7).map((w) => w.cot).sort();
+  return { ...result, totals, problems, outside, finalized };
 }
 
 const SEP = ",\n  ";
@@ -140,7 +143,7 @@ export function writeSqlInputs({ manifest, targetByCot, report, inventory, outDi
     "CREATE TEMP TABLE t_pre_cells (id uuid NOT NULL, worksheet_id uuid NOT NULL, category_id uuid NOT NULL, activity_id uuid NOT NULL, hours numeric NOT NULL, created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL) ON COMMIT DROP;",
     `INSERT INTO t_pre_cells VALUES ${inventory.cells.map((c) => `(${sqlUuid(c.id)}, ${sqlUuid(c.worksheet_id)}, ${sqlUuid(c.category_id)}, ${sqlUuid(c.activity_id)}, ${sqlNumber(c.hours)}, ${sqlText(c.created_at)}, ${sqlText(c.updated_at)})`).join(SEP)};`, "",
   ].join("\n"), "utf8");
-  writeFileSync(path.join(outDir, "report.json"), JSON.stringify({ verdict: report.verdict, tally: report.tally, totals: report.totals, problems: report.problems }, null, 2), "utf8");
+  writeFileSync(path.join(outDir, "report.json"), JSON.stringify({ verdict: report.verdict, tally: report.tally, totals: report.totals, problems: report.problems, finalized: report.finalized }, null, 2), "utf8");
 }
 
 function printReport(report) {
@@ -149,6 +152,7 @@ function printReport(report) {
   console.table({ OT: t.ot, "líneas después": t.lines, "con horas": t.linesWithHours, "en 0 h": t.zeroLines, "SQR nuevas": t.lineInserts, "líneas modificadas": t.lineUpdates, "celdas después": t.cells, "celdas UPDATE": t.cellUpdates, "celdas DELETE": t.cellDeletes, "celdas INSERT": t.cellInserts, "horas": t.hours, "OT con honorario distinto": t.feeDifferences });
   for (const plan of report.plans.filter((p) => p.class === "c").slice(0, 10)) console.log(`  ${plan.cot}: ${plan.reasons.slice(0, 3).join(" | ")}`);
   for (const problem of report.problems) console.log(`  PROBLEMA: ${problem}`);
+  if (report.finalized?.length) console.log(`  AVISO: ${report.finalized.length} OT con el encargo Finalizado (override 7; se corrigen igual, mismas horas y mismo honorario): ${report.finalized.join(", ")}`);
   if (report.outside?.length) console.log(`  AUDITORÍA fuera del manifiesto (no se tocan): ${report.outside.length} → ${report.outside.slice(0, 10).join(", ")}${report.outside.length > 10 ? "…" : ""}`);
 }
 

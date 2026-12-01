@@ -51,9 +51,9 @@ BEGIN
      OR jsonb_array_length(c -> 'worksheet_not_one') > 0 THEN
     RAISE EXCEPTION 'HORAS95: COT del manifiesto sin encargo, con más de uno, o sin exactamente una OT y una hoja: %', c;
   END IF;
-  IF (c ->> 'wo_not_approved')::int <> 0 OR (c ->> 'worksheet_not_approved')::int <> 0 OR (c ->> 'override_finalized')::int <> 0
+  IF (c ->> 'wo_not_approved')::int <> 0 OR (c ->> 'worksheet_not_approved')::int <> 0
      OR (c ->> 'non_audit_categories')::int <> 0 OR (c ->> 'duplicate_lines')::int <> 0 OR (c ->> 'sqr_category_with_hours')::int <> 0 THEN
-    RAISE EXCEPTION 'HORAS95: precondición incumplida (OT no aprobada, hoja no aprobada, encargo finalizado, categoría ajena a Auditoría, línea duplicada o categoría SQR con horas): %', c;
+    RAISE EXCEPTION 'HORAS95: precondición incumplida (OT no aprobada, hoja no aprobada, categoría ajena a Auditoría, línea duplicada o categoría SQR con horas): %', c;
   END IF;
   -- h95_req_p90 = 1 en Test y producción; 0 solo en local (la base local no es un clon de producción: no admite el paso 90 y conserva Jauregui, que esta corrección no toca).
   IF current_setting('ems.h95_req_p90') = '1' AND ((p90 ->> 'practicas_2_7_inactive')::int <> 6 OR (p90 ->> 'practicas_0_1_active')::int <> 2 OR NOT (p90 ->> 'jauregui_inactive')::boolean
