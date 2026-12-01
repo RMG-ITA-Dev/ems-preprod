@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { exitCodeOf } from "../horas-categoria.mjs";
+import { exitCodeOf, textSha } from "../horas-categoria.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const etl = path.resolve(here, "..");
@@ -41,5 +41,16 @@ describe("horas-categoria.mjs (CLI)", () => {
     expect(exitCodeOf({ verdict: "aplicar", problems: ["D10 2026.11.128: horasSQR > 0 pero sqr_id vacío"] })).toBe(2);
     expect(exitCodeOf({ verdict: "mezcla", problems: [] })).toBe(2);
     expect(exitCodeOf({ verdict: "deriva", problems: [] })).toBe(2);
+  });
+
+  it("textSha da el mismo hash con CRLF y con LF (el manifiesto verifica igual en Windows con autocrlf y en Linux/macOS)", () => {
+    const lf = Buffer.from("línea uno\nlínea dos\n", "utf8");
+    const crlf = Buffer.from("línea uno\r\nlínea dos\r\n", "utf8");
+    expect(textSha(crlf)).toBe(textSha(lf));
+    expect(textSha(Buffer.from("otra\n"))).not.toBe(textSha(lf));
+    const source = readFileSync(path.join(etl, "fase3-matrix.mjs"));
+    const asLf = Buffer.from(source.toString("latin1").replaceAll("\r\n", "\n"), "latin1");
+    const asCrlf = Buffer.from(asLf.toString("latin1").replaceAll("\n", "\r\n"), "latin1");
+    expect(textSha(asCrlf)).toBe(textSha(asLf));
   });
 });

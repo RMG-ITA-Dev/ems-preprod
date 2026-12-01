@@ -39,6 +39,11 @@ describe("runbook ETL F1→F3: guardas estáticas", () => {
     expect(step).toContain('out_sha() { cat "$state/out/target.sql" "$state/out/pre.sql" "$state/out/report.json"');
     expect(step.split('review_token "$inv_md5" "$(out_sha)"').length - 1).toBe(2);
     expect(step).toContain("pre.sha256");
+    // el registro pendiente se conserva si el informe no está en verde (solo se descarta con el informe en verde) y un apply pendiente bloquea otro apply
+    expect(step.indexOf('[[ "$rc" == "0" ]] || rb_die')).toBeLessThan(step.indexOf('rm -f -- "$applied/pending"; rb_info "Un apply anterior quedó pendiente y NO llegó'));
+    expect(step).toContain('[[ ! -f "$applied/pending" ]] || rb_die "hay un apply anterior pendiente sin resolver');
+    expect(step).toContain('cp -f -- "$state/out/pre.sql" "$applied/pre.sql"');
+    expect(step).not.toContain('cp -n -- "$state/out/pre.sql"');
     for (const text of [step, sql, revert, pre]) expect(text).not.toMatch(/DISABLE TRIGGER|session_replication_role|ALTER TABLE .* DISABLE/i);
     // opción D: sin DELETE de líneas en la aplicación, ninguna escritura sobre OT, hojas ni tarifas existentes
     expect(sql).not.toMatch(/DELETE FROM public\.wo_budget_lines/);

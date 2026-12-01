@@ -13,7 +13,10 @@ import { planAll } from "./horas-categoria-plan.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
-const fileSha = (file) => sha256(readFileSync(file));
+// SHA-256 de un texto con los saltos de línea normalizados a LF: el mismo archivo da el mismo hash en un checkout con CRLF (Windows, core.autocrlf=true) y en uno con LF
+// (Linux, macOS, CI). Sin esto el manifiesto, generado en una plataforma, no verificaba en la otra. La conversión latin1 es byte a byte (no altera otros bytes).
+export const textSha = (bytes) => sha256(Buffer.from(Buffer.from(bytes).toString("latin1").replaceAll("\r\n", "\n"), "latin1"));
+const fileSha = (file) => textSha(readFileSync(file));
 const snapshotsSha = () => {
   const dir = path.join(here, "snapshots"); const names = readdirSync(dir).filter((n) => n.endsWith(".json")).sort();
   return sha256(names.map((n) => `${n}:${fileSha(path.join(dir, n))}`).join("\n"));

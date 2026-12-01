@@ -90,8 +90,10 @@ if [[ "$mode" == "preflight" ]]; then
     fi
     rb_pass "Las 71 OT ya tienen el presupuesto corregido (clase b): no hay nada que aplicar"; exit 0
   fi
+  # Con cualquier resultado que no sea «todo en verde» el registro pendiente se CONSERVA: un apply cuyo COMMIT se perdió puede haberse aplicado aunque otra comprobación falle ahora;
+  # se descarta solo cuando el informe está en verde y confirma que la corrección NO se aplicó (clase a en las 71).
+  [[ "$rc" == "0" ]] || rb_die "el informe no está en verde (código $rc): revise los problemas de arriba. No se aprueba nada (el registro de un apply pendiente, si existe, se conserva)"
   if [[ -f "$applied/pending" ]]; then rm -f -- "$applied/pending"; rb_info "Un apply anterior quedó pendiente y NO llegó a confirmarse (el estado sigue sin corregir): se descarta el registro pendiente"; fi
-  [[ "$rc" == "0" ]] || rb_die "el informe no está en verde (código $rc): revise los problemas de arriba. No se aprueba nada"
   rb_confirm "APRUEBO horas95 ${inv_md5:0:12}" "Revise el informe: 71 OT, líneas y celdas antes y después, honorario idéntico."
   rm -rf -- "$state/out"; mv -- "$state/out-preview" "$state/out"
   mv -- "$tmp" "$state/inventory.json"
@@ -141,7 +143,10 @@ fi
 if [[ "$mode" == "apply" ]]; then
   # La preimagen y un registro «pendiente» se guardan ANTES de enviar la transacción: si se pierde la conexión con el COMMIT en vuelo (resultado incierto), el
   # siguiente preflight lo resuelve (71×b = se aplicó, y completa el registro; 71×a = no se aplicó, y lo descarta) y --mode revert sigue disponible.
-  cp -n -- "$state/out/pre.sql" "$applied/pre.sql"; cp -n -- "$state/inventory.json" "$applied/inventory.json"
+  # Un apply pendiente sin resolver bloquea: el preflight lo resuelve o lo descarta antes de que se pueda aplicar de nuevo (así nunca se mezclan la preimagen de un intento y el md5 de otro).
+  [[ ! -f "$applied/pending" ]] || rb_die "hay un apply anterior pendiente sin resolver: ejecute --mode preflight para confirmarlo o descartarlo"
+  # La preimagen se guarda SIEMPRE con la del inventario aprobado ahora (cp -f): como no hay aplicación registrada (after.md5 ausente, ya validado arriba) ni pendiente, los archivos viejos son de un intento fallido.
+  cp -f -- "$state/out/pre.sql" "$applied/pre.sql"; cp -f -- "$state/inventory.json" "$applied/inventory.json"
   sha256sum "$applied/pre.sql" | cut -d' ' -f1 > "$applied/pre.sha256"   # la reversa verifica que la preimagen guardada no se alteró
   printf '%s\n' "$inv_md5" > "$applied/orig.md5"; date -u +%FT%TZ > "$applied/pending"
 fi
