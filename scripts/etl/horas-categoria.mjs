@@ -82,7 +82,7 @@ export function checkProblems({ checks, inventory, targetByCot, requirePaso90 = 
   if (!checks) return ["el inventario no trae las comprobaciones (checks)"];
   for (const key of ["missing_cots", "duplicate_cots", "wo_not_one", "worksheet_not_one"]) if ((checks[key] ?? []).length) problems.push(`${key}: ${checks[key].slice(0, 5).join(", ")}${checks[key].length > 5 ? "…" : ""}`);
   // Un encargo Finalizado (override 7) NO es un problema: el cron finalize-engagements finaliza a diario los encargos vencidos y esta corrección solo reparte las mismas horas
-  // y el mismo honorario entre categorías. Se informa como aviso (report.finalized) y el estado de cada OT sigue dentro del inventario aprobado (inventory.wo[].override).
+  // y el mismo honorario entre categorías. Se informa como aviso (report.finalized, desde checks.finalized_cots). El override NO forma parte del inventario ni de su md5: la corrección no lo modifica y el cron puede cambiarlo en cualquier momento, también después del apply (la reversa debe seguir siendo posible).
   for (const key of ["wo_not_approved", "worksheet_not_approved", "non_audit_categories", "duplicate_lines", "sqr_category_with_hours"]) if (Number(checks[key]) !== 0) problems.push(`${key} = ${checks[key]} (debe ser 0)`);
   const p = checks.paso90 ?? {};
   if (requirePaso90 && (p.practicas_2_7_inactive !== 6 || p.practicas_0_1_active !== 2 || !p.jauregui_inactive || !p.pelaez_active || p.engagements_jauregui !== 0 || p.engagements_practica_2_7 !== 0)) {
@@ -110,7 +110,7 @@ export function buildReport({ manifest, targetByCot, d35ByCot, inventory, checks
     if (totals.lineInserts !== e.sqrLines) problems.push(`líneas nuevas ${totals.lineInserts} ≠ SQR esperadas ${e.sqrLines}`);
     if (totals.feeDifferences !== 0) problems.push(`${totals.feeDifferences} OT con honorario distinto`);
   }
-  const finalized = inventory.wo.filter((w) => Number(w.override) === 7).map((w) => w.cot).sort();
+  const finalized = [...(checks?.finalized_cots ?? [])].sort();
   return { ...result, totals, problems, outside, finalized };
 }
 

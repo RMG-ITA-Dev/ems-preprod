@@ -47,15 +47,15 @@ describe("horas-categoria.mjs (CLI)", () => {
 
   it("un encargo Finalizado (override 7) es un aviso, no un problema: el cron finalize-engagements los finaliza a diario", () => {
     const checks = { missing_cots: [], duplicate_cots: [], wo_not_one: [], worksheet_not_one: [], wo_not_approved: 0, worksheet_not_approved: 0, override_finalized: 3, non_audit_categories: 0, duplicate_lines: 0, sqr_category_with_hours: 0, paso90: {} };
-    const inventory = { wo: [{ cot: "2026.21.043", override: 7, has_sqr_id: false }, { cot: "2026.11.128", override: null, has_sqr_id: false }] };
+    const inventory = { wo: [{ cot: "2026.21.043", has_sqr_id: false }, { cot: "2026.11.128", has_sqr_id: false }] };
     expect(checkProblems({ checks, inventory, targetByCot: new Map(), requirePaso90: false })).toEqual([]);
     // el resto de las precondiciones sigue bloqueando
     expect(checkProblems({ checks: { ...checks, wo_not_approved: 1 }, inventory, targetByCot: new Map(), requirePaso90: false })).toEqual(["wo_not_approved = 1 (debe ser 0)"]);
   });
 
   it("el aviso de Finalizados llega al informe: report.finalized ordenado, línea AVISO impresa y report.json", () => {
-    const checks = { missing_cots: [], duplicate_cots: [], wo_not_one: [], worksheet_not_one: [], wo_not_approved: 0, worksheet_not_approved: 0, override_finalized: 2, non_audit_categories: 0, duplicate_lines: 0, sqr_category_with_hours: 0, paso90: {}, audit_ots_outside_scope: [] };
-    const inventory = { scope: [], lines: [], cells: [], wo: [{ cot: "2026.21.098", override: 7 }, { cot: "2026.11.128", override: null }, { cot: "2026.21.043", override: 7 }, { cot: "2026.11.130", override: 9 }] };
+    const checks = { missing_cots: [], duplicate_cots: [], wo_not_one: [], worksheet_not_one: [], wo_not_approved: 0, worksheet_not_approved: 0, override_finalized: 2, finalized_cots: ["2026.21.098", "2026.21.043"], non_audit_categories: 0, duplicate_lines: 0, sqr_category_with_hours: 0, paso90: {}, audit_ots_outside_scope: [] };
+    const inventory = { scope: [], lines: [], cells: [], wo: [{ cot: "2026.21.098" }, { cot: "2026.11.128" }, { cot: "2026.21.043" }, { cot: "2026.11.130" }] };
     const manifestEmpty = { cots: [], expected: { ot: 0, linesWithHours: 0, cells: 0, hours: "0", sqrLines: 0 } };
     const report = buildReport({ manifest: manifestEmpty, targetByCot: new Map(), d35ByCot: new Map(), inventory, checks, requirePaso90: false });
     expect(report.finalized).toEqual(["2026.21.043", "2026.21.098"]);
@@ -72,7 +72,7 @@ describe("horas-categoria.mjs (CLI)", () => {
     expect(JSON.parse(readFileSync(path.join(dir, "report.json"), "utf8")).finalized).toEqual(["2026.21.043", "2026.21.098"]);
 
     // sin finalizados no hay línea de aviso
-    const clean = buildReport({ manifest: manifestEmpty, targetByCot: new Map(), d35ByCot: new Map(), inventory: { ...inventory, wo: [{ cot: "2026.11.128", override: null }] }, checks, requirePaso90: false });
+    const clean = buildReport({ manifest: manifestEmpty, targetByCot: new Map(), d35ByCot: new Map(), inventory, checks: { ...checks, override_finalized: 0, finalized_cots: [] }, requirePaso90: false });
     expect(clean.finalized).toEqual([]);
     const quiet: string[] = [];
     console.log = (...args: unknown[]) => { quiet.push(args.join(" ")); }; console.table = () => {};
@@ -82,7 +82,11 @@ describe("horas-categoria.mjs (CLI)", () => {
 
   it("los SQL de apply y de revert ya no abortan por override_finalized (sigue en el inventario de checks, como dato)", () => {
     for (const file of ["95-horas-categoria.sql", "95-horas-categoria-revert.sql"]) expect(readFileSync(path.join(etl, "runbook", file), "utf8")).not.toContain("override_finalized");
-    expect(readFileSync(path.join(etl, "runbook", "95-horas-categoria-preflight.sql"), "utf8")).toContain("override_finalized");
+    const preflight = readFileSync(path.join(etl, "runbook", "95-horas-categoria-preflight.sql"), "utf8");
+    expect(preflight).toContain("override_finalized");
+    expect(preflight).toContain("finalized_cots");
+    // el override no entra en el inventario (ni en su md5): la corrección no lo modifica y el cron puede cambiarlo después del apply sin impedir la reversa
+    expect(preflight).not.toMatch(/'override'\s*,/);
   });
 
   it("textSha da el mismo hash con CRLF y con LF (el manifiesto verifica igual en Windows con autocrlf y en Linux/macOS)", () => {
