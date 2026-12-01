@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { accountDisplayName, accountInitials } from "../userDisplay";
+import { accountDisplayName, accountInitials, roleReplacesCategory } from "../userDisplay";
 
 describe("accountDisplayName", () => {
   it("cuenta con contraseña: first_name + last_name", () => {
@@ -32,5 +32,24 @@ describe("accountInitials", () => {
   it("sin nombre cae al correo, y sin correo a U", () => {
     expect(accountInitials({}, "neil@ruizmier.com")).toBe("NE");
     expect(accountInitials(undefined, undefined)).toBe("U");
+  });
+});
+
+describe("roleReplacesCategory", () => {
+  it("roles de soporte muestran el rol: su categoría es solo de tarifa", () => {
+    for (const role of ["hr_analyst", "hr_manager", "accounting_analyst", "collections_analyst", "risk_supervisor", "secretariat_head", "admin"]) {
+      expect(roleReplacesCategory(role)).toBe(true);
+    }
+  });
+
+  it("roles de carrera siguen mostrando la categoría", () => {
+    for (const role of ["partner", "manager", "senior", "assistant", "sqr", "ita_assistant", "tax_manager"]) {
+      expect(roleReplacesCategory(role)).toBe(false);
+    }
+  });
+
+  it("sin rol, muestra la categoría", () => {
+    expect(roleReplacesCategory(null)).toBe(false);
+    expect(roleReplacesCategory(undefined)).toBe(false);
   });
 });

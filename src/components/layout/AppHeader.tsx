@@ -20,7 +20,8 @@ import { Badge } from "@/components/ui/badge";
 import { RunningTimerChip } from "@/components/tracker/RunningTimerChip";
 import { ExchangeRateIndicator } from "@/components/layout/ExchangeRateIndicator";
 import { ThemeToggle } from "@/components/theme/ThemeToggle";
-import { accountDisplayName, accountInitials } from "@/lib/userDisplay";
+import { useAuthorization } from "@/hooks/useAuthorization";
+import { accountDisplayName, accountInitials, roleReplacesCategory } from "@/lib/userDisplay";
 import { useProfilePhoto } from "@/hooks/useProfilePhoto";
 import { useScrollToTopVisibility } from "@/hooks/useScrollToTopVisibility";
 import { ScrollToTopButton } from "@/components/layout/ScrollToTopButton";
@@ -43,6 +44,11 @@ export function AppHeader({ title = "Dashboard", focusMode }: AppHeaderProps) {
   // Foto de Microsoft (solo si se ingresó con Microsoft); si no hay, las iniciales.
   const profilePhoto = useProfilePhoto(user?.id);
   const { data: staffRecord } = useCurrentStaff();
+  const { roleKey } = useAuthorization();
+  // Roles de soporte: su categoría es solo de tarifa ("Asistente" para TH), se muestra el rol.
+  const staffChipLabel = roleReplacesCategory(roleKey)
+    ? t(`authz.role.${roleKey}`)
+    : staffRecord?.category?.category_name;
   const { theme, setTheme } = useTheme();
   const { state: sidebarState } = useSidebar();
   const navigate = useNavigate();
@@ -191,12 +197,12 @@ export function AppHeader({ title = "Dashboard", focusMode }: AppHeaderProps) {
                   <UserCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success" />
                   <div className="flex min-w-0 flex-col items-start gap-1">
                     <span className="text-muted-foreground">{t("header.linkedToStaff")}</span>
-                    {staffRecord.category?.category_name && (
+                    {staffChipLabel && (
                       <Badge
                         variant="secondary"
                         className="max-w-full whitespace-normal break-words text-left text-xs leading-tight"
                       >
-                        {staffRecord.category.category_name}
+                        {staffChipLabel}
                       </Badge>
                     )}
                   </div>
