@@ -1228,3 +1228,68 @@ describe("NotificationsPanel — Descartar todas", () => {
     expect(mockDismissAll).not.toHaveBeenCalled();
   });
 });
+
+describe("NotificationsPanel — filas legacy navegables y sin prioridad (2026-12-02)", () => {
+  const woAlert = {
+    alert_type: "work_order_pending_approval",
+    entity_id: "wo-42",
+    staff_id: "me",
+    priority_level: "medium",
+    detected_at: "2026-12-02T10:00:00Z",
+    engagement_name: "ADM RI Programa",
+  };
+  const tsAlert = {
+    alert_type: "timesheet_pending_approval",
+    entity_id: "approval-7",
+    staff_id: "me",
+    priority_level: "high",
+    detected_at: "2026-11-25T10:00:00Z",
+    description: "Alguien — Encargo",
+  };
+
+  it("la OT pendiente lleva a la OT, y la de horas a la bandeja de pendientes", async () => {
+    setup({}, [woAlert, tsAlert]);
+    await openPanel();
+
+    expect(
+      screen.getByText(/notifications\.types\.work_order_pending_approval/).closest("a"),
+    ).toHaveAttribute("href", "/work-orders/wo-42");
+    expect(
+      screen.getByText(/notifications\.types\.timesheet_pending_approval/).closest("a"),
+    ).toHaveAttribute("href", "/timesheet/approvals?tab=pending");
+  });
+
+  it("sin permiso sobre la pantalla destino la fila queda como texto", async () => {
+    mockCan.mockImplementation(
+      (p: string) => p !== "work_order.read" && p !== "timesheet_approval.read",
+    );
+    setup({}, [woAlert, tsAlert]);
+    await openPanel();
+
+    expect(
+      screen.getByText(/notifications\.types\.work_order_pending_approval/).closest("a"),
+    ).toBeNull();
+    expect(
+      screen.getByText(/notifications\.types\.timesheet_pending_approval/).closest("a"),
+    ).toBeNull();
+  });
+
+  it("no pinta el badge de prioridad (Alta/Media/Baja)", async () => {
+    setup({}, [woAlert, tsAlert]);
+    await openPanel();
+
+    expect(screen.queryByText(/notifications\.priority\./)).not.toBeInTheDocument();
+  });
+
+  it("hacer click en la fila cierra el panel", async () => {
+    setup({}, [woAlert]);
+    await openPanel();
+
+    await userEvent.click(
+      screen.getByText(/notifications\.types\.work_order_pending_approval/),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText("notifications.title")).not.toBeInTheDocument(),
+    );
+  });
+});

@@ -433,6 +433,33 @@ export function visibleLegacyAlerts<T extends LegacyAlertLike>(
   );
 }
 
+/**
+ * A donde lleva una fila del feed legacy al hacer click, o `null` si no navega (tipo sin destino
+ * o sin permiso sobre la pantalla). Misma regla que `notificationRoute`: sin destino se pinta
+ * como texto, que es preferible a un "Sin acceso".
+ *
+ *   - `work_order_pending_approval`: entity_id = wo_id -> la OT, donde el Socio firma.
+ *   - `timesheet_pending_approval`: entity_id = approval_id, que no es parametro de ninguna ruta
+ *     (la vista no expone period_id) -> la bandeja de pendientes de Aprobaciones.
+ *
+ * Antes de 2026-12-02 estas filas no navegaban: la campana avisaba "OT pendiente" y no habia
+ * forma de llegar a la OT desde ahi.
+ */
+export function legacyAlertRoute(
+  alert: { alert_type?: unknown; entity_id?: unknown },
+  can: (permission: string) => boolean,
+): string | null {
+  const id = typeof alert.entity_id === "string" ? alert.entity_id : "";
+  switch (alert.alert_type) {
+    case "work_order_pending_approval":
+      return id && can("work_order.read") ? `/work-orders/${id}` : null;
+    case "timesheet_pending_approval":
+      return can("timesheet_approval.read") ? "/timesheet/approvals?tab=pending" : null;
+    default:
+      return null;
+  }
+}
+
 /* ------------------------------------------------------------------------- *
  * Presentacion de eventos: estado como badge, y destino al hacer click.
  * ------------------------------------------------------------------------- */
