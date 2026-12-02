@@ -506,6 +506,24 @@ BEGIN
   END IF;
   RAISE NOTICE 'OK 2c: personal inactivo queda fuera del seguimiento de envio';
 END $$;
+
+-- ── 2d. is_active NULL (fila heredada) cuenta como activo: solo false explicito sale del envio ──
+RESET ROLE;
+UPDATE public.staff SET is_active = NULL WHERE staff_id = pg_temp.st(5);
+SET LOCAL ROLE authenticated;
+DO $$
+DECLARE v jsonb;
+BEGIN
+  PERFORM pg_temp.impersonate(pg_temp.u(21));
+  v := public.hours_tracking_overview(pg_temp.p_start(), pg_temp.p_end(), 'f1125242-0000-4000-8000-00000000000a');
+  IF NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v #> '{submission,people}') x WHERE x ->> 'staff_id' = pg_temp.st(5)::text) THEN
+    RAISE EXCEPTION 'FAIL 2d: s5 con is_active NULL debia seguir en el envio';
+  END IF;
+  IF (v #>> '{submission,summary,tracked_people}')::int <> 6 THEN
+    RAISE EXCEPTION 'FAIL 2d: con s5 is_active NULL SA debia tener 6 personas en seguimiento, tuvo %', v #>> '{submission,summary,tracked_people}';
+  END IF;
+  RAISE NOTICE 'OK 2d: is_active NULL cuenta como activo en el seguimiento de envio';
+END $$;
 RESET ROLE;
 UPDATE public.staff SET is_active = true WHERE staff_id = pg_temp.st(5);
 SET LOCAL ROLE authenticated;
