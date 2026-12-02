@@ -539,6 +539,7 @@ assert_suite supabase/tests/rpc-dash-cartera-portfolio-overview.sql 'CARTERA OVE
 assert_suite supabase/tests/rpc-dash-encargo-engagement-overview.sql 'ENGAGEMENT OVERVIEW RPC: ALL CHECKS PASSED'
 assert_suite supabase/tests/rpc-dash-personal-overview.sql 'PERSONAL OVERVIEW RPC: ALL CHECKS PASSED'
 assert_suite supabase/tests/rpc-dash-seguimiento-horas-overview.sql 'HOURS TRACKING OVERVIEW RPC: ALL CHECKS PASSED'
+assert_suite supabase/tests/rpc-check-pending-hours-termination.sql 'CHECK PENDING HOURS TERMINATION: ALL CHECKS PASSED'
 assert_suite supabase/tests/rpc-0722-160-administrative-engagements.sql 'ADMINISTRATIVE ENGAGEMENTS: ALL CHECKS PASSED'
 assert_suite supabase/tests/rls-0922-190-my-assignments-visibility.sql '0922-190 MY ASSIGNMENTS VISIBILITY: ALL CHECKS PASSED'
 assert_suite supabase/tests/rpc-0923-209-timesheet-reversal.sql '0923-209 REVERSAL: ALL CHECKS PASSED'
