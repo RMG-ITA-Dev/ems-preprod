@@ -2645,6 +2645,16 @@ BEGIN
     RAISE EXCEPTION 'TEST FAIL - con la boleta enviada el aprobador no ve la alerta (hubo %)', v_n;
   END IF;
 
+  -- El Socio del mismo encargo NO: `partner` no tiene timesheet_approval.approve, Aprobaciones le
+  -- lista cero y la fila legacy no tiene "x" — le quedaba fija en la campana (2026-12-02, socio de
+  -- riesgos). La vista usa la misma regla que Aprobaciones (can_approve_timesheet_line).
+  SELECT COUNT(*) INTO v_n FROM public.vw_staffing_alerts
+   WHERE alert_type = 'timesheet_pending_approval' AND staff_id = c_part;
+  IF v_n <> 0 THEN
+    RAISE EXCEPTION 'TEST FAIL - el Socio sin permiso de aprobar horas recibe la alerta legacy (hubo %)', v_n;
+  END IF;
+  RAISE NOTICE 'PASS - la alerta legacy solo llega a quien puede aprobar la linea';
+
   -- Y al retirarla, desaparece. Las filas `pending` siguen ahi: lo que cambia es que ya no esperan
   -- a nadie.
   UPDATE public.timesheet_periods SET submitted_at = NULL WHERE period_id = v_per;
