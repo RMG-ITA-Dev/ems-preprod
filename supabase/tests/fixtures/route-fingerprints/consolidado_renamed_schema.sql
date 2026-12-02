@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict Q7EWOydybtc9GgMGR8QQb9vSRdqplmFvqtycZrm63eMQitUwrn4Ei1ifDZ6NWmb
+\restrict 8ZjagoBaQ2kDjcb2hVhcuENX8FrPgVtcBDvdHmEExeiLptIiWnRcxWq1RmW3IW4
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.12 (Ubuntu 17.12-1.pgdg26.04+1)
@@ -26677,7 +26677,7 @@ CREATE VIEW public.vw_staffing_alerts WITH (security_invoker='true') AS
                    FROM unnest(ARRAY[e.manager_id, e.partner_id]) x(staff_id)
                   WHERE (COALESCE((e.funcion)::integer, 1) = 1)) apr)
              JOIN public.staff s_apr ON ((s_apr.staff_id = apr.staff_id)))
-          WHERE (((tla.status)::text = 'pending'::text) AND (tp.submitted_at IS NOT NULL))
+          WHERE (((tla.status)::text = 'pending'::text) AND (tp.submitted_at IS NOT NULL) AND public.can_approve_timesheet_line(s_apr.auth_user_id, tla.period_id, tla.engagement_id))
         UNION ALL
          SELECT 'work_order_pending_approval'::text AS alert_type,
             NULL::character varying AS category_name,
@@ -34164,5 +34164,5 @@ CREATE EVENT TRIGGER pgrst_drop_watch ON sql_drop
 -- PostgreSQL database dump complete
 --
 
-\unrestrict Q7EWOydybtc9GgMGR8QQb9vSRdqplmFvqtycZrm63eMQitUwrn4Ei1ifDZ6NWmb
+\unrestrict 8ZjagoBaQ2kDjcb2hVhcuENX8FrPgVtcBDvdHmEExeiLptIiWnRcxWq1RmW3IW4
 
