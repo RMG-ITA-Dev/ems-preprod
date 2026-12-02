@@ -596,6 +596,17 @@ describe("StaffAssignmentsCard — precarga del equipo (FEAT 0923-203)", () => {
     });
   });
 
+  it("a non-Client engagement (administrative) never preloads the team nor reports skipped members", async () => {
+    // Su Equipo solo lleva Socio firmante y Aprobador de horas (a menudo no schedulable): no son
+    // quienes cargan horas, así que ni filas precargadas ni toast de omitidos.
+    render(
+      <StaffAssignmentsCard engagement={{ ...TEAM_ENG, funcion: 0, encargado_id: "staff-2" }} canWriteAdministrative />
+    );
+    await waitFor(() => expect(screen.getAllByText("engagement.assignments.save").length).toBeGreaterThan(0));
+    expect(notesInputs()).toHaveLength(0);
+    expect(toast.info).not.toHaveBeenCalled();
+  });
+
   it("an engagement WITH saved assignments only shows them — no preload, not dirty", () => {
     assignmentsState = { data: [PERSISTED_ROW], isLoading: false, isError: false };
     const onDirtyChange = vi.fn();

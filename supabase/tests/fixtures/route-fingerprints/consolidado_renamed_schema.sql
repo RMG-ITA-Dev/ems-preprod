@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict BuBQnno3GGeR8nJaxIvJAbbJguXmLFTUGLFT0uhsSf9uMzlbkc5L8IKITSkclWU
+\restrict Q7EWOydybtc9GgMGR8QQb9vSRdqplmFvqtycZrm63eMQitUwrn4Ei1ifDZ6NWmb
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.12 (Ubuntu 17.12-1.pgdg26.04+1)
@@ -2303,6 +2303,7 @@ DECLARE
   v_actual numeric;
   v_gap numeric;
   v_result jsonb := '[]'::jsonb;
+  v_tracking_raw text;
 BEGIN
   SELECT hire_date, weekly_capacity_hours, city
   INTO v_hire_date, v_capacity, v_staff_city
@@ -2310,6 +2311,16 @@ BEGIN
 
   IF v_hire_date IS NULL THEN
     v_hire_date := p_termination_date;
+  END IF;
+
+  -- Inicio de carga de horas (Configuración Global, TS_TRACKING_START_DATE): las semanas anteriores son
+  -- del sistema anterior o de la migración y no se reclaman. Vacío = sin recorte, como dice el ajuste.
+  -- hours_tracking_start_date() valida el valor y lo adelanta al lunes, igual que el dashboard de
+  -- seguimiento. Si el corte cae después de la salida, el bucle no corre y no hay semanas pendientes.
+  SELECT setting_value INTO v_tracking_raw
+    FROM global_settings WHERE setting_key = 'TS_TRACKING_START_DATE';
+  IF btrim(COALESCE(v_tracking_raw, '')) <> '' THEN
+    v_hire_date := GREATEST(v_hire_date, public.hours_tracking_start_date());
   END IF;
 
   v_daily := COALESCE(v_capacity, 40) / 5.0;
@@ -9569,12 +9580,16 @@ BEGIN
   ),
 
   -- ── Bloque 2: envío de boletas (todo por conjuntos, sin bucle por persona) ─────────────────────
-  -- Población: personal con cuenta, no eliminado, de la sociedad pedida, cuyo rol carga horas (espejo de #434:
-  -- el rol tiene timesheet.create).
+  -- Población: personal ACTIVO con cuenta, no eliminado, de la sociedad pedida, cuyo rol carga horas (espejo de
+  -- #434: el rol tiene timesheet.create). Inactivo = dado de baja: ya no puede iniciar sesión ni ponerse al día,
+  -- así que no se lo reclama (bajas de la ventana de migración, 2026-12-01). Las líneas pendientes que dejó
+  -- siguen contando en el bloque 3: el aprobador todavía las tiene que resolver. is_active es nullable: NULL
+  -- (filas heredadas) cuenta como activo, igual que notify_staff_events(); solo false explícito queda fuera.
   people AS (
     SELECT s.staff_id, s.first_name, s.last_name, s.society_id, s.practica_id, s.hire_date, s.termination_date
     FROM public.staff s
     WHERE s.deleted_at IS NULL
+      AND s.is_active IS NOT FALSE
       AND s.auth_user_id IS NOT NULL
       AND (p_society_id IS NULL OR s.society_id = p_society_id)
       AND EXISTS (
@@ -9782,7 +9797,7 @@ $$;
 -- Name: FUNCTION hours_tracking_overview(p_start date, p_end date, p_society_id uuid); Type: COMMENT; Schema: public; Owner: -
 --
 
-COMMENT ON FUNCTION public.hours_tracking_overview(p_start date, p_end date, p_society_id uuid) IS '1125-242 (plan_v2.md): pestaña «Seguimiento de horas» del Panel de Control, un payload por round-trip. Gate: dashboard.hours_tracking.read (diez roles, alcance firm; SECURITY DEFINER, solo agregados y nombres, sin importes). p_society_id NULL = toda la firma. Horas: solo APROBADAS (línea approved del mismo período/encargo/actividad, incluidas importadas y las que conserva una semana reabierta), no pronóstico, date_worked en [p_start, p_end]; Cliente = engagements.funcion 1, Administrativas = 0/2/3, funcion NULL excluida; la práctica y la sociedad son las del ENCARGO (practica_code NULL = «Sin práctica»). Envío: personal con cuenta, no eliminado, de la sociedad de su ficha, con rol que tenga timesheet.create (#434); semanas lunes-domingo desde max(p_start, TS_TRACKING_START_DATE -> lunes, por defecto 2026-11-01) hasta min(p_end, hoy La Paz) con al menos un día hábil dentro del vínculo (hire_date/termination_date NULL = sin límite); la semana actual se debe desde el viernes (pending) y las anteriores están vencidas (overdue). Estado de semana como personal_overview: sin período o sin submitted_at (borrador, reabierta) = not_submitted; enviada con una línea rechazada = rejected; el resto cuenta como enviada. Cada persona se cuenta una vez. Aprobaciones: una fila por línea de boletas enviadas más las aprobadas de semanas reabiertas, atribuidas a la sociedad del encargo; aprobador responsable por encargo distinto con is_hours_approver_of (Cliente: Gerente elegible, si no Socio elegible; no-Cliente: Gerente elegible; si no, NULL = sin responsable); oldest_pending_since = fecha (La Paz) del envío vigente más antiguo con líneas pendientes. Atribuye con el estado ACTUAL (aprobador, sociedad del empleado): no reconstruye historia.';
+COMMENT ON FUNCTION public.hours_tracking_overview(p_start date, p_end date, p_society_id uuid) IS '1125-242 (plan_v2.md): pestaña «Seguimiento de horas» del Panel de Control, un payload por round-trip. Gate: dashboard.hours_tracking.read (diez roles, alcance firm; SECURITY DEFINER, solo agregados y nombres, sin importes). p_society_id NULL = toda la firma. Horas: solo APROBADAS (línea approved del mismo período/encargo/actividad, incluidas importadas y las que conserva una semana reabierta), no pronóstico, date_worked en [p_start, p_end]; Cliente = engagements.funcion 1, Administrativas = 0/2/3, funcion NULL excluida; la práctica y la sociedad son las del ENCARGO (practica_code NULL = «Sin práctica»). Envío: personal activo (is_active distinto de false; NULL heredado = activo) con cuenta, no eliminado, de la sociedad de su ficha, con rol que tenga timesheet.create (#434); semanas lunes-domingo desde max(p_start, TS_TRACKING_START_DATE -> lunes, por defecto 2026-11-01) hasta min(p_end, hoy La Paz) con al menos un día hábil dentro del vínculo (hire_date/termination_date NULL = sin límite); la semana actual se debe desde el viernes (pending) y las anteriores están vencidas (overdue). Estado de semana como personal_overview: sin período o sin submitted_at (borrador, reabierta) = not_submitted; enviada con una línea rechazada = rejected; el resto cuenta como enviada. Cada persona se cuenta una vez. Aprobaciones: una fila por línea de boletas enviadas más las aprobadas de semanas reabiertas, atribuidas a la sociedad del encargo; aprobador responsable por encargo distinto con is_hours_approver_of (Cliente: Gerente elegible, si no Socio elegible; no-Cliente: Gerente elegible; si no, NULL = sin responsable); oldest_pending_since = fecha (La Paz) del envío vigente más antiguo con líneas pendientes. Atribuye con el estado ACTUAL (aprobador, sociedad del empleado): no reconstruye historia.';
 
 
 --
@@ -27010,74 +27025,74 @@ PARTITION BY RANGE (inserted_at);
 
 
 --
--- Name: messages_2026_11_27; Type: TABLE; Schema: realtime; Owner: -
---
-
-CREATE TABLE realtime.messages_2026_11_27 (
-    topic text NOT NULL,
-    extension text NOT NULL,
-    payload jsonb,
-    event text,
-    private boolean DEFAULT false,
-    updated_at timestamp without time zone DEFAULT now() NOT NULL,
-    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
-    id uuid DEFAULT gen_random_uuid() NOT NULL
-);
-
-
---
--- Name: messages_2026_11_28; Type: TABLE; Schema: realtime; Owner: -
---
-
-CREATE TABLE realtime.messages_2026_11_28 (
-    topic text NOT NULL,
-    extension text NOT NULL,
-    payload jsonb,
-    event text,
-    private boolean DEFAULT false,
-    updated_at timestamp without time zone DEFAULT now() NOT NULL,
-    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
-    id uuid DEFAULT gen_random_uuid() NOT NULL
-);
-
-
---
--- Name: messages_2026_11_29; Type: TABLE; Schema: realtime; Owner: -
---
-
-CREATE TABLE realtime.messages_2026_11_29 (
-    topic text NOT NULL,
-    extension text NOT NULL,
-    payload jsonb,
-    event text,
-    private boolean DEFAULT false,
-    updated_at timestamp without time zone DEFAULT now() NOT NULL,
-    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
-    id uuid DEFAULT gen_random_uuid() NOT NULL
-);
-
-
---
--- Name: messages_2026_11_30; Type: TABLE; Schema: realtime; Owner: -
---
-
-CREATE TABLE realtime.messages_2026_11_30 (
-    topic text NOT NULL,
-    extension text NOT NULL,
-    payload jsonb,
-    event text,
-    private boolean DEFAULT false,
-    updated_at timestamp without time zone DEFAULT now() NOT NULL,
-    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
-    id uuid DEFAULT gen_random_uuid() NOT NULL
-);
-
-
---
 -- Name: messages_2026_12_01; Type: TABLE; Schema: realtime; Owner: -
 --
 
 CREATE TABLE realtime.messages_2026_12_01 (
+    topic text NOT NULL,
+    extension text NOT NULL,
+    payload jsonb,
+    event text,
+    private boolean DEFAULT false,
+    updated_at timestamp without time zone DEFAULT now() NOT NULL,
+    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL
+);
+
+
+--
+-- Name: messages_2026_12_02; Type: TABLE; Schema: realtime; Owner: -
+--
+
+CREATE TABLE realtime.messages_2026_12_02 (
+    topic text NOT NULL,
+    extension text NOT NULL,
+    payload jsonb,
+    event text,
+    private boolean DEFAULT false,
+    updated_at timestamp without time zone DEFAULT now() NOT NULL,
+    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL
+);
+
+
+--
+-- Name: messages_2026_12_03; Type: TABLE; Schema: realtime; Owner: -
+--
+
+CREATE TABLE realtime.messages_2026_12_03 (
+    topic text NOT NULL,
+    extension text NOT NULL,
+    payload jsonb,
+    event text,
+    private boolean DEFAULT false,
+    updated_at timestamp without time zone DEFAULT now() NOT NULL,
+    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL
+);
+
+
+--
+-- Name: messages_2026_12_04; Type: TABLE; Schema: realtime; Owner: -
+--
+
+CREATE TABLE realtime.messages_2026_12_04 (
+    topic text NOT NULL,
+    extension text NOT NULL,
+    payload jsonb,
+    event text,
+    private boolean DEFAULT false,
+    updated_at timestamp without time zone DEFAULT now() NOT NULL,
+    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL
+);
+
+
+--
+-- Name: messages_2026_12_05; Type: TABLE; Schema: realtime; Owner: -
+--
+
+CREATE TABLE realtime.messages_2026_12_05 (
     topic text NOT NULL,
     extension text NOT NULL,
     payload jsonb,
@@ -27370,38 +27385,38 @@ CREATE TABLE supabase_migrations.schema_migrations (
 
 
 --
--- Name: messages_2026_11_27; Type: TABLE ATTACH; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_11_27 FOR VALUES FROM ('2026-11-27 00:00:00') TO ('2026-11-28 00:00:00');
-
-
---
--- Name: messages_2026_11_28; Type: TABLE ATTACH; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_11_28 FOR VALUES FROM ('2026-11-28 00:00:00') TO ('2026-11-29 00:00:00');
-
-
---
--- Name: messages_2026_11_29; Type: TABLE ATTACH; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_11_29 FOR VALUES FROM ('2026-11-29 00:00:00') TO ('2026-11-30 00:00:00');
-
-
---
--- Name: messages_2026_11_30; Type: TABLE ATTACH; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_11_30 FOR VALUES FROM ('2026-11-30 00:00:00') TO ('2026-12-01 00:00:00');
-
-
---
 -- Name: messages_2026_12_01; Type: TABLE ATTACH; Schema: realtime; Owner: -
 --
 
 ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_01 FOR VALUES FROM ('2026-12-01 00:00:00') TO ('2026-12-02 00:00:00');
+
+
+--
+-- Name: messages_2026_12_02; Type: TABLE ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_02 FOR VALUES FROM ('2026-12-02 00:00:00') TO ('2026-12-03 00:00:00');
+
+
+--
+-- Name: messages_2026_12_03; Type: TABLE ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_03 FOR VALUES FROM ('2026-12-03 00:00:00') TO ('2026-12-04 00:00:00');
+
+
+--
+-- Name: messages_2026_12_04; Type: TABLE ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_04 FOR VALUES FROM ('2026-12-04 00:00:00') TO ('2026-12-05 00:00:00');
+
+
+--
+-- Name: messages_2026_12_05; Type: TABLE ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_05 FOR VALUES FROM ('2026-12-05 00:00:00') TO ('2026-12-06 00:00:00');
 
 
 --
@@ -28371,43 +28386,43 @@ ALTER TABLE ONLY realtime.messages
 
 
 --
--- Name: messages_2026_11_27 messages_2026_11_27_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages_2026_11_27
-    ADD CONSTRAINT messages_2026_11_27_pkey PRIMARY KEY (id, inserted_at);
-
-
---
--- Name: messages_2026_11_28 messages_2026_11_28_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages_2026_11_28
-    ADD CONSTRAINT messages_2026_11_28_pkey PRIMARY KEY (id, inserted_at);
-
-
---
--- Name: messages_2026_11_29 messages_2026_11_29_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages_2026_11_29
-    ADD CONSTRAINT messages_2026_11_29_pkey PRIMARY KEY (id, inserted_at);
-
-
---
--- Name: messages_2026_11_30 messages_2026_11_30_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages_2026_11_30
-    ADD CONSTRAINT messages_2026_11_30_pkey PRIMARY KEY (id, inserted_at);
-
-
---
 -- Name: messages_2026_12_01 messages_2026_12_01_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
 --
 
 ALTER TABLE ONLY realtime.messages_2026_12_01
     ADD CONSTRAINT messages_2026_12_01_pkey PRIMARY KEY (id, inserted_at);
+
+
+--
+-- Name: messages_2026_12_02 messages_2026_12_02_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages_2026_12_02
+    ADD CONSTRAINT messages_2026_12_02_pkey PRIMARY KEY (id, inserted_at);
+
+
+--
+-- Name: messages_2026_12_03 messages_2026_12_03_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages_2026_12_03
+    ADD CONSTRAINT messages_2026_12_03_pkey PRIMARY KEY (id, inserted_at);
+
+
+--
+-- Name: messages_2026_12_04 messages_2026_12_04_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages_2026_12_04
+    ADD CONSTRAINT messages_2026_12_04_pkey PRIMARY KEY (id, inserted_at);
+
+
+--
+-- Name: messages_2026_12_05 messages_2026_12_05_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages_2026_12_05
+    ADD CONSTRAINT messages_2026_12_05_pkey PRIMARY KEY (id, inserted_at);
 
 
 --
@@ -29540,38 +29555,38 @@ CREATE INDEX messages_inserted_at_topic_index ON ONLY realtime.messages USING bt
 
 
 --
--- Name: messages_2026_11_27_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
---
-
-CREATE INDEX messages_2026_11_27_inserted_at_topic_idx ON realtime.messages_2026_11_27 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
-
-
---
--- Name: messages_2026_11_28_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
---
-
-CREATE INDEX messages_2026_11_28_inserted_at_topic_idx ON realtime.messages_2026_11_28 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
-
-
---
--- Name: messages_2026_11_29_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
---
-
-CREATE INDEX messages_2026_11_29_inserted_at_topic_idx ON realtime.messages_2026_11_29 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
-
-
---
--- Name: messages_2026_11_30_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
---
-
-CREATE INDEX messages_2026_11_30_inserted_at_topic_idx ON realtime.messages_2026_11_30 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
-
-
---
 -- Name: messages_2026_12_01_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
 --
 
 CREATE INDEX messages_2026_12_01_inserted_at_topic_idx ON realtime.messages_2026_12_01 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
+
+
+--
+-- Name: messages_2026_12_02_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
+--
+
+CREATE INDEX messages_2026_12_02_inserted_at_topic_idx ON realtime.messages_2026_12_02 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
+
+
+--
+-- Name: messages_2026_12_03_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
+--
+
+CREATE INDEX messages_2026_12_03_inserted_at_topic_idx ON realtime.messages_2026_12_03 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
+
+
+--
+-- Name: messages_2026_12_04_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
+--
+
+CREATE INDEX messages_2026_12_04_inserted_at_topic_idx ON realtime.messages_2026_12_04 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
+
+
+--
+-- Name: messages_2026_12_05_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
+--
+
+CREATE INDEX messages_2026_12_05_inserted_at_topic_idx ON realtime.messages_2026_12_05 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
 
 
 --
@@ -29673,62 +29688,6 @@ CREATE INDEX supabase_functions_hooks_request_id_idx ON supabase_functions.hooks
 
 
 --
--- Name: messages_2026_11_27_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_11_27_inserted_at_topic_idx;
-
-
---
--- Name: messages_2026_11_27_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_11_27_pkey;
-
-
---
--- Name: messages_2026_11_28_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_11_28_inserted_at_topic_idx;
-
-
---
--- Name: messages_2026_11_28_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_11_28_pkey;
-
-
---
--- Name: messages_2026_11_29_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_11_29_inserted_at_topic_idx;
-
-
---
--- Name: messages_2026_11_29_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_11_29_pkey;
-
-
---
--- Name: messages_2026_11_30_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_11_30_inserted_at_topic_idx;
-
-
---
--- Name: messages_2026_11_30_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_11_30_pkey;
-
-
---
 -- Name: messages_2026_12_01_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
 --
 
@@ -29740,6 +29699,62 @@ ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.
 --
 
 ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_01_pkey;
+
+
+--
+-- Name: messages_2026_12_02_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_02_inserted_at_topic_idx;
+
+
+--
+-- Name: messages_2026_12_02_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_02_pkey;
+
+
+--
+-- Name: messages_2026_12_03_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_03_inserted_at_topic_idx;
+
+
+--
+-- Name: messages_2026_12_03_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_03_pkey;
+
+
+--
+-- Name: messages_2026_12_04_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_04_inserted_at_topic_idx;
+
+
+--
+-- Name: messages_2026_12_04_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_04_pkey;
+
+
+--
+-- Name: messages_2026_12_05_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_05_inserted_at_topic_idx;
+
+
+--
+-- Name: messages_2026_12_05_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_05_pkey;
 
 
 --
@@ -34176,5 +34191,5 @@ CREATE EVENT TRIGGER pgrst_drop_watch ON sql_drop
 -- PostgreSQL database dump complete
 --
 
-\unrestrict BuBQnno3GGeR8nJaxIvJAbbJguXmLFTUGLFT0uhsSf9uMzlbkc5L8IKITSkclWU
+\unrestrict Q7EWOydybtc9GgMGR8QQb9vSRdqplmFvqtycZrm63eMQitUwrn4Ei1ifDZ6NWmb
 

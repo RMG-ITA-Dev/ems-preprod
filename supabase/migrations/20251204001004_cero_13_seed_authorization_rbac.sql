@@ -30,6 +30,9 @@
 -- Ajuste 1110-220 plan_v3 (N4/N6, 2026-11-11): Jefe de Secretaría no crea ni edita encargos ni OTs
 -- (solo Talento Humano y Sistemas): -6 concesiones (engagement.create/update, worksheet.create,
 -- work_order.create/update, work_order.payment_plan.approve). Quedan 18. Total 754 en este archivo.
+-- Ajuste seguimiento de horas (2026-12-01): admin e it_security_manager no cargan horas, -2 concesiones
+-- timesheet.create. Ese permiso solo marca quién debe registrar horas (hours_tracking_overview y avisos
+-- de PersonalTab); la Hoja se abre con timesheet.read. Total 752 en este archivo.
 -- =====================================================================
 
 -- A) Roles (23). legacy_app_role: nivel jerárquico equivalente para las policies RLS que aún
@@ -594,8 +597,6 @@ insert into public.authorization_role_permissions (role_key, permission_key, sco
   ('tax_senior', 'timesheet.read', 'own'),
   ('tax_assistant', 'timesheet.read', 'own'),
   ('risk_partner', 'timesheet.read', 'own'),
-  ('admin', 'timesheet.create', 'own'),
-  ('it_security_manager', 'timesheet.create', 'own'),
   ('senior_partner', 'timesheet.create', 'own'),
   ('partner', 'timesheet.create', 'own'),
   ('sqr', 'timesheet.create', 'own'),

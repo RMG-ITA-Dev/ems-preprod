@@ -830,6 +830,7 @@ DECLARE
   v_actual numeric;
   v_gap numeric;
   v_result jsonb := '[]'::jsonb;
+  v_tracking_raw text;
 BEGIN
   SELECT hire_date, weekly_capacity_hours, city
   INTO v_hire_date, v_capacity, v_staff_city
@@ -837,6 +838,16 @@ BEGIN
 
   IF v_hire_date IS NULL THEN
     v_hire_date := p_termination_date;
+  END IF;
+
+  -- Inicio de carga de horas (Configuración Global, TS_TRACKING_START_DATE): las semanas anteriores son
+  -- del sistema anterior o de la migración y no se reclaman. Vacío = sin recorte, como dice el ajuste.
+  -- hours_tracking_start_date() valida el valor y lo adelanta al lunes, igual que el dashboard de
+  -- seguimiento. Si el corte cae después de la salida, el bucle no corre y no hay semanas pendientes.
+  SELECT setting_value INTO v_tracking_raw
+    FROM global_settings WHERE setting_key = 'TS_TRACKING_START_DATE';
+  IF btrim(COALESCE(v_tracking_raw, '')) <> '' THEN
+    v_hire_date := GREATEST(v_hire_date, public.hours_tracking_start_date());
   END IF;
 
   v_daily := COALESCE(v_capacity, 40) / 5.0;

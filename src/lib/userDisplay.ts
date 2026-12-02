@@ -25,3 +25,25 @@ export function accountInitials(metadata: Metadata, email: string | null | undef
 
   return email?.substring(0, 2).toUpperCase() || "U";
 }
+
+// Roles de áreas de soporte. El catálogo de categorías solo tiene niveles de carrera de las
+// prácticas (Socio, Gerente, Asistente...), así que a estas personas se les asigna una categoría
+// "equivalente" solo para la tarifa (scripts/etl/fase2-input.mjs, APPROVED_ROLE_OVERRIDES): una
+// Analista de Talento Humano queda con categoría "Asistente". El chip "Vinculado al personal"
+// muestra su rol en lugar de esa categoría; el resto de los roles sigue mostrando la categoría.
+const ROLES_SHOWN_INSTEAD_OF_CATEGORY = new Set([
+  "admin",
+  "it_security_manager",
+  "accounting_manager",
+  "accounting_analyst",
+  "collections_analyst",
+  "risk_partner",
+  "risk_supervisor",
+  "hr_manager",
+  "hr_analyst",
+  "secretariat_head",
+]);
+
+export function roleReplacesCategory(roleKey: string | null | undefined): roleKey is string {
+  return !!roleKey && ROLES_SHOWN_INSTEAD_OF_CATEGORY.has(roleKey);
+}
