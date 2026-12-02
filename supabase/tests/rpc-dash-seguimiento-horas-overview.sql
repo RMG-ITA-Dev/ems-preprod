@@ -488,6 +488,28 @@ UPDATE public.user_roles SET role_key = 'hr_analyst'         WHERE user_id = pg_
 UPDATE public.user_roles SET role_key = 'accounting_analyst' WHERE user_id = pg_temp.u(8)::uuid;
 SET LOCAL ROLE authenticated;
 
+-- ── 2c. Inactivo (dado de baja) no aparece aunque deba semanas dentro de su vinculo (2026-12-01) ──
+-- s5 debe W-4 y W-3 (ver 3). Desactivado, sale del envio y del conteo; se restaura para los chequeos siguientes.
+RESET ROLE;
+UPDATE public.staff SET is_active = false WHERE staff_id = pg_temp.st(5);
+SET LOCAL ROLE authenticated;
+DO $$
+DECLARE v jsonb;
+BEGIN
+  PERFORM pg_temp.impersonate(pg_temp.u(21));
+  v := public.hours_tracking_overview(pg_temp.p_start(), pg_temp.p_end(), 'f1125242-0000-4000-8000-00000000000a');
+  IF EXISTS (SELECT 1 FROM jsonb_array_elements(v #> '{submission,people}') x WHERE x ->> 'staff_id' = pg_temp.st(5)::text) THEN
+    RAISE EXCEPTION 'FAIL 2c: s5 inactivo no debia aparecer en el envio';
+  END IF;
+  IF (v #>> '{submission,summary,tracked_people}')::int <> 5 THEN
+    RAISE EXCEPTION 'FAIL 2c: con s5 inactivo SA debia tener 5 personas en seguimiento, tuvo %', v #>> '{submission,summary,tracked_people}';
+  END IF;
+  RAISE NOTICE 'OK 2c: personal inactivo queda fuera del seguimiento de envio';
+END $$;
+RESET ROLE;
+UPDATE public.staff SET is_active = true WHERE staff_id = pg_temp.st(5);
+SET LOCAL ROLE authenticated;
+
 -- ── 3. Fechas de ingreso y salida ────────────────────────────────────────────────────────
 DO $$
 DECLARE v jsonb; p jsonb;

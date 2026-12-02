@@ -165,12 +165,15 @@ BEGIN
   ),
 
   -- ── Bloque 2: envío de boletas (todo por conjuntos, sin bucle por persona) ─────────────────────
-  -- Población: personal con cuenta, no eliminado, de la sociedad pedida, cuyo rol carga horas (espejo de #434:
-  -- el rol tiene timesheet.create).
+  -- Población: personal ACTIVO con cuenta, no eliminado, de la sociedad pedida, cuyo rol carga horas (espejo de
+  -- #434: el rol tiene timesheet.create). Inactivo = dado de baja: ya no puede iniciar sesión ni ponerse al día,
+  -- así que no se lo reclama (bajas de la ventana de migración, 2026-12-01). Las líneas pendientes que dejó
+  -- siguen contando en el bloque 3: el aprobador todavía las tiene que resolver.
   people AS (
     SELECT s.staff_id, s.first_name, s.last_name, s.society_id, s.practica_id, s.hire_date, s.termination_date
     FROM public.staff s
     WHERE s.deleted_at IS NULL
+      AND s.is_active = true
       AND s.auth_user_id IS NOT NULL
       AND (p_society_id IS NULL OR s.society_id = p_society_id)
       AND EXISTS (
@@ -373,7 +376,7 @@ BEGIN
 END;
 $$;
 
-COMMENT ON FUNCTION public.hours_tracking_overview(date, date, uuid) IS '1125-242 (plan_v2.md): pestaña «Seguimiento de horas» del Panel de Control, un payload por round-trip. Gate: dashboard.hours_tracking.read (diez roles, alcance firm; SECURITY DEFINER, solo agregados y nombres, sin importes). p_society_id NULL = toda la firma. Horas: solo APROBADAS (línea approved del mismo período/encargo/actividad, incluidas importadas y las que conserva una semana reabierta), no pronóstico, date_worked en [p_start, p_end]; Cliente = engagements.funcion 1, Administrativas = 0/2/3, funcion NULL excluida; la práctica y la sociedad son las del ENCARGO (practica_code NULL = «Sin práctica»). Envío: personal con cuenta, no eliminado, de la sociedad de su ficha, con rol que tenga timesheet.create (#434); semanas lunes-domingo desde max(p_start, TS_TRACKING_START_DATE -> lunes, por defecto 2026-11-01) hasta min(p_end, hoy La Paz) con al menos un día hábil dentro del vínculo (hire_date/termination_date NULL = sin límite); la semana actual se debe desde el viernes (pending) y las anteriores están vencidas (overdue). Estado de semana como personal_overview: sin período o sin submitted_at (borrador, reabierta) = not_submitted; enviada con una línea rechazada = rejected; el resto cuenta como enviada. Cada persona se cuenta una vez. Aprobaciones: una fila por línea de boletas enviadas más las aprobadas de semanas reabiertas, atribuidas a la sociedad del encargo; aprobador responsable por encargo distinto con is_hours_approver_of (Cliente: Gerente elegible, si no Socio elegible; no-Cliente: Gerente elegible; si no, NULL = sin responsable); oldest_pending_since = fecha (La Paz) del envío vigente más antiguo con líneas pendientes. Atribuye con el estado ACTUAL (aprobador, sociedad del empleado): no reconstruye historia.';
+COMMENT ON FUNCTION public.hours_tracking_overview(date, date, uuid) IS '1125-242 (plan_v2.md): pestaña «Seguimiento de horas» del Panel de Control, un payload por round-trip. Gate: dashboard.hours_tracking.read (diez roles, alcance firm; SECURITY DEFINER, solo agregados y nombres, sin importes). p_society_id NULL = toda la firma. Horas: solo APROBADAS (línea approved del mismo período/encargo/actividad, incluidas importadas y las que conserva una semana reabierta), no pronóstico, date_worked en [p_start, p_end]; Cliente = engagements.funcion 1, Administrativas = 0/2/3, funcion NULL excluida; la práctica y la sociedad son las del ENCARGO (practica_code NULL = «Sin práctica»). Envío: personal activo (is_active) con cuenta, no eliminado, de la sociedad de su ficha, con rol que tenga timesheet.create (#434); semanas lunes-domingo desde max(p_start, TS_TRACKING_START_DATE -> lunes, por defecto 2026-11-01) hasta min(p_end, hoy La Paz) con al menos un día hábil dentro del vínculo (hire_date/termination_date NULL = sin límite); la semana actual se debe desde el viernes (pending) y las anteriores están vencidas (overdue). Estado de semana como personal_overview: sin período o sin submitted_at (borrador, reabierta) = not_submitted; enviada con una línea rechazada = rejected; el resto cuenta como enviada. Cada persona se cuenta una vez. Aprobaciones: una fila por línea de boletas enviadas más las aprobadas de semanas reabiertas, atribuidas a la sociedad del encargo; aprobador responsable por encargo distinto con is_hours_approver_of (Cliente: Gerente elegible, si no Socio elegible; no-Cliente: Gerente elegible; si no, NULL = sin responsable); oldest_pending_since = fecha (La Paz) del envío vigente más antiguo con líneas pendientes. Atribuye con el estado ACTUAL (aprobador, sociedad del empleado): no reconstruye historia.';
 
 REVOKE ALL ON FUNCTION public.hours_tracking_overview(date, date, uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.hours_tracking_overview(date, date, uuid) TO authenticated, service_role;
