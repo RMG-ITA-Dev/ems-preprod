@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { useTranslation } from "react-i18next";
+import { Trans, useTranslation } from "react-i18next";
 import { useNavigate, useParams } from "react-router-dom";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { Button } from "@/components/ui/button";
@@ -125,6 +125,11 @@ const FundRequestExpenses = () => {
   // servidor valida lo mismo (fre_enforce_window).
   const today = laPazToday();
   const deadline = fr ? fundRequestDeadline(fr.expense_period_month) : null;
+  // Días que quedan hasta la fecha fin (inclusive el día de hoy = 0). Fechas 'YYYY-MM-DD' en UTC
+  // para que el horario de verano del navegador no corra el conteo.
+  const daysLeft = deadline
+    ? Math.round((Date.parse(deadline) - Date.parse(today)) / 86_400_000)
+    : null;
   const windowOpen =
     !!fr &&
     fr.status === "fondos_entregados" &&
@@ -466,10 +471,31 @@ const FundRequestExpenses = () => {
             ("Tienes hasta…", "tus gastos") y es quien carga y envía; al gerente y a Contabilidad no les aplica. */}
         {isRequester && fr.status === "fondos_entregados" && deadline && (
           windowOpen ? (
-            <Alert>
+            // Destacado (antes era un Alert neutro y se perdía): azul con la fecha en negrita y los
+            // días que quedan; en los últimos 3 días pasa a amarillo.
+            <Alert
+              className={
+                daysLeft !== null && daysLeft <= 3
+                  ? "border-warning/40 bg-warning/10 text-warning [&>svg]:text-warning"
+                  : "border-info/40 bg-info/10 text-info [&>svg]:text-info"
+              }
+              data-testid="expense-window-open"
+            >
               <Info className="h-4 w-4" />
               <AlertDescription>
-                {t("fundRequestExpense.window.open", { date: formatDateDMY(deadline) })}
+                <Trans
+                  i18nKey="fundRequestExpense.window.open"
+                  values={{ date: formatDateDMY(deadline) }}
+                  components={{ b: <strong className="font-semibold" /> }}
+                />
+                {daysLeft !== null && daysLeft >= 0 && (
+                  <span className="font-semibold">
+                    {" "}
+                    {daysLeft === 0
+                      ? t("fundRequestExpense.window.lastDay")
+                      : t("fundRequestExpense.window.daysLeft", { count: daysLeft })}
+                  </span>
+                )}
               </AlertDescription>
             </Alert>
           ) : (

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { useTranslation } from "react-i18next";
-import { FileSearch } from "lucide-react";
+import { Trans, useTranslation } from "react-i18next";
+import { FileSearch, Info } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -491,6 +491,24 @@ export function FundRequestExpenseDialog({
                   <span className="font-semibold text-warning">
                     {formatCurrency(Number(expense!.iva_penalty_amount), currency)} {currency}
                   </span>
+                </p>
+              </div>
+            )}
+
+            {/* Aviso de fecha mínima: los solicitantes ponían "Del" antes del desembolso y
+                recién se enteraban al guardar (misma regla que fre_enforce_window). */}
+            {isEditable && dateRange && (
+              <div
+                className="flex items-start gap-2 rounded-md border border-info/30 bg-info/5 p-3 text-sm text-info"
+                data-testid="expense-date-min-hint"
+              >
+                <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <p>
+                  <Trans
+                    i18nKey="fundRequestExpense.dateMinHint"
+                    values={{ min: formatDateDMY(dateRange.min) }}
+                    components={{ b: <strong className="font-semibold" /> }}
+                  />
                 </p>
               </div>
             )}

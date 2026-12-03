@@ -3436,6 +3436,7 @@
       "resentToAccountingSuccess": "Expense resent to Accounting",
       "rejectedByAccountingSuccess": "Expense rejected"
     },
+    "dateMinHint": "Date (From) must be on or after <b>{{min}}</b>, the day the funds were disbursed.",
     "errors": {
       "workOrderRequired": "You must select a WO",
       "dateRequired": "You must provide the expense date",
@@ -3449,7 +3450,10 @@
       "reviewNotesRequired": "Write the reason."
     },
     "window": {
-      "open": "You have until {{date}} to register and send your expenses.",
+      "open": "You have until <b>{{date}}</b> to register and send your expenses.",
+      "daysLeft_one": "{{count}} day left.",
+      "daysLeft_other": "{{count}} days left.",
+      "lastDay": "Today is the last day.",
       "closed": "The deadline to register and send expenses was {{date}}."
     },
     "autoApproved": {

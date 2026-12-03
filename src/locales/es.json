@@ -3436,6 +3436,7 @@
       "resentToAccountingSuccess": "Gasto reenviado a Contabilidad",
       "rejectedByAccountingSuccess": "Gasto rechazado"
     },
+    "dateMinHint": "La Fecha (Del) debe ser igual o posterior al <b>{{min}}</b>, día en que se desembolsaron los fondos.",
     "errors": {
       "workOrderRequired": "Debe seleccionar una OT",
       "dateRequired": "Debe indicar la fecha del gasto",
@@ -3449,7 +3450,10 @@
       "reviewNotesRequired": "Escribe el motivo."
     },
     "window": {
-      "open": "Tienes hasta el {{date}} para registrar y enviar tus gastos.",
+      "open": "Tienes hasta el <b>{{date}}</b> para registrar y enviar tus gastos.",
+      "daysLeft_one": "Queda {{count}} día.",
+      "daysLeft_other": "Quedan {{count}} días.",
+      "lastDay": "Hoy es el último día.",
       "closed": "El plazo para registrar y enviar gastos venció el {{date}}."
     },
     "autoApproved": {
