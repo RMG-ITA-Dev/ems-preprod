@@ -376,6 +376,10 @@ BEGIN
 
   PERFORM pg_temp.expect_like('ya Pendiente: el creador no edita',
     pg_temp.err_rls(pg_temp.u(3), pg_temp.save(1, 'RECH Otra vez', NULL, true)), 'CLIENT_FORBIDDEN:%');
+  PERFORM pg_temp.expect_like('ya Pendiente: reenvío desde otra pestaña da CHANGED',
+    pg_temp.err_rls(pg_temp.u(3), pg_temp.save(1, 'RECH Otra vez', '2020-01-01T00:00:00Z', true)), 'CLIENT_REJECTION_CHANGED:%');
+  PERFORM pg_temp.expect_like('otro manager con expected sigue FORBIDDEN',
+    pg_temp.err_rls(pg_temp.u(4), pg_temp.save(1, 'RECH Otra vez', '2020-01-01T00:00:00Z', true)), 'CLIENT_FORBIDDEN:%');
 
   -- Segundo ciclo: rechazar de nuevo y reenviar sin cambios.
   PERFORM pg_temp.expect('se rechaza de nuevo', pg_temp.err_rls(pg_temp.u(6), pg_temp.reject(1, 'Falta la dirección')), NULL);
@@ -406,6 +410,10 @@ BEGIN
        FROM public.clients WHERE client_id = pg_temp.c(6)), 'true|null|null|null');
   PERFORM pg_temp.expect('activar emite client.activated', (pg_temp.notifs(6, 'client.activated')::int > 0)::text, 'true');
   PERFORM pg_temp.expect('y no un reenvío', pg_temp.notifs(6, 'client.pending_activation'), '0');
+  PERFORM pg_temp.expect_like('el creador reenvía el ya activado: CHANGED',
+    pg_temp.err_rls(pg_temp.u(3), pg_temp.save(6, 'RECH Seis Creador', '2020-01-01T00:00:00Z', true)), 'CLIENT_REJECTION_CHANGED:%');
+  PERFORM pg_temp.expect('y no cambió nada',
+    (SELECT client_legal_name FROM public.clients WHERE client_id = pg_temp.c(6)), 'RECH Seis Admin');
   RAISE NOTICE 'PASS 6 — admin';
 END $$;
 

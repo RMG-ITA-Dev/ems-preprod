@@ -215,8 +215,13 @@ export function ClientForm({
   // carga los campos quedan deshabilitados (`loaded`), así que no hay nada que perder; después,
   // una consulta repetida en segundo plano no pisa un formulario con cambios.
   const [loaded, setLoaded] = useState(!client);
+  // Rechazo de clientes: el rechazo con el que se cargó el borrador. Se fija junto con los valores del formulario y no
+  // se toma del `client` vigente: si el borrador tiene cambios y llega un rechazo nuevo, mandar el nuevo con el
+  // borrador viejo pasaría el control de concurrencia y borraría ese rechazo.
+  const [hydratedRejectedAt, setHydratedRejectedAt] = useState<string | null>(null);
   useEffect(() => {
     if (client && contactsFetched && (!loaded || !form.formState.isDirty)) {
+      setHydratedRejectedAt(client.rejected_at ?? null);
       form.reset({
         client_legal_name: client.client_legal_name,
         tax_id: client.tax_id,
@@ -277,9 +282,9 @@ export function ClientForm({
       // 1116-237: el cliente relacionado, con la misma regla que industry_id. Se manda el par solo si cambió:
       // una clave ausente conserva lo guardado (p. ej. lo que cargó ETL) y null lo quita.
       ...(relationChanged ? { parent_client_id: nextParentId, parent_relationship: nextRelationship } : {}),
-      // Rechazo de clientes: el rechazo que el creador tiene a la vista. Si cambió en el servidor (otro rechazo, o ya lo
-      // activaron), la RPC responde CLIENT_REJECTION_CHANGED y no guarda nada.
-      ...(resubmit && client?.rejected_at ? { expected_rejected_at: client.rejected_at } : {}),
+      // Rechazo de clientes: el rechazo con el que se cargó el borrador (no el `client` vigente). Si cambió en el
+      // servidor (otro rechazo, o ya lo activaron), la RPC responde CLIENT_REJECTION_CHANGED y no guarda nada.
+      ...(resubmit && hydratedRejectedAt ? { expected_rejected_at: hydratedRejectedAt } : {}),
     };
 
     // La lista COMPLETA de contactos activos del borrador. La RPC desactiva todo contacto activo que no venga

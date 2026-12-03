@@ -190,4 +190,27 @@ describe("ClientForm — ficha de solo lectura sin client.update (1028-211)", ()
     expect(call.client.expected_rejected_at).toBe("2026-12-02T15:00:00.123456+00:00");
     expect(call.client).not.toHaveProperty("is_active");
   });
+
+  // Greptile/Codex: si con el borrador sucio llega un rechazo nuevo, el guardado manda el rechazo con el que se cargó
+  // ese borrador (la RPC responde CHANGED), no el nuevo, que dejaría pasar el borrador viejo y borraría el rechazo.
+  it("borrador sucio + rechazo nuevo: manda el rechazo con el que se cargó", async () => {
+    canUpdate = false;
+    canActivate = false;
+    const user = userEvent.setup();
+    const first = { ...client, rejected_at: "2026-12-02T15:00:00+00:00", rejection_reason: "Falta el NIT" } as ClientFull;
+    const tree = (c: ClientFull) => (
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter>
+          <ClientForm client={c} compact resubmit onSaveSuccess={() => {}} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(tree(first));
+    await addContact(user, "Ana", "ana@x.com");
+    await addContact(user, "Luis", "luis@x.com");
+    rerender(tree({ ...first, rejected_at: "2026-12-03T10:00:00+00:00", rejection_reason: "Otro motivo" } as ClientFull));
+    await user.click(screen.getByRole("button", { name: "common.saveChanges" }));
+    await waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(1));
+    expect(mutateAsync.mock.calls[0][0].client.expected_rejected_at).toBe("2026-12-02T15:00:00+00:00");
+  });
 });

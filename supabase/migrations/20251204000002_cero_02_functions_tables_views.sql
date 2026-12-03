@@ -11262,6 +11262,14 @@ BEGIN
     -- Corrección del creador de un cliente Rechazado, con la fila bloqueada.
     SELECT c.is_active, c.created_by_staff_id, c.rejected_at INTO v_client
       FROM public.clients c WHERE c.client_id = p_client_id FOR UPDATE;
+    -- El creador que reenvía (manda expected_rejected_at) un cliente que ya no está Rechazado (lo activaron
+    -- o lo reenvió en otra pestaña) recibe CHANGED y no FORBIDDEN: así la ficha se refresca.
+    IF COALESCE(FOUND AND v_client.created_by_staff_id IS NOT NULL
+                AND v_client.created_by_staff_id = public.get_my_staff_id()
+                AND p_client ? 'expected_rejected_at'
+                AND NOT (v_client.is_active IS FALSE AND v_client.rejected_at IS NOT NULL), false) THEN
+      RAISE EXCEPTION 'CLIENT_REJECTION_CHANGED: el rechazo del cliente cambio; recargue la ficha';
+    END IF;
     IF NOT COALESCE(FOUND AND v_client.is_active IS FALSE AND v_client.rejected_at IS NOT NULL
                     AND v_client.created_by_staff_id IS NOT NULL
                     AND v_client.created_by_staff_id = public.get_my_staff_id(), false) THEN
