@@ -2057,6 +2057,39 @@
  service_role  | public       | clients                                        | parent_relationship              | REFERENCES
  service_role  | public       | clients                                        | parent_relationship              | SELECT
  service_role  | public       | clients                                        | parent_relationship              | UPDATE
+ authenticated | public       | clients                                        | rejected_at                      | INSERT
+ authenticated | public       | clients                                        | rejected_at                      | SELECT
+ authenticated | public       | clients                                        | rejected_at                      | UPDATE
+ postgres      | public       | clients                                        | rejected_at                      | INSERT
+ postgres      | public       | clients                                        | rejected_at                      | REFERENCES
+ postgres      | public       | clients                                        | rejected_at                      | SELECT
+ postgres      | public       | clients                                        | rejected_at                      | UPDATE
+ service_role  | public       | clients                                        | rejected_at                      | INSERT
+ service_role  | public       | clients                                        | rejected_at                      | REFERENCES
+ service_role  | public       | clients                                        | rejected_at                      | SELECT
+ service_role  | public       | clients                                        | rejected_at                      | UPDATE
+ authenticated | public       | clients                                        | rejected_by_staff_id             | INSERT
+ authenticated | public       | clients                                        | rejected_by_staff_id             | SELECT
+ authenticated | public       | clients                                        | rejected_by_staff_id             | UPDATE
+ postgres      | public       | clients                                        | rejected_by_staff_id             | INSERT
+ postgres      | public       | clients                                        | rejected_by_staff_id             | REFERENCES
+ postgres      | public       | clients                                        | rejected_by_staff_id             | SELECT
+ postgres      | public       | clients                                        | rejected_by_staff_id             | UPDATE
+ service_role  | public       | clients                                        | rejected_by_staff_id             | INSERT
+ service_role  | public       | clients                                        | rejected_by_staff_id             | REFERENCES
+ service_role  | public       | clients                                        | rejected_by_staff_id             | SELECT
+ service_role  | public       | clients                                        | rejected_by_staff_id             | UPDATE
+ authenticated | public       | clients                                        | rejection_reason                 | INSERT
+ authenticated | public       | clients                                        | rejection_reason                 | SELECT
+ authenticated | public       | clients                                        | rejection_reason                 | UPDATE
+ postgres      | public       | clients                                        | rejection_reason                 | INSERT
+ postgres      | public       | clients                                        | rejection_reason                 | REFERENCES
+ postgres      | public       | clients                                        | rejection_reason                 | SELECT
+ postgres      | public       | clients                                        | rejection_reason                 | UPDATE
+ service_role  | public       | clients                                        | rejection_reason                 | INSERT
+ service_role  | public       | clients                                        | rejection_reason                 | REFERENCES
+ service_role  | public       | clients                                        | rejection_reason                 | SELECT
+ service_role  | public       | clients                                        | rejection_reason                 | UPDATE
  authenticated | public       | clients                                        | tax_id                           | INSERT
  authenticated | public       | clients                                        | tax_id                           | SELECT
  authenticated | public       | clients                                        | tax_id                           | UPDATE
@@ -9015,5 +9048,5 @@
  anon          | storage      | vector_indexes                                 | updated_at                       | SELECT
  authenticated | storage      | vector_indexes                                 | updated_at                       | SELECT
  service_role  | storage      | vector_indexes                                 | updated_at                       | SELECT
-(9015 rows)
+(9048 rows)
 

@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { createMutationErrorHandler, handleError, ErrorCode } from "@/lib/error-handler";
 import i18n from "@/i18n";
 import { clientDeletionCode } from "@/lib/clientDeletion";
+import { clientRejectionCode } from "@/lib/clientRejection";
 
 // 1028-211: NIT y razón social ya no son únicos (ETL retiró clients_unique_tax_id_key y
 // clients_client_legal_name_unique), así que no hay 23505 de cliente que traducir. Cualquier otro
@@ -16,6 +17,8 @@ const RELATION_ERROR_KEYS: Array<[string, string]> = [
   ["CLIENT_RELATION_SELF", "client.relation.errors.self"],
   ["CLIENT_RELATION_CYCLE", "client.relation.errors.cycle"],
   ["CLIENT_RELATION_INVALID", "client.relation.errors.invalid"],
+  // Rechazo de clientes: la ficha del creador quedó vieja (otro rechazo, o ya lo activaron).
+  ["CLIENT_REJECTION_CHANGED", "client.reject.errors.CLIENT_REJECTION_CHANGED"],
 ];
 
 function handleClientError(error: Error, operation: string) {
@@ -220,7 +223,11 @@ export function useSaveClientWithContacts() {
         // 1116-237: el cliente relacionado. Ausente conserva lo guardado; null lo quita. Viajan juntos.
         parent_client_id?: string | null;
         parent_relationship?: "proyecto_de" | "sucursal_de" | "administrado_por" | null;
+        // Rechazo de clientes: en el reenvío del creador, el rejected_at que muestra la ficha (dato de control).
+        expected_rejected_at?: string;
       };
+      /** Rechazo de clientes: es el reenvío del creador (otro mensaje de éxito y otras consultas que refrescar). */
+      resubmit?: boolean;
       contacts: Array<{
         contact_id?: string;
         contact_type: "general" | "cobranza";
@@ -246,10 +253,46 @@ export function useSaveClientWithContacts() {
       queryClient.invalidateQueries({ queryKey: ["clients_full"] });
       queryClient.invalidateQueries({ queryKey: ["wo_client_contacts"] });
       queryClient.invalidateQueries({ queryKey: ["collections"] });
+      if (v.resubmit) {
+        queryClient.invalidateQueries({ queryKey: ["notifications"] });
+        queryClient.invalidateQueries({ queryKey: ["client_deletion_preview"] });
+        toast.success(i18n.t("client.reject.resubmitSuccess"));
+        return;
+      }
       toast.success(
         i18n.t(v.isNew ? "messages.createSuccess" : "messages.updateSuccess", { entity: i18n.t("entities.client") }),
       );
     },
-    onError: (error, v) => handleClientError(error, v.isNew ? "creating client" : "updating client"),
+    onError: (error, v) => {
+      // Rechazo de clientes: la ficha del creador quedó vieja; se refresca para que muestre el estado real.
+      if (error?.message?.includes("CLIENT_REJECTION_CHANGED")) {
+        queryClient.invalidateQueries({ queryKey: ["clients_full"] });
+      }
+      handleClientError(error, v.isNew ? "creating client" : "updating client");
+    },
+  });
+}
+
+// Rechazo de clientes (docs/plan-rechazo-cliente-consolidado.md §9.4): quien activa rechaza un cliente Pendiente con
+// motivo. La RPC valida permiso, sociedad y estado; un rechazo con código lo muestra el diálogo, sin toast.
+export function useRejectClient() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ clientId, reason }: { clientId: string; reason: string }) => {
+      const { error } = await rpcUntyped("reject_client", { p_client_id: clientId, p_reason: reason });
+      if (error) throw error;
+    },
+    retry: false,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["clients"] });
+      queryClient.invalidateQueries({ queryKey: ["clients_full"] });
+      queryClient.invalidateQueries({ queryKey: ["notifications"] });
+      queryClient.invalidateQueries({ queryKey: ["client_deletion_preview"] });
+      toast.success(i18n.t("client.reject.success"));
+    },
+    onError: (error: Error) => {
+      if (clientRejectionCode(error?.message)) return;
+      createMutationErrorHandler("rejecting client")(error);
+    },
   });
 }

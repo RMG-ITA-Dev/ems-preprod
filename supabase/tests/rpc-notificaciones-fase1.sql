@@ -244,10 +244,11 @@ BEGIN
   -- + 1 de la Fase 4: note_added.
   -- + 2 de la Fase 7: expense_row_created y expense_row_amount_changed.
   -- + 2 de 1028-211: client.pending_activation y client.activated.
+  -- + 1 del rechazo de clientes: client.rejected.
   -- + 2 de 1110-220 plan_v5: engagement.partner_approval_requested y engagement.partner_approval_decided (firma del Socio
   --   de un no-Cliente sin OT: pedido al Socio y decisión al creador).
-  IF v_types <> 99 THEN
-    RAISE EXCEPTION 'TEST FAIL — % tipos sembrados, se esperaban 99 (¿corriste el parser?)', v_types;
+  IF v_types <> 100 THEN
+    RAISE EXCEPTION 'TEST FAIL — % tipos sembrados, se esperaban 100 (¿corriste el parser?)', v_types;
   END IF;
   -- 492 = 464 + 28 concesiones nuevas de 0923-209 (1 admin/firm + 10 assigned + 17 own). El
   -- own de reversal_rejected creció de 11 a 17 en la review iteración 1 (hallazgo #3): cubre a
@@ -268,6 +269,7 @@ BEGIN
   --   fondos, envíos de horas y Socio en OT; sin Riesgos, cuotas/cobranza ni clientes.
   -- + 14 de 1028-211: client.pending_activation (admin + los 2 de alcance por sociedad) y client.activated
   --   (los mismos 3 + los 8 roles que crean clientes, con alcance own).
+  -- + 9 del rechazo de clientes: client.rejected (admin + los 8 roles que crean clientes, con alcance own).
   -- - 2 de 1028-213 (D-22): el SQR deja de recibir wo.submitted_partner y wo.payment_plan.pending_approval.
   -- + 75 de 1110-220 (D9): avisos de gerente para accounting_manager (21 + 2 reversiones), risk_supervisor
   --   (23 + 2) y secretariat_head (23 + 2 avisos de cuenta + 2 reversiones).
@@ -283,8 +285,8 @@ BEGIN
   --   aprueba el Aprobador del encargo administrativo (1110-220); Talento Humano veía un número sin acción posible.
   -- - 4 de 2026-12-01 (seguimiento de horas): it_security_manager no carga horas; sale de timesheet.overdue,
   --   timesheet.reverted, timesheet.pending_approval y timesheet.reminder.daily, igual que admin.
-  IF v_grants <> 793 THEN
-    RAISE EXCEPTION 'TEST FAIL — % concesiones, se esperaban 793', v_grants;
+  IF v_grants <> 802 THEN
+    RAISE EXCEPTION 'TEST FAIL — % concesiones, se esperaban 802', v_grants;
   END IF;
   -- 1110-220: los tres Gerentes de encargos administrativos reciben el envío de horas a aprobar.
   IF (SELECT count(*) FROM public.notification_role_types

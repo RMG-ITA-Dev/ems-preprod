@@ -847,6 +847,33 @@
     "selectIndustry": "Select an industry",
     "clientEngagements": "Client Engagements",
     "noEngagements": "No engagements for this client",
+    "reject": {
+      "status": "Rejected",
+      "button": "Reject",
+      "confirmTitle": "Reject this client?",
+      "confirmDescription": "{{name}} will not be activated. The person who registered it will get the reason by bell and email, and can correct and resubmit it.",
+      "reasonLabel": "Rejection reason",
+      "reasonPlaceholder": "Say what needs to be corrected (for example, the tax ID or the legal name).",
+      "reasonCount": "{{count}} / {{max}} characters",
+      "confirm": "Reject",
+      "success": "The client was rejected and the person who registered it was notified.",
+      "unsavedChanges": "Save or discard the changes on this page before rejecting.",
+      "rejectedBy": "Rejected by {{name}} on {{date}}",
+      "rejectedOn": "Rejected on {{date}}",
+      "resubmitHint": "Correct the client and use “Save and resubmit” to send it back for review.",
+      "saveAndResubmit": "Save and resubmit",
+      "resubmitSuccess": "The client was resubmitted for review.",
+      "errors": {
+        "CLIENT_NOT_PENDING": "The client is no longer pending activation: someone activated or rejected it. The page was refreshed.",
+        "CLIENT_REJECTION_REASON_REQUIRED": "Enter the rejection reason.",
+        "CLIENT_REJECTION_REASON_TOO_LONG": "The reason cannot be longer than 1000 characters.",
+        "CLIENT_ACTIVATION_FORBIDDEN": "You do not have permission to reject this client.",
+        "CLIENT_NOT_FOUND": "The client does not exist or is not available.",
+        "CLIENT_PAYLOAD_INVALID": "The request could not be processed. Reload the page.",
+        "CLIENT_REJECTION_CHANGED": "The client's rejection changed while you were editing. Reload the page and review the current reason.",
+        "generic": "The client could not be rejected. Try again."
+      }
+    },
     "delete": {
       "button": "Delete client",
       "confirmTitle": "Delete this client?",
@@ -2878,7 +2905,9 @@
         "updated": "{{client_legal_name}} details were edited",
         "deactivated": "Client deactivated: {{client_legal_name}}",
         "pending_activation": "Client pending activation: {{client_legal_name}}",
-        "activated": "Client activated: {{client_legal_name}}"
+        "pending_activation_resubmitted": "Client resubmitted for activation: {{client_legal_name}}",
+        "activated": "Client activated: {{client_legal_name}}",
+        "rejected": "Client rejected: {{client_legal_name}}"
       },
       "scheduler": {
         "coverage_gap": "Positions to cover"

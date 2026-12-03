@@ -33,12 +33,13 @@ export interface ClientDeletionPreview {
 export interface ClientDeletionFields {
   is_active: boolean | null;
   deactivated_at?: string | null;
+  rejected_at?: string | null;
   created_by_staff_id?: string | null;
 }
 
 /**
- * ¿Se ofrece el botón Eliminar? Admin siempre; el creador solo con el cliente Inactivo (desactivado por un admin), no
- * Pendiente ni Activo. Compara staff_id con staff_id, nunca con el id de Auth.
+ * ¿Se ofrece el botón Eliminar? Admin siempre; el creador solo con el cliente Inactivo (desactivado por un admin) o
+ * Rechazado, no Pendiente ni Activo. Compara staff_id con staff_id, nunca con el id de Auth.
  */
 export function canOfferClientDeletion(
   client: ClientDeletionFields,
@@ -50,7 +51,7 @@ export function canOfferClientDeletion(
     !!myStaffId &&
     client.created_by_staff_id === myStaffId &&
     client.is_active === false &&
-    !!client.deactivated_at
+    (!!client.deactivated_at || !!client.rejected_at)
   );
 }
 

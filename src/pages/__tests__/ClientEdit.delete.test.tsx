@@ -37,6 +37,8 @@ vi.mock("@/hooks/usePageLeaveLock", () => ({
 }));
 vi.mock("@/components/ui/leave-page-dialog", () => ({ LeavePageDialog: () => null }));
 vi.mock("@/hooks/useAuthorization", () => ({ useAuthorization: () => ({ can: () => true }) }));
+vi.mock("@/hooks/useCurrentStaff", () => ({ useCurrentStaff: () => ({ staffRecord: null, isLoading: false }) }));
+vi.mock("@/components/clients/ClientRejectionButton", () => ({ ClientRejectionButton: () => null }));
 vi.mock("@/components/clients/ClientEngagementsTable", () => ({ ClientEngagementsTable: () => null }));
 vi.mock("@/components/forms/ClientForm", () => ({ ClientForm: () => null }));
 

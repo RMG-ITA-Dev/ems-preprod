@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict wm22TEnV2qmnFmferIlQ44NVoDh6wy9AgaCP2x9tlz1JcZ4wiSCAIC44LMentZc
+\restrict uzkxD2DrofyuwLuJJU5veS3Q6EhVAhdRKIfuKk87PFEu1OETKT6cI5Mfzf12J9M
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.12 (Ubuntu 17.12-1.pgdg26.04+1)
@@ -2751,7 +2751,7 @@ BEGIN
     IF NOT COALESCE(v_me IS NOT NULL
                     AND v_client.created_by_staff_id = v_me
                     AND v_client.is_active IS FALSE
-                    AND v_client.deactivated_at IS NOT NULL, false) THEN
+                    AND (v_client.deactivated_at IS NOT NULL OR v_client.rejected_at IS NOT NULL), false) THEN
       RETURN 'CLIENT_DELETE_FORBIDDEN';
     END IF;
     IF EXISTS (SELECT 1 FROM public.engagements e WHERE e.client_id = p_client_id) THEN
@@ -3884,11 +3884,11 @@ BEGIN
           v_list);
 
   DELETE FROM public.notification_emails
-   WHERE type_key = 'client.pending_activation'
+   WHERE type_key IN ('client.pending_activation', 'client.rejected')
      AND entity_id = p_client_id::text
      AND status = 'pending';
   DELETE FROM public.notifications
-   WHERE type_key = 'client.pending_activation'
+   WHERE type_key IN ('client.pending_activation', 'client.rejected')
      AND entity_id = p_client_id::text;
 
   DELETE FROM public.clients c WHERE c.client_id = p_client_id RETURNING c.client_id INTO v_deleted;
@@ -4626,6 +4626,27 @@ BEGIN
     ELSIF NEW.is_active IS NOT TRUE AND OLD.is_active IS TRUE THEN
       NEW.deactivated_at          := now();
       NEW.deactivated_by_staff_id := public.get_my_staff_id();
+    END IF;
+  END IF;
+
+  -- 3. Rechazo (docs/plan-rechazo-cliente-consolidado.md §4.4). Las tres columnas solo las escriben reject_client y el
+  -- reenvío de save_client_with_contacts, con la bandera local app.client_rejection (que no autoriza: esas RPC validan
+  -- antes). Un alta nace sin rechazo; activar lo borra siempre. Cualquier otro UPDATE conserva los valores, salvo el
+  -- ON DELETE SET NULL de la FK de quien rechazó: si su fila de staff ya no existe, el autor queda NULL.
+  IF TG_OP = 'INSERT' THEN
+    NEW.rejected_at          := NULL;
+    NEW.rejected_by_staff_id := NULL;
+    NEW.rejection_reason     := NULL;
+  ELSIF NEW.is_active IS TRUE AND OLD.is_active IS NOT TRUE THEN
+    NEW.rejected_at          := NULL;
+    NEW.rejected_by_staff_id := NULL;
+    NEW.rejection_reason     := NULL;
+  ELSIF COALESCE(current_setting('app.client_rejection', true) = 'on', false) IS FALSE THEN
+    NEW.rejected_at      := OLD.rejected_at;
+    NEW.rejection_reason := OLD.rejection_reason;
+    IF NOT (NEW.rejected_by_staff_id IS NULL AND OLD.rejected_by_staff_id IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM public.staff s WHERE s.staff_id = OLD.rejected_by_staff_id)) THEN
+      NEW.rejected_by_staff_id := OLD.rejected_by_staff_id;
     END IF;
   END IF;
   RETURN NEW;
@@ -14268,6 +14289,40 @@ BEGIN
     RETURN NULL;
   END IF;
 
+  -- ── Rechazo (docs/plan-rechazo-cliente-consolidado.md §7.2) ──
+  -- reject_client registró el rechazo: solo al creador, con el motivo, para que corrija y reenvíe. Los demás
+  -- activadores no reciben aviso (reject_client ya les retiró client.pending_activation).
+  IF OLD.rejected_at IS NULL AND NEW.rejected_at IS NOT NULL THEN
+    IF NEW.created_by_staff_id IS NOT NULL THEN
+      PERFORM public.notify_staff('client.rejected', NEW.created_by_staff_id, NEW.client_id::text,
+        v_base || jsonb_build_object(
+          'rejection_reason', NEW.rejection_reason,
+          'rejected_by_name',
+            (SELECT NULLIF(btrim(concat_ws(' ', s.first_name, s.last_name)), '')
+               FROM public.staff s WHERE s.staff_id = NEW.rejected_by_staff_id)));
+    END IF;
+    RETURN NULL;
+  END IF;
+
+  -- ── Reenvío ──
+  -- El creador corrigió su cliente Rechazado (save_client_with_contacts borró el rechazo) y sigue inactivo: vuelve a
+  -- Pendiente y se avisa de nuevo a quienes activan, como en el alta, con el motivo anterior. No cuenta como edición.
+  IF OLD.rejected_at IS NOT NULL AND NEW.rejected_at IS NULL AND NOT COALESCE(NEW.is_active, true) THEN
+    SELECT s.society_id INTO v_society FROM public.staff s WHERE s.staff_id = NEW.created_by_staff_id;
+    FOR v_rec IN
+      SELECT staff_id FROM public.notif_staff_by_roles_in_society(c_activadores, v_society)
+    LOOP
+      PERFORM public.notify_staff('client.pending_activation', v_rec.staff_id, NEW.client_id::text,
+        v_base || jsonb_build_object(
+          'creator_name',
+            (SELECT NULLIF(btrim(concat_ws(' ', s.first_name, s.last_name)), '')
+               FROM public.staff s WHERE s.staff_id = NEW.created_by_staff_id),
+          'context', 'resubmitted',
+          'previous_rejection_reason', OLD.rejection_reason));
+    END LOOP;
+    RETURN NULL;
+  END IF;
+
   -- ── Inactivación ──
   -- `is_active` es NULLABLE con DEFAULT true, así que se compara con COALESCE: un NULL
   -- heredado no debe leerse como "estaba inactivo" y tragarse el aviso.
@@ -14323,7 +14378,7 @@ $$;
 -- Name: FUNCTION notify_client_events(); Type: COMMENT; Schema: public; Owner: -
 --
 
-COMMENT ON FUNCTION public.notify_client_events() IS 'FASE 3.f: alta, edicion e inactivacion de un cliente. El alta suma al creador porque el alcance `assigned` esta vacio ese dia (D-37); la inactivacion no cuenta ademas como edicion. 1028-211: el alta inactiva avisa a quien activa (client.pending_activation) y la activacion al creador y a quien activa (client.activated). Degrada a WARNING.';
+COMMENT ON FUNCTION public.notify_client_events() IS 'FASE 3.f: alta, edicion e inactivacion de un cliente. El alta suma al creador porque el alcance `assigned` esta vacio ese dia (D-37); la inactivacion no cuenta ademas como edicion. 1028-211: el alta inactiva avisa a quien activa (client.pending_activation) y la activacion al creador y a quien activa (client.activated). Rechazo de clientes: el rechazo avisa solo al creador (client.rejected, con el motivo) y el reenvio del creador vuelve a avisar client.pending_activation con context resubmitted y el motivo anterior; ninguno cuenta como edicion. Degrada a WARNING.';
 
 
 --
@@ -19276,6 +19331,67 @@ $$;
 
 
 --
+-- Name: reject_client(uuid, text); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.reject_client(p_client_id uuid, p_reason text) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_reason text := btrim(p_reason);
+  v_client record;
+  v_count  integer;
+BEGIN
+  IF p_client_id IS NULL THEN
+    RAISE EXCEPTION 'CLIENT_PAYLOAD_INVALID: falta el cliente';
+  END IF;
+  IF v_reason IS NULL OR v_reason = '' THEN
+    RAISE EXCEPTION 'CLIENT_REJECTION_REASON_REQUIRED: el motivo del rechazo es obligatorio';
+  END IF;
+  IF length(v_reason) > 1000 THEN
+    RAISE EXCEPTION 'CLIENT_REJECTION_REASON_TOO_LONG: el motivo no puede pasar de 1000 caracteres';
+  END IF;
+  IF auth.uid() IS NULL OR NOT COALESCE(public.has_permission('client.activate'), false) THEN
+    RAISE EXCEPTION 'CLIENT_ACTIVATION_FORBIDDEN: solo Cobranzas, Contabilidad o un administrador pueden activar o desactivar un cliente'
+      USING ERRCODE = '42501';
+  END IF;
+
+  SELECT c.is_active, c.deactivated_at, c.rejected_at INTO v_client
+    FROM public.clients c WHERE c.client_id = p_client_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'CLIENT_NOT_FOUND: el cliente no existe';
+  END IF;
+  IF public.is_society_scoped_role()
+     AND p_client_id NOT IN (SELECT public.my_society_client_ids()) THEN
+    RAISE EXCEPTION 'CLIENT_NOT_FOUND: el cliente no existe';
+  END IF;
+  IF NOT COALESCE(v_client.is_active IS FALSE AND v_client.deactivated_at IS NULL AND v_client.rejected_at IS NULL, false) THEN
+    RAISE EXCEPTION 'CLIENT_NOT_PENDING: solo se puede rechazar un cliente pendiente de activacion';
+  END IF;
+
+  PERFORM set_config('app.client_rejection', 'on', true);
+  UPDATE public.clients
+     SET rejected_at = now(), rejected_by_staff_id = public.get_my_staff_id(), rejection_reason = v_reason
+   WHERE client_id = p_client_id;
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  PERFORM set_config('app.client_rejection', 'off', true);
+  IF v_count <> 1 THEN
+    RAISE EXCEPTION 'CLIENT_NOT_FOUND: el cliente no existe';
+  END IF;
+
+  DELETE FROM public.notification_emails
+   WHERE type_key = 'client.pending_activation'
+     AND entity_id = p_client_id::text
+     AND status = 'pending';
+  DELETE FROM public.notifications
+   WHERE type_key = 'client.pending_activation'
+     AND entity_id = p_client_id::text;
+END;
+$$;
+
+
+--
 -- Name: reject_engagement_assignment_move(); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -20134,7 +20250,10 @@ CREATE FUNCTION public.save_client_with_contacts(p_client_id uuid, p_is_new bool
     SET search_path TO 'public'
     AS $$
 DECLARE
-  v_count integer;
+  v_count    integer;
+  v_client   record;
+  v_resubmit boolean := false;
+  v_expected timestamptz;
 BEGIN
   -- p_is_new NULL se rechaza ANTES de todo: con NULL, `p_is_new AND ...` y `NOT p_is_new AND
   -- ...` dan NULL los dos, ningun chequeo de permiso corria y se caia en la rama de edicion.
@@ -20147,8 +20266,32 @@ BEGIN
   IF p_is_new IS TRUE AND NOT public.has_permission('client.create') THEN
     RAISE EXCEPTION 'CLIENT_FORBIDDEN: no tiene permiso para crear clientes';
   END IF;
-  IF p_is_new IS FALSE AND NOT public.has_permission('client.update') THEN
-    RAISE EXCEPTION 'CLIENT_FORBIDDEN: no tiene permiso para editar este cliente';
+  IF p_is_new IS FALSE AND NOT COALESCE(public.has_permission('client.update'), false) THEN
+    -- Corrección del creador de un cliente Rechazado, con la fila bloqueada.
+    SELECT c.is_active, c.created_by_staff_id, c.rejected_at INTO v_client
+      FROM public.clients c WHERE c.client_id = p_client_id FOR UPDATE;
+    -- El creador que reenvía (manda expected_rejected_at) un cliente que ya no está Rechazado (lo activaron
+    -- o lo reenvió en otra pestaña) recibe CHANGED y no FORBIDDEN: así la ficha se refresca.
+    IF COALESCE(FOUND AND v_client.created_by_staff_id IS NOT NULL
+                AND v_client.created_by_staff_id = public.get_my_staff_id()
+                AND p_client ? 'expected_rejected_at'
+                AND NOT (v_client.is_active IS FALSE AND v_client.rejected_at IS NOT NULL), false) THEN
+      RAISE EXCEPTION 'CLIENT_REJECTION_CHANGED: el rechazo del cliente cambio; recargue la ficha';
+    END IF;
+    IF NOT COALESCE(FOUND AND v_client.is_active IS FALSE AND v_client.rejected_at IS NOT NULL
+                    AND v_client.created_by_staff_id IS NOT NULL
+                    AND v_client.created_by_staff_id = public.get_my_staff_id(), false) THEN
+      RAISE EXCEPTION 'CLIENT_FORBIDDEN: no tiene permiso para editar este cliente';
+    END IF;
+    BEGIN
+      v_expected := NULLIF(p_client->>'expected_rejected_at', '')::timestamptz;
+    EXCEPTION WHEN OTHERS THEN
+      v_expected := NULL;
+    END;
+    IF v_expected IS NULL OR v_expected IS DISTINCT FROM v_client.rejected_at THEN
+      RAISE EXCEPTION 'CLIENT_REJECTION_CHANGED: el rechazo del cliente cambio; recargue la ficha';
+    END IF;
+    v_resubmit := true;
   END IF;
 
   IF p_is_new THEN
@@ -20170,7 +20313,8 @@ BEGIN
            tax_id            = CASE WHEN p_client ? 'tax_id' THEN p_client->>'tax_id' ELSE c.tax_id END,
            industry_id       = CASE WHEN p_client ? 'industry_id' THEN NULLIF(p_client->>'industry_id', '')::uuid ELSE c.industry_id END,
            address           = CASE WHEN p_client ? 'address' THEN NULLIF(p_client->>'address', '') ELSE c.address END,
-           is_active         = CASE WHEN p_client ? 'is_active' THEN (p_client->>'is_active')::boolean ELSE c.is_active END,
+           -- En el reenvío del creador is_active no se toca (activar es de quien revisa).
+           is_active         = CASE WHEN p_client ? 'is_active' AND NOT v_resubmit THEN (p_client->>'is_active')::boolean ELSE c.is_active END,
            -- 1116-237: el par viaja junto; cada clave ausente conserva su valor (los datos de ETL no se pisan).
            parent_client_id    = CASE WHEN p_client ? 'parent_client_id' THEN NULLIF(p_client->>'parent_client_id', '')::uuid ELSE c.parent_client_id END,
            parent_relationship = CASE WHEN p_client ? 'parent_relationship' THEN NULLIF(p_client->>'parent_relationship', '') ELSE c.parent_relationship END
@@ -20182,6 +20326,19 @@ BEGIN
   END IF;
 
   PERFORM public.save_client_contacts(p_client_id, p_contacts);
+
+  -- Reenvío: con la ficha y los contactos ya guardados, el cliente vuelve a Pendiente.
+  IF v_resubmit THEN
+    PERFORM set_config('app.client_rejection', 'on', true);
+    UPDATE public.clients
+       SET rejected_at = NULL, rejected_by_staff_id = NULL, rejection_reason = NULL
+     WHERE client_id = p_client_id;
+    GET DIAGNOSTICS v_count = ROW_COUNT;
+    PERFORM set_config('app.client_rejection', 'off', true);
+    IF v_count <> 1 THEN
+      RAISE EXCEPTION 'CLIENT_NOT_FOUND: el cliente no existe';
+    END IF;
+  END IF;
 END;
 $$;
 
@@ -25842,13 +25999,17 @@ CREATE TABLE public.clients (
     activated_by_staff_id uuid,
     deactivated_at timestamp with time zone,
     deactivated_by_staff_id uuid,
+    rejected_at timestamp with time zone,
+    rejected_by_staff_id uuid,
+    rejection_reason text,
     CONSTRAINT clients_billing_tax_treatment_check CHECK ((billing_tax_treatment = ANY (ARRAY['nit_propio'::text, 'nit_generico_99001'::text, 'pendiente'::text]))),
     CONSTRAINT clients_client_origin_check CHECK ((client_origin = ANY (ARRAY['nacional'::text, 'extranjero'::text, 'diplomatico'::text]))),
     CONSTRAINT clients_client_type_check CHECK ((client_type = ANY (ARRAY['entidad'::text, 'sucursal'::text, 'proyecto'::text, 'fideicomiso'::text]))),
     CONSTRAINT clients_fideicomiso_not_sucursal_check CHECK (((client_type IS DISTINCT FROM 'fideicomiso'::text) OR (parent_relationship IS DISTINCT FROM 'sucursal_de'::text))),
     CONSTRAINT clients_parent_not_self_check CHECK ((parent_client_id IS DISTINCT FROM client_id)),
     CONSTRAINT clients_parent_pair_check CHECK (((parent_client_id IS NULL) = (parent_relationship IS NULL))),
-    CONSTRAINT clients_parent_relationship_check CHECK ((parent_relationship = ANY (ARRAY['proyecto_de'::text, 'sucursal_de'::text, 'administrado_por'::text])))
+    CONSTRAINT clients_parent_relationship_check CHECK ((parent_relationship = ANY (ARRAY['proyecto_de'::text, 'sucursal_de'::text, 'administrado_por'::text]))),
+    CONSTRAINT clients_rejection_consistent_check CHECK ((COALESCE(((rejected_at IS NULL) AND (rejected_by_staff_id IS NULL) AND (rejection_reason IS NULL)), false) OR COALESCE(((rejected_at IS NOT NULL) AND (is_active IS FALSE) AND (rejection_reason IS NOT NULL) AND ((length(btrim(rejection_reason)) >= 1) AND (length(btrim(rejection_reason)) <= 1000))), false)))
 );
 
 
@@ -25892,6 +26053,27 @@ COMMENT ON COLUMN public.clients.deactivated_at IS '1028-211: última desactivac
 --
 
 COMMENT ON COLUMN public.clients.deactivated_by_staff_id IS '1028-211: quién hizo la última desactivación (NULL si fue el sistema).';
+
+
+--
+-- Name: COLUMN clients.rejected_at; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.clients.rejected_at IS 'Rechazo vigente de un cliente Pendiente (reject_client). NULL si no está Rechazado. Activar o reenviar lo borra.';
+
+
+--
+-- Name: COLUMN clients.rejected_by_staff_id; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.clients.rejected_by_staff_id IS 'Quién rechazó (get_my_staff_id() de la sesión). NULL si se borró su ficha de staff.';
+
+
+--
+-- Name: COLUMN clients.rejection_reason; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.clients.rejection_reason IS 'Motivo del rechazo vigente, sin espacios en los extremos, 1 a 1000 caracteres.';
 
 
 --
@@ -31250,6 +31432,14 @@ ALTER TABLE ONLY public.clients
 
 
 --
+-- Name: clients clients_rejected_by_staff_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.clients
+    ADD CONSTRAINT clients_rejected_by_staff_id_fkey FOREIGN KEY (rejected_by_staff_id) REFERENCES public.staff(staff_id) ON DELETE SET NULL;
+
+
+--
 -- Name: engagement_assignments engagement_assignments_category_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -34439,5 +34629,5 @@ CREATE EVENT TRIGGER pgrst_drop_watch ON sql_drop
 -- PostgreSQL database dump complete
 --
 
-\unrestrict wm22TEnV2qmnFmferIlQ44NVoDh6wy9AgaCP2x9tlz1JcZ4wiSCAIC44LMentZc
+\unrestrict uzkxD2DrofyuwLuJJU5veS3Q6EhVAhdRKIfuKk87PFEu1OETKT6cI5Mfzf12J9M
 

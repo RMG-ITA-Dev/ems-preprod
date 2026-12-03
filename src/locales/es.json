@@ -847,6 +847,33 @@
     "selectIndustry": "Seleccionar una industria",
     "clientEngagements": "Encargos del Cliente",
     "noEngagements": "Sin encargos para este cliente",
+    "reject": {
+      "status": "Rechazado",
+      "button": "Rechazar",
+      "confirmTitle": "¿Rechazar el cliente?",
+      "confirmDescription": "{{name}} no se activará. Quien lo registró recibirá el motivo por campana y correo, y podrá corregirlo y reenviarlo.",
+      "reasonLabel": "Motivo del rechazo",
+      "reasonPlaceholder": "Indique qué debe corregirse (por ejemplo, el NIT o la razón social).",
+      "reasonCount": "{{count}} / {{max}} caracteres",
+      "confirm": "Rechazar",
+      "success": "Se rechazó el cliente y se avisó a quien lo registró.",
+      "unsavedChanges": "Guarde o descarte los cambios de la ficha antes de rechazar.",
+      "rejectedBy": "Rechazado por {{name}} el {{date}}",
+      "rejectedOn": "Rechazado el {{date}}",
+      "resubmitHint": "Corrija la ficha y use 'Guardar y reenviar' para que vuelva a revisión.",
+      "saveAndResubmit": "Guardar y reenviar",
+      "resubmitSuccess": "Se reenvió el cliente a revisión.",
+      "errors": {
+        "CLIENT_NOT_PENDING": "El cliente ya no está pendiente de activación: alguien lo activó o lo rechazó. Se actualizó la ficha.",
+        "CLIENT_REJECTION_REASON_REQUIRED": "Escriba el motivo del rechazo.",
+        "CLIENT_REJECTION_REASON_TOO_LONG": "El motivo no puede pasar de 1000 caracteres.",
+        "CLIENT_ACTIVATION_FORBIDDEN": "No tiene permiso para rechazar este cliente.",
+        "CLIENT_NOT_FOUND": "El cliente no existe o no está disponible.",
+        "CLIENT_PAYLOAD_INVALID": "No se pudo procesar la solicitud. Recargue la página.",
+        "CLIENT_REJECTION_CHANGED": "El rechazo del cliente cambió mientras editaba. Recargue la ficha y revise el motivo actual.",
+        "generic": "No se pudo rechazar el cliente. Intente de nuevo."
+      }
+    },
     "delete": {
       "button": "Eliminar cliente",
       "confirmTitle": "¿Eliminar este cliente?",
@@ -2878,7 +2905,9 @@
         "updated": "Se edito la ficha de {{client_legal_name}}",
         "deactivated": "Cliente inactivado: {{client_legal_name}}",
         "pending_activation": "Cliente pendiente de activación: {{client_legal_name}}",
-        "activated": "Cliente activado: {{client_legal_name}}"
+        "pending_activation_resubmitted": "Cliente reenviado para activación: {{client_legal_name}}",
+        "activated": "Cliente activado: {{client_legal_name}}",
+        "rejected": "Cliente rechazado: {{client_legal_name}}"
       },
       "scheduler": {
         "coverage_gap": "Posiciones por cubrir"
