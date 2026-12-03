@@ -44,7 +44,9 @@ interface ClientDeleteButtonProps {
 // Eliminar clientes (docs/plan-eliminar-cliente-consolidado.md §5.3). Se ofrece al admin y al creador de un cliente
 // Inactivo; la vista previa (client_deletion_preview) dice si se puede y, al admin, qué encargos caen con el cliente.
 // El servidor vuelve a validar todo al confirmar; si rechaza, el motivo queda dentro de la confirmación, que sigue
-// abierta.
+// abierta. Al abrir la confirmación la vista previa se vuelve a pedir, y Eliminar espera a que llegue: lo que se manda
+// a delete_client es la lista de encargos que el usuario tiene a la vista. Si en el servidor ya no es esa
+// (CLIENT_DELETION_CHANGED), no se borra nada, la lista se actualiza y el usuario confirma de nuevo.
 export function ClientDeleteButton({ client, isDirty, disabled, onDeletingChange, onDeleted }: ClientDeleteButtonProps) {
   const { t } = useTranslation();
   const { roleKey } = useAuthorization();
@@ -79,12 +81,24 @@ export function ClientDeleteButton({ client, isDirty, disabled, onDeletingChange
   if (preview.isError) blockedHint = t("client.delete.previewError");
   else if (preview.data && !preview.data.can_delete && reason) blockedHint = codeMessage(reason, blocked);
   const ready = preview.isSuccess && preview.data.can_delete;
+  // Dentro de la confirmación: Eliminar solo con la vista previa recién pedida y todavía permitida.
+  const refreshing = preview.isFetching;
+  const confirmable = ready && !refreshing;
+
+  const refreshPreview = () => {
+    void preview.refetch();
+  };
 
   const handleConfirm = async () => {
+    if (!confirmable) return;
     setError(null);
     onDeletingChange?.(true);
     try {
-      await deleteClient.mutateAsync(client.client_id);
+      await deleteClient.mutateAsync({
+        clientId: client.client_id,
+        // Todos los encargos de la vista previa a la vista: los que caen en cascada (y, si los hubiera, los que bloquean).
+        expectedEngagementIds: (preview.data?.engagements ?? []).map((e) => e.engagement_id),
+      });
       onDeletingChange?.(false);
       setOpen(false);
       onDeleted();
@@ -92,6 +106,7 @@ export function ClientDeleteButton({ client, isDirty, disabled, onDeletingChange
       onDeletingChange?.(false);
       const e = err as { message?: string; details?: string | null };
       const code = clientDeletionCode(e?.message);
+      if (code === "CLIENT_DELETION_CHANGED") refreshPreview();
       setError(code ? codeMessage(code, blockedEngagementsFromError(e)) : t("client.delete.errors.generic"));
     }
   };
@@ -107,6 +122,7 @@ export function ClientDeleteButton({ client, isDirty, disabled, onDeletingChange
       onClick={() => {
         setError(null);
         setOpen(true);
+        refreshPreview();
       }}
     >
       <Trash2 className="h-4 w-4 mr-1" />
@@ -168,6 +184,13 @@ export function ClientDeleteButton({ client, isDirty, disabled, onDeletingChange
             </p>
           )}
 
+          {/* La vista previa recién pedida dice que ya no se puede: el motivo va dentro de la confirmación. */}
+          {!error && blockedHint && (
+            <Alert variant="destructive" role="alert">
+              <AlertDescription>{blockedHint}</AlertDescription>
+            </Alert>
+          )}
+
           {error && (
             <Alert variant="destructive" role="alert">
               <AlertDescription>{error}</AlertDescription>
@@ -176,7 +199,13 @@ export function ClientDeleteButton({ client, isDirty, disabled, onDeletingChange
 
           <AlertDialogFooter>
             <AlertDialogCancel disabled={pending}>{t("common.cancel")}</AlertDialogCancel>
-            <LoadingButton type="button" variant="destructive" loading={pending} onClick={handleConfirm}>
+            <LoadingButton
+              type="button"
+              variant="destructive"
+              loading={pending}
+              disabled={!confirmable}
+              onClick={handleConfirm}
+            >
               {t("client.delete.confirm")}
             </LoadingButton>
           </AlertDialogFooter>

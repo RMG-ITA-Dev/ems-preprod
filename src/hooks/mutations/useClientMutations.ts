@@ -104,8 +104,13 @@ export function useUpdateClient() {
 export function useDeleteClient() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (clientId: string) => {
-      const { data, error } = await rpcUntyped<string>("delete_client", { p_client_id: clientId });
+    // expectedEngagementIds: los encargos que la confirmación mostró (todos los de la vista previa). Si en el servidor
+    // ya no son esos, delete_client rechaza con CLIENT_DELETION_CHANGED y no borra nada.
+    mutationFn: async ({ clientId, expectedEngagementIds }: { clientId: string; expectedEngagementIds: string[] }) => {
+      const { data, error } = await rpcUntyped<string>("delete_client", {
+        p_client_id: clientId,
+        p_expected_engagement_ids: expectedEngagementIds,
+      });
       if (error) throw error;
       if (data !== clientId) throw new Error("CLIENT_DELETE_UNCONFIRMED: la eliminación no se confirmó");
       return data;

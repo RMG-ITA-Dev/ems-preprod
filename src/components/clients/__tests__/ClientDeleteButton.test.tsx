@@ -29,14 +29,16 @@ vi.mock("@/hooks/useCurrentStaff", () => ({
 type Preview = {
   isError?: boolean;
   isSuccess?: boolean;
+  isFetching?: boolean;
   data?: { can_delete: boolean; reason: string | null; engagements: any[] };
 };
 let preview: Preview = {};
 const previewArgs: Array<[string | undefined, boolean]> = [];
+const refetch = vi.fn();
 vi.mock("@/hooks/useClientDeletionPreview", () => ({
   useClientDeletionPreview: (id: string | undefined, enabled: boolean) => {
     previewArgs.push([id, enabled]);
-    return preview;
+    return { ...preview, refetch };
   },
 }));
 
@@ -200,7 +202,7 @@ describe("ClientDeleteButton — confirmación", () => {
     await user.click(screen.getByRole("button", { name: "client.delete.confirm" }));
 
     await waitFor(() => expect(onDeleted).toHaveBeenCalledTimes(1));
-    expect(mutateAsync).toHaveBeenCalledWith("c-1");
+    expect(mutateAsync).toHaveBeenCalledWith({ clientId: "c-1", expectedEngagementIds: [] });
     expect(onDeletingChange.mock.calls).toEqual([[true], [false]]);
   });
 
@@ -218,6 +220,69 @@ describe("ClientDeleteButton — confirmación", () => {
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("client.delete.errors.CLIENT_HAS_BLOCKING_ENGAGEMENTS");
     expect(alert).toHaveTextContent("2027.9 (client.delete.blockReason.state)");
+    expect(screen.getByText("client.delete.confirmTitle")).toBeInTheDocument();
+    expect(onDeleted).not.toHaveBeenCalled();
+  });
+
+  it("al abrir vuelve a pedir la vista previa y manda los encargos que muestra", async () => {
+    const user = userEvent.setup();
+    mutateAsync.mockResolvedValue("c-1");
+    preview = ok([
+      { engagement_id: "e1", engagement_code: "2027.1", engagement_name: "A", class: "draft", reason: null },
+      { engagement_id: "e2", engagement_code: "2027.2", engagement_name: "B", class: "rejected", reason: null },
+    ]);
+    render(<ClientDeleteButton client={activeClient} onDeleted={vi.fn()} />);
+    await user.click(button());
+    expect(refetch).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "client.delete.confirm" }));
+    await waitFor(() =>
+      expect(mutateAsync).toHaveBeenCalledWith({ clientId: "c-1", expectedEngagementIds: ["e1", "e2"] }),
+    );
+  });
+
+  it("mientras la vista previa se actualiza no se puede confirmar", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<ClientDeleteButton client={activeClient} onDeleted={vi.fn()} />);
+    await user.click(button());
+    preview = { ...ok(), isFetching: true };
+    rerender(<ClientDeleteButton client={activeClient} onDeleted={vi.fn()} />);
+    const confirm = screen.getByRole("button", { name: "client.delete.confirm" });
+    expect(confirm).toBeDisabled();
+    await user.click(confirm);
+    expect(mutateAsync).not.toHaveBeenCalled();
+  });
+
+  it("si la vista previa nueva ya no permite eliminar, lo dice dentro de la confirmación", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<ClientDeleteButton client={activeClient} onDeleted={vi.fn()} />);
+    await user.click(button());
+    preview = {
+      isSuccess: true,
+      data: {
+        can_delete: false,
+        reason: "CLIENT_HAS_BLOCKING_ENGAGEMENTS",
+        engagements: [{ engagement_id: "e9", engagement_code: "2027.9", engagement_name: "Z", class: "blocked", reason: "hours" }],
+      },
+    };
+    rerender(<ClientDeleteButton client={activeClient} onDeleted={vi.fn()} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("2027.9 (client.delete.blockReason.hours)");
+    expect(screen.getByRole("button", { name: "client.delete.confirm" })).toBeDisabled();
+  });
+
+  it("si los encargos cambiaron en el servidor, actualiza la lista y lo avisa", async () => {
+    const user = userEvent.setup();
+    mutateAsync.mockRejectedValue({
+      message: "CLIENT_DELETION_CHANGED: los encargos del cliente cambiaron desde la confirmacion",
+      details: null,
+    });
+    const onDeleted = vi.fn();
+    render(<ClientDeleteButton client={activeClient} onDeleted={onDeleted} />);
+    await user.click(button());
+    await user.click(screen.getByRole("button", { name: "client.delete.confirm" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("client.delete.errors.CLIENT_DELETION_CHANGED");
+    // Una al abrir y otra tras el rechazo.
+    expect(refetch).toHaveBeenCalledTimes(2);
     expect(screen.getByText("client.delete.confirmTitle")).toBeInTheDocument();
     expect(onDeleted).not.toHaveBeenCalled();
   });

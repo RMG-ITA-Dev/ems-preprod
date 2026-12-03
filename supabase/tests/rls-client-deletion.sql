@@ -229,8 +229,14 @@ END $$;
 CREATE FUNCTION pg_temp.c(n int) RETURNS text LANGUAGE sql IMMUTABLE AS $$
   SELECT 'c0de0d00-0000-4000-8000-' || lpad(n::text, 12, '0') $$;
 
-CREATE FUNCTION pg_temp.del(n int) RETURNS text LANGUAGE sql IMMUTABLE AS $$
-  SELECT format('SELECT public.delete_client(%L::uuid)', pg_temp.c(n)) $$;
+-- Llamada como la hace la ficha: con la lista de encargos de una vista previa recién pedida (los actuales).
+CREATE FUNCTION pg_temp.del(n int) RETURNS text LANGUAGE sql AS $$
+  SELECT format('SELECT public.delete_client(%L::uuid, %L::uuid[])', pg_temp.c(n),
+                ARRAY(SELECT engagement_id FROM public.engagements WHERE client_id = pg_temp.c(n)::uuid)) $$;
+
+-- Llamada con una lista explícita (vista previa vieja o manipulada).
+CREATE FUNCTION pg_temp.del_with(n int, p_ids text) RETURNS text LANGUAGE sql IMMUTABLE AS $$
+  SELECT format('SELECT public.delete_client(%L::uuid, %s)', pg_temp.c(n), p_ids) $$;
 
 CREATE FUNCTION pg_temp.preview(n int) RETURNS text LANGUAGE sql IMMUTABLE AS $$
   SELECT format('SELECT public.client_deletion_preview(%L::uuid)::text', pg_temp.c(n)) $$;
@@ -266,10 +272,12 @@ BEGIN
     pg_temp.err_rls(u4, pg_temp.del(6)), 'CLIENT_DELETE_FORBIDDEN%');
   PERFORM pg_temp.expect_like('Cobranzas de otra sociedad: el cliente no existe para ella',
     pg_temp.err_rls(u5, pg_temp.del(3)), 'CLIENT_NOT_FOUND%');
-  PERFORM pg_temp.expect_like('UUID nulo', pg_temp.err_rls(u1, 'SELECT public.delete_client(NULL)'),
+  PERFORM pg_temp.expect_like('UUID nulo', pg_temp.err_rls(u1, 'SELECT public.delete_client(NULL, ''{}''::uuid[])'),
+    'CLIENT_PAYLOAD_INVALID%');
+  PERFORM pg_temp.expect_like('lista de encargos nula', pg_temp.err_rls(u1, pg_temp.del_with(1, 'NULL::uuid[]')),
     'CLIENT_PAYLOAD_INVALID%');
   PERFORM pg_temp.expect_like('UUID inexistente',
-    pg_temp.err_rls(u1, 'SELECT public.delete_client(gen_random_uuid())'), 'CLIENT_NOT_FOUND%');
+    pg_temp.err_rls(u1, 'SELECT public.delete_client(gen_random_uuid(), ''{}''::uuid[])'), 'CLIENT_NOT_FOUND%');
   PERFORM pg_temp.expect('nada de lo rechazado se borró',
     pg_temp.exists_client(1) || pg_temp.exists_client(2) || pg_temp.exists_client(4) || pg_temp.exists_client(5)
       || pg_temp.exists_client(6) || pg_temp.exists_client(3),
@@ -359,6 +367,24 @@ BEGIN
       (SELECT count(*) FROM public.notification_emails WHERE entity_id = pg_temp.c(10)),
       (SELECT count(*) FROM public.engagements WHERE client_id = pg_temp.c(10)::uuid)),
     '0|3|2|7');
+
+  -- Review de Greptile: la confirmación se armó con una vista previa vieja. Si falta un encargo (uno nuevo que el admin
+  -- no vio) o sobra uno, no se borra nada.
+  PERFORM pg_temp.expect_like('lista vieja: falta un encargo que no se vio',
+    pg_temp.err_rls(u1, pg_temp.del_with(10, format('%L::uuid[]',
+      ARRAY(SELECT engagement_id FROM public.engagements
+             WHERE client_id = pg_temp.c(10)::uuid AND engagement_code <> 'ELIM-10A')))),
+    'CLIENT_DELETION_CHANGED%');
+  PERFORM pg_temp.expect_like('lista vieja: sobra un encargo que ya no está',
+    pg_temp.err_rls(u1, pg_temp.del_with(10, format('%L::uuid[]',
+      ARRAY(SELECT engagement_id FROM public.engagements WHERE client_id = pg_temp.c(10)::uuid)
+        || gen_random_uuid()))),
+    'CLIENT_DELETION_CHANGED%');
+  PERFORM pg_temp.expect('lista vieja: nada se borró ni se registró',
+    concat_ws('|', pg_temp.exists_client(10),
+      (SELECT count(*) FROM public.engagements WHERE client_id = pg_temp.c(10)::uuid),
+      (SELECT count(*) FROM public.client_deletions WHERE client_id = pg_temp.c(10)::uuid)),
+    'true|7|0');
 
   PERFORM pg_temp.expect('admin elimina el 10 con sus 7 encargos', pg_temp.err_rls(u1, pg_temp.del(10)), NULL);
   PERFORM pg_temp.expect('cascada: no quedan encargos, OT, cuotas, plan, asignaciones ni hoja',

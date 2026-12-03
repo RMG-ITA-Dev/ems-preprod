@@ -871,6 +871,7 @@
         "CLIENT_HAS_BLOCKING_ENGAGEMENTS": "No se puede eliminar: estos encargos no pueden eliminarse con el cliente: {{codes}}.",
         "CLIENT_HAS_ENGAGEMENTS": "No se puede eliminar: el cliente tiene encargos. Solo un administrador puede eliminarlo.",
         "CLIENT_HAS_CHILDREN": "Otro cliente depende de este. Quite primero la relación en ese cliente.",
+        "CLIENT_DELETION_CHANGED": "Los encargos del cliente cambiaron desde que abrió la confirmación. Revise la lista actualizada y confirme de nuevo.",
         "CLIENT_DELETE_FORBIDDEN": "No tiene permiso para eliminar este cliente.",
         "CLIENT_NOT_FOUND": "El cliente no existe o no está disponible.",
         "CLIENT_PAYLOAD_INVALID": "No se pudo procesar la solicitud. Recargue la página.",

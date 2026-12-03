@@ -11650,7 +11650,7 @@ $$;
 
 --
 --
--- Name: delete_client(uuid); Type: FUNCTION; Schema: public; Owner: -
+-- Name: delete_client(uuid, uuid[]); Type: FUNCTION; Schema: public; Owner: -
 --
 
 -- Eliminar clientes (plan §4.4): el unico camino para borrar un cliente (la politica "clients write delete" es
@@ -11663,8 +11663,12 @@ $$;
 --      llegar (decision A del plan §8).
 --   4. DELETE del cliente: contactos y encargos caen por CASCADE. Las FK NO ACTION (horas, fondos) y el guard de cuotas
 --      siguen como ultima defensa.
+-- p_expected_engagement_ids: los encargos que la confirmacion le mostro a quien elimina (de client_deletion_preview).
+-- Con las filas ya bloqueadas se compara con los que de verdad caerian en cascada; si alguien agrego o quito un encargo
+-- desde que se abrio la confirmacion, CLIENT_DELETION_CHANGED y no se borra nada (review de Greptile: sin esto un
+-- borrador creado despues de la vista previa se borraba sin que el admin lo viera). Vacio = "no vi ninguno".
 -- Devuelve el client_id borrado. Una segunda llamada responde CLIENT_NOT_FOUND.
-CREATE FUNCTION public.delete_client(p_client_id uuid) RETURNS uuid
+CREATE FUNCTION public.delete_client(p_client_id uuid, p_expected_engagement_ids uuid[]) RETURNS uuid
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'public'
     AS $$
@@ -11677,6 +11681,9 @@ DECLARE
   v_detail  text;
   v_deleted uuid;
 BEGIN
+  IF v_code IS NULL AND p_expected_engagement_ids IS NULL THEN
+    v_code := 'CLIENT_PAYLOAD_INVALID';
+  END IF;
   IF v_code IS NULL THEN
     SELECT * INTO v_client FROM public.clients c WHERE c.client_id = p_client_id FOR UPDATE;
     PERFORM 1 FROM public.engagements e WHERE e.client_id = p_client_id FOR UPDATE;
@@ -11699,13 +11706,20 @@ BEGIN
         USING DETAIL = v_list::text;
     END IF;
     RAISE EXCEPTION '%', v_code || ': ' || CASE v_code
-        WHEN 'CLIENT_PAYLOAD_INVALID'  THEN 'falta el cliente'
+        WHEN 'CLIENT_PAYLOAD_INVALID'  THEN 'faltan el cliente o la lista de encargos confirmada'
         WHEN 'CLIENT_DELETE_FORBIDDEN' THEN 'no tiene permiso para eliminar este cliente'
         WHEN 'CLIENT_NOT_FOUND'        THEN 'el cliente no existe'
         WHEN 'CLIENT_HAS_ENGAGEMENTS'  THEN 'el cliente tiene encargos; solo un administrador puede eliminarlo'
         WHEN 'CLIENT_HAS_CHILDREN'     THEN 'otro cliente lo tiene como padre'
         ELSE 'no se puede eliminar el cliente' END
       USING ERRCODE = CASE WHEN v_code = 'CLIENT_DELETE_FORBIDDEN' THEN '42501' ELSE 'P0001' END;
+  END IF;
+
+  -- Lo que se va a borrar debe ser exactamente lo que se confirmo. Sin bloqueados (paso anterior), son todos los encargos.
+  IF ARRAY(SELECT e.engagement_id FROM public.engagements e WHERE e.client_id = p_client_id ORDER BY 1)
+     IS DISTINCT FROM
+     ARRAY(SELECT DISTINCT x FROM unnest(p_expected_engagement_ids) x ORDER BY 1) THEN
+    RAISE EXCEPTION 'CLIENT_DELETION_CHANGED: los encargos del cliente cambiaron desde la confirmacion; revise la lista y confirme de nuevo';
   END IF;
 
   SELECT u.email INTO v_email FROM auth.users u WHERE u.id = auth.uid();

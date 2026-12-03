@@ -20,7 +20,8 @@ export type ClientDeletionCode =
   | "CLIENT_NOT_FOUND"
   | "CLIENT_HAS_ENGAGEMENTS"
   | "CLIENT_HAS_CHILDREN"
-  | "CLIENT_HAS_BLOCKING_ENGAGEMENTS";
+  | "CLIENT_HAS_BLOCKING_ENGAGEMENTS"
+  | "CLIENT_DELETION_CHANGED";
 
 /** Respuesta de client_deletion_preview. `engagements` solo llega con datos para el admin. */
 export interface ClientDeletionPreview {
@@ -55,6 +56,7 @@ export function canOfferClientDeletion(
 
 const CODES: ClientDeletionCode[] = [
   "CLIENT_HAS_BLOCKING_ENGAGEMENTS",
+  "CLIENT_DELETION_CHANGED",
   "CLIENT_HAS_ENGAGEMENTS",
   "CLIENT_HAS_CHILDREN",
   "CLIENT_DELETE_FORBIDDEN",

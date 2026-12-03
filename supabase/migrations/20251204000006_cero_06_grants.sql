@@ -2378,7 +2378,7 @@ REVOKE ALL ON FUNCTION public.client_deletion_check(p_client_id uuid) FROM PUBLI
 GRANT EXECUTE ON FUNCTION public.client_deletion_check(p_client_id uuid) TO service_role;
 REVOKE ALL ON FUNCTION public.client_deletion_preview(p_client_id uuid) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.client_deletion_preview(p_client_id uuid) TO authenticated, service_role;
-REVOKE ALL ON FUNCTION public.delete_client(p_client_id uuid) FROM PUBLIC, anon, authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.delete_client(p_client_id uuid) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.delete_client(p_client_id uuid, p_expected_engagement_ids uuid[]) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.delete_client(p_client_id uuid, p_expected_engagement_ids uuid[]) TO authenticated, service_role;
 REVOKE ALL ON TABLE public.client_deletions FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT ON TABLE public.client_deletions TO authenticated, service_role;

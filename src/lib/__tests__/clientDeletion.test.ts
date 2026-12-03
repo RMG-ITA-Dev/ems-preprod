@@ -36,6 +36,7 @@ describe("clientDeletionCode", () => {
     expect(clientDeletionCode("CLIENT_HAS_CHILDREN: otro cliente lo tiene como padre")).toBe("CLIENT_HAS_CHILDREN");
     expect(clientDeletionCode("CLIENT_HAS_ENGAGEMENTS: el cliente tiene encargos")).toBe("CLIENT_HAS_ENGAGEMENTS");
     expect(clientDeletionCode("CLIENT_HAS_BLOCKING_ENGAGEMENTS: x: A (state)")).toBe("CLIENT_HAS_BLOCKING_ENGAGEMENTS");
+    expect(clientDeletionCode("CLIENT_DELETION_CHANGED: los encargos cambiaron")).toBe("CLIENT_DELETION_CHANGED");
   });
 
   it("cualquier otro error no tiene código", () => {

@@ -113,10 +113,13 @@ describe("useClientMutations", () => {
         ),
       });
 
-      result.current.mutate("client-123");
+      result.current.mutate({ clientId: "client-123", expectedEngagementIds: ["eng-1"] });
       await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
-      expect(supabase.rpc).toHaveBeenCalledWith("delete_client", { p_client_id: "client-123" });
+      expect(supabase.rpc).toHaveBeenCalledWith("delete_client", {
+        p_client_id: "client-123",
+        p_expected_engagement_ids: ["eng-1"],
+      });
       expect(supabase.from).not.toHaveBeenCalled();
       const keys = invalidate.mock.calls.map(([arg]) => JSON.stringify((arg as any).queryKey));
       for (const key of ["clients", "clients_full", "client_deletion_preview", "notifications", "engagements", "work_orders"]) {
@@ -129,7 +132,7 @@ describe("useClientMutations", () => {
       vi.mocked(supabase.rpc).mockResolvedValue({ data: null, error: null } as any);
       const { result } = renderHook(() => useDeleteClient(), { wrapper: createWrapper() });
 
-      result.current.mutate("client-123");
+      result.current.mutate({ clientId: "client-123", expectedEngagementIds: ["eng-1"] });
       await waitFor(() => expect(result.current.isError).toBe(true));
 
       expect(result.current.error?.message).toMatch(/^CLIENT_DELETE_UNCONFIRMED/);
@@ -143,7 +146,7 @@ describe("useClientMutations", () => {
       } as any);
       const { result } = renderHook(() => useDeleteClient(), { wrapper: createWrapper() });
 
-      result.current.mutate("client-123");
+      result.current.mutate({ clientId: "client-123", expectedEngagementIds: ["eng-1"] });
       await waitFor(() => expect(result.current.isError).toBe(true));
 
       expect(toast.success).not.toHaveBeenCalled();
@@ -157,7 +160,7 @@ describe("useClientMutations", () => {
       } as any);
       const { result } = renderHook(() => useDeleteClient(), { wrapper: createWrapper() });
 
-      result.current.mutate("client-123");
+      result.current.mutate({ clientId: "client-123", expectedEngagementIds: ["eng-1"] });
       await waitFor(() => expect(result.current.isError).toBe(true));
 
       expect(toast.success).not.toHaveBeenCalled();
