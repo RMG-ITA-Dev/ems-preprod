@@ -114,6 +114,11 @@ interface ClientFormProps {
   formId?: string;
   /** Avisa si se está guardando, para el spinner del botón Guardar de la cabecera. */
   onSavingChange?: (saving: boolean) => void;
+  /**
+   * Rechazo de clientes: el creador corrige su cliente Rechazado (canResubmitClient, que decide la página). La ficha
+   * se vuelve editable sin client.update y guardar lo reenvía a revisión.
+   */
+  resubmit?: boolean;
 }
 
 export function ClientForm({
@@ -124,13 +129,15 @@ export function ClientForm({
   onSaveSuccess,
   formId,
   onSavingChange,
+  resubmit = false,
 }: ClientFormProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { can } = useAuthorization();
   const isEdit = !!client;
-  // Al editar, el guardado exige client.update; al crear, la ruta ya gatea client.create.
-  const canSave = !isEdit || can("client.update");
+  // Al editar, el guardado exige client.update (o ser el creador de un cliente Rechazado, que lo reenvía); al crear,
+  // la ruta ya gatea client.create.
+  const canSave = !isEdit || can("client.update") || resubmit;
   // 1028-211: solo Cobranzas, el Gerente de Contabilidad y admin activan clientes. Sin el permiso el
   // alta nace inactiva (el backend lo fuerza igual: trg_clients_enforce_activation) y el switch queda
   // deshabilitado, con el aviso de que el cliente quedará pendiente.
@@ -270,6 +277,9 @@ export function ClientForm({
       // 1116-237: el cliente relacionado, con la misma regla que industry_id. Se manda el par solo si cambió:
       // una clave ausente conserva lo guardado (p. ej. lo que cargó ETL) y null lo quita.
       ...(relationChanged ? { parent_client_id: nextParentId, parent_relationship: nextRelationship } : {}),
+      // Rechazo de clientes: el rechazo que el creador tiene a la vista. Si cambió en el servidor (otro rechazo, o ya lo
+      // activaron), la RPC responde CLIENT_REJECTION_CHANGED y no guarda nada.
+      ...(resubmit && client?.rejected_at ? { expected_rejected_at: client.rejected_at } : {}),
     };
 
     // La lista COMPLETA de contactos activos del borrador. La RPC desactiva todo contacto activo que no venga
@@ -289,6 +299,7 @@ export function ClientForm({
         isNew,
         client: payload,
         contacts: contactsPayload,
+        resubmit: !isNew && resubmit,
       });
     } catch {
       return; // el toast lo pone la mutación; la ficha no quedó grabada a medias

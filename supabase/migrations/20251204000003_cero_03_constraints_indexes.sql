@@ -172,6 +172,17 @@ ALTER TABLE ONLY public.clients
     ADD CONSTRAINT clients_fideicomiso_not_sucursal_check
     CHECK (client_type IS DISTINCT FROM 'fideicomiso' OR parent_relationship IS DISTINCT FROM 'sucursal_de');
 
+-- Rechazo (docs/plan-rechazo-cliente-consolidado.md §4.2): sin rechazo, las tres columnas nulas; con rechazo, cliente
+-- inactivo y motivo de 1 a 1000 caracteres. El autor puede quedar NULL (ON DELETE SET NULL de su FK). Cada rama es
+-- TRUE o FALSE, nunca NULL, para que un NULL no deje pasar una fila a medias.
+ALTER TABLE ONLY public.clients
+    ADD CONSTRAINT clients_rejection_consistent_check
+    CHECK (
+      COALESCE(rejected_at IS NULL AND rejected_by_staff_id IS NULL AND rejection_reason IS NULL, false)
+      OR COALESCE(rejected_at IS NOT NULL AND is_active IS FALSE AND rejection_reason IS NOT NULL
+                  AND length(btrim(rejection_reason)) BETWEEN 1 AND 1000, false)
+    );
+
 
 --
 --

@@ -746,6 +746,10 @@ ALTER TABLE ONLY public.clients
 ALTER TABLE ONLY public.clients
     ADD CONSTRAINT clients_deactivated_by_staff_id_fkey FOREIGN KEY (deactivated_by_staff_id) REFERENCES public.staff(staff_id) ON DELETE SET NULL;
 
+-- Rechazo de clientes: quién rechazó. Borrar su ficha deja el motivo y el rechazo, sin autor.
+ALTER TABLE ONLY public.clients
+    ADD CONSTRAINT clients_rejected_by_staff_id_fkey FOREIGN KEY (rejected_by_staff_id) REFERENCES public.staff(staff_id) ON DELETE SET NULL;
+
 
 --
 --

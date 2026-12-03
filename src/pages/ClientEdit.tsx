@@ -2,14 +2,22 @@ import { useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
-import { AlertCircle, History, UserPlus } from "lucide-react";
+import { AlertCircle, Ban, History, UserPlus } from "lucide-react";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { ClientForm } from "@/components/forms/ClientForm";
 import { ClientEngagementsTable } from "@/components/clients/ClientEngagementsTable";
 import { ClientActivationButton } from "@/components/clients/ClientActivationButton";
 import { ClientDeleteButton } from "@/components/clients/ClientDeleteButton";
+import { ClientRejectionButton } from "@/components/clients/ClientRejectionButton";
 import { Badge } from "@/components/ui/badge";
-import { clientActivationInfo, clientCreationInfo } from "@/lib/clientActivation";
+import {
+  CLIENT_STATUS_BADGE,
+  canResubmitClient,
+  clientActivationInfo,
+  clientCreationInfo,
+  clientRejectionInfo,
+  clientStatus,
+} from "@/lib/clientActivation";
 import { useClientsFull } from "@/hooks/useEmsData";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -18,6 +26,7 @@ import { usePageLeaveLock } from "@/hooks/usePageLeaveLock";
 import { LeavePageDialog } from "@/components/ui/leave-page-dialog";
 import { LoadingButton } from "@/components/ui/loading-button";
 import { useAuthorization } from "@/hooks/useAuthorization";
+import { useCurrentStaff } from "@/hooks/useCurrentStaff";
 
 // 1116-237: el <form> de la ficha se envía desde los botones de la cabecera.
 const CLIENT_FORM_ID = "client-edit-form";
@@ -31,21 +40,23 @@ const ClientEdit = () => {
   const [saving, setSaving] = useState(false);
   // Eliminar clientes: mientras se elimina no se guarda, ni se activa, ni se cancela.
   const [deleting, setDeleting] = useState(false);
-  // Mismo criterio que ClientForm: sin client.update la ficha es de solo lectura y no hay Guardar.
   const { can } = useAuthorization();
-  const canSave = can("client.update");
+  const { staffRecord } = useCurrentStaff();
   const { blocker, allowNextNavigation } = usePageLeaveLock({ locked: true, isDirty });
 
   const client = clients?.find((c) => c.client_id === id);
+  // Mismo criterio que ClientForm: sin client.update la ficha es de solo lectura y no hay Guardar, salvo el creador de
+  // un cliente Rechazado, que lo corrige y lo reenvía (docs/plan-rechazo-cliente-consolidado.md §9.3).
+  const resubmit = client ? canResubmitClient(client, can("client.update"), staffRecord?.staff_id) : false;
+  const canSave = can("client.update") || resubmit;
   // 1028-211: quién activó o desactivó el cliente por última vez, y cuándo.
   const activationInfo = client ? clientActivationInfo(client) : null;
   // Eliminar clientes: quién creó el cliente y cuándo.
   const creationInfo = client ? clientCreationInfo(client) : null;
-  const statusBadge = client?.is_active
-    ? { label: t("status.active"), className: "bg-success/10 text-success border-success/20" }
-    : client?.deactivated_at
-      ? { label: t("status.inactive"), className: "bg-muted text-muted-foreground" }
-      : { label: t("client.pendingActivation"), className: "bg-warning/10 text-warning border-warning/20" };
+  // Rechazo de clientes: cuatro estados (Activo, Pendiente, Rechazado, Inactivo) y, si está Rechazado, el motivo.
+  const status = client ? clientStatus(client) : "pending";
+  const statusBadge = { label: t(CLIENT_STATUS_BADGE[status].labelKey), className: CLIENT_STATUS_BADGE[status].className };
+  const rejectionInfo = client ? clientRejectionInfo(client) : null;
 
   const handleCancel = () => {
     allowNextNavigation();
@@ -145,7 +156,7 @@ const ClientEdit = () => {
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-lg font-semibold">{t("client.editClient")}</h1>
               {/* 1028-211: el estado siempre a la vista. Pendiente = nunca se activó (no admite encargos);
-                  Inactivo = se desactivó después de haber estado activo. */}
+                  Inactivo = se desactivó después de haber estado activo; Rechazado = quien revisa no lo activó. */}
               <Badge variant="outline" className={statusBadge.className}>
                 {statusBadge.label}
               </Badge>
@@ -174,6 +185,13 @@ const ClientEdit = () => {
                 onDeletingChange={setDeleting}
                 onDeleted={handleDeleteSuccess}
               />
+              <ClientRejectionButton
+                clientId={client.client_id}
+                clientName={client.client_legal_name}
+                status={status}
+                isDirty={isDirty}
+                disabled={deleting || saving}
+              />
               <ClientActivationButton clientId={client.client_id} isActive={!!client.is_active} disabled={deleting} />
             </div>
             <span aria-hidden="true" className="hidden h-6 w-px bg-border sm:block" />
@@ -197,15 +215,27 @@ const ClientEdit = () => {
                 loading={saving}
                 disabled={deleting}
               >
-                {t("common.saveChanges")}
+                {resubmit ? t("client.reject.saveAndResubmit") : t("common.saveChanges")}
               </LoadingButton>
             )}
             </div>
           </div>
         </div>
 
+        {rejectionInfo && (
+          <Alert variant="destructive">
+            <Ban className="h-4 w-4" />
+            <AlertDescription className="space-y-1">
+              <p className="font-medium">{t(rejectionInfo.key, rejectionInfo.params)}</p>
+              <p className="whitespace-pre-line break-words">{rejectionInfo.reason}</p>
+              {resubmit && <p className="text-xs">{t("client.reject.resubmitHint")}</p>}
+            </AlertDescription>
+          </Alert>
+        )}
+
         <ClientForm
           client={client}
+          resubmit={resubmit}
           compact
           formId={CLIENT_FORM_ID}
           onSavingChange={setSaving}

@@ -88,6 +88,20 @@ export const TEXTOS_NOTIFICACION: Record<string, Copia> = {
     intro: "Se registró un cliente nuevo que necesita su activación para poder usarse en encargos.",
     boton: "Ver cliente",
   },
+  // Rechazo de clientes (docs/plan-rechazo-cliente-consolidado.md §7.3): el creador corrigió su cliente rechazado y lo
+  // reenvió. El motivo anterior va en las líneas de detalle.
+  "client.pending_activation:resubmitted": {
+    asunto: "Cliente reenviado para activación",
+    intro: "Se corrigió y reenvió un cliente que había sido rechazado. Necesita su revisión para poder usarse en encargos.",
+    boton: "Ver cliente",
+  },
+  // Al creador: quien revisa no activó su cliente. El motivo va en las líneas de detalle.
+  "client.rejected": {
+    asunto: "Cliente rechazado",
+    intro: "Su cliente no fue activado. Revise el motivo, corrija la ficha y guárdela para reenviarla a revisión.",
+    boton: "Ver cliente",
+    cierre: "Si el cliente no corresponde, también puede eliminarlo desde su ficha.",
+  },
 
   // ── Encargos ──
   "timesheet.team_submitted_for_approval": {
@@ -423,6 +437,10 @@ export const DETALLES_PAYLOAD: { clave: string; etiqueta: string; formato?: "fec
   { clave: "client_legal_name", etiqueta: "Cliente" },
   { clave: "unique_tax_id", etiqueta: "NIT" },
   { clave: "creator_name", etiqueta: "Registrado por" },
+  // Rechazo de clientes: el motivo vigente (al creador) o el anterior (en el reenvío), y quién rechazó.
+  { clave: "rejection_reason", etiqueta: "Motivo del rechazo" },
+  { clave: "rejected_by_name", etiqueta: "Rechazado por" },
+  { clave: "previous_rejection_reason", etiqueta: "Motivo del rechazo anterior" },
   // Codigo y nombre del encargo viajan en claves distintas y se muestran en UNA linea:
   // "Encargo: 12-06" y "Nombre: Auditoria Externa 2026" son dos renglones para un solo dato.
   // Los compone `detallesDeEvento`, igual que hace con la semana.

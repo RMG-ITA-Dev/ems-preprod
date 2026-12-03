@@ -10,6 +10,7 @@ import {
   useDeleteClient,
   useSaveClientWithContacts,
   useSetClientActive,
+  useRejectClient,
 } from "../useClientMutations";
 
 function createWrapper() {
@@ -366,6 +367,106 @@ describe("useClientMutations", () => {
       });
       await waitFor(() => expect(result.current.isError).toBe(true));
       expect(toast.error).toHaveBeenCalledWith(key);
+    });
+  });
+
+  // Rechazo de clientes (docs/plan-rechazo-cliente-consolidado.md §9.4).
+  describe("useRejectClient", () => {
+    it("llama a reject_client, refresca y avisa una vez", async () => {
+      vi.mocked(supabase.rpc).mockResolvedValue({ data: null, error: null } as any);
+      const qc = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+      const invalidate = vi.spyOn(qc, "invalidateQueries");
+      const { result } = renderHook(() => useRejectClient(), {
+        wrapper: ({ children }: { children: React.ReactNode }) => (
+          <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+        ),
+      });
+      result.current.mutate({ clientId: "c-1", reason: "Falta el NIT" });
+      await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+      expect(supabase.rpc).toHaveBeenCalledWith("reject_client", { p_client_id: "c-1", p_reason: "Falta el NIT" });
+      const keys = invalidate.mock.calls.map(([arg]) => JSON.stringify((arg as any).queryKey));
+      for (const key of ["clients", "clients_full", "notifications", "client_deletion_preview"]) {
+        expect(keys).toContain(JSON.stringify([key]));
+      }
+      expect(toast.success).toHaveBeenCalledTimes(1);
+    });
+
+    it("un rechazo con código no va a un toast (lo muestra el diálogo)", async () => {
+      vi.mocked(supabase.rpc).mockResolvedValue({
+        data: null,
+        error: { message: "CLIENT_NOT_PENDING: solo se puede rechazar un cliente pendiente", code: "P0001" },
+      } as any);
+      const { result } = renderHook(() => useRejectClient(), { wrapper: createWrapper() });
+      result.current.mutate({ clientId: "c-1", reason: "x" });
+      await waitFor(() => expect(result.current.isError).toBe(true));
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(toast.success).not.toHaveBeenCalled();
+    });
+
+    it("cualquier otro error va al manejador genérico", async () => {
+      vi.mocked(supabase.rpc).mockResolvedValue({ data: null, error: { message: "network error", code: "08006" } } as any);
+      const { result } = renderHook(() => useRejectClient(), { wrapper: createWrapper() });
+      result.current.mutate({ clientId: "c-1", reason: "x" });
+      await waitFor(() => expect(result.current.isError).toBe(true));
+      expect(toast.error).toHaveBeenCalled();
+    });
+  });
+
+  describe("useSaveClientWithContacts — reenvío del creador", () => {
+    const contacts = [
+      { contact_type: "general" as const, full_name: "Gen", email: "g@x.com" },
+      { contact_type: "cobranza" as const, full_name: "Cob", email: "c@x.com" },
+    ];
+
+    it("manda expected_rejected_at, refresca avisos y muestra solo el éxito del reenvío", async () => {
+      vi.mocked(supabase.rpc).mockResolvedValue({ data: null, error: null } as any);
+      const qc = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+      const invalidate = vi.spyOn(qc, "invalidateQueries");
+      const { result } = renderHook(() => useSaveClientWithContacts(), {
+        wrapper: ({ children }: { children: React.ReactNode }) => (
+          <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+        ),
+      });
+      result.current.mutate({
+        clientId: "c-1",
+        isNew: false,
+        client: { client_legal_name: "Acme", tax_id: "99001", expected_rejected_at: "2026-12-02T15:00:00.123456+00:00" },
+        contacts,
+        resubmit: true,
+      });
+      await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+      expect(supabase.rpc).toHaveBeenCalledWith(
+        "save_client_with_contacts",
+        expect.objectContaining({
+          p_client: expect.objectContaining({ expected_rejected_at: "2026-12-02T15:00:00.123456+00:00" }),
+        }),
+      );
+      const keys = invalidate.mock.calls.map(([arg]) => JSON.stringify((arg as any).queryKey));
+      expect(keys).toContain(JSON.stringify(["notifications"]));
+      expect(keys).toContain(JSON.stringify(["client_deletion_preview"]));
+      expect(toast.success).toHaveBeenCalledTimes(1);
+      expect(toast.success).toHaveBeenCalledWith("client.reject.resubmitSuccess");
+    });
+
+    it("CLIENT_REJECTION_CHANGED: mensaje propio y refresca la ficha", async () => {
+      vi.mocked(supabase.rpc).mockResolvedValue({
+        data: null,
+        error: { message: "CLIENT_REJECTION_CHANGED: el rechazo del cliente cambio", code: "P0001" },
+      } as any);
+      const qc = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+      const invalidate = vi.spyOn(qc, "invalidateQueries");
+      const { result } = renderHook(() => useSaveClientWithContacts(), {
+        wrapper: ({ children }: { children: React.ReactNode }) => (
+          <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+        ),
+      });
+      result.current.mutate({ clientId: "c-1", isNew: false, client: { client_legal_name: "Acme", tax_id: "1" }, contacts, resubmit: true });
+      await waitFor(() => expect(result.current.isError).toBe(true));
+      expect(toast.error).toHaveBeenCalledWith("client.reject.errors.CLIENT_REJECTION_CHANGED");
+      const keys = invalidate.mock.calls.map(([arg]) => JSON.stringify((arg as any).queryKey));
+      expect(keys).toContain(JSON.stringify(["clients_full"]));
     });
   });
 });

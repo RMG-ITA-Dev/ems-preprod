@@ -2382,3 +2382,8 @@ REVOKE ALL ON FUNCTION public.delete_client(p_client_id uuid, p_expected_engagem
 GRANT EXECUTE ON FUNCTION public.delete_client(p_client_id uuid, p_expected_engagement_ids uuid[]) TO authenticated, service_role;
 REVOKE ALL ON TABLE public.client_deletions FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT ON TABLE public.client_deletions TO authenticated, service_role;
+
+-- Rechazo de clientes (docs/plan-rechazo-cliente-consolidado.md §12). reject_client valida la sesion y client.activate
+-- dentro; nunca PUBLIC ni anon.
+REVOKE ALL ON FUNCTION public.reject_client(p_client_id uuid, p_reason text) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.reject_client(p_client_id uuid, p_reason text) TO authenticated, service_role;

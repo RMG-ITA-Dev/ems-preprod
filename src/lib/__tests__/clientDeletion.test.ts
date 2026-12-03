@@ -19,6 +19,16 @@ describe("canOfferClientDeletion", () => {
     expect(canOfferClientDeletion(inactive, "manager", ME)).toBe(true);
   });
 
+  it("creador: también su cliente Rechazado", () => {
+    expect(
+      canOfferClientDeletion(
+        { is_active: false, deactivated_at: null, rejected_at: "2026-12-02T15:00:00Z", created_by_staff_id: ME },
+        "manager",
+        ME,
+      ),
+    ).toBe(true);
+  });
+
   it("creador: no su cliente Pendiente ni Activo", () => {
     expect(canOfferClientDeletion({ ...inactive, deactivated_at: null }, "manager", ME)).toBe(false);
     expect(canOfferClientDeletion({ ...inactive, is_active: true }, "manager", ME)).toBe(false);

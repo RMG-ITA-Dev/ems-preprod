@@ -162,4 +162,32 @@ describe("ClientForm — ficha de solo lectura sin client.update (1028-211)", ()
     expect(screen.queryByRole("switch")).not.toBeInTheDocument();
     expect(screen.queryByText(/client.readOnlyNotice/)).not.toBeInTheDocument();
   });
+
+  // Rechazo de clientes (docs/plan-rechazo-cliente-consolidado.md §9.3): el creador de un cliente Rechazado lo corrige
+  // sin client.update; guardar manda el rechazo que tiene a la vista y lo reenvía.
+  it("creador de un Rechazado: edita, y guardar reenvía con expected_rejected_at", async () => {
+    canUpdate = false;
+    canActivate = false;
+    const user = userEvent.setup();
+    const rejected = { ...client, rejected_at: "2026-12-02T15:00:00.123456+00:00", rejection_reason: "Falta el NIT" } as ClientFull;
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter>
+          <ClientForm client={rejected} compact resubmit onSaveSuccess={() => {}} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(input("client_legal_name")).not.toBeDisabled();
+    expect(screen.queryByText(/client.readOnlyNotice/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+
+    await addContact(user, "Ana", "ana@x.com");
+    await addContact(user, "Luis", "luis@x.com");
+    await user.click(screen.getByRole("button", { name: "common.saveChanges" }));
+    await waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(1));
+    const call = mutateAsync.mock.calls[0][0];
+    expect(call.resubmit).toBe(true);
+    expect(call.client.expected_rejected_at).toBe("2026-12-02T15:00:00.123456+00:00");
+    expect(call.client).not.toHaveProperty("is_active");
+  });
 });
