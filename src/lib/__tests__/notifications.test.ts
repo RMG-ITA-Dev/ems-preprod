@@ -10,6 +10,7 @@ import {
   unreadEvents,
   unreadIds,
   visibleLegacyAlerts,
+  legacyAlertRoute,
   notificationState,
   notificationStateTone,
   notificationRoute,
@@ -932,5 +933,41 @@ describe("canOpenScheduler", () => {
     ]) {
       expect(canOpenScheduler(true, rol)).toBe(canSeePlanning(rol));
     }
+  });
+});
+
+describe("legacyAlertRoute", () => {
+  const all = () => true;
+  const none = () => false;
+
+  it("OT pendiente -> la OT, con work_order.read", () => {
+    expect(
+      legacyAlertRoute({ alert_type: "work_order_pending_approval", entity_id: "wo-1" }, all),
+    ).toBe("/work-orders/wo-1");
+    expect(
+      legacyAlertRoute({ alert_type: "work_order_pending_approval", entity_id: "wo-1" }, none),
+    ).toBeNull();
+  });
+
+  it("OT pendiente sin entity_id no inventa una ruta", () => {
+    expect(
+      legacyAlertRoute({ alert_type: "work_order_pending_approval", entity_id: null }, all),
+    ).toBeNull();
+  });
+
+  it("horas pendientes -> bandeja de pendientes, con timesheet_approval.read", () => {
+    expect(
+      legacyAlertRoute({ alert_type: "timesheet_pending_approval", entity_id: "a-1" }, all),
+    ).toBe("/timesheet/approvals?tab=pending");
+    expect(
+      legacyAlertRoute(
+        { alert_type: "timesheet_pending_approval", entity_id: "a-1" },
+        (p) => p !== "timesheet_approval.read",
+      ),
+    ).toBeNull();
+  });
+
+  it("un tipo sin destino no navega", () => {
+    expect(legacyAlertRoute({ alert_type: "new_user_registered", entity_id: "s-1" }, all)).toBeNull();
   });
 });

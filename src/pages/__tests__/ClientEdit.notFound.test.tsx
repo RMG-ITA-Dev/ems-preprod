@@ -53,12 +53,18 @@ vi.mock("@/hooks/usePageLeaveLock", () => ({
 vi.mock("@/components/ui/leave-page-dialog", () => ({ LeavePageDialog: () => null }));
 // 1116-237: la cabecera decide si muestra Guardar según client.update.
 vi.mock("@/hooks/useAuthorization", () => ({ useAuthorization: () => ({ can: () => true }) }));
+vi.mock("@/hooks/useCurrentStaff", () => ({ useCurrentStaff: () => ({ staffRecord: null, isLoading: false }) }));
+vi.mock("@/components/clients/ClientRejectionButton", () => ({ ClientRejectionButton: () => null }));
 vi.mock("@/components/clients/ClientEngagementsTable", () => ({
   ClientEngagementsTable: () => <div data-testid="engagements-table" />,
 }));
 // 1028-211: el botón de activación tiene sus propios tests (ClientActivationButton.test.tsx).
 vi.mock("@/components/clients/ClientActivationButton", () => ({
   ClientActivationButton: () => null,
+}));
+// Eliminar clientes: el botón tiene sus propios tests (ClientDeleteButton.test.tsx y ClientEdit.delete.test.tsx).
+vi.mock("@/components/clients/ClientDeleteButton", () => ({
+  ClientDeleteButton: () => null,
 }));
 
 // El doble del formulario expone lo unico que importa aca: si lo recibio o no, y en que modo

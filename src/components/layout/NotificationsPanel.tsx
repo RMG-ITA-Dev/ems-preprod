@@ -47,6 +47,7 @@ import {
   canOpenTrainingApprovals,
   groupEventsByModule,
   isCodeMeta,
+  legacyAlertRoute,
   notificationMeta,
   notificationRoleChange,
   notificationRoute,
@@ -85,24 +86,6 @@ import { cn } from "@/lib/utils";
  * (decision de UX 2026-09-08): la campana se escanea en un segundo, y cada fila en (0)
  * empuja hacia abajo lo que si importa.
  */
-
-function priorityBadge(level: string | null, t: (key: string) => string) {
-  const label = t(`notifications.priority.${level?.toLowerCase() ?? "unknown"}`);
-  switch (level?.toLowerCase()) {
-    case "high":
-      return <Badge variant="destructive">{label}</Badge>;
-    case "medium":
-      return (
-        <Badge className="bg-warning/10 text-warning border-warning/30 hover:bg-warning/20">
-          {label}
-        </Badge>
-      );
-    case "low":
-      return <Badge variant="secondary">{label}</Badge>;
-    default:
-      return <Badge variant="outline">{label}</Badge>;
-  }
-}
 
 /** `timesheet.overdue` -> `notifications.alarms.timesheet.overdue`. */
 function alarmLabelKey(typeKey: string): string {
@@ -424,37 +407,39 @@ function EventRow({
  * Una fila del feed legacy. `unseen` la resalta igual que los eventos sin leer de la zona
  * Novedades. No se atenuan las vistas: las que sobreviven al "visto" son accionables y siguen
  * pendientes, asi que bajarles el contraste seria enganoso.
+ *
+ * Sin badge de prioridad (2026-12-02): la vista pone `medium` fijo a toda OT pendiente y, en las
+ * de horas, solo distingue "mas de 3 dias" — la fecha de la derecha ya lo dice. El usuario leia
+ * "Media" como un dato que no era. La fila navega con `legacyAlertRoute` si hay destino.
  */
 function LegacyAlertRow({
   alert,
   withBorder,
   unseen,
+  route,
+  onNavigate,
 }: {
   alert: Record<string, unknown>;
   withBorder: boolean;
   unseen?: boolean;
+  route: string | null;
+  onNavigate: () => void;
 }) {
   const { t } = useTranslation();
   const alertType = alert.alert_type as string | null;
   const detectedAt = alert.detected_at as string | null;
 
-  return (
-    <div
-      className={cn(
-        "space-y-1 px-4 py-3",
-        withBorder && "border-b border-border",
-        unseen && "bg-primary/5",
-      )}
-    >
-      <div className="flex items-center justify-between gap-2">
-        {priorityBadge(alert.priority_level as string | null, t)}
-        {detectedAt && (
-          <span className="text-xs text-muted-foreground">
-            {format(new Date(detectedAt), "dd/MM/yyyy")}
-          </span>
-        )}
-      </div>
-      <p className="text-sm leading-snug">
+  const className = cn(
+    "block px-4 py-2.5",
+    withBorder && "border-b border-border",
+    unseen && "bg-primary/5",
+    route &&
+      "transition-colors hover:bg-muted/50 focus-visible:bg-muted/50 focus-visible:outline-none",
+  );
+
+  const body = (
+    <div className="flex items-baseline justify-between gap-2">
+      <p className="min-w-0 flex-1 text-sm leading-snug">
         {alertType
           ? t(`notifications.types.${alertType}`, {
               staff: (alert.staff_name as string) ?? "",
@@ -464,7 +449,25 @@ function LegacyAlertRow({
             })
           : ((alert.description as string) ?? "")}
       </p>
+      <span className="flex shrink-0 items-center gap-1 self-start">
+        {detectedAt && (
+          <span className="whitespace-nowrap text-xs text-muted-foreground">
+            {format(new Date(detectedAt), "dd/MM/yyyy")}
+          </span>
+        )}
+        {route && (
+          <ChevronRight className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+        )}
+      </span>
     </div>
+  );
+
+  return route ? (
+    <Link to={route} onClick={onNavigate} className={className}>
+      {body}
+    </Link>
+  ) : (
+    <div className={className}>{body}</div>
   );
 }
 
@@ -727,6 +730,8 @@ export function NotificationsPanel() {
                   alert={alert}
                   withBorder={idx < legacyCount - 1}
                   unseen={!alert.seen_at}
+                  route={legacyAlertRoute(alert, can)}
+                  onNavigate={() => setOpen(false)}
                 />
               ))}
             </div>

@@ -244,10 +244,11 @@ BEGIN
   -- + 1 de la Fase 4: note_added.
   -- + 2 de la Fase 7: expense_row_created y expense_row_amount_changed.
   -- + 2 de 1028-211: client.pending_activation y client.activated.
+  -- + 1 del rechazo de clientes: client.rejected.
   -- + 2 de 1110-220 plan_v5: engagement.partner_approval_requested y engagement.partner_approval_decided (firma del Socio
   --   de un no-Cliente sin OT: pedido al Socio y decisión al creador).
-  IF v_types <> 99 THEN
-    RAISE EXCEPTION 'TEST FAIL — % tipos sembrados, se esperaban 99 (¿corriste el parser?)', v_types;
+  IF v_types <> 100 THEN
+    RAISE EXCEPTION 'TEST FAIL — % tipos sembrados, se esperaban 100 (¿corriste el parser?)', v_types;
   END IF;
   -- 492 = 464 + 28 concesiones nuevas de 0923-209 (1 admin/firm + 10 assigned + 17 own). El
   -- own de reversal_rejected creció de 11 a 17 en la review iteración 1 (hallazgo #3): cubre a
@@ -268,6 +269,7 @@ BEGIN
   --   fondos, envíos de horas y Socio en OT; sin Riesgos, cuotas/cobranza ni clientes.
   -- + 14 de 1028-211: client.pending_activation (admin + los 2 de alcance por sociedad) y client.activated
   --   (los mismos 3 + los 8 roles que crean clientes, con alcance own).
+  -- + 9 del rechazo de clientes: client.rejected (admin + los 8 roles que crean clientes, con alcance own).
   -- - 2 de 1028-213 (D-22): el SQR deja de recibir wo.submitted_partner y wo.payment_plan.pending_approval.
   -- + 75 de 1110-220 (D9): avisos de gerente para accounting_manager (21 + 2 reversiones), risk_supervisor
   --   (23 + 2) y secretariat_head (23 + 2 avisos de cuenta + 2 reversiones).
@@ -284,8 +286,8 @@ BEGIN
   -- - 4 de 2026-12-01 (seguimiento de horas): it_security_manager no carga horas; sale de timesheet.overdue,
   --   timesheet.reverted, timesheet.pending_approval y timesheet.reminder.daily, igual que admin.
   -- - 2 de 2026-11-27: senior pierde wo.submitted_partner y wo.payment_plan.pending_approval (los avisos de OT son del Socio y el Gerente).
-  IF v_grants <> 791 THEN
-    RAISE EXCEPTION 'TEST FAIL — % concesiones, se esperaban 791', v_grants;
+  IF v_grants <> 800 THEN
+    RAISE EXCEPTION 'TEST FAIL — % concesiones, se esperaban 800', v_grants;
   END IF;
   -- 1110-220: los tres Gerentes de encargos administrativos reciben el envío de horas a aprobar.
   IF (SELECT count(*) FROM public.notification_role_types
@@ -317,7 +319,7 @@ BEGIN
   IF v_roles <> 24 THEN
     RAISE EXCEPTION 'TEST FAIL — % roles con notificaciones, se esperaban los 24', v_roles;
   END IF;
-  RAISE NOTICE 'PASS — seed converge a la matriz: 99 tipos, 791 concesiones, 24 roles';
+  RAISE NOTICE 'PASS — seed converge a la matriz: 99 tipos, 800 concesiones, 24 roles';
 
   -- La FK a authorization_roles ya lo garantiza, pero un seed mal generado podría
   -- referenciar un role_key que exista y no corresponda: esto lo hace explícito.
@@ -2645,6 +2647,16 @@ BEGIN
   IF v_n < 1 THEN
     RAISE EXCEPTION 'TEST FAIL - con la boleta enviada el aprobador no ve la alerta (hubo %)', v_n;
   END IF;
+
+  -- El Socio del mismo encargo NO: `partner` no tiene timesheet_approval.approve, Aprobaciones le
+  -- lista cero y la fila legacy no tiene "x" — le quedaba fija en la campana (2026-12-02, socio de
+  -- riesgos). La vista usa la misma regla que Aprobaciones (can_approve_timesheet_line).
+  SELECT COUNT(*) INTO v_n FROM public.vw_staffing_alerts
+   WHERE alert_type = 'timesheet_pending_approval' AND staff_id = c_part;
+  IF v_n <> 0 THEN
+    RAISE EXCEPTION 'TEST FAIL - el Socio sin permiso de aprobar horas recibe la alerta legacy (hubo %)', v_n;
+  END IF;
+  RAISE NOTICE 'PASS - la alerta legacy solo llega a quien puede aprobar la linea';
 
   -- Y al retirarla, desaparece. Las filas `pending` siguen ahi: lo que cambia es que ya no esperan
   -- a nadie.

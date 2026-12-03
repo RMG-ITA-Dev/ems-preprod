@@ -792,6 +792,8 @@
     "activatedOn": "Activated on {{date}}",
     "deactivatedBy": "Deactivated by {{name}} on {{date}}",
     "deactivatedOn": "Deactivated on {{date}}",
+    "createdBy": "Created by {{name}} on {{date}}",
+    "createdOn": "Created on {{date}}",
     "readOnlyNotice": "Only an administrator can edit the client record.",
     "readOnlyActivateHint": "You can activate it with the button above.",
     "activate": "Activate client",
@@ -845,8 +847,64 @@
     "selectIndustry": "Select an industry",
     "clientEngagements": "Client Engagements",
     "noEngagements": "No engagements for this client",
-    "cannotDeleteTooltip": "To delete this client, all associated engagements must be deleted first.",
-    "cannotDelete": "Cannot delete this client",
+    "reject": {
+      "status": "Rejected",
+      "button": "Reject",
+      "confirmTitle": "Reject this client?",
+      "confirmDescription": "{{name}} will not be activated. The person who registered it will get the reason by bell and email, and can correct and resubmit it.",
+      "reasonLabel": "Rejection reason",
+      "reasonPlaceholder": "Say what needs to be corrected (for example, the tax ID or the legal name).",
+      "reasonCount": "{{count}} / {{max}} characters",
+      "confirm": "Reject",
+      "success": "The client was rejected and the person who registered it was notified.",
+      "unsavedChanges": "Save or discard the changes on this page before rejecting.",
+      "rejectedBy": "Rejected by {{name}} on {{date}}",
+      "rejectedOn": "Rejected on {{date}}",
+      "resubmitHint": "Correct the client and use “Save and resubmit” to send it back for review.",
+      "saveAndResubmit": "Save and resubmit",
+      "resubmitSuccess": "The client was resubmitted for review.",
+      "errors": {
+        "CLIENT_NOT_PENDING": "The client is no longer pending activation: someone activated or rejected it. The page was refreshed.",
+        "CLIENT_REJECTION_REASON_REQUIRED": "Enter the rejection reason.",
+        "CLIENT_REJECTION_REASON_TOO_LONG": "The reason cannot be longer than 1000 characters.",
+        "CLIENT_ACTIVATION_FORBIDDEN": "You do not have permission to reject this client.",
+        "CLIENT_NOT_FOUND": "The client does not exist or is not available.",
+        "CLIENT_PAYLOAD_INVALID": "The request could not be processed. Reload the page.",
+        "CLIENT_REJECTION_CHANGED": "The client's rejection changed while you were editing. Reload the page and review the current reason.",
+        "generic": "The client could not be rejected. Try again."
+      }
+    },
+    "delete": {
+      "button": "Delete client",
+      "confirmTitle": "Delete this client?",
+      "confirmDescription": "{{name}} will be deleted along with its contacts. This action cannot be undone.",
+      "confirm": "Delete",
+      "cascadeIntro_one": "This engagement will also be deleted, with its work order, payment plan and assignments:",
+      "cascadeIntro_other": "These {{count}} engagements will also be deleted, with their work orders, payment plans and assignments:",
+      "unsavedChanges": "This record has unsaved changes. They will be lost when the client is deleted.",
+      "previewError": "We could not check whether this client can be deleted. Please reload the page.",
+      "class": {
+        "draft": "Draft",
+        "cancelled": "Cancelled",
+        "rejected": "Rejected"
+      },
+      "blockReason": {
+        "state": "is not draft, cancelled or rejected",
+        "hours": "has logged hours",
+        "funds": "has fund requests",
+        "collections": "has invoiced installments or expenses to reimburse"
+      },
+      "errors": {
+        "CLIENT_HAS_BLOCKING_ENGAGEMENTS": "Cannot delete: these engagements cannot be deleted with the client: {{codes}}.",
+        "CLIENT_HAS_ENGAGEMENTS": "Cannot delete: the client has engagements. Only an administrator can delete it.",
+        "CLIENT_HAS_CHILDREN": "Another client depends on this one. Remove the relationship in that client first.",
+        "CLIENT_DELETION_CHANGED": "The client's engagements changed since you opened the confirmation. Review the updated list and confirm again.",
+        "CLIENT_DELETE_FORBIDDEN": "You do not have permission to delete this client.",
+        "CLIENT_NOT_FOUND": "The client does not exist or is not available.",
+        "CLIENT_PAYLOAD_INVALID": "The request could not be processed. Please reload the page.",
+        "generic": "The client could not be deleted. Please try again."
+      }
+    },
     "relation": {
       "title": "Related client",
       "parent": "Related client",
@@ -2847,7 +2905,9 @@
         "updated": "{{client_legal_name}} details were edited",
         "deactivated": "Client deactivated: {{client_legal_name}}",
         "pending_activation": "Client pending activation: {{client_legal_name}}",
-        "activated": "Client activated: {{client_legal_name}}"
+        "pending_activation_resubmitted": "Client resubmitted for activation: {{client_legal_name}}",
+        "activated": "Client activated: {{client_legal_name}}",
+        "rejected": "Client rejected: {{client_legal_name}}"
       },
       "scheduler": {
         "coverage_gap": "Positions to cover"

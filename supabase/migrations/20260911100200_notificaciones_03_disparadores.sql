@@ -2863,6 +2863,40 @@ BEGIN
     RETURN NULL;
   END IF;
 
+  -- ── Rechazo (docs/plan-rechazo-cliente-consolidado.md §7.2) ──
+  -- reject_client registró el rechazo: solo al creador, con el motivo, para que corrija y reenvíe. Los demás
+  -- activadores no reciben aviso (reject_client ya les retiró client.pending_activation).
+  IF OLD.rejected_at IS NULL AND NEW.rejected_at IS NOT NULL THEN
+    IF NEW.created_by_staff_id IS NOT NULL THEN
+      PERFORM public.notify_staff('client.rejected', NEW.created_by_staff_id, NEW.client_id::text,
+        v_base || jsonb_build_object(
+          'rejection_reason', NEW.rejection_reason,
+          'rejected_by_name',
+            (SELECT NULLIF(btrim(concat_ws(' ', s.first_name, s.last_name)), '')
+               FROM public.staff s WHERE s.staff_id = NEW.rejected_by_staff_id)));
+    END IF;
+    RETURN NULL;
+  END IF;
+
+  -- ── Reenvío ──
+  -- El creador corrigió su cliente Rechazado (save_client_with_contacts borró el rechazo) y sigue inactivo: vuelve a
+  -- Pendiente y se avisa de nuevo a quienes activan, como en el alta, con el motivo anterior. No cuenta como edición.
+  IF OLD.rejected_at IS NOT NULL AND NEW.rejected_at IS NULL AND NOT COALESCE(NEW.is_active, true) THEN
+    SELECT s.society_id INTO v_society FROM public.staff s WHERE s.staff_id = NEW.created_by_staff_id;
+    FOR v_rec IN
+      SELECT staff_id FROM public.notif_staff_by_roles_in_society(c_activadores, v_society)
+    LOOP
+      PERFORM public.notify_staff('client.pending_activation', v_rec.staff_id, NEW.client_id::text,
+        v_base || jsonb_build_object(
+          'creator_name',
+            (SELECT NULLIF(btrim(concat_ws(' ', s.first_name, s.last_name)), '')
+               FROM public.staff s WHERE s.staff_id = NEW.created_by_staff_id),
+          'context', 'resubmitted',
+          'previous_rejection_reason', OLD.rejection_reason));
+    END LOOP;
+    RETURN NULL;
+  END IF;
+
   -- ── Inactivación ──
   -- `is_active` es NULLABLE con DEFAULT true, así que se compara con COALESCE: un NULL
   -- heredado no debe leerse como "estaba inactivo" y tragarse el aviso.
@@ -2914,7 +2948,7 @@ END;
 $BODY$;
 
 COMMENT ON FUNCTION public.notify_client_events() IS
-  'FASE 3.f: alta, edicion e inactivacion de un cliente. El alta suma al creador porque el alcance `assigned` esta vacio ese dia (D-37); la inactivacion no cuenta ademas como edicion. 1028-211: el alta inactiva avisa a quien activa (client.pending_activation) y la activacion al creador y a quien activa (client.activated). Degrada a WARNING.';
+  'FASE 3.f: alta, edicion e inactivacion de un cliente. El alta suma al creador porque el alcance `assigned` esta vacio ese dia (D-37); la inactivacion no cuenta ademas como edicion. 1028-211: el alta inactiva avisa a quien activa (client.pending_activation) y la activacion al creador y a quien activa (client.activated). Rechazo de clientes: el rechazo avisa solo al creador (client.rejected, con el motivo) y el reenvio del creador vuelve a avisar client.pending_activation con context resubmitted y el motivo anterior; ninguno cuenta como edicion. Degrada a WARNING.';
 
 DROP TRIGGER IF EXISTS tr_notify_client ON public.clients;
 CREATE TRIGGER tr_notify_client

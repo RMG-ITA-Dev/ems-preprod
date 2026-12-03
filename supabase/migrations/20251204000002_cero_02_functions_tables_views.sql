@@ -8900,7 +8900,12 @@ CREATE TABLE public.clients (
     activated_at timestamp with time zone,
     activated_by_staff_id uuid,
     deactivated_at timestamp with time zone,
-    deactivated_by_staff_id uuid
+    deactivated_by_staff_id uuid,
+    -- Rechazo de un cliente Pendiente (docs/plan-rechazo-cliente-consolidado.md): solo el último. Los escriben
+    -- reject_client y el reenvío de save_client_with_contacts; trg_clients_enforce_activation los protege.
+    rejected_at timestamp with time zone,
+    rejected_by_staff_id uuid,
+    rejection_reason text
 );
 
 
@@ -8923,6 +8928,9 @@ COMMENT ON COLUMN public.clients.activated_at IS '1028-211: última activación 
 COMMENT ON COLUMN public.clients.activated_by_staff_id IS '1028-211: quién hizo la última activación (get_my_staff_id() de la sesión; NULL si fue el sistema, p. ej. la carga ETL).';
 COMMENT ON COLUMN public.clients.deactivated_at IS '1028-211: última desactivación. La fija trg_clients_enforce_activation.';
 COMMENT ON COLUMN public.clients.deactivated_by_staff_id IS '1028-211: quién hizo la última desactivación (NULL si fue el sistema).';
+COMMENT ON COLUMN public.clients.rejected_at IS 'Rechazo vigente de un cliente Pendiente (reject_client). NULL si no está Rechazado. Activar o reenviar lo borra.';
+COMMENT ON COLUMN public.clients.rejected_by_staff_id IS 'Quién rechazó (get_my_staff_id() de la sesión). NULL si se borró su ficha de staff.';
+COMMENT ON COLUMN public.clients.rejection_reason IS 'Motivo del rechazo vigente, sin espacios en los extremos, 1 a 1000 caracteres.';
 
 
 --
@@ -8956,6 +8964,32 @@ CREATE TABLE public.client_contacts (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT client_contacts_type_check CHECK ((contact_type = ANY (ARRAY['general'::text, 'cobranza'::text]))),
     CONSTRAINT client_contacts_name_check CHECK ((btrim((full_name)::text) <> ''::text))
+);
+
+
+--
+--
+-- Name: client_deletions; Type: TABLE; Schema: public; Owner: -
+--
+
+-- Eliminar clientes (docs/plan-eliminar-cliente-consolidado.md §4.1): una fila por cliente eliminado. Solo la escribe
+-- delete_client() (SECURITY DEFINER); solo la lee un admin (RLS). Es historial: sin FK a clients ni a staff, para que
+-- ni el borrado del cliente ni una baja de personal la cambien. Los nombres y el correo se congelan al eliminar.
+-- deleted_by_email es la identidad de quien elimino: un admin sin fila en staff tambien puede eliminar.
+-- deleted_engagements: los encargos que cayeron en cascada, [{engagement_id, engagement_code, engagement_name, class}].
+CREATE TABLE public.client_deletions (
+    deletion_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    client_id uuid NOT NULL,
+    client_legal_name text NOT NULL,
+    tax_id text,
+    client_created_at timestamp with time zone,
+    created_by_staff_id uuid,
+    created_by_name text,
+    deleted_by_email text NOT NULL,
+    deleted_by_staff_id uuid,
+    deleted_by_name text,
+    deleted_engagements jsonb DEFAULT '[]'::jsonb NOT NULL,
+    deleted_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 
@@ -11192,6 +11226,12 @@ $$;
 -- 1116-237: el cliente relacionado (parent_client_id + parent_relationship) se edita desde la
 -- ficha. La RPC solo lo persiste: el par incompleto, la autorreferencia, fideicomiso+sucursal_de
 -- y los ciclos los rechaza trg_clients_parent_graph, que cubre tambien el UPDATE directo.
+--
+-- Rechazo de clientes (docs/plan-rechazo-cliente-consolidado.md §6): sin client.update, la edicion se permite al
+-- creador de un cliente Rechazado, que corrige y reenvia. p_client trae expected_rejected_at (dato de control, no
+-- columna): si no coincide con el rechazo vigente, CLIENT_REJECTION_CHANGED. En esa rama se ignora is_active; al
+-- final se borra el rechazo y el cliente vuelve a Pendiente (notify_client_events avisa de nuevo a quienes activan).
+-- Con client.update (admin) todo sigue como antes y no se reenvia.
 CREATE FUNCTION public.save_client_with_contacts(
   p_client_id uuid,
   p_is_new boolean,
@@ -11202,7 +11242,10 @@ CREATE FUNCTION public.save_client_with_contacts(
     SET search_path TO 'public'
     AS $$
 DECLARE
-  v_count integer;
+  v_count    integer;
+  v_client   record;
+  v_resubmit boolean := false;
+  v_expected timestamptz;
 BEGIN
   -- p_is_new NULL se rechaza ANTES de todo: con NULL, `p_is_new AND ...` y `NOT p_is_new AND
   -- ...` dan NULL los dos, ningun chequeo de permiso corria y se caia en la rama de edicion.
@@ -11215,8 +11258,32 @@ BEGIN
   IF p_is_new IS TRUE AND NOT public.has_permission('client.create') THEN
     RAISE EXCEPTION 'CLIENT_FORBIDDEN: no tiene permiso para crear clientes';
   END IF;
-  IF p_is_new IS FALSE AND NOT public.has_permission('client.update') THEN
-    RAISE EXCEPTION 'CLIENT_FORBIDDEN: no tiene permiso para editar este cliente';
+  IF p_is_new IS FALSE AND NOT COALESCE(public.has_permission('client.update'), false) THEN
+    -- Corrección del creador de un cliente Rechazado, con la fila bloqueada.
+    SELECT c.is_active, c.created_by_staff_id, c.rejected_at INTO v_client
+      FROM public.clients c WHERE c.client_id = p_client_id FOR UPDATE;
+    -- El creador que reenvía (manda expected_rejected_at) un cliente que ya no está Rechazado (lo activaron
+    -- o lo reenvió en otra pestaña) recibe CHANGED y no FORBIDDEN: así la ficha se refresca.
+    IF COALESCE(FOUND AND v_client.created_by_staff_id IS NOT NULL
+                AND v_client.created_by_staff_id = public.get_my_staff_id()
+                AND p_client ? 'expected_rejected_at'
+                AND NOT (v_client.is_active IS FALSE AND v_client.rejected_at IS NOT NULL), false) THEN
+      RAISE EXCEPTION 'CLIENT_REJECTION_CHANGED: el rechazo del cliente cambio; recargue la ficha';
+    END IF;
+    IF NOT COALESCE(FOUND AND v_client.is_active IS FALSE AND v_client.rejected_at IS NOT NULL
+                    AND v_client.created_by_staff_id IS NOT NULL
+                    AND v_client.created_by_staff_id = public.get_my_staff_id(), false) THEN
+      RAISE EXCEPTION 'CLIENT_FORBIDDEN: no tiene permiso para editar este cliente';
+    END IF;
+    BEGIN
+      v_expected := NULLIF(p_client->>'expected_rejected_at', '')::timestamptz;
+    EXCEPTION WHEN OTHERS THEN
+      v_expected := NULL;
+    END;
+    IF v_expected IS NULL OR v_expected IS DISTINCT FROM v_client.rejected_at THEN
+      RAISE EXCEPTION 'CLIENT_REJECTION_CHANGED: el rechazo del cliente cambio; recargue la ficha';
+    END IF;
+    v_resubmit := true;
   END IF;
 
   IF p_is_new THEN
@@ -11238,7 +11305,8 @@ BEGIN
            tax_id            = CASE WHEN p_client ? 'tax_id' THEN p_client->>'tax_id' ELSE c.tax_id END,
            industry_id       = CASE WHEN p_client ? 'industry_id' THEN NULLIF(p_client->>'industry_id', '')::uuid ELSE c.industry_id END,
            address           = CASE WHEN p_client ? 'address' THEN NULLIF(p_client->>'address', '') ELSE c.address END,
-           is_active         = CASE WHEN p_client ? 'is_active' THEN (p_client->>'is_active')::boolean ELSE c.is_active END,
+           -- En el reenvío del creador is_active no se toca (activar es de quien revisa).
+           is_active         = CASE WHEN p_client ? 'is_active' AND NOT v_resubmit THEN (p_client->>'is_active')::boolean ELSE c.is_active END,
            -- 1116-237: el par viaja junto; cada clave ausente conserva su valor (los datos de ETL no se pisan).
            parent_client_id    = CASE WHEN p_client ? 'parent_client_id' THEN NULLIF(p_client->>'parent_client_id', '')::uuid ELSE c.parent_client_id END,
            parent_relationship = CASE WHEN p_client ? 'parent_relationship' THEN NULLIF(p_client->>'parent_relationship', '') ELSE c.parent_relationship END
@@ -11250,6 +11318,19 @@ BEGIN
   END IF;
 
   PERFORM public.save_client_contacts(p_client_id, p_contacts);
+
+  -- Reenvío: con la ficha y los contactos ya guardados, el cliente vuelve a Pendiente.
+  IF v_resubmit THEN
+    PERFORM set_config('app.client_rejection', 'on', true);
+    UPDATE public.clients
+       SET rejected_at = NULL, rejected_by_staff_id = NULL, rejection_reason = NULL
+     WHERE client_id = p_client_id;
+    GET DIAGNOSTICS v_count = ROW_COUNT;
+    PERFORM set_config('app.client_rejection', 'off', true);
+    IF v_count <> 1 THEN
+      RAISE EXCEPTION 'CLIENT_NOT_FOUND: el cliente no existe';
+    END IF;
+  END IF;
 END;
 $$;
 
@@ -11307,6 +11388,27 @@ BEGIN
     ELSIF NEW.is_active IS NOT TRUE AND OLD.is_active IS TRUE THEN
       NEW.deactivated_at          := now();
       NEW.deactivated_by_staff_id := public.get_my_staff_id();
+    END IF;
+  END IF;
+
+  -- 3. Rechazo (docs/plan-rechazo-cliente-consolidado.md §4.4). Las tres columnas solo las escriben reject_client y el
+  -- reenvío de save_client_with_contacts, con la bandera local app.client_rejection (que no autoriza: esas RPC validan
+  -- antes). Un alta nace sin rechazo; activar lo borra siempre. Cualquier otro UPDATE conserva los valores, salvo el
+  -- ON DELETE SET NULL de la FK de quien rechazó: si su fila de staff ya no existe, el autor queda NULL.
+  IF TG_OP = 'INSERT' THEN
+    NEW.rejected_at          := NULL;
+    NEW.rejected_by_staff_id := NULL;
+    NEW.rejection_reason     := NULL;
+  ELSIF NEW.is_active IS TRUE AND OLD.is_active IS NOT TRUE THEN
+    NEW.rejected_at          := NULL;
+    NEW.rejected_by_staff_id := NULL;
+    NEW.rejection_reason     := NULL;
+  ELSIF COALESCE(current_setting('app.client_rejection', true) = 'on', false) IS FALSE THEN
+    NEW.rejected_at      := OLD.rejected_at;
+    NEW.rejection_reason := OLD.rejection_reason;
+    IF NOT (NEW.rejected_by_staff_id IS NULL AND OLD.rejected_by_staff_id IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM public.staff s WHERE s.staff_id = OLD.rejected_by_staff_id)) THEN
+      NEW.rejected_by_staff_id := OLD.rejected_by_staff_id;
     END IF;
   END IF;
   RETURN NEW;
@@ -11451,6 +11553,351 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'CLIENT_NOT_FOUND: el cliente no existe';
   END IF;
+END;
+$$;
+
+
+--
+--
+-- Name: reject_client(uuid, text); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- Rechazar un cliente Pendiente con motivo (docs/plan-rechazo-cliente-consolidado.md §5). Lo hacen quienes activan
+-- (client.activate: admin en toda la firma, Gerente de Contabilidad y Analista de Cobranzas en su sociedad), y solo
+-- sobre un Pendiente: is_active false, sin desactivacion y sin rechazo vigente. No toca is_active: no es desactivar.
+-- Retira los avisos client.pending_activation del cliente y sus correos aun pending (un correo ya en sending puede
+-- llegar, misma regla que delete_client). El aviso client.rejected al creador lo emite notify_client_events.
+CREATE FUNCTION public.reject_client(p_client_id uuid, p_reason text) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_reason text := btrim(p_reason);
+  v_client record;
+  v_count  integer;
+BEGIN
+  IF p_client_id IS NULL THEN
+    RAISE EXCEPTION 'CLIENT_PAYLOAD_INVALID: falta el cliente';
+  END IF;
+  IF v_reason IS NULL OR v_reason = '' THEN
+    RAISE EXCEPTION 'CLIENT_REJECTION_REASON_REQUIRED: el motivo del rechazo es obligatorio';
+  END IF;
+  IF length(v_reason) > 1000 THEN
+    RAISE EXCEPTION 'CLIENT_REJECTION_REASON_TOO_LONG: el motivo no puede pasar de 1000 caracteres';
+  END IF;
+  IF auth.uid() IS NULL OR NOT COALESCE(public.has_permission('client.activate'), false) THEN
+    RAISE EXCEPTION 'CLIENT_ACTIVATION_FORBIDDEN: solo Cobranzas, Contabilidad o un administrador pueden activar o desactivar un cliente'
+      USING ERRCODE = '42501';
+  END IF;
+
+  SELECT c.is_active, c.deactivated_at, c.rejected_at INTO v_client
+    FROM public.clients c WHERE c.client_id = p_client_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'CLIENT_NOT_FOUND: el cliente no existe';
+  END IF;
+  IF public.is_society_scoped_role()
+     AND p_client_id NOT IN (SELECT public.my_society_client_ids()) THEN
+    RAISE EXCEPTION 'CLIENT_NOT_FOUND: el cliente no existe';
+  END IF;
+  IF NOT COALESCE(v_client.is_active IS FALSE AND v_client.deactivated_at IS NULL AND v_client.rejected_at IS NULL, false) THEN
+    RAISE EXCEPTION 'CLIENT_NOT_PENDING: solo se puede rechazar un cliente pendiente de activacion';
+  END IF;
+
+  PERFORM set_config('app.client_rejection', 'on', true);
+  UPDATE public.clients
+     SET rejected_at = now(), rejected_by_staff_id = public.get_my_staff_id(), rejection_reason = v_reason
+   WHERE client_id = p_client_id;
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  PERFORM set_config('app.client_rejection', 'off', true);
+  IF v_count <> 1 THEN
+    RAISE EXCEPTION 'CLIENT_NOT_FOUND: el cliente no existe';
+  END IF;
+
+  DELETE FROM public.notification_emails
+   WHERE type_key = 'client.pending_activation'
+     AND entity_id = p_client_id::text
+     AND status = 'pending';
+  DELETE FROM public.notifications
+   WHERE type_key = 'client.pending_activation'
+     AND entity_id = p_client_id::text;
+END;
+$$;
+
+
+--
+--
+-- Name: client_deletion_engagements(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- Eliminar clientes (docs/plan-eliminar-cliente-consolidado.md §3.2): clasifica cada encargo del cliente para la
+-- eliminacion en cascada, que solo hace un admin. Se borran con el cliente los encargos en borrador (sin OT o con la OT
+-- en Draft, sin override), cancelados (6) y rechazados (8), siempre que no tengan historial: horas (time_entries,
+-- timer_entries, timesheet_line_approvals, timesheet_reversal_requests), fondos (fund_request_work_orders,
+-- fund_request_expenses) o cobranza (cuota fuera de Pending o fila de reembolso de gastos, las mismas que
+-- wo_payment_installments_guard_delete no deja borrar). Cualquier otro encargo bloquea ('blocked', motivo 'state').
+-- El estado sale de effective_engagement_state(), el espejo SQL de src/lib/engagementStatus.ts.
+-- Ve TODOS los encargos (SECURITY DEFINER): uno oculto por RLS tambien cuenta. Sin autorizacion propia: solo la llaman
+-- client_deletion_check() y client_deletion_preview(); no se expone a authenticated.
+CREATE FUNCTION public.client_deletion_engagements(p_client_id uuid)
+    RETURNS TABLE(engagement_id uuid, engagement_code text, engagement_name text, class text, reason text)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+#variable_conflict use_column
+BEGIN
+  RETURN QUERY
+  WITH e AS (
+    SELECT en.engagement_id AS eid, en.engagement_code::text AS code, en.engagement_name::text AS name,
+           en.engagement_state_override AS ovr, en.work_order_required AS wo_req,
+           w.wo_id, w.approval_status::text AS appr,
+           public.effective_engagement_state(en.engagement_state_override, en.work_order_required, w.wo_id,
+                                             w.approval_status::text, w.risk_status, w.approved_at,
+                                             en.funcion, en.partner_approval_status) AS st
+      FROM public.engagements en
+      LEFT JOIN public.work_orders w ON w.engagement_id = en.engagement_id
+     WHERE en.client_id = p_client_id
+  ), c AS (
+    SELECT e.*,
+           CASE
+             WHEN e.st = 6 THEN 'cancelled'
+             WHEN e.st = 8 THEN 'rejected'
+             WHEN e.st = 1 AND e.ovr IS NULL AND e.wo_req AND (e.wo_id IS NULL OR e.appr = 'Draft') THEN 'draft'
+           END AS cls,
+           CASE
+             WHEN EXISTS (SELECT 1 FROM public.time_entries t WHERE t.engagement_id = e.eid)
+               OR EXISTS (SELECT 1 FROM public.timer_entries t WHERE t.engagement_id = e.eid)
+               OR EXISTS (SELECT 1 FROM public.timesheet_line_approvals t WHERE t.engagement_id = e.eid)
+               OR EXISTS (SELECT 1 FROM public.timesheet_reversal_requests t WHERE t.engagement_id = e.eid) THEN 'hours'
+             WHEN e.wo_id IS NOT NULL
+              AND (EXISTS (SELECT 1 FROM public.fund_request_work_orders f WHERE f.wo_id = e.wo_id)
+                   OR EXISTS (SELECT 1 FROM public.fund_request_expenses f WHERE f.wo_id = e.wo_id)) THEN 'funds'
+             WHEN e.wo_id IS NOT NULL
+              AND EXISTS (SELECT 1 FROM public.wo_payment_installments i
+                           WHERE i.wo_id = e.wo_id
+                             AND (i.status <> 'Pending' OR i.installment_type = 'expense_reimbursement')) THEN 'collections'
+           END AS history
+      FROM e
+  )
+  SELECT c.eid, c.code, c.name,
+         CASE WHEN c.cls IS NULL OR c.history IS NOT NULL THEN 'blocked' ELSE c.cls END,
+         CASE WHEN c.cls IS NULL THEN 'state' ELSE c.history END
+    FROM c
+   ORDER BY c.code NULLS LAST, c.name;
+END;
+$$;
+
+
+--
+--
+-- Name: client_deletion_check(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- Eliminar clientes (plan §3.1 y §4.4): el veredicto unico que comparten client_deletion_preview() y delete_client().
+-- Devuelve NULL si el usuario de la sesion puede eliminar el cliente, o el codigo que lo impide:
+--   CLIENT_DELETE_FORBIDDEN          sin sesion, sin rol, sin correo, o fuera de la matriz (admin siempre; el creador
+--                                    solo con el cliente Inactivo, es decir desactivado por un admin, no Pendiente)
+--   CLIENT_NOT_FOUND                 no existe, o un rol con alcance por sociedad no lo tiene en su sociedad
+--   CLIENT_HAS_ENGAGEMENTS           el creador no elimina un cliente con encargos, de ningun tipo
+--   CLIENT_HAS_CHILDREN              otro cliente lo tiene como padre
+--   CLIENT_HAS_BLOCKING_ENGAGEMENTS  el admin tiene encargos que no puede borrar en cascada
+-- La identidad sale de la sesion (auth.uid(), current_role_key(), get_my_staff_id()); cada condicion niega tambien
+-- cuando algo es NULL. No bloquea filas: delete_client() las bloquea y vuelve a llamarla.
+CREATE FUNCTION public.client_deletion_check(p_client_id uuid) RETURNS text
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_role   text := public.current_role_key();
+  v_me     uuid := public.get_my_staff_id();
+  v_email  text;
+  v_client public.clients%ROWTYPE;
+  v_admin  boolean;
+BEGIN
+  IF p_client_id IS NULL THEN
+    RETURN 'CLIENT_PAYLOAD_INVALID';
+  END IF;
+  IF auth.uid() IS NULL OR v_role IS NULL THEN
+    RETURN 'CLIENT_DELETE_FORBIDDEN';
+  END IF;
+  SELECT u.email INTO v_email FROM auth.users u WHERE u.id = auth.uid();
+  IF v_email IS NULL OR btrim(v_email) = '' THEN
+    RETURN 'CLIENT_DELETE_FORBIDDEN';
+  END IF;
+
+  SELECT * INTO v_client FROM public.clients c WHERE c.client_id = p_client_id;
+  IF NOT FOUND THEN
+    RETURN 'CLIENT_NOT_FOUND';
+  END IF;
+  IF public.is_society_scoped_role()
+     AND p_client_id NOT IN (SELECT public.my_society_client_ids()) THEN
+    RETURN 'CLIENT_NOT_FOUND';
+  END IF;
+
+  v_admin := v_role = 'admin';
+  IF NOT v_admin THEN
+    IF NOT COALESCE(v_me IS NOT NULL
+                    AND v_client.created_by_staff_id = v_me
+                    AND v_client.is_active IS FALSE
+                    AND (v_client.deactivated_at IS NOT NULL OR v_client.rejected_at IS NOT NULL), false) THEN
+      RETURN 'CLIENT_DELETE_FORBIDDEN';
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.engagements e WHERE e.client_id = p_client_id) THEN
+      RETURN 'CLIENT_HAS_ENGAGEMENTS';
+    END IF;
+  END IF;
+
+  IF EXISTS (SELECT 1 FROM public.clients c WHERE c.parent_client_id = p_client_id) THEN
+    RETURN 'CLIENT_HAS_CHILDREN';
+  END IF;
+
+  IF v_admin AND EXISTS (SELECT 1 FROM public.client_deletion_engagements(p_client_id) d WHERE d.class = 'blocked') THEN
+    RETURN 'CLIENT_HAS_BLOCKING_ENGAGEMENTS';
+  END IF;
+
+  RETURN NULL;
+END;
+$$;
+
+
+--
+--
+-- Name: client_deletion_preview(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- Eliminar clientes (plan §4.3): lo que la ficha necesita antes de ofrecer el boton. Solo informa; delete_client()
+-- vuelve a validar todo con las filas bloqueadas. La lista de encargos solo se devuelve a quien paso la matriz de
+-- permisos (el admin): al resto no se le revelan encargos que quiza no puede ver.
+--   { "can_delete": bool, "reason": codigo de client_deletion_check() o null,
+--     "engagements": [{ engagement_id, engagement_code, engagement_name, class, reason }] }
+CREATE FUNCTION public.client_deletion_preview(p_client_id uuid) RETURNS jsonb
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_code text := public.client_deletion_check(p_client_id);
+  v_list jsonb := '[]'::jsonb;
+BEGIN
+  IF public.current_role_key() = 'admin'
+     AND (v_code IS NULL OR v_code IN ('CLIENT_HAS_CHILDREN', 'CLIENT_HAS_BLOCKING_ENGAGEMENTS')) THEN
+    SELECT COALESCE(jsonb_agg(jsonb_build_object(
+             'engagement_id', d.engagement_id, 'engagement_code', d.engagement_code,
+             'engagement_name', d.engagement_name, 'class', d.class, 'reason', d.reason)), '[]'::jsonb)
+      INTO v_list
+      FROM public.client_deletion_engagements(p_client_id) d;
+  END IF;
+
+  RETURN jsonb_build_object('can_delete', v_code IS NULL, 'reason', v_code, 'engagements', v_list);
+END;
+$$;
+
+
+--
+--
+-- Name: delete_client(uuid, uuid[]); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- Eliminar clientes (plan §4.4): el unico camino para borrar un cliente (la politica "clients write delete" es
+-- USING (false)). Todo en la transaccion de la llamada: si algo falla no se borra nada y no queda registro.
+--   1. Veredicto sin bloquear (rechazo rapido); luego bloquea el cliente, sus encargos y sus OT y lo repite: asi una
+--      activacion, una aprobacion de OT o un alta de encargo, hijo, horas o fondos concurrentes quedan serializados
+--      (sus FK toman KEY SHARE sobre la fila bloqueada).
+--   2. Registro en client_deletions con el correo de quien elimina (un admin sin fila en staff tambien puede).
+--   3. Borra los avisos client.pending_activation del cliente y sus correos aun pending; un correo ya en sending puede
+--      llegar (decision A del plan §8).
+--   4. DELETE del cliente: contactos y encargos caen por CASCADE. Las FK NO ACTION (horas, fondos) y el guard de cuotas
+--      siguen como ultima defensa.
+-- p_expected_engagement_ids: los encargos que la confirmacion le mostro a quien elimina (de client_deletion_preview).
+-- Con las filas ya bloqueadas se compara con los que de verdad caerian en cascada; si alguien agrego o quito un encargo
+-- desde que se abrio la confirmacion, CLIENT_DELETION_CHANGED y no se borra nada (review de Greptile: sin esto un
+-- borrador creado despues de la vista previa se borraba sin que el admin lo viera). Vacio = "no vi ninguno".
+-- Devuelve el client_id borrado. Una segunda llamada responde CLIENT_NOT_FOUND.
+CREATE FUNCTION public.delete_client(p_client_id uuid, p_expected_engagement_ids uuid[]) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_code    text := public.client_deletion_check(p_client_id);
+  v_client  public.clients%ROWTYPE;
+  v_me      uuid := public.get_my_staff_id();
+  v_email   text;
+  v_list    jsonb;
+  v_detail  text;
+  v_deleted uuid;
+BEGIN
+  IF v_code IS NULL AND p_expected_engagement_ids IS NULL THEN
+    v_code := 'CLIENT_PAYLOAD_INVALID';
+  END IF;
+  IF v_code IS NULL THEN
+    SELECT * INTO v_client FROM public.clients c WHERE c.client_id = p_client_id FOR UPDATE;
+    PERFORM 1 FROM public.engagements e WHERE e.client_id = p_client_id FOR UPDATE;
+    PERFORM 1 FROM public.work_orders w
+      JOIN public.engagements e ON e.engagement_id = w.engagement_id
+     WHERE e.client_id = p_client_id
+       FOR UPDATE OF w;
+    v_code := public.client_deletion_check(p_client_id);
+  END IF;
+
+  IF v_code IS NOT NULL THEN
+    IF v_code = 'CLIENT_HAS_BLOCKING_ENGAGEMENTS' THEN
+      SELECT string_agg(COALESCE(d.engagement_code, d.engagement_name) || ' (' || d.reason || ')', ', '),
+             jsonb_agg(jsonb_build_object('engagement_id', d.engagement_id, 'engagement_code', d.engagement_code,
+                                          'reason', d.reason))
+        INTO v_detail, v_list
+        FROM public.client_deletion_engagements(p_client_id) d
+       WHERE d.class = 'blocked';
+      RAISE EXCEPTION 'CLIENT_HAS_BLOCKING_ENGAGEMENTS: el cliente tiene encargos que no se pueden eliminar: %', v_detail
+        USING DETAIL = v_list::text;
+    END IF;
+    RAISE EXCEPTION '%', v_code || ': ' || CASE v_code
+        WHEN 'CLIENT_PAYLOAD_INVALID'  THEN 'faltan el cliente o la lista de encargos confirmada'
+        WHEN 'CLIENT_DELETE_FORBIDDEN' THEN 'no tiene permiso para eliminar este cliente'
+        WHEN 'CLIENT_NOT_FOUND'        THEN 'el cliente no existe'
+        WHEN 'CLIENT_HAS_ENGAGEMENTS'  THEN 'el cliente tiene encargos; solo un administrador puede eliminarlo'
+        WHEN 'CLIENT_HAS_CHILDREN'     THEN 'otro cliente lo tiene como padre'
+        ELSE 'no se puede eliminar el cliente' END
+      USING ERRCODE = CASE WHEN v_code = 'CLIENT_DELETE_FORBIDDEN' THEN '42501' ELSE 'P0001' END;
+  END IF;
+
+  -- Lo que se va a borrar debe ser exactamente lo que se confirmo. Sin bloqueados (paso anterior), son todos los encargos.
+  IF ARRAY(SELECT e.engagement_id FROM public.engagements e WHERE e.client_id = p_client_id ORDER BY 1)
+     IS DISTINCT FROM
+     ARRAY(SELECT DISTINCT x FROM unnest(p_expected_engagement_ids) x ORDER BY 1) THEN
+    RAISE EXCEPTION 'CLIENT_DELETION_CHANGED: los encargos del cliente cambiaron desde la confirmacion; revise la lista y confirme de nuevo';
+  END IF;
+
+  SELECT u.email INTO v_email FROM auth.users u WHERE u.id = auth.uid();
+  SELECT COALESCE(jsonb_agg(jsonb_build_object(
+           'engagement_id', d.engagement_id, 'engagement_code', d.engagement_code,
+           'engagement_name', d.engagement_name, 'class', d.class)), '[]'::jsonb)
+    INTO v_list
+    FROM public.client_deletion_engagements(p_client_id) d;
+
+  INSERT INTO public.client_deletions (client_id, client_legal_name, tax_id, client_created_at,
+                                       created_by_staff_id, created_by_name,
+                                       deleted_by_email, deleted_by_staff_id, deleted_by_name, deleted_engagements)
+  VALUES (v_client.client_id, v_client.client_legal_name, v_client.tax_id, v_client.created_at,
+          v_client.created_by_staff_id,
+          (SELECT NULLIF(btrim(concat_ws(' ', s.first_name, s.last_name)), '')
+             FROM public.staff s WHERE s.staff_id = v_client.created_by_staff_id),
+          v_email, v_me,
+          (SELECT NULLIF(btrim(concat_ws(' ', s.first_name, s.last_name)), '')
+             FROM public.staff s WHERE s.staff_id = v_me),
+          v_list);
+
+  DELETE FROM public.notification_emails
+   WHERE type_key IN ('client.pending_activation', 'client.rejected')
+     AND entity_id = p_client_id::text
+     AND status = 'pending';
+  DELETE FROM public.notifications
+   WHERE type_key IN ('client.pending_activation', 'client.rejected')
+     AND entity_id = p_client_id::text;
+
+  DELETE FROM public.clients c WHERE c.client_id = p_client_id RETURNING c.client_id INTO v_deleted;
+  IF v_deleted IS DISTINCT FROM p_client_id THEN
+    RAISE EXCEPTION 'CLIENT_NOT_FOUND: el cliente no existe';
+  END IF;
+
+  RETURN v_deleted;
 END;
 $$;
 

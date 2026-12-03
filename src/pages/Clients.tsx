@@ -12,6 +12,12 @@ import { useCanSeeAllEngagements } from "@/hooks/useCanSeeAllEngagements";
 import { byNameAndTaxId, findRepeated, orderHomonymsBySeq } from "@/lib/clientLabels";
 import { ClientHomonymTag } from "@/components/clients/ClientHomonymTag";
 import { ClientActivationButton } from "@/components/clients/ClientActivationButton";
+import { CLIENT_STATUS_BADGE, clientStatus, type ClientStatus } from "@/lib/clientActivation";
+
+// Rechazo de clientes: la fila lleva el estado derivado como texto. DataTable filtra un campo booleano como
+// activo / todo lo demás; con cuatro estados el filtro necesita un campo de texto.
+// Tipo mapeado (no `Client & {...}`): DataTable pide Record<string, unknown>, y una interface no tiene firma de índice.
+type ClientRow = { [K in keyof Client]: Client[K] } & { status: ClientStatus };
 
 const Clients = () => {
   const { t, i18n } = useTranslation();
@@ -37,8 +43,12 @@ const Clients = () => {
   );
   const homonymSeqOf = (clientId: string) => (repeatedIds.has(clientId) ? homonymSeqById.get(clientId) ?? null : null);
   // Entre nombres iguales el orden de la consulta es arbitrario: #1 antes que #2.
-  const orderedClients = useMemo(
-    () => orderHomonymsBySeq(clients ?? [], (client) => homonymSeqById.get(client.client_id)),
+  const orderedClients = useMemo<ClientRow[]>(
+    () =>
+      orderHomonymsBySeq(clients ?? [], (client) => homonymSeqById.get(client.client_id)).map((client) => ({
+        ...client,
+        status: clientStatus(client),
+      })),
     [clients, homonymSeqById],
   );
 
@@ -51,7 +61,7 @@ const Clients = () => {
     label: ind.industry_name,
   }));
 
-  const columns: Column<Client>[] = [
+  const columns: Column<ClientRow>[] = [
     {
       key: "client_legal_name",
       label: t("client.name"),
@@ -105,18 +115,15 @@ const Clients = () => {
       ),
     },
     {
-      key: "is_active",
+      key: "status",
       label: t("client.status"),
       sortable: true,
-      filterKey: "is_active",
+      filterKey: "status",
       mobilePriority: 'primary',
       render: (row) => (
         <div className="flex items-center gap-2">
-          <Badge
-            variant="outline"
-            className={row.is_active ? "bg-success/10 text-success border-success/20" : "bg-muted text-muted-foreground"}
-          >
-            {row.is_active ? t("status.active") : t("status.inactive")}
+          <Badge variant="outline" className={CLIENT_STATUS_BADGE[row.status].className}>
+            {t(CLIENT_STATUS_BADGE[row.status].labelKey)}
           </Badge>
           {/* 1028-211: quien activa clientes lo hace desde la fila, sin abrir la ficha. */}
           <ClientActivationButton clientId={row.client_id} isActive={!!row.is_active} variant="compact" />
@@ -157,11 +164,11 @@ const Clients = () => {
           },
         ]}
         statusFilter={{
-          key: "is_active",
-          options: [
-            { value: "active", label: t("status.active") },
-            { value: "inactive", label: t("status.inactive") },
-          ],
+          key: "status",
+          options: (["active", "pending", "rejected", "inactive"] as const).map((value) => ({
+            value,
+            label: t(CLIENT_STATUS_BADGE[value].labelKey),
+          })),
         }}
       />
     </AppLayout>

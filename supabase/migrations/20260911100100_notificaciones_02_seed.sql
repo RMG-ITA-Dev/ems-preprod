@@ -3,6 +3,8 @@
 -- secretariat_head (25, incluidos sus 2 avisos de cuenta). Las reversiones van en 0923-209 (+6).
 -- 1110-220 (review de Codex, 2026-11-12): +55 avisos de fondos para los Aprobadores de horas posibles que no los tenían.
 -- Archivo generado a partir de la matriz de notificaciones. Idempotente.
+-- 2026-12-03 (rechazo de clientes, docs/plan-rechazo-cliente-consolidado.md §7.1): +1 tipo client.rejected (campana +
+-- correo, solo al creador) y +9 concesiones 'own'.
 -- 2026-10-27 (D-50 de docs/matriz-notificaciones.md): hr_manager recibe 22 avisos de gerente con alcance
 -- 'assigned' (encargo, fondos, envíos de horas, Socio en OT); desde 0817-180 es Gerente de encargos y no
 -- recibía, p. ej., fund.request.submitted_for_approval. Quedan fuera Riesgos, cuotas/cobranza y clientes.
@@ -34,6 +36,8 @@ insert into public.notification_types
   -- al creador y a quien activa).
   ('client.pending_activation', 'client', 'notifications.types.client.pending_activation', 'event', 93, true, true),
   ('client.activated', 'client', 'notifications.types.client.activated', 'event', 94, true, false),
+  -- Rechazo de clientes: el creador recibe el motivo por campana y correo para corregir y reenviar.
+  ('client.rejected', 'client', 'notifications.types.client.rejected', 'event', 95, true, true),
   ('engagement.created', 'engagement', 'notifications.types.engagement.created', 'event', 13, true, true),
   ('engagement.owners.changed', 'engagement', 'notifications.types.engagement.owners.changed', 'event', 14, true, true),
   ('engagement.ending_soon', 'engagement', 'notifications.types.engagement.ending_soon', 'event', 15, true, true),
@@ -244,6 +248,15 @@ insert into public.notification_role_types (role_key, type_key, scope_key) value
   ('ita_manager', 'client.activated', 'own'),
   ('tax_manager', 'client.activated', 'own'),
   ('risk_partner', 'client.activated', 'own'),
+  ('admin', 'client.rejected', 'own'),
+  ('senior_partner', 'client.rejected', 'own'),
+  ('partner', 'client.rejected', 'own'),
+  ('sqr', 'client.rejected', 'own'),
+  ('director', 'client.rejected', 'own'),
+  ('manager', 'client.rejected', 'own'),
+  ('ita_manager', 'client.rejected', 'own'),
+  ('tax_manager', 'client.rejected', 'own'),
+  ('risk_partner', 'client.rejected', 'own'),
   ('senior_partner', 'engagement.created', 'assigned'),
   ('partner', 'engagement.created', 'assigned'),
   ('director', 'engagement.created', 'assigned'),
@@ -1034,6 +1047,15 @@ delete from public.notification_role_types
    ('ita_manager', 'client.activated'),
    ('tax_manager', 'client.activated'),
    ('risk_partner', 'client.activated'),
+   ('admin', 'client.rejected'),
+   ('senior_partner', 'client.rejected'),
+   ('partner', 'client.rejected'),
+   ('sqr', 'client.rejected'),
+   ('director', 'client.rejected'),
+   ('manager', 'client.rejected'),
+   ('ita_manager', 'client.rejected'),
+   ('tax_manager', 'client.rejected'),
+   ('risk_partner', 'client.rejected'),
    ('senior_partner', 'engagement.created'),
    ('partner', 'engagement.created'),
    ('director', 'engagement.created'),
@@ -1701,6 +1723,7 @@ delete from public.notification_types
    'client.deactivated',
    'client.pending_activation',
    'client.activated',
+   'client.rejected',
    'engagement.created',
    'engagement.owners.changed',
    'engagement.ending_soon',

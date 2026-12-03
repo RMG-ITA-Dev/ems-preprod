@@ -770,7 +770,10 @@ CREATE POLICY "clients read" ON public.clients FOR SELECT TO authenticated USING
 -- Name: clients clients write delete; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY "clients write delete" ON public.clients FOR DELETE TO authenticated USING (public.is_admin());
+-- Eliminar clientes (docs/plan-eliminar-cliente-consolidado.md §4.6): nadie borra un cliente con un DELETE directo, ni
+-- el admin. El unico camino es delete_client(), que valida la matriz, registra en client_deletions y limpia avisos.
+-- authenticated conserva el privilegio DELETE (B5 lo exige); la politica deja 0 filas.
+CREATE POLICY "clients write delete" ON public.clients FOR DELETE TO authenticated USING (false);
 
 
 --
@@ -1345,6 +1348,25 @@ CREATE POLICY client_contacts_select ON public.client_contacts FOR SELECT TO aut
 --
 
 ALTER TABLE public.client_contacts ENABLE ROW LEVEL SECURITY;
+
+
+--
+--
+-- Name: client_deletions; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.client_deletions ENABLE ROW LEVEL SECURITY;
+
+
+--
+--
+-- Name: client_deletions client_deletions_admin_read; Type: POLICY; Schema: public; Owner: -
+--
+
+-- Eliminar clientes: el registro de eliminaciones lo lee solo el admin (por role_key). Sin politicas de escritura: lo
+-- escribe delete_client() como dueno.
+CREATE POLICY client_deletions_admin_read ON public.client_deletions FOR SELECT TO authenticated
+  USING (public.current_role_key() = 'admin');
 
 
 --

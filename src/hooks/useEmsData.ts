@@ -122,6 +122,9 @@ export interface Client {
   }>;
   address: string | null;
   is_active: boolean;
+  // Rechazo de clientes: para distinguir Pendiente, Rechazado e Inactivo en la lista.
+  deactivated_at?: string | null;
+  rejected_at?: string | null;
   industry?: Industry;
 }
 
@@ -133,6 +136,16 @@ export interface ClientFull extends Client {
   deactivated_at?: string | null;
   activated_by?: { first_name: string; last_name: string } | null;
   deactivated_by?: { first_name: string; last_name: string } | null;
+  // Eliminar clientes: quién creó el cliente y cuándo (línea "Creado por" y regla del creador). created_by puede
+  // llegar vacío (ETL, o un staff que la RLS no deja ver): la autoría se compara por created_by_staff_id.
+  created_at?: string | null;
+  created_by_staff_id?: string | null;
+  created_by?: { first_name: string; last_name: string } | null;
+  // Rechazo de clientes: el rechazo vigente (solo el último) y quién lo hizo.
+  rejected_at?: string | null;
+  rejected_by_staff_id?: string | null;
+  rejection_reason?: string | null;
+  rejected_by?: { first_name: string; last_name: string } | null;
 }
 
 // B3c (RLS de clients): el cliente que viaja embebido en encargos, OT y aprobaciones sale de la vista
@@ -779,6 +792,8 @@ export function useClients() {
           industry_id,
           address,
           is_active,
+          deactivated_at,
+          rejected_at,
           industry:industries(*),
           contacts:client_contacts(contact_id, contact_type, full_name, email, phone, is_active)
         `)
@@ -826,7 +841,9 @@ export function useClientsFull() {
           *,
           industry:industries(*),
           activated_by:staff!clients_activated_by_staff_id_fkey(first_name, last_name),
-          deactivated_by:staff!clients_deactivated_by_staff_id_fkey(first_name, last_name)
+          deactivated_by:staff!clients_deactivated_by_staff_id_fkey(first_name, last_name),
+          created_by:staff!clients_created_by_staff_id_fkey(first_name, last_name),
+          rejected_by:staff!clients_rejected_by_staff_id_fkey(first_name, last_name)
         `)
         .order('client_legal_name');
       if (error) throw error;

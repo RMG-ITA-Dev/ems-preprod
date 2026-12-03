@@ -568,7 +568,15 @@ WITH base AS (
   -- exige el periodo enviado por el MISMO motivo, y lo dice en su comentario. La vista legacy no
   -- lo aplicaba, y eso se volvio visible cuando el panel dejo de descartar esta fila.
   WHERE (((tla.status)::text = 'pending'::text)
-         AND (tp.submitted_at IS NOT NULL))
+         AND (tp.submitted_at IS NOT NULL)
+         -- Solo quien PUEDE aprobar la línea: la misma regla que usa Aprobaciones
+         -- (get_approvable_pairs -> can_approve_timesheet_line -> is_hours_approver_of). Sin esto, en
+         -- encargos Cliente la alerta le llegaba también al Socio, y partner/director/risk_partner no
+         -- tienen `timesheet_approval.approve` (el Socio no decide horas por ser Socio): veían en la
+         -- campana líneas que Aprobaciones les lista en cero y que no podían descartar (2026-12-02).
+         -- Se usa la función SECURITY DEFINER y no un join a authorization_role_permissions porque
+         -- esa tabla solo la lee el admin y la vista es security_invoker.
+         AND public.can_approve_timesheet_line(s_apr.auth_user_id, tla.period_id, tla.engagement_id))
 UNION ALL
  SELECT 'work_order_pending_approval'::text AS alert_type,
     NULL::character varying AS category_name,

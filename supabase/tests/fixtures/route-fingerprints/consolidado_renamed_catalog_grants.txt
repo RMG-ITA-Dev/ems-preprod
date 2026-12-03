@@ -327,6 +327,15 @@
  public       | service_role  | client_contacts                                | TRIGGER
  public       | service_role  | client_contacts                                | TRUNCATE
  public       | service_role  | client_contacts                                | UPDATE
+ public       | authenticated | client_deletions                               | SELECT
+ public       | postgres      | client_deletions                               | DELETE
+ public       | postgres      | client_deletions                               | INSERT
+ public       | postgres      | client_deletions                               | REFERENCES
+ public       | postgres      | client_deletions                               | SELECT
+ public       | postgres      | client_deletions                               | TRIGGER
+ public       | postgres      | client_deletions                               | TRUNCATE
+ public       | postgres      | client_deletions                               | UPDATE
+ public       | service_role  | client_deletions                               | SELECT
  public       | authenticated | clients                                        | DELETE
  public       | authenticated | clients                                        | INSERT
  public       | authenticated | clients                                        | SELECT
@@ -1396,5 +1405,5 @@
  storage      | anon          | vector_indexes                                 | SELECT
  storage      | authenticated | vector_indexes                                 | SELECT
  storage      | service_role  | vector_indexes                                 | SELECT
-(1396 rows)
+(1405 rows)
 
