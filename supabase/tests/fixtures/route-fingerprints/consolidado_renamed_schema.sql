@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict 8ZjagoBaQ2kDjcb2hVhcuENX8FrPgVtcBDvdHmEExeiLptIiWnRcxWq1RmW3IW4
+\restrict wm22TEnV2qmnFmferIlQ44NVoDh6wy9AgaCP2x9tlz1JcZ4wiSCAIC44LMentZc
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.12 (Ubuntu 17.12-1.pgdg26.04+1)
@@ -2712,6 +2712,145 @@ $$;
 
 
 --
+-- Name: client_deletion_check(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.client_deletion_check(p_client_id uuid) RETURNS text
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_role   text := public.current_role_key();
+  v_me     uuid := public.get_my_staff_id();
+  v_email  text;
+  v_client public.clients%ROWTYPE;
+  v_admin  boolean;
+BEGIN
+  IF p_client_id IS NULL THEN
+    RETURN 'CLIENT_PAYLOAD_INVALID';
+  END IF;
+  IF auth.uid() IS NULL OR v_role IS NULL THEN
+    RETURN 'CLIENT_DELETE_FORBIDDEN';
+  END IF;
+  SELECT u.email INTO v_email FROM auth.users u WHERE u.id = auth.uid();
+  IF v_email IS NULL OR btrim(v_email) = '' THEN
+    RETURN 'CLIENT_DELETE_FORBIDDEN';
+  END IF;
+
+  SELECT * INTO v_client FROM public.clients c WHERE c.client_id = p_client_id;
+  IF NOT FOUND THEN
+    RETURN 'CLIENT_NOT_FOUND';
+  END IF;
+  IF public.is_society_scoped_role()
+     AND p_client_id NOT IN (SELECT public.my_society_client_ids()) THEN
+    RETURN 'CLIENT_NOT_FOUND';
+  END IF;
+
+  v_admin := v_role = 'admin';
+  IF NOT v_admin THEN
+    IF NOT COALESCE(v_me IS NOT NULL
+                    AND v_client.created_by_staff_id = v_me
+                    AND v_client.is_active IS FALSE
+                    AND v_client.deactivated_at IS NOT NULL, false) THEN
+      RETURN 'CLIENT_DELETE_FORBIDDEN';
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.engagements e WHERE e.client_id = p_client_id) THEN
+      RETURN 'CLIENT_HAS_ENGAGEMENTS';
+    END IF;
+  END IF;
+
+  IF EXISTS (SELECT 1 FROM public.clients c WHERE c.parent_client_id = p_client_id) THEN
+    RETURN 'CLIENT_HAS_CHILDREN';
+  END IF;
+
+  IF v_admin AND EXISTS (SELECT 1 FROM public.client_deletion_engagements(p_client_id) d WHERE d.class = 'blocked') THEN
+    RETURN 'CLIENT_HAS_BLOCKING_ENGAGEMENTS';
+  END IF;
+
+  RETURN NULL;
+END;
+$$;
+
+
+--
+-- Name: client_deletion_engagements(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.client_deletion_engagements(p_client_id uuid) RETURNS TABLE(engagement_id uuid, engagement_code text, engagement_name text, class text, reason text)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+#variable_conflict use_column
+BEGIN
+  RETURN QUERY
+  WITH e AS (
+    SELECT en.engagement_id AS eid, en.engagement_code::text AS code, en.engagement_name::text AS name,
+           en.engagement_state_override AS ovr, en.work_order_required AS wo_req,
+           w.wo_id, w.approval_status::text AS appr,
+           public.effective_engagement_state(en.engagement_state_override, en.work_order_required, w.wo_id,
+                                             w.approval_status::text, w.risk_status, w.approved_at,
+                                             en.funcion, en.partner_approval_status) AS st
+      FROM public.engagements en
+      LEFT JOIN public.work_orders w ON w.engagement_id = en.engagement_id
+     WHERE en.client_id = p_client_id
+  ), c AS (
+    SELECT e.*,
+           CASE
+             WHEN e.st = 6 THEN 'cancelled'
+             WHEN e.st = 8 THEN 'rejected'
+             WHEN e.st = 1 AND e.ovr IS NULL AND e.wo_req AND (e.wo_id IS NULL OR e.appr = 'Draft') THEN 'draft'
+           END AS cls,
+           CASE
+             WHEN EXISTS (SELECT 1 FROM public.time_entries t WHERE t.engagement_id = e.eid)
+               OR EXISTS (SELECT 1 FROM public.timer_entries t WHERE t.engagement_id = e.eid)
+               OR EXISTS (SELECT 1 FROM public.timesheet_line_approvals t WHERE t.engagement_id = e.eid)
+               OR EXISTS (SELECT 1 FROM public.timesheet_reversal_requests t WHERE t.engagement_id = e.eid) THEN 'hours'
+             WHEN e.wo_id IS NOT NULL
+              AND (EXISTS (SELECT 1 FROM public.fund_request_work_orders f WHERE f.wo_id = e.wo_id)
+                   OR EXISTS (SELECT 1 FROM public.fund_request_expenses f WHERE f.wo_id = e.wo_id)) THEN 'funds'
+             WHEN e.wo_id IS NOT NULL
+              AND EXISTS (SELECT 1 FROM public.wo_payment_installments i
+                           WHERE i.wo_id = e.wo_id
+                             AND (i.status <> 'Pending' OR i.installment_type = 'expense_reimbursement')) THEN 'collections'
+           END AS history
+      FROM e
+  )
+  SELECT c.eid, c.code, c.name,
+         CASE WHEN c.cls IS NULL OR c.history IS NOT NULL THEN 'blocked' ELSE c.cls END,
+         CASE WHEN c.cls IS NULL THEN 'state' ELSE c.history END
+    FROM c
+   ORDER BY c.code NULLS LAST, c.name;
+END;
+$$;
+
+
+--
+-- Name: client_deletion_preview(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.client_deletion_preview(p_client_id uuid) RETURNS jsonb
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_code text := public.client_deletion_check(p_client_id);
+  v_list jsonb := '[]'::jsonb;
+BEGIN
+  IF public.current_role_key() = 'admin'
+     AND (v_code IS NULL OR v_code IN ('CLIENT_HAS_CHILDREN', 'CLIENT_HAS_BLOCKING_ENGAGEMENTS')) THEN
+    SELECT COALESCE(jsonb_agg(jsonb_build_object(
+             'engagement_id', d.engagement_id, 'engagement_code', d.engagement_code,
+             'engagement_name', d.engagement_name, 'class', d.class, 'reason', d.reason)), '[]'::jsonb)
+      INTO v_list
+      FROM public.client_deletion_engagements(p_client_id) d;
+  END IF;
+
+  RETURN jsonb_build_object('can_delete', v_code IS NULL, 'reason', v_code, 'engagements', v_list);
+END;
+$$;
+
+
+--
 -- Name: client_has_required_contacts(uuid); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -3663,6 +3802,101 @@ BEGIN
      SET display_order = display_order - 1
    WHERE practica_id = v_practica_id
      AND display_order > v_pos;
+END;
+$$;
+
+
+--
+-- Name: delete_client(uuid, uuid[]); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.delete_client(p_client_id uuid, p_expected_engagement_ids uuid[]) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_code    text := public.client_deletion_check(p_client_id);
+  v_client  public.clients%ROWTYPE;
+  v_me      uuid := public.get_my_staff_id();
+  v_email   text;
+  v_list    jsonb;
+  v_detail  text;
+  v_deleted uuid;
+BEGIN
+  IF v_code IS NULL AND p_expected_engagement_ids IS NULL THEN
+    v_code := 'CLIENT_PAYLOAD_INVALID';
+  END IF;
+  IF v_code IS NULL THEN
+    SELECT * INTO v_client FROM public.clients c WHERE c.client_id = p_client_id FOR UPDATE;
+    PERFORM 1 FROM public.engagements e WHERE e.client_id = p_client_id FOR UPDATE;
+    PERFORM 1 FROM public.work_orders w
+      JOIN public.engagements e ON e.engagement_id = w.engagement_id
+     WHERE e.client_id = p_client_id
+       FOR UPDATE OF w;
+    v_code := public.client_deletion_check(p_client_id);
+  END IF;
+
+  IF v_code IS NOT NULL THEN
+    IF v_code = 'CLIENT_HAS_BLOCKING_ENGAGEMENTS' THEN
+      SELECT string_agg(COALESCE(d.engagement_code, d.engagement_name) || ' (' || d.reason || ')', ', '),
+             jsonb_agg(jsonb_build_object('engagement_id', d.engagement_id, 'engagement_code', d.engagement_code,
+                                          'reason', d.reason))
+        INTO v_detail, v_list
+        FROM public.client_deletion_engagements(p_client_id) d
+       WHERE d.class = 'blocked';
+      RAISE EXCEPTION 'CLIENT_HAS_BLOCKING_ENGAGEMENTS: el cliente tiene encargos que no se pueden eliminar: %', v_detail
+        USING DETAIL = v_list::text;
+    END IF;
+    RAISE EXCEPTION '%', v_code || ': ' || CASE v_code
+        WHEN 'CLIENT_PAYLOAD_INVALID'  THEN 'faltan el cliente o la lista de encargos confirmada'
+        WHEN 'CLIENT_DELETE_FORBIDDEN' THEN 'no tiene permiso para eliminar este cliente'
+        WHEN 'CLIENT_NOT_FOUND'        THEN 'el cliente no existe'
+        WHEN 'CLIENT_HAS_ENGAGEMENTS'  THEN 'el cliente tiene encargos; solo un administrador puede eliminarlo'
+        WHEN 'CLIENT_HAS_CHILDREN'     THEN 'otro cliente lo tiene como padre'
+        ELSE 'no se puede eliminar el cliente' END
+      USING ERRCODE = CASE WHEN v_code = 'CLIENT_DELETE_FORBIDDEN' THEN '42501' ELSE 'P0001' END;
+  END IF;
+
+  -- Lo que se va a borrar debe ser exactamente lo que se confirmo. Sin bloqueados (paso anterior), son todos los encargos.
+  IF ARRAY(SELECT e.engagement_id FROM public.engagements e WHERE e.client_id = p_client_id ORDER BY 1)
+     IS DISTINCT FROM
+     ARRAY(SELECT DISTINCT x FROM unnest(p_expected_engagement_ids) x ORDER BY 1) THEN
+    RAISE EXCEPTION 'CLIENT_DELETION_CHANGED: los encargos del cliente cambiaron desde la confirmacion; revise la lista y confirme de nuevo';
+  END IF;
+
+  SELECT u.email INTO v_email FROM auth.users u WHERE u.id = auth.uid();
+  SELECT COALESCE(jsonb_agg(jsonb_build_object(
+           'engagement_id', d.engagement_id, 'engagement_code', d.engagement_code,
+           'engagement_name', d.engagement_name, 'class', d.class)), '[]'::jsonb)
+    INTO v_list
+    FROM public.client_deletion_engagements(p_client_id) d;
+
+  INSERT INTO public.client_deletions (client_id, client_legal_name, tax_id, client_created_at,
+                                       created_by_staff_id, created_by_name,
+                                       deleted_by_email, deleted_by_staff_id, deleted_by_name, deleted_engagements)
+  VALUES (v_client.client_id, v_client.client_legal_name, v_client.tax_id, v_client.created_at,
+          v_client.created_by_staff_id,
+          (SELECT NULLIF(btrim(concat_ws(' ', s.first_name, s.last_name)), '')
+             FROM public.staff s WHERE s.staff_id = v_client.created_by_staff_id),
+          v_email, v_me,
+          (SELECT NULLIF(btrim(concat_ws(' ', s.first_name, s.last_name)), '')
+             FROM public.staff s WHERE s.staff_id = v_me),
+          v_list);
+
+  DELETE FROM public.notification_emails
+   WHERE type_key = 'client.pending_activation'
+     AND entity_id = p_client_id::text
+     AND status = 'pending';
+  DELETE FROM public.notifications
+   WHERE type_key = 'client.pending_activation'
+     AND entity_id = p_client_id::text;
+
+  DELETE FROM public.clients c WHERE c.client_id = p_client_id RETURNING c.client_id INTO v_deleted;
+  IF v_deleted IS DISTINCT FROM p_client_id THEN
+    RAISE EXCEPTION 'CLIENT_NOT_FOUND: el cliente no existe';
+  END IF;
+
+  RETURN v_deleted;
 END;
 $$;
 
@@ -25565,6 +25799,26 @@ COMMENT ON COLUMN public.authorization_roles.legacy_app_role IS 'Valor del enum 
 
 
 --
+-- Name: client_deletions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.client_deletions (
+    deletion_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    client_id uuid NOT NULL,
+    client_legal_name text NOT NULL,
+    tax_id text,
+    client_created_at timestamp with time zone,
+    created_by_staff_id uuid,
+    created_by_name text,
+    deleted_by_email text NOT NULL,
+    deleted_by_staff_id uuid,
+    deleted_by_name text,
+    deleted_engagements jsonb DEFAULT '[]'::jsonb NOT NULL,
+    deleted_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
 -- Name: clients; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -26998,22 +27252,6 @@ PARTITION BY RANGE (inserted_at);
 
 
 --
--- Name: messages_2026_12_01; Type: TABLE; Schema: realtime; Owner: -
---
-
-CREATE TABLE realtime.messages_2026_12_01 (
-    topic text NOT NULL,
-    extension text NOT NULL,
-    payload jsonb,
-    event text,
-    private boolean DEFAULT false,
-    updated_at timestamp without time zone DEFAULT now() NOT NULL,
-    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
-    id uuid DEFAULT gen_random_uuid() NOT NULL
-);
-
-
---
 -- Name: messages_2026_12_02; Type: TABLE; Schema: realtime; Owner: -
 --
 
@@ -27066,6 +27304,22 @@ CREATE TABLE realtime.messages_2026_12_04 (
 --
 
 CREATE TABLE realtime.messages_2026_12_05 (
+    topic text NOT NULL,
+    extension text NOT NULL,
+    payload jsonb,
+    event text,
+    private boolean DEFAULT false,
+    updated_at timestamp without time zone DEFAULT now() NOT NULL,
+    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL
+);
+
+
+--
+-- Name: messages_2026_12_06; Type: TABLE; Schema: realtime; Owner: -
+--
+
+CREATE TABLE realtime.messages_2026_12_06 (
     topic text NOT NULL,
     extension text NOT NULL,
     payload jsonb,
@@ -27358,13 +27612,6 @@ CREATE TABLE supabase_migrations.schema_migrations (
 
 
 --
--- Name: messages_2026_12_01; Type: TABLE ATTACH; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_01 FOR VALUES FROM ('2026-12-01 00:00:00') TO ('2026-12-02 00:00:00');
-
-
---
 -- Name: messages_2026_12_02; Type: TABLE ATTACH; Schema: realtime; Owner: -
 --
 
@@ -27390,6 +27637,13 @@ ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_04
 --
 
 ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_05 FOR VALUES FROM ('2026-12-05 00:00:00') TO ('2026-12-06 00:00:00');
+
+
+--
+-- Name: messages_2026_12_06; Type: TABLE ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_06 FOR VALUES FROM ('2026-12-06 00:00:00') TO ('2026-12-07 00:00:00');
 
 
 --
@@ -27812,6 +28066,14 @@ ALTER TABLE ONLY public.categories
 
 ALTER TABLE ONLY public.client_contacts
     ADD CONSTRAINT client_contacts_pkey PRIMARY KEY (contact_id);
+
+
+--
+-- Name: client_deletions client_deletions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.client_deletions
+    ADD CONSTRAINT client_deletions_pkey PRIMARY KEY (deletion_id);
 
 
 --
@@ -28359,14 +28621,6 @@ ALTER TABLE ONLY realtime.messages
 
 
 --
--- Name: messages_2026_12_01 messages_2026_12_01_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages_2026_12_01
-    ADD CONSTRAINT messages_2026_12_01_pkey PRIMARY KEY (id, inserted_at);
-
-
---
 -- Name: messages_2026_12_02 messages_2026_12_02_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
 --
 
@@ -28396,6 +28650,14 @@ ALTER TABLE ONLY realtime.messages_2026_12_04
 
 ALTER TABLE ONLY realtime.messages_2026_12_05
     ADD CONSTRAINT messages_2026_12_05_pkey PRIMARY KEY (id, inserted_at);
+
+
+--
+-- Name: messages_2026_12_06 messages_2026_12_06_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages_2026_12_06
+    ADD CONSTRAINT messages_2026_12_06_pkey PRIMARY KEY (id, inserted_at);
 
 
 --
@@ -29528,13 +29790,6 @@ CREATE INDEX messages_inserted_at_topic_index ON ONLY realtime.messages USING bt
 
 
 --
--- Name: messages_2026_12_01_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
---
-
-CREATE INDEX messages_2026_12_01_inserted_at_topic_idx ON realtime.messages_2026_12_01 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
-
-
---
 -- Name: messages_2026_12_02_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
 --
 
@@ -29560,6 +29815,13 @@ CREATE INDEX messages_2026_12_04_inserted_at_topic_idx ON realtime.messages_2026
 --
 
 CREATE INDEX messages_2026_12_05_inserted_at_topic_idx ON realtime.messages_2026_12_05 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
+
+
+--
+-- Name: messages_2026_12_06_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
+--
+
+CREATE INDEX messages_2026_12_06_inserted_at_topic_idx ON realtime.messages_2026_12_06 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
 
 
 --
@@ -29661,20 +29923,6 @@ CREATE INDEX supabase_functions_hooks_request_id_idx ON supabase_functions.hooks
 
 
 --
--- Name: messages_2026_12_01_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_01_inserted_at_topic_idx;
-
-
---
--- Name: messages_2026_12_01_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_01_pkey;
-
-
---
 -- Name: messages_2026_12_02_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
 --
 
@@ -29728,6 +29976,20 @@ ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.
 --
 
 ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_05_pkey;
+
+
+--
+-- Name: messages_2026_12_06_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_06_inserted_at_topic_idx;
+
+
+--
+-- Name: messages_2026_12_06_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_06_pkey;
 
 
 --
@@ -32753,6 +33015,19 @@ CREATE POLICY client_contacts_select ON public.client_contacts FOR SELECT TO aut
 
 
 --
+-- Name: client_deletions; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.client_deletions ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: client_deletions client_deletions_admin_read; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY client_deletions_admin_read ON public.client_deletions FOR SELECT TO authenticated USING ((public.current_role_key() = 'admin'::text));
+
+
+--
 -- Name: clients; Type: ROW SECURITY; Schema: public; Owner: -
 --
 
@@ -32776,7 +33051,7 @@ CREATE POLICY "clients read" ON public.clients FOR SELECT TO authenticated USING
 -- Name: clients clients write delete; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY "clients write delete" ON public.clients FOR DELETE TO authenticated USING (public.is_admin());
+CREATE POLICY "clients write delete" ON public.clients FOR DELETE TO authenticated USING (false);
 
 
 --
@@ -34164,5 +34439,5 @@ CREATE EVENT TRIGGER pgrst_drop_watch ON sql_drop
 -- PostgreSQL database dump complete
 --
 
-\unrestrict 8ZjagoBaQ2kDjcb2hVhcuENX8FrPgVtcBDvdHmEExeiLptIiWnRcxWq1RmW3IW4
+\unrestrict wm22TEnV2qmnFmferIlQ44NVoDh6wy9AgaCP2x9tlz1JcZ4wiSCAIC44LMentZc
 

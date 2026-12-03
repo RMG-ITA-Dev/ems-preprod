@@ -2368,3 +2368,17 @@ REVOKE ALL ON FUNCTION public.block_writes_on_finalized_engagement() FROM PUBLIC
 REVOKE ALL ON FUNCTION public.block_finalized_engagement_edit() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.block_finalized_payment_plan_structure() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.block_assignment_writes_on_terminal_engagement() FROM PUBLIC, anon, authenticated;
+
+-- Eliminar clientes (docs/plan-eliminar-cliente-consolidado.md §4.7). delete_client y client_deletion_preview validan
+-- la sesion dentro; client_deletion_check y client_deletion_engagements no tienen autorizacion propia y no se exponen.
+-- La tabla client_deletions: solo lectura (la RLS deja solo al admin); nadie con rol de API escribe en ella.
+REVOKE ALL ON FUNCTION public.client_deletion_engagements(p_client_id uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.client_deletion_engagements(p_client_id uuid) TO service_role;
+REVOKE ALL ON FUNCTION public.client_deletion_check(p_client_id uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.client_deletion_check(p_client_id uuid) TO service_role;
+REVOKE ALL ON FUNCTION public.client_deletion_preview(p_client_id uuid) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.client_deletion_preview(p_client_id uuid) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.delete_client(p_client_id uuid, p_expected_engagement_ids uuid[]) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.delete_client(p_client_id uuid, p_expected_engagement_ids uuid[]) TO authenticated, service_role;
+REVOKE ALL ON TABLE public.client_deletions FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT ON TABLE public.client_deletions TO authenticated, service_role;

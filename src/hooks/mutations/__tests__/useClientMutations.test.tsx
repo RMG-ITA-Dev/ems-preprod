@@ -101,23 +101,70 @@ describe("useClientMutations", () => {
     });
   });
 
+  // Eliminar clientes: por la RPC delete_client, no por un DELETE directo.
   describe("useDeleteClient", () => {
-    it("should delete a client by id", async () => {
-      const mockEq = vi.fn().mockResolvedValue({ error: null });
-      const mockDelete = vi.fn().mockReturnValue({ eq: mockEq });
-      vi.mocked(supabase.from).mockReturnValue({ delete: mockDelete } as any);
-
+    it("llama a delete_client y da éxito solo si devuelve el mismo id", async () => {
+      vi.mocked(supabase.rpc).mockResolvedValue({ data: "client-123", error: null } as any);
+      const qc = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+      const invalidate = vi.spyOn(qc, "invalidateQueries");
       const { result } = renderHook(() => useDeleteClient(), {
-        wrapper: createWrapper(),
+        wrapper: ({ children }: { children: React.ReactNode }) => (
+          <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+        ),
       });
 
-      result.current.mutate("client-123");
-
+      result.current.mutate({ clientId: "client-123", expectedEngagementIds: ["eng-1"] });
       await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
-      expect(supabase.from).toHaveBeenCalledWith("clients");
-      expect(mockEq).toHaveBeenCalledWith("client_id", "client-123");
-      expect(toast.success).toHaveBeenCalled();
+      expect(supabase.rpc).toHaveBeenCalledWith("delete_client", {
+        p_client_id: "client-123",
+        p_expected_engagement_ids: ["eng-1"],
+      });
+      expect(supabase.from).not.toHaveBeenCalled();
+      const keys = invalidate.mock.calls.map(([arg]) => JSON.stringify((arg as any).queryKey));
+      for (const key of ["clients", "clients_full", "client_deletion_preview", "notifications", "engagements", "work_orders"]) {
+        expect(keys).toContain(JSON.stringify([key]));
+      }
+      expect(toast.success).toHaveBeenCalledTimes(1);
+    });
+
+    it("sin el id de vuelta no hay éxito", async () => {
+      vi.mocked(supabase.rpc).mockResolvedValue({ data: null, error: null } as any);
+      const { result } = renderHook(() => useDeleteClient(), { wrapper: createWrapper() });
+
+      result.current.mutate({ clientId: "client-123", expectedEngagementIds: ["eng-1"] });
+      await waitFor(() => expect(result.current.isError).toBe(true));
+
+      expect(result.current.error?.message).toMatch(/^CLIENT_DELETE_UNCONFIRMED/);
+      expect(toast.success).not.toHaveBeenCalled();
+    });
+
+    it("un rechazo con código no va a un toast (lo muestra la confirmación)", async () => {
+      vi.mocked(supabase.rpc).mockResolvedValue({
+        data: null,
+        error: { message: "CLIENT_HAS_CHILDREN: otro cliente lo tiene como padre", code: "P0001" },
+      } as any);
+      const { result } = renderHook(() => useDeleteClient(), { wrapper: createWrapper() });
+
+      result.current.mutate({ clientId: "client-123", expectedEngagementIds: ["eng-1"] });
+      await waitFor(() => expect(result.current.isError).toBe(true));
+
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it("cualquier otro error va al manejador genérico", async () => {
+      vi.mocked(supabase.rpc).mockResolvedValue({
+        data: null,
+        error: { message: "network error", code: "08006" },
+      } as any);
+      const { result } = renderHook(() => useDeleteClient(), { wrapper: createWrapper() });
+
+      result.current.mutate({ clientId: "client-123", expectedEngagementIds: ["eng-1"] });
+      await waitFor(() => expect(result.current.isError).toBe(true));
+
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(toast.error).toHaveBeenCalled();
     });
   });
 

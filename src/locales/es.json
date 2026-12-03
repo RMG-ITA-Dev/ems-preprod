@@ -792,6 +792,8 @@
     "activatedOn": "Activado el {{date}}",
     "deactivatedBy": "Desactivado por {{name}} el {{date}}",
     "deactivatedOn": "Desactivado el {{date}}",
+    "createdBy": "Creado por {{name}} el {{date}}",
+    "createdOn": "Creado el {{date}}",
     "readOnlyNotice": "Solo un administrador puede editar la ficha del cliente.",
     "readOnlyActivateHint": "Puede activarlo con el botón de arriba.",
     "activate": "Activar cliente",
@@ -845,8 +847,37 @@
     "selectIndustry": "Seleccionar una industria",
     "clientEngagements": "Encargos del Cliente",
     "noEngagements": "Sin encargos para este cliente",
-    "cannotDeleteTooltip": "Para eliminar este cliente, primero debe eliminar todos los encargos asociados.",
-    "cannotDelete": "No se puede eliminar este cliente",
+    "delete": {
+      "button": "Eliminar cliente",
+      "confirmTitle": "¿Eliminar este cliente?",
+      "confirmDescription": "Se eliminará {{name}} con sus contactos. Esta acción no se puede deshacer.",
+      "confirm": "Eliminar",
+      "cascadeIntro_one": "También se eliminará este encargo, con su orden de trabajo, plan de pagos y asignaciones:",
+      "cascadeIntro_other": "También se eliminarán estos {{count}} encargos, con sus órdenes de trabajo, planes de pago y asignaciones:",
+      "unsavedChanges": "La ficha tiene cambios sin guardar. Se perderán al eliminar el cliente.",
+      "previewError": "No se pudo comprobar si el cliente se puede eliminar. Recargue la página.",
+      "class": {
+        "draft": "Borrador",
+        "cancelled": "Cancelado",
+        "rejected": "Rechazado"
+      },
+      "blockReason": {
+        "state": "no está en borrador, cancelado ni rechazado",
+        "hours": "tiene horas cargadas",
+        "funds": "tiene solicitudes de fondos",
+        "collections": "tiene cuotas facturadas o gastos por reembolsar"
+      },
+      "errors": {
+        "CLIENT_HAS_BLOCKING_ENGAGEMENTS": "No se puede eliminar: estos encargos no pueden eliminarse con el cliente: {{codes}}.",
+        "CLIENT_HAS_ENGAGEMENTS": "No se puede eliminar: el cliente tiene encargos. Solo un administrador puede eliminarlo.",
+        "CLIENT_HAS_CHILDREN": "Otro cliente depende de este. Quite primero la relación en ese cliente.",
+        "CLIENT_DELETION_CHANGED": "Los encargos del cliente cambiaron desde que abrió la confirmación. Revise la lista actualizada y confirme de nuevo.",
+        "CLIENT_DELETE_FORBIDDEN": "No tiene permiso para eliminar este cliente.",
+        "CLIENT_NOT_FOUND": "El cliente no existe o no está disponible.",
+        "CLIENT_PAYLOAD_INVALID": "No se pudo procesar la solicitud. Recargue la página.",
+        "generic": "No se pudo eliminar el cliente. Intente de nuevo."
+      }
+    },
     "relation": {
       "title": "Cliente relacionado",
       "parent": "Cliente relacionado",

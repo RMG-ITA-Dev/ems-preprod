@@ -368,7 +368,12 @@ BEGIN
       RAISE EXCEPTION 'B3c FAIL — % borró clientes o encargos sin ser admin', v_who;
     END IF;
   END LOOP;
-  RAISE NOTICE 'PASS — escritura: client.update y borrados solo admin; el gerente edita solo su encargo; nadie más edita encargos';
+  -- Eliminar clientes (docs/plan-eliminar-cliente-consolidado.md §4.6): ni el admin borra un cliente con un DELETE directo;
+  -- el único camino es delete_client(). La política "clients write delete" es USING (false).
+  IF pg_temp.rows_as(u1, 'DELETE FROM public.clients') <> 0 THEN
+    RAISE EXCEPTION 'B3c FAIL — el admin borró clientes con un DELETE directo (debe pasar por delete_client)';
+  END IF;
+  RAISE NOTICE 'PASS — escritura: client.update solo admin; borrar clientes con DELETE directo nadie (ni admin); borrar encargos solo admin; el gerente edita solo su encargo; nadie más edita encargos';
 
   -- 7. Dependientes: las políticas de OTRAS tablas que consultan engagements no se rompen ───────────
   IF pg_temp.count_as(u2, 'work_orders') <> 1 OR pg_temp.count_as(u3, 'work_orders') <> 1 THEN

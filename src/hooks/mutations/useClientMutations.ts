@@ -4,6 +4,7 @@ import { rpcUntyped } from "@/lib/rpcUntyped";
 import { toast } from "sonner";
 import { createMutationErrorHandler, handleError, ErrorCode } from "@/lib/error-handler";
 import i18n from "@/i18n";
+import { clientDeletionCode } from "@/lib/clientDeletion";
 
 // 1028-211: NIT y razón social ya no son únicos (ETL retiró clients_unique_tax_id_key y
 // clients_client_legal_name_unique), así que no hay 23505 de cliente que traducir. Cualquier otro
@@ -92,18 +93,43 @@ export function useUpdateClient() {
   });
 }
 
+// Eliminar clientes (docs/plan-eliminar-cliente-consolidado.md): por la RPC delete_client, que valida la matriz
+// (admin siempre; el creador solo su cliente Inactivo y sin encargos), borra en cascada los encargos en borrador,
+// cancelados o rechazados sin historial (solo admin), registra la eliminación y limpia los avisos de activación.
+// El DELETE directo sobre clients ya no borra nada (política USING (false)).
+//
+// Éxito solo si la RPC devuelve el mismo id: un null u otro id no cuenta. Sin reintento automático.
+// Los rechazos con código (encargos, hijos, permiso...) no van a un toast: ClientDeleteButton los muestra dentro de la
+// confirmación, que queda abierta. Cualquier otro error va al manejador genérico.
 export function useDeleteClient() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (id: string) => {
-      const { error } = await supabase.from("clients").delete().eq("client_id", id);
+    // expectedEngagementIds: los encargos que la confirmación mostró (todos los de la vista previa). Si en el servidor
+    // ya no son esos, delete_client rechaza con CLIENT_DELETION_CHANGED y no borra nada.
+    mutationFn: async ({ clientId, expectedEngagementIds }: { clientId: string; expectedEngagementIds: string[] }) => {
+      const { data, error } = await rpcUntyped<string>("delete_client", {
+        p_client_id: clientId,
+        p_expected_engagement_ids: expectedEngagementIds,
+      });
       if (error) throw error;
+      if (data !== clientId) throw new Error("CLIENT_DELETE_UNCONFIRMED: la eliminación no se confirmó");
+      return data;
     },
+    retry: false,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["clients"] });
+      queryClient.invalidateQueries({ queryKey: ["clients_full"] });
+      queryClient.invalidateQueries({ queryKey: ["client_deletion_preview"] });
+      queryClient.invalidateQueries({ queryKey: ["notifications"] });
+      // Los encargos y OT que cayeron en cascada.
+      queryClient.invalidateQueries({ queryKey: ["engagements"] });
+      queryClient.invalidateQueries({ queryKey: ["work_orders"] });
       toast.success(i18n.t("messages.deleteSuccess", { entity: i18n.t("entities.client") }));
     },
-    onError: createMutationErrorHandler("deleting client"),
+    onError: (error: Error) => {
+      if (clientDeletionCode(error?.message)) return;
+      createMutationErrorHandler("deleting client")(error);
+    },
   });
 }
 

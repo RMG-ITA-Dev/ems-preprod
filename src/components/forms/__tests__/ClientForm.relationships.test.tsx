@@ -35,7 +35,6 @@ vi.mock("@/hooks/useEmsData", () => ({
 
 const mutateAsync = vi.fn();
 vi.mock("@/hooks/mutations", () => ({
-  useDeleteClient: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useSaveClientWithContacts: () => ({ mutateAsync, isPending: false }),
 }));
 

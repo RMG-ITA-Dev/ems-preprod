@@ -60,6 +60,10 @@ vi.mock("@/components/clients/ClientEngagementsTable", () => ({
 vi.mock("@/components/clients/ClientActivationButton", () => ({
   ClientActivationButton: () => null,
 }));
+// Eliminar clientes: el botón tiene sus propios tests (ClientDeleteButton.test.tsx y ClientEdit.delete.test.tsx).
+vi.mock("@/components/clients/ClientDeleteButton", () => ({
+  ClientDeleteButton: () => null,
+}));
 
 // El doble del formulario expone lo unico que importa aca: si lo recibio o no, y en que modo
 // habria quedado. Montar el ClientForm real arrastraria supabase y los catalogos.

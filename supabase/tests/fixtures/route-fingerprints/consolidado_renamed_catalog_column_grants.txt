@@ -1798,6 +1798,78 @@
  service_role  | public       | client_contacts                                | updated_at                       | REFERENCES
  service_role  | public       | client_contacts                                | updated_at                       | SELECT
  service_role  | public       | client_contacts                                | updated_at                       | UPDATE
+ authenticated | public       | client_deletions                               | client_created_at                | SELECT
+ postgres      | public       | client_deletions                               | client_created_at                | INSERT
+ postgres      | public       | client_deletions                               | client_created_at                | REFERENCES
+ postgres      | public       | client_deletions                               | client_created_at                | SELECT
+ postgres      | public       | client_deletions                               | client_created_at                | UPDATE
+ service_role  | public       | client_deletions                               | client_created_at                | SELECT
+ authenticated | public       | client_deletions                               | client_id                        | SELECT
+ postgres      | public       | client_deletions                               | client_id                        | INSERT
+ postgres      | public       | client_deletions                               | client_id                        | REFERENCES
+ postgres      | public       | client_deletions                               | client_id                        | SELECT
+ postgres      | public       | client_deletions                               | client_id                        | UPDATE
+ service_role  | public       | client_deletions                               | client_id                        | SELECT
+ authenticated | public       | client_deletions                               | client_legal_name                | SELECT
+ postgres      | public       | client_deletions                               | client_legal_name                | INSERT
+ postgres      | public       | client_deletions                               | client_legal_name                | REFERENCES
+ postgres      | public       | client_deletions                               | client_legal_name                | SELECT
+ postgres      | public       | client_deletions                               | client_legal_name                | UPDATE
+ service_role  | public       | client_deletions                               | client_legal_name                | SELECT
+ authenticated | public       | client_deletions                               | created_by_name                  | SELECT
+ postgres      | public       | client_deletions                               | created_by_name                  | INSERT
+ postgres      | public       | client_deletions                               | created_by_name                  | REFERENCES
+ postgres      | public       | client_deletions                               | created_by_name                  | SELECT
+ postgres      | public       | client_deletions                               | created_by_name                  | UPDATE
+ service_role  | public       | client_deletions                               | created_by_name                  | SELECT
+ authenticated | public       | client_deletions                               | created_by_staff_id              | SELECT
+ postgres      | public       | client_deletions                               | created_by_staff_id              | INSERT
+ postgres      | public       | client_deletions                               | created_by_staff_id              | REFERENCES
+ postgres      | public       | client_deletions                               | created_by_staff_id              | SELECT
+ postgres      | public       | client_deletions                               | created_by_staff_id              | UPDATE
+ service_role  | public       | client_deletions                               | created_by_staff_id              | SELECT
+ authenticated | public       | client_deletions                               | deleted_at                       | SELECT
+ postgres      | public       | client_deletions                               | deleted_at                       | INSERT
+ postgres      | public       | client_deletions                               | deleted_at                       | REFERENCES
+ postgres      | public       | client_deletions                               | deleted_at                       | SELECT
+ postgres      | public       | client_deletions                               | deleted_at                       | UPDATE
+ service_role  | public       | client_deletions                               | deleted_at                       | SELECT
+ authenticated | public       | client_deletions                               | deleted_by_email                 | SELECT
+ postgres      | public       | client_deletions                               | deleted_by_email                 | INSERT
+ postgres      | public       | client_deletions                               | deleted_by_email                 | REFERENCES
+ postgres      | public       | client_deletions                               | deleted_by_email                 | SELECT
+ postgres      | public       | client_deletions                               | deleted_by_email                 | UPDATE
+ service_role  | public       | client_deletions                               | deleted_by_email                 | SELECT
+ authenticated | public       | client_deletions                               | deleted_by_name                  | SELECT
+ postgres      | public       | client_deletions                               | deleted_by_name                  | INSERT
+ postgres      | public       | client_deletions                               | deleted_by_name                  | REFERENCES
+ postgres      | public       | client_deletions                               | deleted_by_name                  | SELECT
+ postgres      | public       | client_deletions                               | deleted_by_name                  | UPDATE
+ service_role  | public       | client_deletions                               | deleted_by_name                  | SELECT
+ authenticated | public       | client_deletions                               | deleted_by_staff_id              | SELECT
+ postgres      | public       | client_deletions                               | deleted_by_staff_id              | INSERT
+ postgres      | public       | client_deletions                               | deleted_by_staff_id              | REFERENCES
+ postgres      | public       | client_deletions                               | deleted_by_staff_id              | SELECT
+ postgres      | public       | client_deletions                               | deleted_by_staff_id              | UPDATE
+ service_role  | public       | client_deletions                               | deleted_by_staff_id              | SELECT
+ authenticated | public       | client_deletions                               | deleted_engagements              | SELECT
+ postgres      | public       | client_deletions                               | deleted_engagements              | INSERT
+ postgres      | public       | client_deletions                               | deleted_engagements              | REFERENCES
+ postgres      | public       | client_deletions                               | deleted_engagements              | SELECT
+ postgres      | public       | client_deletions                               | deleted_engagements              | UPDATE
+ service_role  | public       | client_deletions                               | deleted_engagements              | SELECT
+ authenticated | public       | client_deletions                               | deletion_id                      | SELECT
+ postgres      | public       | client_deletions                               | deletion_id                      | INSERT
+ postgres      | public       | client_deletions                               | deletion_id                      | REFERENCES
+ postgres      | public       | client_deletions                               | deletion_id                      | SELECT
+ postgres      | public       | client_deletions                               | deletion_id                      | UPDATE
+ service_role  | public       | client_deletions                               | deletion_id                      | SELECT
+ authenticated | public       | client_deletions                               | tax_id                           | SELECT
+ postgres      | public       | client_deletions                               | tax_id                           | INSERT
+ postgres      | public       | client_deletions                               | tax_id                           | REFERENCES
+ postgres      | public       | client_deletions                               | tax_id                           | SELECT
+ postgres      | public       | client_deletions                               | tax_id                           | UPDATE
+ service_role  | public       | client_deletions                               | tax_id                           | SELECT
  authenticated | public       | clients                                        | activated_at                     | INSERT
  authenticated | public       | clients                                        | activated_at                     | SELECT
  authenticated | public       | clients                                        | activated_at                     | UPDATE
@@ -8943,5 +9015,5 @@
  anon          | storage      | vector_indexes                                 | updated_at                       | SELECT
  authenticated | storage      | vector_indexes                                 | updated_at                       | SELECT
  service_role  | storage      | vector_indexes                                 | updated_at                       | SELECT
-(8943 rows)
+(9015 rows)
 

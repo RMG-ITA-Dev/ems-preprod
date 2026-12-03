@@ -792,6 +792,8 @@
     "activatedOn": "Activated on {{date}}",
     "deactivatedBy": "Deactivated by {{name}} on {{date}}",
     "deactivatedOn": "Deactivated on {{date}}",
+    "createdBy": "Created by {{name}} on {{date}}",
+    "createdOn": "Created on {{date}}",
     "readOnlyNotice": "Only an administrator can edit the client record.",
     "readOnlyActivateHint": "You can activate it with the button above.",
     "activate": "Activate client",
@@ -845,8 +847,37 @@
     "selectIndustry": "Select an industry",
     "clientEngagements": "Client Engagements",
     "noEngagements": "No engagements for this client",
-    "cannotDeleteTooltip": "To delete this client, all associated engagements must be deleted first.",
-    "cannotDelete": "Cannot delete this client",
+    "delete": {
+      "button": "Delete client",
+      "confirmTitle": "Delete this client?",
+      "confirmDescription": "{{name}} will be deleted along with its contacts. This action cannot be undone.",
+      "confirm": "Delete",
+      "cascadeIntro_one": "This engagement will also be deleted, with its work order, payment plan and assignments:",
+      "cascadeIntro_other": "These {{count}} engagements will also be deleted, with their work orders, payment plans and assignments:",
+      "unsavedChanges": "This record has unsaved changes. They will be lost when the client is deleted.",
+      "previewError": "We could not check whether this client can be deleted. Please reload the page.",
+      "class": {
+        "draft": "Draft",
+        "cancelled": "Cancelled",
+        "rejected": "Rejected"
+      },
+      "blockReason": {
+        "state": "is not draft, cancelled or rejected",
+        "hours": "has logged hours",
+        "funds": "has fund requests",
+        "collections": "has invoiced installments or expenses to reimburse"
+      },
+      "errors": {
+        "CLIENT_HAS_BLOCKING_ENGAGEMENTS": "Cannot delete: these engagements cannot be deleted with the client: {{codes}}.",
+        "CLIENT_HAS_ENGAGEMENTS": "Cannot delete: the client has engagements. Only an administrator can delete it.",
+        "CLIENT_HAS_CHILDREN": "Another client depends on this one. Remove the relationship in that client first.",
+        "CLIENT_DELETION_CHANGED": "The client's engagements changed since you opened the confirmation. Review the updated list and confirm again.",
+        "CLIENT_DELETE_FORBIDDEN": "You do not have permission to delete this client.",
+        "CLIENT_NOT_FOUND": "The client does not exist or is not available.",
+        "CLIENT_PAYLOAD_INVALID": "The request could not be processed. Please reload the page.",
+        "generic": "The client could not be deleted. Please try again."
+      }
+    },
     "relation": {
       "title": "Related client",
       "parent": "Related client",

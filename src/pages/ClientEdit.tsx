@@ -2,13 +2,14 @@ import { useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
-import { AlertCircle, History } from "lucide-react";
+import { AlertCircle, History, UserPlus } from "lucide-react";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { ClientForm } from "@/components/forms/ClientForm";
 import { ClientEngagementsTable } from "@/components/clients/ClientEngagementsTable";
 import { ClientActivationButton } from "@/components/clients/ClientActivationButton";
+import { ClientDeleteButton } from "@/components/clients/ClientDeleteButton";
 import { Badge } from "@/components/ui/badge";
-import { clientActivationInfo } from "@/lib/clientActivation";
+import { clientActivationInfo, clientCreationInfo } from "@/lib/clientActivation";
 import { useClientsFull } from "@/hooks/useEmsData";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -28,6 +29,8 @@ const ClientEdit = () => {
   const { data: clients, isLoading, isError, refetch } = useClientsFull();
   const [isDirty, setIsDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  // Eliminar clientes: mientras se elimina no se guarda, ni se activa, ni se cancela.
+  const [deleting, setDeleting] = useState(false);
   // Mismo criterio que ClientForm: sin client.update la ficha es de solo lectura y no hay Guardar.
   const { can } = useAuthorization();
   const canSave = can("client.update");
@@ -36,6 +39,8 @@ const ClientEdit = () => {
   const client = clients?.find((c) => c.client_id === id);
   // 1028-211: quién activó o desactivó el cliente por última vez, y cuándo.
   const activationInfo = client ? clientActivationInfo(client) : null;
+  // Eliminar clientes: quién creó el cliente y cuándo.
+  const creationInfo = client ? clientCreationInfo(client) : null;
   const statusBadge = client?.is_active
     ? { label: t("status.active"), className: "bg-success/10 text-success border-success/20" }
     : client?.deactivated_at
@@ -48,6 +53,13 @@ const ClientEdit = () => {
   };
 
   const handleSaveSuccess = () => {
+    allowNextNavigation();
+    navigate("/clients");
+  };
+
+  // Eliminar clientes: solo después de que el servidor confirmó. El bloqueo de salida (locked: true) se libera aquí,
+  // no antes de llamar a la RPC ni si falla: la ficha borrada no debe pedir confirmación para salir.
+  const handleDeleteSuccess = () => {
     allowNextNavigation();
     navigate("/clients");
   };
@@ -138,6 +150,12 @@ const ClientEdit = () => {
                 {statusBadge.label}
               </Badge>
             </div>
+            {creationInfo && (
+              <p className="flex items-center gap-1 text-xs text-muted-foreground">
+                <UserPlus className="h-3 w-3 shrink-0" aria-hidden="true" />
+                {t(creationInfo.key, creationInfo.params)}
+              </p>
+            )}
             {activationInfo && (
               <p className="flex items-center gap-1 text-xs text-muted-foreground">
                 <History className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -145,13 +163,29 @@ const ClientEdit = () => {
               </p>
             )}
           </div>
-          {/* Dos grupos: la acción sobre el registro (Activar/Desactivar) y las del formulario (Cancelar/Guardar),
-              separados por una línea vertical para que no se lean como un mismo bloque. */}
+          {/* Dos grupos: las acciones sobre el registro (Eliminar, Activar/Desactivar) y las del formulario
+              (Cancelar/Guardar), separados por una línea vertical para que no se lean como un mismo bloque. */}
           <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:gap-3">
-            <ClientActivationButton clientId={client.client_id} isActive={!!client.is_active} />
+            <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center">
+              <ClientDeleteButton
+                client={client}
+                isDirty={isDirty}
+                disabled={saving}
+                onDeletingChange={setDeleting}
+                onDeleted={handleDeleteSuccess}
+              />
+              <ClientActivationButton clientId={client.client_id} isActive={!!client.is_active} disabled={deleting} />
+            </div>
             <span aria-hidden="true" className="hidden h-6 w-px bg-border sm:block" />
             <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center">
-            <Button type="button" variant="cancel" size="sm" className="min-h-[44px] sm:min-h-0" onClick={handleCancel}>
+            <Button
+              type="button"
+              variant="cancel"
+              size="sm"
+              className="min-h-[44px] sm:min-h-0"
+              onClick={handleCancel}
+              disabled={deleting}
+            >
               {t("common.cancel")}
             </Button>
             {canSave && (
@@ -161,6 +195,7 @@ const ClientEdit = () => {
                 size="sm"
                 className="min-h-[44px] sm:min-h-0"
                 loading={saving}
+                disabled={deleting}
               >
                 {t("common.saveChanges")}
               </LoadingButton>

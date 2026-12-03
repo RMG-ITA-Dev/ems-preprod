@@ -1,6 +1,6 @@
 // 1028-211: texto de trazabilidad de la activación en la ficha del cliente.
 import { describe, it, expect } from "vitest";
-import { clientActivationInfo } from "@/lib/clientActivation";
+import { clientActivationInfo, clientCreationInfo } from "@/lib/clientActivation";
 
 const ana = { first_name: "Ana", last_name: "Pérez" };
 
@@ -33,5 +33,27 @@ describe("clientActivationInfo", () => {
   it("sin datos registrados (pendiente, o anterior a 1028-211): nada", () => {
     expect(clientActivationInfo({ is_active: false })).toBeNull();
     expect(clientActivationInfo({ is_active: true, activated_at: null })).toBeNull();
+  });
+});
+
+// Eliminar clientes: línea "Creado por" de la ficha.
+describe("clientCreationInfo", () => {
+  it("con nombre: quién y cuándo lo creó", () => {
+    expect(clientCreationInfo({ created_at: "2026-11-06T15:00:00Z", created_by: ana })).toEqual({
+      key: "client.createdBy",
+      params: { name: "Ana Pérez", date: "06/11/2026" },
+    });
+  });
+
+  it("sin nombre (ETL o staff que no se ve): solo la fecha", () => {
+    expect(clientCreationInfo({ created_at: "2026-11-06T15:00:00Z", created_by: null })).toEqual({
+      key: "client.createdOn",
+      params: { date: "06/11/2026" },
+    });
+  });
+
+  it("sin fecha: no se muestra", () => {
+    expect(clientCreationInfo({ created_at: null, created_by: ana })).toBeNull();
+    expect(clientCreationInfo({})).toBeNull();
   });
 });
