@@ -56,6 +56,8 @@ export function ClientDeleteButton({ client, isDirty, disabled, onDeletingChange
   const deleteClient = useDeleteClient();
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // El rechazo fue CLIENT_DELETION_CHANGED: si la vista previa nueva bloquea, su motivo reemplaza al aviso.
+  const [changed, setChanged] = useState(false);
 
   // Mientras se resuelve quién es el usuario no se muestra nada: el admin no depende del staff, el creador sí.
   if (roleKey !== "admin" && staffLoading) return null;
@@ -92,6 +94,7 @@ export function ClientDeleteButton({ client, isDirty, disabled, onDeletingChange
   const handleConfirm = async () => {
     if (!confirmable) return;
     setError(null);
+    setChanged(false);
     onDeletingChange?.(true);
     try {
       await deleteClient.mutateAsync({
@@ -106,7 +109,10 @@ export function ClientDeleteButton({ client, isDirty, disabled, onDeletingChange
       onDeletingChange?.(false);
       const e = err as { message?: string; details?: string | null };
       const code = clientDeletionCode(e?.message);
-      if (code === "CLIENT_DELETION_CHANGED") refreshPreview();
+      if (code === "CLIENT_DELETION_CHANGED") {
+        setChanged(true);
+        refreshPreview();
+      }
       setError(code ? codeMessage(code, blockedEngagementsFromError(e)) : t("client.delete.errors.generic"));
     }
   };
@@ -121,6 +127,7 @@ export function ClientDeleteButton({ client, isDirty, disabled, onDeletingChange
       aria-describedby={blockedHint ? "client-delete-hint" : undefined}
       onClick={() => {
         setError(null);
+        setChanged(false);
         setOpen(true);
         refreshPreview();
       }}
@@ -185,13 +192,14 @@ export function ClientDeleteButton({ client, isDirty, disabled, onDeletingChange
           )}
 
           {/* La vista previa recién pedida dice que ya no se puede: el motivo va dentro de la confirmación. */}
-          {!error && blockedHint && (
+          {/* Tras CLIENT_DELETION_CHANGED, el motivo nuevo reemplaza al aviso "confirme de nuevo", que ya no se puede seguir. */}
+          {blockedHint && (!error || changed) && (
             <Alert variant="destructive" role="alert">
               <AlertDescription>{blockedHint}</AlertDescription>
             </Alert>
           )}
 
-          {error && (
+          {error && !(changed && blockedHint) && (
             <Alert variant="destructive" role="alert">
               <AlertDescription>{error}</AlertDescription>
             </Alert>

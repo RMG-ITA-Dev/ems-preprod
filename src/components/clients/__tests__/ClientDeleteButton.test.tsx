@@ -287,6 +287,30 @@ describe("ClientDeleteButton — confirmación", () => {
     expect(onDeleted).not.toHaveBeenCalled();
   });
 
+  it("si tras el cambio la vista previa nueva bloquea, muestra ese motivo en lugar del aviso", async () => {
+    const user = userEvent.setup();
+    mutateAsync.mockRejectedValue({ message: "CLIENT_DELETION_CHANGED: cambiaron", details: null });
+    const { rerender } = render(<ClientDeleteButton client={activeClient} onDeleted={vi.fn()} />);
+    await user.click(button());
+    await user.click(screen.getByRole("button", { name: "client.delete.confirm" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("client.delete.errors.CLIENT_DELETION_CHANGED");
+
+    preview = {
+      isSuccess: true,
+      data: {
+        can_delete: false,
+        reason: "CLIENT_HAS_BLOCKING_ENGAGEMENTS",
+        engagements: [{ engagement_id: "e9", engagement_code: "2027.9", engagement_name: "Z", class: "blocked", reason: "state" }],
+      },
+    };
+    rerender(<ClientDeleteButton client={activeClient} onDeleted={vi.fn()} />);
+    const alerts = screen.getAllByRole("alert");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toHaveTextContent("2027.9 (client.delete.blockReason.state)");
+    expect(alerts[0]).not.toHaveTextContent("CLIENT_DELETION_CHANGED");
+    expect(screen.getByRole("button", { name: "client.delete.confirm" })).toBeDisabled();
+  });
+
   it("un error sin código muestra el mensaje genérico", async () => {
     const user = userEvent.setup();
     mutateAsync.mockRejectedValue(new Error("network error"));
