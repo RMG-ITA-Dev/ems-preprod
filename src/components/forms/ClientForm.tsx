@@ -24,31 +24,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-} from "@/components/ui/alert-dialog";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
 import { ClientFull, useIndustries } from "@/hooks/useEmsData";
-import { useDeleteClient, useSaveClientWithContacts } from "@/hooks/mutations";
+import { useSaveClientWithContacts } from "@/hooks/mutations";
 import { useAuthorization } from "@/hooks/useAuthorization";
-import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
-import { Info, Trash2 } from "lucide-react";
+import { Info } from "lucide-react";
 import { useNavigate } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
 import { useClientContacts, type ClientContact } from "@/hooks/useClientContacts";
 import { ClientContactsSection } from "@/components/clients/ClientContactsSection";
 import { ClientRelationshipSection } from "@/components/clients/ClientRelationshipSection";
@@ -200,22 +181,6 @@ export function ClientForm({
   // Los retirados no son parte del formulario: no viajan al guardar (la RPC los deja inactivos por no venir).
   // Reactivar uno lo devuelve a `contacts`, con su contact_id.
   const [retiredContacts, setRetiredContacts] = useState<ContactDraft[]>([]);
-  const deleteMutation = useDeleteClient();
-
-  const { data: engagementCount } = useQuery({
-    queryKey: ['client-engagement-count', client?.client_id],
-    queryFn: async () => {
-      const { count } = await supabase
-        .from('engagements')
-        .select('engagement_id', { count: 'exact', head: true })
-        .eq('client_id', client!.client_id);
-      return count || 0;
-    },
-    enabled: isEdit && !!client?.client_id,
-  });
-
-  const hasEngagements = isEdit && (engagementCount || 0) > 0;
-
   const schema = useMemo(() => buildFormSchema(t), [t]);
   const form = useForm<FormData>({
     resolver: zodResolver(schema),
@@ -328,30 +293,6 @@ export function ClientForm({
     } catch {
       return; // el toast lo pone la mutación; la ficha no quedó grabada a medias
     }
-    if (onSaveSuccess) {
-      onSaveSuccess();
-    } else {
-      navigate("/clients");
-    }
-  };
-
-  const handleDelete = async () => {
-    if (!client) return;
-
-    // Safety pre-check
-    const { count } = await supabase
-      .from('engagements')
-      .select('engagement_id', { count: 'exact', head: true })
-      .eq('client_id', client.client_id);
-
-    if (count && count > 0) {
-      toast.error(t("client.cannotDelete"), {
-        description: t("client.cannotDeleteTooltip"),
-      });
-      return;
-    }
-
-    await deleteMutation.mutateAsync(client.client_id);
     if (onSaveSuccess) {
       onSaveSuccess();
     } else {
@@ -553,47 +494,6 @@ export function ClientForm({
         <h1 className="text-lg font-semibold">
           {isEdit ? t("client.editClient") : t("client.newClient")}
         </h1>
-        {isEdit && hasEngagements && (
-          <TooltipProvider>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span>
-                  <Button variant="destructive" disabled>
-                    <Trash2 className="h-4 w-4 mr-2" />
-                    {t("common.delete")}
-                  </Button>
-                </span>
-              </TooltipTrigger>
-              <TooltipContent>
-                <p>{t("client.cannotDeleteTooltip")}</p>
-              </TooltipContent>
-            </Tooltip>
-          </TooltipProvider>
-        )}
-        {isEdit && !hasEngagements && (
-          <AlertDialog>
-            <AlertDialogTrigger asChild>
-              <Button variant="destructive">
-                <Trash2 className="h-4 w-4 mr-2" />
-                {t("common.delete")}
-              </Button>
-            </AlertDialogTrigger>
-            <AlertDialogContent>
-              <AlertDialogHeader>
-                <AlertDialogTitle>{t("client.deleteClient")}</AlertDialogTitle>
-                <AlertDialogDescription>
-                  {t("common.confirmDelete", { name: client?.client_legal_name })} {t("common.deleteWarning")}
-                </AlertDialogDescription>
-              </AlertDialogHeader>
-              <AlertDialogFooter>
-                <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
-                <AlertDialogAction onClick={handleDelete} className="bg-destructive/70 text-destructive-foreground hover:bg-destructive">
-                  {t("common.delete")}
-                </AlertDialogAction>
-              </AlertDialogFooter>
-            </AlertDialogContent>
-          </AlertDialog>
-        )}
       </div>
 
       <div className="bg-card rounded-xl border border-border p-6">

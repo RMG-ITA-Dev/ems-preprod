@@ -578,6 +578,9 @@ assert_suite supabase/tests/rls-1028-213-work-order-scope.sql 'WO SCOPE 1028-213
 assert_suite supabase/tests/rls-1028-211-client-activation.sql 'CLIENT ACTIVATION 1028-211: ALL CHECKS PASSED'
 # 1116-237: cliente relacionado (par, ciclos, permisos) y contactos (retirar, reactivar, rollback) desde la ficha.
 assert_suite supabase/tests/rpc-1116-237-client-relations.sql 'CLIENT RELATIONS 1116-237: ALL CHECKS PASSED'
+# Eliminar clientes (docs/plan-eliminar-cliente-consolidado.md): matriz admin/creador, cascada de encargos en borrador,
+# cancelados y rechazados sin historial, vista previa, registro, avisos, atomicidad y ACL.
+assert_suite supabase/tests/rls-client-deletion.sql 'CLIENT DELETION: ALL CHECKS PASSED'
 # 1113-235: en encargos de cliente de Auditoría la actividad depende del rol del dueño de la hora (time_entries y
 # timer_entries); históricos editables, admin todas, otras prácticas sin cambio.
 assert_suite supabase/tests/rpc-1113-235-audit-activity-role.sql '1113-235 AUDIT ACTIVITY ROLE: ALL CHECKS PASSED'

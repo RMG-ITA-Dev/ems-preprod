@@ -22,7 +22,7 @@ import { supabase } from "@/integrations/supabase/client";
  */
 export interface RpcResult<T = unknown> {
   data: T;
-  error: { message?: string; code?: string } | null;
+  error: { message?: string; code?: string; details?: string | null } | null;
 }
 
 export function rpcUntyped<T = unknown>(

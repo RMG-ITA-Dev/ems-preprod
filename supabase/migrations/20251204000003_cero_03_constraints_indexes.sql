@@ -600,6 +600,15 @@ ALTER TABLE ONLY public.client_contacts
 
 --
 --
+-- Name: client_deletions client_deletions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.client_deletions
+    ADD CONSTRAINT client_deletions_pkey PRIMARY KEY (deletion_id);
+
+
+--
+--
 -- Name: idx_client_contacts_client; Type: INDEX; Schema: public; Owner: -
 --
 

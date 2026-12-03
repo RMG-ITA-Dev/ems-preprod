@@ -20,12 +20,14 @@ interface ClientActivationButtonProps {
   isActive: boolean;
   /** `compact`: botón chico para la fila de la lista (solo activa). */
   variant?: "full" | "compact";
+  /** La ficha está eliminando el cliente: no se activa ni desactiva a la vez. */
+  disabled?: boolean;
 }
 
 // 1028-211: activar o desactivar un cliente, con confirmación. Activar: client.activate (Cobranzas,
 // Gerente de Contabilidad y admin). Desactivar: solo admin. La RPC set_client_active lo vuelve a exigir. No depende de
 // client.update: quien activa no necesariamente puede editar la ficha.
-export function ClientActivationButton({ clientId, isActive, variant = "full" }: ClientActivationButtonProps) {
+export function ClientActivationButton({ clientId, isActive, variant = "full", disabled = false }: ClientActivationButtonProps) {
   const { t } = useTranslation();
   const { can, roleKey } = useAuthorization();
   const setActive = useSetClientActive();
@@ -57,7 +59,7 @@ export function ClientActivationButton({ clientId, isActive, variant = "full" }:
               ? undefined
               : "min-h-[44px] border-destructive/60 text-destructive hover:border-destructive hover:bg-destructive/10 hover:text-destructive sm:min-h-0"
           }
-          disabled={setActive.isPending}
+          disabled={setActive.isPending || disabled}
           // En la lista la fila entera navega a la ficha: el clic del botón no debe llegar a ella.
           onClick={(event) => event.stopPropagation()}
         >
