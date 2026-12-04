@@ -3112,7 +3112,11 @@
       "notesPlaceholderRequired": "Detalle el motivo (obligatorio)...",
       "notesPlaceholderOptional": "Nota opcional para el solicitante...",
       "disburseExpired": "La fecha fin de esta solicitud ({{date}}) ya venció. Elige un mes nuevo para que el solicitante tenga plazo para rendir.",
-      "newMonth": "Mes nuevo"
+      "newMonth": "Mes nuevo",
+      "disburseShortWindow_one": "Queda {{count}} día para que el solicitante rinda (fecha fin {{date}}).",
+      "disburseShortWindow_other": "Quedan {{count}} días para que el solicitante rinda (fecha fin {{date}}).",
+      "disburseShortWindowToday": "Hoy ({{date}}) es el último día para que el solicitante rinda.",
+      "disburseMoveMonth": "Pasar la solicitud a {{month}} (fecha fin {{date}}). Los gastos del mes original se siguen aceptando."
     },
     "confirmDelete": {
       "title": "¿Eliminar solicitud?",
@@ -3436,6 +3440,7 @@
       "resentToAccountingSuccess": "Gasto reenviado a Contabilidad",
       "rejectedByAccountingSuccess": "Gasto rechazado"
     },
+    "dateMinHint": "La Fecha (Del) debe ser igual o posterior al <b>{{min}}</b>.",
     "errors": {
       "workOrderRequired": "Debe seleccionar una OT",
       "dateRequired": "Debe indicar la fecha del gasto",
@@ -3445,11 +3450,14 @@
       "noInvoiceNotesRequired": "Indique qué respaldo falta antes de devolver",
       "attachmentRequired": "Adjunte el respaldo antes de reenviar",
       "notPermittedOrChanged": "No se aplicó el cambio: no tiene permiso o el gasto ya cambió de estado",
-      "dateOutOfRange": "La fecha del gasto no puede ser anterior al {{min}} (día del desembolso).",
+      "dateOutOfRange": "La fecha del gasto no puede ser anterior al {{min}}.",
       "reviewNotesRequired": "Escribe el motivo."
     },
     "window": {
-      "open": "Tienes hasta el {{date}} para registrar y enviar tus gastos.",
+      "open": "Tienes hasta el <b>{{date}}</b> para registrar y enviar tus gastos.",
+      "daysLeft_one": "Queda {{count}} día.",
+      "daysLeft_other": "Quedan {{count}} días.",
+      "lastDay": "Hoy es el último día.",
       "closed": "El plazo para registrar y enviar gastos venció el {{date}}."
     },
     "autoApproved": {

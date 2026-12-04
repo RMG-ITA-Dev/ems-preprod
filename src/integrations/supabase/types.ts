@@ -1419,6 +1419,7 @@ export type Database = {
           disbursed_at: string | null
           disbursed_by_staff_id: string | null
           expense_period_month: string
+          expense_start_month: string | null
           fund_request_id: string
           manager_decided_at: string | null
           manager_notes: string | null
@@ -1458,6 +1459,7 @@ export type Database = {
           disbursed_at?: string | null
           disbursed_by_staff_id?: string | null
           expense_period_month?: string
+          expense_start_month?: string | null
           fund_request_id?: string
           manager_decided_at?: string | null
           manager_notes?: string | null
@@ -1497,6 +1499,7 @@ export type Database = {
           disbursed_at?: string | null
           disbursed_by_staff_id?: string | null
           expense_period_month?: string
+          expense_start_month?: string | null
           fund_request_id?: string
           manager_decided_at?: string | null
           manager_notes?: string | null

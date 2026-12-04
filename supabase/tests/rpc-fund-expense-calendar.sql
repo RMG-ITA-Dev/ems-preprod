@@ -7,8 +7,9 @@
 -- fin de revisión 05/12/2026. Desembolso: 10/11/2026.
 --
 -- Under test:
---   1. Ventana del solicitante: fecha del gasto entre el día del desembolso y hoy; nada después
---      de la fecha fin (registrar, editar, enviar, reenviar). Varios lotes.
+--   1. Ventana del solicitante: fecha del gasto desde el 1.º del mes original de la solicitud
+--      (aunque sea antes del desembolso); nada después de la fecha fin (registrar, editar,
+--      enviar, reenviar). Varios lotes.
 --   2. Devolución de Contabilidad con edición completa; devolver solo hasta la fecha fin,
 --      rechazar solo después; nada después del día 5.
 --   3. Gerente: no decide después de la fecha fin.
@@ -17,7 +18,8 @@
 --      actor NULL (Sistema).
 --   5. Liquidación: vencido y rechazado (después de la fecha fin) no bloquean ni cuentan.
 --   6. Desembolso con fecha fin vencida exige un mes nuevo válido; mes de la solicitud: el
---      actual o hasta 5 más adelante.
+--      actual o hasta 5 más adelante. Al cambiar de mes guarda el mes original
+--      (expense_start_month); nadie más lo fija.
 --
 -- Success output ends with "FUND EXPENSE CALENDAR: ALL CHECKS PASSED (rolled back)".
 
@@ -82,11 +84,15 @@ VALUES
   ('f7d00000-0000-4000-8000-000000000001', '57d00000-0000-4000-8000-000000000001', 1000, 'BOB',
    'fondos_entregados', '2026-11-01', 1000, '2026-11-10 15:20:00-04'),
   ('f7d00000-0000-4000-8000-000000000002', '57d00000-0000-4000-8000-000000000001', 300, 'BOB',
-   'aprobado_gerente', '2026-10-01', 0, NULL);
+   'aprobado_gerente', '2026-10-01', 0, NULL),
+  -- f..3: mes elegido futuro (diciembre), desembolsada el 10/11: el anticipo vale desde el 10/11.
+  ('f7d00000-0000-4000-8000-000000000003', '57d00000-0000-4000-8000-000000000001', 200, 'BOB',
+   'fondos_entregados', '2026-12-01', 200, '2026-11-10 15:20:00-04');
 
 INSERT INTO public.fund_request_work_orders (fund_request_id, wo_id, allocated_amount, approval_status)
 VALUES ('f7d00000-0000-4000-8000-000000000001', 'd7d00000-0000-4000-8000-000000000001', 1000, 'aprobado'),
-       ('f7d00000-0000-4000-8000-000000000002', 'd7d00000-0000-4000-8000-000000000001', 300, 'aprobado');
+       ('f7d00000-0000-4000-8000-000000000002', 'd7d00000-0000-4000-8000-000000000001', 300, 'aprobado'),
+       ('f7d00000-0000-4000-8000-000000000003', 'd7d00000-0000-4000-8000-000000000001', 200, 'aprobado');
 
 CREATE FUNCTION pg_temp.as_user(p_n int) RETURNS void
 LANGUAGE sql AS $$
@@ -148,9 +154,13 @@ BEGIN
   PERFORM pg_temp.on_day('2026-11-15');
   PERFORM pg_temp.as_user(1);
 
-  PERFORM pg_temp.expect_err('gasto anterior al desembolso',
-    pg_temp.add_expense('b7d00000-0000-4000-8000-0000000000f1', '2026-11-09'),
-    '%no puede ser anterior al 2026-11-10%');
+  PERFORM pg_temp.expect_err('gasto anterior al mes de la solicitud',
+    pg_temp.add_expense('b7d00000-0000-4000-8000-0000000000f1', '2026-10-31'),
+    '%no puede ser anterior al 2026-11-01%');
+  -- Antes del desembolso (10/11) pero dentro del mes: reembolso de lo gastado con dinero propio.
+  PERFORM pg_temp.expect_ok('gasto anterior al desembolso dentro del mes',
+    pg_temp.add_expense('b7d00000-0000-4000-8000-0000000000f1', '2026-11-01'));
+  DELETE FROM public.fund_request_expenses WHERE fre_id = 'b7d00000-0000-4000-8000-0000000000f1';
   -- "Del" no tiene tope: un gasto con fecha futura (incluso después de la fecha fin) vale.
   PERFORM pg_temp.expect_ok('gasto con fecha futura',
     pg_temp.add_expense('b7d00000-0000-4000-8000-0000000000f2', '2026-12-20'));
@@ -164,7 +174,20 @@ BEGIN
   DELETE FROM public.fund_request_expenses WHERE fre_id = 'b7d00000-0000-4000-8000-0000000000f3';
   PERFORM pg_temp.expect_ok('gasto del día del desembolso',
     pg_temp.add_expense('b7d00000-0000-4000-8000-000000000001', '2026-11-10'));
-  RAISE NOTICE 'PASS — la fecha del gasto va del día del desembolso en adelante';
+  -- Mes elegido futuro: el mínimo es el día del desembolso (10/11), no el 1.º de diciembre.
+  PERFORM pg_temp.expect_ok('mes futuro: gasto del día del desembolso',
+    $q$INSERT INTO public.fund_request_expenses (fre_id, fund_request_id, wo_id, expense_date,
+         amount, currency, status)
+       VALUES ('b7d00000-0000-4000-8000-0000000000d1', 'f7d00000-0000-4000-8000-000000000003',
+               'd7d00000-0000-4000-8000-000000000001', '2026-11-10', 50, 'BOB', 'borrador')$q$);
+  PERFORM pg_temp.expect_err('mes futuro: gasto anterior al desembolso',
+    $q$INSERT INTO public.fund_request_expenses (fre_id, fund_request_id, wo_id, expense_date,
+         amount, currency, status)
+       VALUES ('b7d00000-0000-4000-8000-0000000000d2', 'f7d00000-0000-4000-8000-000000000003',
+               'd7d00000-0000-4000-8000-000000000001', '2026-11-09', 50, 'BOB', 'borrador')$q$,
+    '%no puede ser anterior al 2026-11-10%');
+  DELETE FROM public.fund_request_expenses WHERE fund_request_id = 'f7d00000-0000-4000-8000-000000000003';
+  RAISE NOTICE 'PASS — la fecha del gasto va desde el menor entre el 1.º del mes y el desembolso';
 
   -- Varios lotes, uno a la vez: e2 queda en borrador y e1 sale solo (lote 1). Mientras el
   -- gerente no decide el lote 1, no se envía e2 ni se registra otro gasto.
@@ -429,6 +452,38 @@ BEGIN
        WHERE fund_request_id = 'f7d00000-0000-4000-8000-000000000002') <> '2026-12-01' THEN
     RAISE EXCEPTION 'CALENDAR FAIL — el desembolso no guardó el mes nuevo';
   END IF;
+  IF (SELECT expense_start_month FROM public.fund_requests
+       WHERE fund_request_id = 'f7d00000-0000-4000-8000-000000000002') IS DISTINCT FROM '2026-10-01' THEN
+    RAISE EXCEPTION 'CALENDAR FAIL — el desembolso con mes nuevo no guardó el mes original (octubre)';
+  END IF;
+  -- Sin cambio de mes no hay mes original aparte (NULL = el mes elegido).
+  IF (SELECT expense_start_month FROM public.fund_requests WHERE fund_request_id = c_fr) IS NOT NULL THEN
+    RAISE EXCEPTION 'CALENDAR FAIL — expense_start_month se llenó sin cambio de mes';
+  END IF;
+  RAISE NOTICE 'PASS — el desembolso con mes nuevo conserva el mes original';
+
+  -- El solicitante rinde desde el 1.º del mes original (octubre), no desde el mes nuevo.
+  PERFORM pg_temp.as_user(1);
+  PERFORM pg_temp.expect_ok('gasto del mes original tras pasar de mes',
+    $q$INSERT INTO public.fund_request_expenses (fre_id, fund_request_id, wo_id, expense_date,
+         amount, currency, status)
+       VALUES ('b7d00000-0000-4000-8000-0000000000e1', 'f7d00000-0000-4000-8000-000000000002',
+               'd7d00000-0000-4000-8000-000000000001', '2026-10-15', 50, 'BOB', 'borrador')$q$);
+  PERFORM pg_temp.expect_err('gasto anterior al mes original',
+    $q$INSERT INTO public.fund_request_expenses (fre_id, fund_request_id, wo_id, expense_date,
+         amount, currency, status)
+       VALUES ('b7d00000-0000-4000-8000-0000000000e2', 'f7d00000-0000-4000-8000-000000000002',
+               'd7d00000-0000-4000-8000-000000000001', '2026-09-30', 50, 'BOB', 'borrador')$q$,
+    '%no puede ser anterior al 2026-10-01%');
+  DELETE FROM public.fund_request_expenses WHERE fre_id = 'b7d00000-0000-4000-8000-0000000000e1';
+  -- Nadie crea una solicitud con el mes original puesto (lo fija solo el desembolso).
+  PERFORM pg_temp.expect_err('crear solicitud con expense_start_month',
+    $q$INSERT INTO public.fund_requests (requester_staff_id, total_requested_amount, currency,
+         expense_period_month, expense_start_month)
+       VALUES ('57d00000-0000-4000-8000-000000000001', 100, 'BOB', '2026-12-01', '2020-01-01')$q$,
+    '%lo fija el desembolso%');
+  RAISE NOTICE 'PASS — tras pasar de mes, "Del" va desde el mes original; nadie más lo fija';
+  PERFORM pg_temp.as_user(3);
   RAISE NOTICE 'PASS — con la fecha fin vencida solo se desembolsa eligiendo un mes válido';
 
   -- Recién desembolsada y sin gastos no se liquida hasta la fecha fin; al vencer, sí (devolución total).

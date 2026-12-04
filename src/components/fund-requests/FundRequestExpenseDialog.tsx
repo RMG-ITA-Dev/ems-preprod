@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { useTranslation } from "react-i18next";
-import { FileSearch } from "lucide-react";
+import { Trans, useTranslation } from "react-i18next";
+import { FileSearch, Info } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -119,7 +119,12 @@ export function FundRequestExpenseDialog({
   const month = fundRequest.expense_period_month;
   const deadline = fundRequestDeadline(month);
   const deadlinePassed = isDeadlinePassed(month, today);
-  const dateRange = expenseDateRange(fundRequest.disbursed_at, month, today);
+  const dateRange = expenseDateRange(
+    fundRequest.disbursed_at,
+    month,
+    today,
+    fundRequest.expense_start_month,
+  );
   const isEntryPhase = fundRequest.status === "fondos_entregados" && !!dateRange;
 
   // Gasto devuelto por contabilidad: el solicitante corrige TODOS los campos (decisión S3) y lo
@@ -191,8 +196,8 @@ export function FundRequestExpenseDialog({
     ) {
       return t("fundRequestExpense.errors.invalidDateRange");
     }
-    // Calendario: misma regla que el trigger fre_enforce_window. "Del" va desde el día del
-    // desembolso en adelante; "Al", desde "Del" en adelante (validado arriba).
+    // Calendario: misma regla que el trigger fre_enforce_window. "Del" va desde el 1.º del mes
+    // original de la solicitud en adelante; "Al", desde "Del" en adelante (validado arriba).
     if (dateRange && values.expense_date < dateRange.min) {
       return t("fundRequestExpense.errors.dateOutOfRange", { min: formatDateDMY(dateRange.min) });
     }
@@ -491,6 +496,24 @@ export function FundRequestExpenseDialog({
                   <span className="font-semibold text-warning">
                     {formatCurrency(Number(expense!.iva_penalty_amount), currency)} {currency}
                   </span>
+                </p>
+              </div>
+            )}
+
+            {/* Aviso de fecha mínima: los solicitantes ponían "Del" fuera del rango y recién se
+                enteraban al guardar (misma regla que fre_enforce_window). */}
+            {isEditable && dateRange && (
+              <div
+                className="flex items-start gap-2 rounded-md border border-info/30 bg-info/5 p-3 text-sm text-info"
+                data-testid="expense-date-min-hint"
+              >
+                <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <p>
+                  <Trans
+                    i18nKey="fundRequestExpense.dateMinHint"
+                    values={{ min: formatDateDMY(dateRange.min) }}
+                    components={{ b: <strong className="font-semibold" /> }}
+                  />
                 </p>
               </div>
             )}
