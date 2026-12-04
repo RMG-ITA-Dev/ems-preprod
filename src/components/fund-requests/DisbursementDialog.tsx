@@ -21,14 +21,17 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { AlertTriangle } from "lucide-react";
+import { Checkbox } from "@/components/ui/checkbox";
+import { AlertTriangle, Info } from "lucide-react";
 import {
+  daysUntilDeadline,
   formatDateDMY,
   formatMonthLabel,
   fundRequestDeadline,
   isDeadlinePassed,
   laPazToday,
   selectableMonths,
+  shortWindowNextMonth,
 } from "@/lib/fundRequestCalendar";
 
 interface Props {
@@ -58,6 +61,12 @@ export function DisbursementDialog({
   // que hay que elegir un mes nuevo antes de desembolsar. El servidor lo exige igual.
   const today = laPazToday();
   const expired = isDeadlinePassed(periodMonth, today);
+  // Poco plazo (cambio B): quedan menos de 5 días. Se ofrece pasar al mes siguiente, MARCADO por
+  // defecto para no perjudicar al solicitante; Contabilidad lo puede desmarcar (p. ej. un
+  // reembolso con las facturas listas). El mes original se conserva para la fecha "Del".
+  const suggestedMonth = expired ? null : shortWindowNextMonth(periodMonth, today);
+  const daysLeft = daysUntilDeadline(periodMonth, today);
+  const [moveMonth, setMoveMonth] = useState(true);
   const [newMonth, setNewMonth] = useState<string | null>(null);
   const [amount, setAmount] = useState<number>(requestedAmount);
   const [notes, setNotes] = useState("");
@@ -68,6 +77,7 @@ export function DisbursementDialog({
       setAmount(requestedAmount);
       setNotes("");
       setNewMonth(null);
+      setMoveMonth(true);
       setError(null);
     }
   }, [open, requestedAmount]);
@@ -88,7 +98,11 @@ export function DisbursementDialog({
       setError(t("fundRequest.errors.newMonthRequired"));
       return;
     }
-    onConfirm({ amount, notes, newMonth: expired ? newMonth : null });
+    onConfirm({
+      amount,
+      notes,
+      newMonth: expired ? newMonth : suggestedMonth && moveMonth ? suggestedMonth : null,
+    });
   };
 
   return (
@@ -136,6 +150,39 @@ export function DisbursementDialog({
                     })}
                   </p>
                 )}
+              </AlertDescription>
+            </Alert>
+          ) : suggestedMonth ? (
+            <Alert
+              className="border-info/40 bg-info/10 text-info [&>svg]:text-info"
+              data-testid="disburse-short-window"
+            >
+              <Info className="h-4 w-4" />
+              <AlertDescription className="space-y-2">
+                <p>
+                  {daysLeft === 0
+                    ? t("fundRequest.dialog.disburseShortWindowToday", {
+                        date: formatDateDMY(fundRequestDeadline(periodMonth)),
+                      })
+                    : t("fundRequest.dialog.disburseShortWindow", {
+                        count: daysLeft,
+                        date: formatDateDMY(fundRequestDeadline(periodMonth)),
+                      })}
+                </p>
+                <div className="flex items-start gap-2">
+                  <Checkbox
+                    id="disburse-move-month"
+                    checked={moveMonth}
+                    onCheckedChange={(v) => setMoveMonth(v === true)}
+                    className="mt-0.5"
+                  />
+                  <Label htmlFor="disburse-move-month" className="font-normal leading-snug">
+                    {t("fundRequest.dialog.disburseMoveMonth", {
+                      month: formatMonthLabel(suggestedMonth, dateLocale),
+                      date: formatDateDMY(fundRequestDeadline(suggestedMonth)),
+                    })}
+                  </Label>
+                </div>
               </AlertDescription>
             </Alert>
           ) : (

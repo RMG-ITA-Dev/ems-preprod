@@ -1,5 +1,5 @@
 import React from "react";
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 
 // ── Mocks ─────────────────────────────────────────────────────────────────────
@@ -46,6 +46,16 @@ import { DisbursementDialog } from "../DisbursementDialog";
 import { laPazToday, monthStart } from "@/lib/fundRequestCalendar";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+// "Hoy" fijo: con la fecha real, a fin de mes el mes actual cae en poco plazo y los tests de
+// montos esperarían otro newMonth. 15/11/2026 12:00 La Paz → fecha fin del mes actual: 03/12.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-11-15T16:00:00Z"));
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 // Mes de la solicitud: el actual (fecha fin vigente) salvo que el test pida uno vencido.
 function renderDialog(requestedAmount: number, periodMonth = monthStart(laPazToday())) {
@@ -128,5 +138,47 @@ describe("DisbursementDialog — fecha fin vencida (Fase 3, U1)", () => {
 
     expect(onConfirm).not.toHaveBeenCalled();
     expect(screen.getByText("fundRequest.errors.newMonthRequired")).toBeInTheDocument();
+  });
+});
+
+describe("DisbursementDialog — poco plazo (cambio B)", () => {
+  it("con 5 días o más no ofrece cambiar de mes", () => {
+    // 28/11 → fecha fin 03/12: 5 días.
+    vi.setSystemTime(new Date("2026-11-28T16:00:00Z"));
+    const { onConfirm, confirm } = renderDialog(2000, "2026-11-01");
+
+    expect(screen.queryByTestId("disburse-short-window")).not.toBeInTheDocument();
+    fireEvent.click(confirm);
+    expect(onConfirm).toHaveBeenCalledWith({ amount: 2000, notes: "", newMonth: null });
+  });
+
+  it("con menos de 5 días pasa al mes siguiente por defecto", () => {
+    // 29/11 → 4 días para el 03/12.
+    vi.setSystemTime(new Date("2026-11-29T16:00:00Z"));
+    const { onConfirm, confirm } = renderDialog(2000, "2026-11-01");
+
+    expect(screen.getByTestId("disburse-short-window")).toBeInTheDocument();
+    expect(screen.getByText("fundRequest.dialog.disburseShortWindow")).toBeInTheDocument();
+    fireEvent.click(confirm);
+    expect(onConfirm).toHaveBeenCalledWith({ amount: 2000, notes: "", newMonth: "2026-12-01" });
+  });
+
+  it("el último día avisa que es hoy y también pasa al mes siguiente", () => {
+    // Caso real: mes noviembre, desembolso el 03/12 (fecha fin ese mismo día).
+    vi.setSystemTime(new Date("2026-12-03T16:00:00Z"));
+    const { onConfirm, confirm } = renderDialog(2000, "2026-11-01");
+
+    expect(screen.getByText("fundRequest.dialog.disburseShortWindowToday")).toBeInTheDocument();
+    fireEvent.click(confirm);
+    expect(onConfirm).toHaveBeenCalledWith({ amount: 2000, notes: "", newMonth: "2026-12-01" });
+  });
+
+  it("Contabilidad puede desmarcarlo y conservar el mes", () => {
+    vi.setSystemTime(new Date("2026-12-01T16:00:00Z"));
+    const { onConfirm, confirm } = renderDialog(2000, "2026-11-01");
+
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(confirm);
+    expect(onConfirm).toHaveBeenCalledWith({ amount: 2000, notes: "", newMonth: null });
   });
 });

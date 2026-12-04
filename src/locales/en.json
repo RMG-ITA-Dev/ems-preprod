@@ -3112,7 +3112,11 @@
       "notesPlaceholderRequired": "Detail the reason (required)...",
       "notesPlaceholderOptional": "Optional note for the requester...",
       "disburseExpired": "This request's end date ({{date}}) has passed. Choose a new month so the requester has time to report expenses.",
-      "newMonth": "New month"
+      "newMonth": "New month",
+      "disburseShortWindow_one": "{{count}} day left for the requester to report expenses (end date {{date}}).",
+      "disburseShortWindow_other": "{{count}} days left for the requester to report expenses (end date {{date}}).",
+      "disburseShortWindowToday": "Today ({{date}}) is the last day for the requester to report expenses.",
+      "disburseMoveMonth": "Move the request to {{month}} (end date {{date}}). Expenses from the original month are still accepted."
     },
     "confirmDelete": {
       "title": "Delete request?",
@@ -3436,7 +3440,7 @@
       "resentToAccountingSuccess": "Expense resent to Accounting",
       "rejectedByAccountingSuccess": "Expense rejected"
     },
-    "dateMinHint": "Date (From) must be on or after <b>{{min}}</b>, the day the funds were disbursed.",
+    "dateMinHint": "Date (From) must be on or after <b>{{min}}</b>.",
     "errors": {
       "workOrderRequired": "You must select a WO",
       "dateRequired": "You must provide the expense date",
@@ -3446,7 +3450,7 @@
       "noInvoiceNotesRequired": "Indicate which receipt is missing before returning",
       "attachmentRequired": "Attach the receipt before resending",
       "notPermittedOrChanged": "Change not applied: you lack permission or the expense already changed state",
-      "dateOutOfRange": "The expense date can't be before {{min}} (the disbursement day).",
+      "dateOutOfRange": "The expense date can't be before {{min}}.",
       "reviewNotesRequired": "Write the reason."
     },
     "window": {

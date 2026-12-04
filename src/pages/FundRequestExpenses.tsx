@@ -43,6 +43,7 @@ import { useCurrentStaff } from "@/hooks/useCurrentStaff";
 import { useAuthorization } from "@/hooks/useAuthorization";
 import { useFundRequestEvents } from "@/hooks/useFundRequestEvents";
 import {
+  daysUntilDeadline,
   formatDateDMY,
   fundRequestDeadline,
   isDeadlinePassed,
@@ -125,11 +126,8 @@ const FundRequestExpenses = () => {
   // servidor valida lo mismo (fre_enforce_window).
   const today = laPazToday();
   const deadline = fr ? fundRequestDeadline(fr.expense_period_month) : null;
-  // Días que quedan hasta la fecha fin (inclusive el día de hoy = 0). Fechas 'YYYY-MM-DD' en UTC
-  // para que el horario de verano del navegador no corra el conteo.
-  const daysLeft = deadline
-    ? Math.round((Date.parse(deadline) - Date.parse(today)) / 86_400_000)
-    : null;
+  // Días que quedan hasta la fecha fin (0 = hoy es el último día).
+  const daysLeft = fr ? daysUntilDeadline(fr.expense_period_month, today) : null;
   const windowOpen =
     !!fr &&
     fr.status === "fondos_entregados" &&
