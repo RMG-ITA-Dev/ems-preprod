@@ -3718,6 +3718,17 @@
  service_role  | public       | fund_requests                                  | expense_period_month             | REFERENCES
  service_role  | public       | fund_requests                                  | expense_period_month             | SELECT
  service_role  | public       | fund_requests                                  | expense_period_month             | UPDATE
+ authenticated | public       | fund_requests                                  | expense_start_month              | INSERT
+ authenticated | public       | fund_requests                                  | expense_start_month              | SELECT
+ authenticated | public       | fund_requests                                  | expense_start_month              | UPDATE
+ postgres      | public       | fund_requests                                  | expense_start_month              | INSERT
+ postgres      | public       | fund_requests                                  | expense_start_month              | REFERENCES
+ postgres      | public       | fund_requests                                  | expense_start_month              | SELECT
+ postgres      | public       | fund_requests                                  | expense_start_month              | UPDATE
+ service_role  | public       | fund_requests                                  | expense_start_month              | INSERT
+ service_role  | public       | fund_requests                                  | expense_start_month              | REFERENCES
+ service_role  | public       | fund_requests                                  | expense_start_month              | SELECT
+ service_role  | public       | fund_requests                                  | expense_start_month              | UPDATE
  authenticated | public       | fund_requests                                  | fund_request_id                  | INSERT
  authenticated | public       | fund_requests                                  | fund_request_id                  | SELECT
  authenticated | public       | fund_requests                                  | fund_request_id                  | UPDATE
@@ -9048,5 +9059,5 @@
  anon          | storage      | vector_indexes                                 | updated_at                       | SELECT
  authenticated | storage      | vector_indexes                                 | updated_at                       | SELECT
  service_role  | storage      | vector_indexes                                 | updated_at                       | SELECT
-(9048 rows)
+(9059 rows)
 

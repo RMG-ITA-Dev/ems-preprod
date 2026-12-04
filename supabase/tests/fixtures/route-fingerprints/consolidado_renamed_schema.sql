@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict uzkxD2DrofyuwLuJJU5veS3Q6EhVAhdRKIfuKk87PFEu1OETKT6cI5Mfzf12J9M
+\restrict CKFLwNGHEdOEex4QQPKUn9Mp2j51S20WXGqMeJCCaJkKluhv25YUVg1bFDQxkit
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.12 (Ubuntu 17.12-1.pgdg26.04+1)
@@ -6665,6 +6665,7 @@ begin
     new.total_disbursed_amount is distinct from old.total_disbursed_amount or
     new.disbursed_at is distinct from old.disbursed_at or
     new.disbursed_by_staff_id is distinct from old.disbursed_by_staff_id or
+    new.expense_start_month is distinct from old.expense_start_month or
     new.accounting_notes is distinct from old.accounting_notes or
     new.closed_at is distinct from old.closed_at or
     new.closed_by_staff_id is distinct from old.closed_by_staff_id or
@@ -6829,9 +6830,14 @@ CREATE FUNCTION public.fr_validate_period_month() RETURNS trigger
     AS $$
 -- El mes de la solicitud: el actual o hasta 5 más adelante. Se valida solo cuando alguien con
 -- sesión lo elige o lo cambia (el seed y las pruebas cargan meses pasados sin sesión).
+-- expense_start_month (mes original) lo fija solo el desembolso: nadie crea la solicitud con él
+-- (la policy de INSERT no mira la columna; en UPDATE la cuida fr_guard_accounting_cols).
 BEGIN
   IF get_my_staff_id() IS NULL OR is_admin() THEN
     RETURN NEW;
+  END IF;
+  IF TG_OP = 'INSERT' AND NEW.expense_start_month IS NOT NULL THEN
+    RAISE EXCEPTION 'El mes original de la solicitud lo fija el desembolso';
   END IF;
   IF (TG_OP = 'INSERT' OR NEW.expense_period_month IS DISTINCT FROM OLD.expense_period_month)
      AND NOT public.fund_request_month_is_selectable(NEW.expense_period_month) THEN
@@ -7131,9 +7137,12 @@ CREATE FUNCTION public.fre_enforce_window() RETURNS trigger
     SET search_path TO 'public'
     AS $$
 -- Calendario de gastos (docs/plan-contabilidad-gastos.md, Fase 3). Ventana del SOLICITANTE: desde
--- el día del desembolso hasta la fecha fin (día 3 del mes siguiente al mes elegido). Fuera de
--- ella no registra, no edita, no envía ni reenvía. La fecha del gasto ("Del") va desde el día del
--- desembolso en adelante, y la fecha "Al" de un gasto de varios días, desde "Del" en adelante.
+-- el desembolso hasta la fecha fin (día 3 del mes siguiente al mes elegido). Fuera de ella no
+-- registra, no edita, no envía ni reenvía. La fecha del gasto ("Del") va desde el menor entre el
+-- 1.º del mes ORIGINAL de la solicitud (expense_start_month si el desembolso la pasó de mes; si no,
+-- el mes elegido) y el día del desembolso: se aceptan gastos hechos antes del desembolso con
+-- dinero propio (reembolso), y con un mes elegido futuro siguen valiendo los del anticipo.
+-- La fecha "Al" de un gasto de varios días va desde "Del" en adelante.
 -- Un lote a la vez: mientras el gerente no decida el lote enviado, el solicitante no registra ni
 -- envía otro. El GERENTE decide hasta la fecha fin.
 -- Contabilidad tiene sus propias reglas en fund_request_expense_review. Exentos: admin, el job
@@ -7143,6 +7152,7 @@ DECLARE
   v_requester UUID;
   v_disbursed TIMESTAMPTZ;
   v_month DATE;
+  v_start DATE;
   v_today DATE := public.fund_today();
   v_deadline DATE;
   v_min DATE;
@@ -7152,8 +7162,8 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  SELECT requester_staff_id, disbursed_at, expense_period_month
-    INTO v_requester, v_disbursed, v_month
+  SELECT requester_staff_id, disbursed_at, expense_period_month, expense_start_month
+    INTO v_requester, v_disbursed, v_month, v_start
   FROM public.fund_requests
   WHERE fund_request_id = NEW.fund_request_id;
 
@@ -7166,9 +7176,9 @@ BEGIN
     IF v_disbursed IS NULL THEN
       RAISE EXCEPTION 'La solicitud todavía no tiene fondos desembolsados';
     END IF;
-    v_min := (v_disbursed AT TIME ZONE 'America/La_Paz')::date;
+    v_min := LEAST(COALESCE(v_start, v_month), (v_disbursed AT TIME ZONE 'America/La_Paz')::date);
     IF NEW.expense_date < v_min THEN
-      RAISE EXCEPTION 'La fecha del gasto no puede ser anterior al % (día del desembolso)', v_min;
+      RAISE EXCEPTION 'La fecha del gasto no puede ser anterior al %', v_min;
     END IF;
     IF NEW.expense_date_end IS NOT NULL AND NEW.expense_date_end < NEW.expense_date THEN
       RAISE EXCEPTION 'La fecha "Al" (%) no puede ser anterior a la fecha "Del" (%)',
@@ -7645,12 +7655,15 @@ DECLARE
   v_status public.fund_request_status;
   v_total NUMERIC;
   v_month DATE;
+  v_start DATE;
 BEGIN
   IF NOT public.has_permission('fund_disbursement.update') THEN
     RAISE EXCEPTION 'No autorizado a desembolsar' USING ERRCODE = '42501';
   END IF;
 
-  SELECT status, total_requested_amount, expense_period_month INTO v_status, v_total, v_month
+  SELECT status, total_requested_amount, expense_period_month,
+         COALESCE(expense_start_month, expense_period_month)
+    INTO v_status, v_total, v_month, v_start
   FROM public.fund_requests
   WHERE fund_request_id = p_fund_request_id
   FOR UPDATE;
@@ -7681,10 +7694,15 @@ BEGIN
     RAISE EXCEPTION 'El monto a desembolsar debe ser mayor a 0 y no superar lo solicitado (%)', v_total;
   END IF;
 
+  -- Mes original: si el desembolso cambia el mes, el solicitante conserva la fecha "Del" desde el
+  -- 1.º del mes que eligió (gastos hechos antes, con dinero propio). NULL = igual al mes elegido.
+  v_start := LEAST(v_start, v_month);
+
   -- El actor sale de la sesión, nunca del cliente.
   UPDATE public.fund_requests
   SET status = 'fondos_entregados',
       expense_period_month = v_month,
+      expense_start_month = NULLIF(v_start, v_month),
       total_disbursed_amount = round(p_amount, 2),
       disbursed_at = now(),
       disbursed_by_staff_id = get_my_staff_id(),
@@ -26462,9 +26480,11 @@ CREATE TABLE public.fund_requests (
     cancelled_at timestamp with time zone,
     cancelled_by_staff_id uuid,
     cancelled_from_status public.fund_request_status,
+    expense_start_month date,
     CONSTRAINT fund_requests_currency_check CHECK (((currency)::text = ANY ((ARRAY['BOB'::character varying, 'USD'::character varying])::text[]))),
     CONSTRAINT fund_requests_disbursed_nonneg CHECK ((total_disbursed_amount >= (0)::numeric)),
     CONSTRAINT fund_requests_expense_period_month_check CHECK ((expense_period_month = (date_trunc('month'::text, (expense_period_month)::timestamp without time zone))::date)),
+    CONSTRAINT fund_requests_expense_start_month_check CHECK (((expense_start_month IS NULL) OR ((expense_start_month = (date_trunc('month'::text, (expense_start_month)::timestamp without time zone))::date) AND (expense_start_month < expense_period_month)))),
     CONSTRAINT fund_requests_settlement_resolution_check CHECK (((settlement_resolution IS NULL) OR (settlement_resolution = ANY (ARRAY['sin_saldo'::text, 'devolucion'::text, 'descuento_planilla'::text, 'pago_solicitante'::text])))),
     CONSTRAINT fund_requests_total_requested_amount_check CHECK ((total_requested_amount > (0)::numeric))
 );
@@ -27434,22 +27454,6 @@ PARTITION BY RANGE (inserted_at);
 
 
 --
--- Name: messages_2026_12_02; Type: TABLE; Schema: realtime; Owner: -
---
-
-CREATE TABLE realtime.messages_2026_12_02 (
-    topic text NOT NULL,
-    extension text NOT NULL,
-    payload jsonb,
-    event text,
-    private boolean DEFAULT false,
-    updated_at timestamp without time zone DEFAULT now() NOT NULL,
-    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
-    id uuid DEFAULT gen_random_uuid() NOT NULL
-);
-
-
---
 -- Name: messages_2026_12_03; Type: TABLE; Schema: realtime; Owner: -
 --
 
@@ -27502,6 +27506,22 @@ CREATE TABLE realtime.messages_2026_12_05 (
 --
 
 CREATE TABLE realtime.messages_2026_12_06 (
+    topic text NOT NULL,
+    extension text NOT NULL,
+    payload jsonb,
+    event text,
+    private boolean DEFAULT false,
+    updated_at timestamp without time zone DEFAULT now() NOT NULL,
+    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL
+);
+
+
+--
+-- Name: messages_2026_12_07; Type: TABLE; Schema: realtime; Owner: -
+--
+
+CREATE TABLE realtime.messages_2026_12_07 (
     topic text NOT NULL,
     extension text NOT NULL,
     payload jsonb,
@@ -27794,13 +27814,6 @@ CREATE TABLE supabase_migrations.schema_migrations (
 
 
 --
--- Name: messages_2026_12_02; Type: TABLE ATTACH; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_02 FOR VALUES FROM ('2026-12-02 00:00:00') TO ('2026-12-03 00:00:00');
-
-
---
 -- Name: messages_2026_12_03; Type: TABLE ATTACH; Schema: realtime; Owner: -
 --
 
@@ -27826,6 +27839,13 @@ ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_05
 --
 
 ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_06 FOR VALUES FROM ('2026-12-06 00:00:00') TO ('2026-12-07 00:00:00');
+
+
+--
+-- Name: messages_2026_12_07; Type: TABLE ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_07 FOR VALUES FROM ('2026-12-07 00:00:00') TO ('2026-12-08 00:00:00');
 
 
 --
@@ -28803,14 +28823,6 @@ ALTER TABLE ONLY realtime.messages
 
 
 --
--- Name: messages_2026_12_02 messages_2026_12_02_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages_2026_12_02
-    ADD CONSTRAINT messages_2026_12_02_pkey PRIMARY KEY (id, inserted_at);
-
-
---
 -- Name: messages_2026_12_03 messages_2026_12_03_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
 --
 
@@ -28840,6 +28852,14 @@ ALTER TABLE ONLY realtime.messages_2026_12_05
 
 ALTER TABLE ONLY realtime.messages_2026_12_06
     ADD CONSTRAINT messages_2026_12_06_pkey PRIMARY KEY (id, inserted_at);
+
+
+--
+-- Name: messages_2026_12_07 messages_2026_12_07_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages_2026_12_07
+    ADD CONSTRAINT messages_2026_12_07_pkey PRIMARY KEY (id, inserted_at);
 
 
 --
@@ -29972,13 +29992,6 @@ CREATE INDEX messages_inserted_at_topic_index ON ONLY realtime.messages USING bt
 
 
 --
--- Name: messages_2026_12_02_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
---
-
-CREATE INDEX messages_2026_12_02_inserted_at_topic_idx ON realtime.messages_2026_12_02 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
-
-
---
 -- Name: messages_2026_12_03_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
 --
 
@@ -30004,6 +30017,13 @@ CREATE INDEX messages_2026_12_05_inserted_at_topic_idx ON realtime.messages_2026
 --
 
 CREATE INDEX messages_2026_12_06_inserted_at_topic_idx ON realtime.messages_2026_12_06 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
+
+
+--
+-- Name: messages_2026_12_07_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
+--
+
+CREATE INDEX messages_2026_12_07_inserted_at_topic_idx ON realtime.messages_2026_12_07 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
 
 
 --
@@ -30105,20 +30125,6 @@ CREATE INDEX supabase_functions_hooks_request_id_idx ON supabase_functions.hooks
 
 
 --
--- Name: messages_2026_12_02_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_02_inserted_at_topic_idx;
-
-
---
--- Name: messages_2026_12_02_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_02_pkey;
-
-
---
 -- Name: messages_2026_12_03_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
 --
 
@@ -30172,6 +30178,20 @@ ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.
 --
 
 ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_06_pkey;
+
+
+--
+-- Name: messages_2026_12_07_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_07_inserted_at_topic_idx;
+
+
+--
+-- Name: messages_2026_12_07_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_07_pkey;
 
 
 --
@@ -34629,5 +34649,5 @@ CREATE EVENT TRIGGER pgrst_drop_watch ON sql_drop
 -- PostgreSQL database dump complete
 --
 
-\unrestrict uzkxD2DrofyuwLuJJU5veS3Q6EhVAhdRKIfuKk87PFEu1OETKT6cI5Mfzf12J9M
+\unrestrict CKFLwNGHEdOEex4QQPKUn9Mp2j51S20WXGqMeJCCaJkKluhv25YUVg1bFDQxkit
 
