@@ -1,7 +1,7 @@
 // ============= Lines 1-500 of 657 total lines =============
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useForm, useFieldArray } from "react-hook-form";
+import { useForm, type UseFormReturn } from "react-hook-form";
 import { useQuery } from "@tanstack/react-query";
 import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
@@ -48,21 +48,22 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { StaffFull, useCategories, useActiveSkills, useSocieties, useServices, type Society } from "@/hooks/useEmsData";
-import { useCreateStaff, useUpdateStaff, useDeleteStaff, useCreateStaffCompetency, useUpdateStaffCompetency, useDeleteStaffCompetency } from "@/hooks/mutations";
-import { Trash2, AlertTriangle, RefreshCw, Plus, Lock, LockOpen } from "lucide-react";
+import { useCreateStaff, useUpdateStaff, useDeleteStaff } from "@/hooks/mutations";
+import { Trash2, AlertTriangle, RefreshCw, Lock, LockOpen } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { useAuthorization } from "@/hooks/useAuthorization";
 import { useSyncUserRoleFromCategory } from "@/hooks/useUserRoles";
 import { isSuggestableRoleKey } from "@/lib/categoryRoleSuggestion";
-import { PROFICIENCY_LEVELS, type ProficiencyLevel } from "@/integrations/supabase/customTypes";
+import {
+  StaffCompetenciesTable,
+  createCompetenciesSchema,
+  seedCompetencies,
+  useSyncStaffCompetencies,
+  type CompetenciesFormValues,
+} from "@/components/staff/StaffCompetenciesTable";
 import { formatFullDate, fromISODateString } from "@/lib/timesheetUtils";
-
-const todayISO = (): string => {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-};
 
 // Walks a react-hook-form errors tree and returns the first leaf .message found.
 // Handles nested arrays (useFieldArray) where Object.values()[0] returns a non-message container.
@@ -95,25 +96,7 @@ const createFormSchema = (t: TFunction, isEdit: boolean = false, previousIsActiv
     hire_date: z.string().min(1, t("validation.hireDateRequired")),
     termination_date: z.string().optional(),
     is_active: z.boolean(),
-    competencies: z.array(
-      z.object({
-        _key: z.string(),
-        staff_skill_id: z.string().uuid().optional(),
-        skill_id: z.string().min(1, t("staff.competencies.errors.required")),
-        proficiency_level: z.enum(["Beginner", "Intermediate", "Advanced"]),
-        last_evaluated_date: z.string()
-          .min(1, t("staff.competencies.errors.dateRequired"))
-          .refine((d) => d <= todayISO(), t("staff.competencies.errors.futureDate")),
-      })
-    ).superRefine((rows, ctx) => {
-      const seen = new Set<string>();
-      rows.forEach((row, i) => {
-        if (row.skill_id && seen.has(row.skill_id)) {
-          ctx.addIssue({ code: "custom", path: [i, "skill_id"], message: t("staff.competencies.errors.duplicate") });
-        }
-        if (row.skill_id) seen.add(row.skill_id);
-      });
-    }).default([]),
+    competencies: createCompetenciesSchema(t),
   }).refine(
     (data) => {
       // Require termination_date only for actual active→inactive transitions
@@ -216,9 +199,8 @@ export function StaffForm({ staff, onDirtyChange, onCancel, onSaveSuccess, prefi
   const createMutation = useCreateStaff();
   const updateMutation = useUpdateStaff();
   const deleteMutation = useDeleteStaff();
-  const createCompetency = useCreateStaffCompetency();
-  const updateCompetency = useUpdateStaffCompetency();
-  const deleteCompetency = useDeleteStaffCompetency();
+  // Ajuste TH skills (2026-12-07): tabla y guardado de skills compartidos con StaffSkillsView.
+  const { sync: syncCompetencies, createCompetency, isPending: competenciesPending } = useSyncStaffCompetencies();
   const syncRoleMutation = useSyncUserRoleFromCategory();
 
   // 0820-182: mismo fallback que UserRolesManager.getRoleLabel — el catálogo trae su
@@ -298,11 +280,6 @@ export function StaffForm({ staff, onDirtyChange, onCancel, onSaveSuccess, prefi
     },
   });
 
-  const { fields: competencyFields, append: appendCompetency, remove: removeCompetency } = useFieldArray({
-    control: form.control,
-    name: "competencies",
-  });
-
   // Categoría se filtra por la práctica elegida (FEAT 0810-173). Sin práctica
   // seleccionada, no se listan categorías.
   const watchedServiceId = form.watch("practica_id");
@@ -377,13 +354,7 @@ export function StaffForm({ staff, onDirtyChange, onCancel, onSaveSuccess, prefi
 
   useEffect(() => {
     if (staff) {
-      const seededCompetencies = (staff.staff_skills ?? []).map((ss) => ({
-        _key: ss.staff_skill_id,
-        staff_skill_id: ss.staff_skill_id,
-        skill_id: ss.skill_id,
-        proficiency_level: ss.proficiency_level as ProficiencyLevel,
-        last_evaluated_date: ss.last_evaluated_date ?? "",
-      }));
+      const seededCompetencies = seedCompetencies(staff.staff_skills);
       originalSkillIds.current = new Set(seededCompetencies.map((c) => c.skill_id));
       // BUG 1112-223: mismo staff_id = refetch con la ficha abierta → keepDirtyValues
       // conserva lo editado y actualiza solo los campos que el usuario no tocó.
@@ -654,35 +625,8 @@ export function StaffForm({ staff, onDirtyChange, onCancel, onSaveSuccess, prefi
       const submitted = data.competencies ?? [];
       const originals = staff.staff_skills ?? [];
 
-      const toDelete = originals.filter((o) => !submitted.some((s) => s.skill_id === o.skill_id));
-      const toUpdate = submitted.filter((s) =>
-        originals.some(
-          (o) =>
-            o.skill_id === s.skill_id &&
-            (o.proficiency_level !== s.proficiency_level || o.last_evaluated_date !== s.last_evaluated_date)
-        )
-      );
-      const toInsert = submitted.filter((s) => !originals.some((o) => o.skill_id === s.skill_id));
-
       try {
-        for (const row of toDelete) {
-          await deleteCompetency.mutateAsync(row.staff_skill_id);
-        }
-        for (const row of toUpdate) {
-          const orig = originals.find((o) => o.skill_id === row.skill_id)!;
-          await updateCompetency.mutateAsync({
-            id: orig.staff_skill_id,
-            data: { proficiency_level: row.proficiency_level, last_evaluated_date: row.last_evaluated_date },
-          });
-        }
-        for (const row of toInsert) {
-          await createCompetency.mutateAsync({
-            staff_id: staff.staff_id,
-            skill_id: row.skill_id,
-            proficiency_level: row.proficiency_level,
-            last_evaluated_date: row.last_evaluated_date || null,
-          });
-        }
+        await syncCompetencies(staff.staff_id, originals, submitted);
       } catch (err) {
         console.error("[StaffForm] Competency save failed:", err);
         toast.error(t("staff.competencies.errors.partialSave"));
@@ -1194,175 +1138,11 @@ export function StaffForm({ staff, onDirtyChange, onCancel, onSaveSuccess, prefi
             <div className="space-y-3">
               <h3 className="font-medium text-lg">{t("staff.competencies.title")}</h3>
 
-              <div className="border border-border rounded-lg overflow-hidden">
-                <div className="overflow-x-auto">
-                  <table className="w-full">
-                    <thead>
-                      <tr className="bg-muted/50 border-b border-border">
-                        <th className="text-left p-2 font-semibold text-xs text-muted-foreground border-r border-border min-w-[240px]">
-                          {t("staff.competencies.name")} *
-                        </th>
-                        <th className="text-left p-2 font-semibold text-xs text-muted-foreground border-r border-border w-36">
-                          {t("staff.competencies.level")} *
-                        </th>
-                        <th className="text-left p-2 font-semibold text-xs text-muted-foreground border-r border-border w-44">
-                          {t("staff.competencies.verifiedDate")} *
-                        </th>
-                        <th className="w-12 p-2" />
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {competencyFields.length === 0 && (
-                        <tr>
-                          <td colSpan={4} className="p-4 text-center text-sm text-muted-foreground border-b border-border">
-                            {t("staff.competencies.empty")}
-                          </td>
-                        </tr>
-                      )}
-
-                      {competencyFields.map((field, index) => {
-                        const usedSkillIds = new Set(
-                          form.getValues("competencies")
-                            .filter((_, i) => i !== index)
-                            .map((c) => c.skill_id)
-                            .filter(Boolean)
-                        );
-
-                        const currentSkillId = field.skill_id;
-                        const currentSkillIsInactive =
-                          currentSkillId &&
-                          activeSkills &&
-                          !activeSkills.some((s) => s.skill_id === currentSkillId);
-                        const inactiveSkillName =
-                          currentSkillIsInactive && staff?.staff_skills
-                            ? staff.staff_skills.find((ss) => ss.skill_id === currentSkillId)?.skill?.name
-                            : undefined;
-
-                        return (
-                          <tr key={field.id} className="border-b border-border hover:bg-muted/30">
-                            <td className="p-2 border-r border-border align-top">
-                              <FormField
-                                control={form.control}
-                                name={`competencies.${index}.skill_id`}
-                                render={({ field: f }) => (
-                                  <FormItem>
-                                    <Select onValueChange={f.onChange} value={f.value}>
-                                      <FormControl>
-                                        <SelectTrigger className="border-0 bg-transparent focus:ring-1 h-9 shadow-none">
-                                          <SelectValue placeholder={t("staff.competencies.errors.required")} />
-                                        </SelectTrigger>
-                                      </FormControl>
-                                      <SelectContent>
-                                        {currentSkillIsInactive && inactiveSkillName && (
-                                          <SelectItem value={currentSkillId!}>{inactiveSkillName}</SelectItem>
-                                        )}
-                                        {(activeSkills ?? [])
-                                          .filter((s) => !usedSkillIds.has(s.skill_id))
-                                          .map((s) => {
-                                            const catKey = `skill.categories.${s.category}`;
-                                            const catLabel = t(catKey, { defaultValue: s.category });
-                                            return (
-                                              <SelectItem key={s.skill_id} value={s.skill_id}>
-                                                {s.name} — {catLabel}
-                                              </SelectItem>
-                                            );
-                                          })}
-                                      </SelectContent>
-                                    </Select>
-                                    <FormMessage />
-                                  </FormItem>
-                                )}
-                              />
-                            </td>
-
-                            <td className="p-2 border-r border-border align-top">
-                              <FormField
-                                control={form.control}
-                                name={`competencies.${index}.proficiency_level`}
-                                render={({ field: f }) => (
-                                  <FormItem>
-                                    <Select onValueChange={f.onChange} value={f.value}>
-                                      <FormControl>
-                                        <SelectTrigger className="border-0 bg-transparent focus:ring-1 h-9 shadow-none">
-                                          <SelectValue />
-                                        </SelectTrigger>
-                                      </FormControl>
-                                      <SelectContent>
-                                        {PROFICIENCY_LEVELS.map((level) => (
-                                          <SelectItem key={level} value={level}>
-                                            {t(`staff.competencies.levels.${level.toLowerCase()}`)}
-                                          </SelectItem>
-                                        ))}
-                                      </SelectContent>
-                                    </Select>
-                                    <FormMessage />
-                                  </FormItem>
-                                )}
-                              />
-                            </td>
-
-                            <td className="p-2 border-r border-border align-top">
-                              <FormField
-                                control={form.control}
-                                name={`competencies.${index}.last_evaluated_date`}
-                                render={({ field: f }) => (
-                                  <FormItem>
-                                    <FormControl>
-                                      <Input
-                                        type="date"
-                                        max={todayISO()}
-                                        className="border-0 bg-transparent focus:bg-background focus:ring-1 h-9 shadow-none"
-                                        {...f}
-                                      />
-                                    </FormControl>
-                                    <FormMessage />
-                                  </FormItem>
-                                )}
-                              />
-                            </td>
-
-                            <td className="p-2 text-center align-middle">
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon"
-                                className="h-8 w-8 text-muted-foreground hover:text-destructive"
-                                onClick={() => removeCompetency(index)}
-                                aria-label={t("staff.competencies.remove")}
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </Button>
-                            </td>
-                          </tr>
-                        );
-                      })}
-
-                      <tr>
-                        <td colSpan={4} className="p-0">
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            className="w-full text-muted-foreground hover:text-foreground rounded-none h-10"
-                            onClick={() =>
-                              appendCompetency({
-                                _key: crypto.randomUUID(),
-                                staff_skill_id: undefined,
-                                skill_id: "",
-                                proficiency_level: "Beginner",
-                                last_evaluated_date: todayISO(),
-                              })
-                            }
-                          >
-                            <Plus className="h-4 w-4 mr-2" />
-                            {t("staff.competencies.addButton")}
-                          </Button>
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-              </div>
+              <StaffCompetenciesTable
+                form={form as unknown as UseFormReturn<CompetenciesFormValues>}
+                activeSkills={activeSkills}
+                staffSkills={staff?.staff_skills}
+              />
             </div>
             </fieldset>
 
@@ -1374,7 +1154,7 @@ export function StaffForm({ staff, onDirtyChange, onCancel, onSaveSuccess, prefi
                 type="submit"
                 variant="default"
                 className="w-full sm:w-auto min-h-[44px] sm:min-h-0"
-                loading={createMutation.isPending || updateMutation.isPending || createCompetency.isPending || updateCompetency.isPending || deleteCompetency.isPending}
+                loading={createMutation.isPending || updateMutation.isPending || competenciesPending}
                 disabled={!canEdit || catalogsBlocking}
               >
                 {isEdit ? t("common.saveChanges") : t("staff.createStaff")}

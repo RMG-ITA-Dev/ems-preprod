@@ -688,6 +688,16 @@
     "inactiveSuffix": "(desactivado)"
   },
   "staff": {
+    "skillsView": {
+      "title": "Ficha del Personal",
+      "contact": "Contacto",
+      "organization": "Organización",
+      "identification": "Identificación",
+      "dates": "Fechas",
+      "readOnlyHint": "Los datos de la persona son de solo lectura. Puede gestionar sus skills.",
+      "inactiveNotice": "Esta persona está inactiva: sus datos y skills son de solo lectura.",
+      "saved": "Skills guardados correctamente"
+    },
     "name": "Nombre",
     "firstName": "Nombre",
     "lastName": "Apellido",
@@ -772,6 +782,7 @@
       "verifiedDateHint": "Fecha en que Talento Humano verificó esta competencia",
       "empty": "Sin competencias asignadas",
       "remove": "Quitar",
+      "noneAvailable": "No hay más competencias disponibles en el catálogo",
       "levels": {
         "beginner": "Principiante",
         "intermediate": "Intermedio",

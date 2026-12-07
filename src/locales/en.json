@@ -688,6 +688,16 @@
     "inactiveSuffix": "(inactive)"
   },
   "staff": {
+    "skillsView": {
+      "title": "Staff Profile",
+      "contact": "Contact",
+      "organization": "Organization",
+      "identification": "Identification",
+      "dates": "Dates",
+      "readOnlyHint": "The person's data is read-only. You can manage their skills.",
+      "inactiveNotice": "This person is inactive: their data and skills are read-only.",
+      "saved": "Skills saved successfully"
+    },
     "name": "Name",
     "firstName": "First Name",
     "lastName": "Last Name",
@@ -772,6 +782,7 @@
       "verifiedDateHint": "Date when HR verified this competency",
       "empty": "No competencies assigned",
       "remove": "Remove",
+      "noneAvailable": "No more skills available in the catalog",
       "levels": {
         "beginner": "Beginner",
         "intermediate": "Intermediate",
