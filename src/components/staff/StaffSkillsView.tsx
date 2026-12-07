@@ -74,12 +74,19 @@ export function StaffSkillsView({ staff, onDirtyChange, onCancel, onSaveSuccess 
     defaultValues: { competencies: seedCompetencies(staff.staff_skills) },
   });
 
-  // Mismo criterio que StaffForm (BUG 1112-223): un refetch de staff_full con la ficha abierta (mismo staff_id)
-  // no pisa lo editado; otro staff_id resiembra.
+  // Review (Greptile/Codex): las skills que se compararán al guardar son las MISMAS con las que se sembraron las
+  // filas que el usuario ve (`baselineSkills`), no las últimas que trajo staff_full. Si no, una skill asignada por
+  // otra persona que llega en un refetch (y nunca se mostró) entraba en la lista de borrado.
+  //   * Otro staff_id, o mismo staff_id sin cambios del usuario: se resiembra con los datos nuevos y su base.
+  //   * Mismo staff_id con cambios sin guardar: se conservan las filas editadas y su base original; lo que llegó
+  //     en el refetch no se borra porque no está en la base.
+  const baselineSkills = useRef(staff.staff_skills ?? []);
   const hydratedStaffId = useRef(staff.staff_id);
   useEffect(() => {
-    if (hydratedStaffId.current === staff.staff_id) return;
+    const sameRecord = hydratedStaffId.current === staff.staff_id;
+    if (sameRecord && (form.formState.isDirty || (staff.staff_skills ?? []) === baselineSkills.current)) return;
     hydratedStaffId.current = staff.staff_id;
+    baselineSkills.current = staff.staff_skills ?? [];
     form.reset({ competencies: seedCompetencies(staff.staff_skills) });
   }, [staff, form]);
 
@@ -103,7 +110,7 @@ export function StaffSkillsView({ staff, onDirtyChange, onCancel, onSaveSuccess 
 
   const onSubmit = async (data: CompetenciesFormValues) => {
     try {
-      await sync(staff.staff_id, staff.staff_skills ?? [], data.competencies ?? []);
+      await sync(staff.staff_id, baselineSkills.current, data.competencies ?? []);
     } catch (err) {
       console.error("[StaffSkillsView] Competency save failed:", err);
       toast.error(t("staff.competencies.errors.partialSave"));

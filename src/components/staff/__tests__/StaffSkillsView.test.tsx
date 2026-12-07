@@ -139,6 +139,49 @@ describe("StaffSkillsView (Talento Humano)", () => {
     expect(addButton()).toHaveAttribute("title", "staff.competencies.noneAvailable");
   });
 
+  // Review (Greptile/Codex): una skill que llega en un refetch de la misma persona no se borra sin haberse mostrado.
+  const ifrsAssigned = {
+    staff_skill_id: "5f0c1e2a-0000-4000-8000-000000000002",
+    skill_id: "sk-ifrs",
+    proficiency_level: "Beginner",
+    last_evaluated_date: "2025-02-01",
+    skill: { skill_id: "sk-ifrs", name: "IFRS", category: "technical", is_active: true },
+  };
+
+  it("refetch sin cambios del usuario: muestra la skill nueva", async () => {
+    const { rerender } = render(<StaffSkillsView staff={staff} onCancel={vi.fn()} onSaveSuccess={vi.fn()} />);
+    // Una fila (skill + nivel = 2 combobox).
+    expect(screen.getAllByRole("combobox")).toHaveLength(2);
+
+    rerender(
+      <StaffSkillsView staff={{ ...staff, staff_skills: [...staff.staff_skills!, ifrsAssigned] }} onCancel={vi.fn()} onSaveSuccess={vi.fn()} />,
+    );
+
+    await waitFor(() => expect(screen.getAllByRole("combobox")).toHaveLength(4));
+    expect(screen.getAllByRole("combobox")[2]).toHaveTextContent(/^IFRS/);
+  });
+
+  it("refetch con cambios sin guardar: conserva lo editado y no borra la skill que llegó", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<StaffSkillsView staff={staff} onCancel={vi.fn()} onSaveSuccess={vi.fn()} />);
+
+    // Cambio del usuario: nivel de Excel a Avanzado.
+    await user.click(screen.getAllByRole("combobox")[1]);
+    await user.click(await screen.findByRole("option", { name: "staff.competencies.levels.advanced" }));
+
+    // Llega IFRS (asignada por otra persona) mientras la ficha está abierta y editada.
+    rerender(
+      <StaffSkillsView staff={{ ...staff, staff_skills: [...staff.staff_skills!, ifrsAssigned] }} onCancel={vi.fn()} onSaveSuccess={vi.fn()} />,
+    );
+    expect(screen.getAllByRole("combobox")[1]).toHaveTextContent("staff.competencies.levels.advanced");
+
+    await user.click(screen.getByText("common.saveChanges"));
+
+    await waitFor(() => expect(updateCompetency).toHaveBeenCalledTimes(1));
+    expect(deleteCompetency).not.toHaveBeenCalled();
+    expect(createCompetency).not.toHaveBeenCalled();
+  });
+
   it("persona inactiva: skills de solo lectura, sin agregar ni guardar", () => {
     render(<StaffSkillsView staff={{ ...staff, is_active: false, termination_date: "2026-06-30" }} onCancel={vi.fn()} onSaveSuccess={vi.fn()} />);
 
