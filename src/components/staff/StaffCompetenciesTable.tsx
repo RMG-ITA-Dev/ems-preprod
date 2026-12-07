@@ -58,13 +58,23 @@ export const seedCompetencies = (staffSkills: StaffSkillWithSkill[] | undefined)
 /**
  * Guarda las skills de una ficha existente por diferencia contra las originales (por skill_id):
  * borra las quitadas, actualiza nivel/fecha cambiados e inserta las nuevas. Lanza si alguna falla.
+ *
+ * `onApplied` recibe, después de CADA escritura exitosa, la lista de skills tal como quedó en la base. Quien
+ * guarda una base propia (StaffSkillsView) la actualiza con eso: si una escritura posterior falla, el reintento
+ * parte de lo ya guardado y no vuelve a insertar (unique staff_id+skill_id) ni a borrar lo que ya hizo.
  */
 export function useSyncStaffCompetencies() {
   const createCompetency = useCreateStaffCompetency();
   const updateCompetency = useUpdateStaffCompetency();
   const deleteCompetency = useDeleteStaffCompetency();
 
-  const sync = async (staffId: string, originals: StaffSkillWithSkill[], submitted: CompetencyRow[]) => {
+  const sync = async (
+    staffId: string,
+    originals: StaffSkillWithSkill[],
+    submitted: CompetencyRow[],
+    onApplied?: (current: StaffSkillWithSkill[]) => void,
+  ) => {
+    let current = [...originals];
     const toDelete = originals.filter((o) => !submitted.some((s) => s.skill_id === o.skill_id));
     const toUpdate = submitted.filter((s) =>
       originals.some(
@@ -77,6 +87,8 @@ export function useSyncStaffCompetencies() {
 
     for (const row of toDelete) {
       await deleteCompetency.mutateAsync(row.staff_skill_id);
+      current = current.filter((c) => c.staff_skill_id !== row.staff_skill_id);
+      onApplied?.(current);
     }
     for (const row of toUpdate) {
       const orig = originals.find((o) => o.skill_id === row.skill_id)!;
@@ -84,14 +96,30 @@ export function useSyncStaffCompetencies() {
         id: orig.staff_skill_id,
         data: { proficiency_level: row.proficiency_level, last_evaluated_date: row.last_evaluated_date },
       });
+      current = current.map((c) =>
+        c.staff_skill_id === orig.staff_skill_id
+          ? { ...c, proficiency_level: row.proficiency_level, last_evaluated_date: row.last_evaluated_date }
+          : c
+      );
+      onApplied?.(current);
     }
     for (const row of toInsert) {
-      await createCompetency.mutateAsync({
+      const inserted = (await createCompetency.mutateAsync({
         staff_id: staffId,
         skill_id: row.skill_id,
         proficiency_level: row.proficiency_level,
         last_evaluated_date: row.last_evaluated_date || null,
-      });
+      })) as { staff_skill_id?: string } | undefined;
+      current = [
+        ...current,
+        {
+          staff_skill_id: inserted?.staff_skill_id ?? "",
+          skill_id: row.skill_id,
+          proficiency_level: row.proficiency_level,
+          last_evaluated_date: row.last_evaluated_date || null,
+        } as StaffSkillWithSkill,
+      ];
+      onApplied?.(current);
     }
   };
 

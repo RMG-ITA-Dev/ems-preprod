@@ -182,6 +182,33 @@ describe("StaffSkillsView (Talento Humano)", () => {
     expect(createCompetency).not.toHaveBeenCalled();
   });
 
+  it("falla parcial: el reintento no repite lo que ya se guardó", async () => {
+    const user = userEvent.setup();
+    createCompetency.mockRejectedValueOnce(new Error("network"));
+    const onSaveSuccess = vi.fn();
+    render(<StaffSkillsView staff={staff} onCancel={vi.fn()} onSaveSuccess={onSaveSuccess} />);
+
+    // Cambio de nivel (se guarda) + skill nueva (falla la primera vez).
+    await user.click(screen.getAllByRole("combobox")[1]);
+    await user.click(await screen.findByRole("option", { name: "staff.competencies.levels.advanced" }));
+    await user.click(screen.getByText("staff.competencies.addButton"));
+    const triggers = screen.getAllByRole("combobox");
+    await user.click(triggers[triggers.length - 2]);
+    await user.click(await screen.findByRole("option", { name: /IFRS/ }));
+
+    await user.click(screen.getByText("common.saveChanges"));
+    await waitFor(() => expect(createCompetency).toHaveBeenCalledTimes(1));
+    expect(updateCompetency).toHaveBeenCalledTimes(1);
+    expect(onSaveSuccess).not.toHaveBeenCalled();
+
+    // Reintento: solo la inserción que faltaba.
+    await user.click(screen.getByText("common.saveChanges"));
+    await waitFor(() => expect(createCompetency).toHaveBeenCalledTimes(2));
+    expect(updateCompetency).toHaveBeenCalledTimes(1);
+    expect(deleteCompetency).not.toHaveBeenCalled();
+    await waitFor(() => expect(onSaveSuccess).toHaveBeenCalled());
+  });
+
   it("persona inactiva: skills de solo lectura, sin agregar ni guardar", () => {
     render(<StaffSkillsView staff={{ ...staff, is_active: false, termination_date: "2026-06-30" }} onCancel={vi.fn()} onSaveSuccess={vi.fn()} />);
 

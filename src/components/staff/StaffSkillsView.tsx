@@ -110,7 +110,11 @@ export function StaffSkillsView({ staff, onDirtyChange, onCancel, onSaveSuccess 
 
   const onSubmit = async (data: CompetenciesFormValues) => {
     try {
-      await sync(staff.staff_id, baselineSkills.current, data.competencies ?? []);
+      // Review (Greptile/Codex): cada escritura exitosa entra a la base; un reintento tras una falla parcial
+      // solo hace lo que falta.
+      await sync(staff.staff_id, baselineSkills.current, data.competencies ?? [], (current) => {
+        baselineSkills.current = current;
+      });
     } catch (err) {
       console.error("[StaffSkillsView] Competency save failed:", err);
       toast.error(t("staff.competencies.errors.partialSave"));
