@@ -7886,6 +7886,102 @@
  service_role  | public       | wo_staffing_requirements                       | wo_id                            | REFERENCES
  service_role  | public       | wo_staffing_requirements                       | wo_id                            | SELECT
  service_role  | public       | wo_staffing_requirements                       | wo_id                            | UPDATE
+ authenticated | public       | work_order_deletions                           | approval_status                  | SELECT
+ postgres      | public       | work_order_deletions                           | approval_status                  | INSERT
+ postgres      | public       | work_order_deletions                           | approval_status                  | REFERENCES
+ postgres      | public       | work_order_deletions                           | approval_status                  | SELECT
+ postgres      | public       | work_order_deletions                           | approval_status                  | UPDATE
+ service_role  | public       | work_order_deletions                           | approval_status                  | SELECT
+ authenticated | public       | work_order_deletions                           | currency                         | SELECT
+ postgres      | public       | work_order_deletions                           | currency                         | INSERT
+ postgres      | public       | work_order_deletions                           | currency                         | REFERENCES
+ postgres      | public       | work_order_deletions                           | currency                         | SELECT
+ postgres      | public       | work_order_deletions                           | currency                         | UPDATE
+ service_role  | public       | work_order_deletions                           | currency                         | SELECT
+ authenticated | public       | work_order_deletions                           | deleted_at                       | SELECT
+ postgres      | public       | work_order_deletions                           | deleted_at                       | INSERT
+ postgres      | public       | work_order_deletions                           | deleted_at                       | REFERENCES
+ postgres      | public       | work_order_deletions                           | deleted_at                       | SELECT
+ postgres      | public       | work_order_deletions                           | deleted_at                       | UPDATE
+ service_role  | public       | work_order_deletions                           | deleted_at                       | SELECT
+ authenticated | public       | work_order_deletions                           | deleted_by_auth_user_id          | SELECT
+ postgres      | public       | work_order_deletions                           | deleted_by_auth_user_id          | INSERT
+ postgres      | public       | work_order_deletions                           | deleted_by_auth_user_id          | REFERENCES
+ postgres      | public       | work_order_deletions                           | deleted_by_auth_user_id          | SELECT
+ postgres      | public       | work_order_deletions                           | deleted_by_auth_user_id          | UPDATE
+ service_role  | public       | work_order_deletions                           | deleted_by_auth_user_id          | SELECT
+ authenticated | public       | work_order_deletions                           | deleted_by_email                 | SELECT
+ postgres      | public       | work_order_deletions                           | deleted_by_email                 | INSERT
+ postgres      | public       | work_order_deletions                           | deleted_by_email                 | REFERENCES
+ postgres      | public       | work_order_deletions                           | deleted_by_email                 | SELECT
+ postgres      | public       | work_order_deletions                           | deleted_by_email                 | UPDATE
+ service_role  | public       | work_order_deletions                           | deleted_by_email                 | SELECT
+ authenticated | public       | work_order_deletions                           | deleted_by_name                  | SELECT
+ postgres      | public       | work_order_deletions                           | deleted_by_name                  | INSERT
+ postgres      | public       | work_order_deletions                           | deleted_by_name                  | REFERENCES
+ postgres      | public       | work_order_deletions                           | deleted_by_name                  | SELECT
+ postgres      | public       | work_order_deletions                           | deleted_by_name                  | UPDATE
+ service_role  | public       | work_order_deletions                           | deleted_by_name                  | SELECT
+ authenticated | public       | work_order_deletions                           | deleted_by_staff_id              | SELECT
+ postgres      | public       | work_order_deletions                           | deleted_by_staff_id              | INSERT
+ postgres      | public       | work_order_deletions                           | deleted_by_staff_id              | REFERENCES
+ postgres      | public       | work_order_deletions                           | deleted_by_staff_id              | SELECT
+ postgres      | public       | work_order_deletions                           | deleted_by_staff_id              | UPDATE
+ service_role  | public       | work_order_deletions                           | deleted_by_staff_id              | SELECT
+ authenticated | public       | work_order_deletions                           | deletion_id                      | SELECT
+ postgres      | public       | work_order_deletions                           | deletion_id                      | INSERT
+ postgres      | public       | work_order_deletions                           | deletion_id                      | REFERENCES
+ postgres      | public       | work_order_deletions                           | deletion_id                      | SELECT
+ postgres      | public       | work_order_deletions                           | deletion_id                      | UPDATE
+ service_role  | public       | work_order_deletions                           | deletion_id                      | SELECT
+ authenticated | public       | work_order_deletions                           | engagement_code                  | SELECT
+ postgres      | public       | work_order_deletions                           | engagement_code                  | INSERT
+ postgres      | public       | work_order_deletions                           | engagement_code                  | REFERENCES
+ postgres      | public       | work_order_deletions                           | engagement_code                  | SELECT
+ postgres      | public       | work_order_deletions                           | engagement_code                  | UPDATE
+ service_role  | public       | work_order_deletions                           | engagement_code                  | SELECT
+ authenticated | public       | work_order_deletions                           | engagement_id                    | SELECT
+ postgres      | public       | work_order_deletions                           | engagement_id                    | INSERT
+ postgres      | public       | work_order_deletions                           | engagement_id                    | REFERENCES
+ postgres      | public       | work_order_deletions                           | engagement_id                    | SELECT
+ postgres      | public       | work_order_deletions                           | engagement_id                    | UPDATE
+ service_role  | public       | work_order_deletions                           | engagement_id                    | SELECT
+ authenticated | public       | work_order_deletions                           | engagement_name                  | SELECT
+ postgres      | public       | work_order_deletions                           | engagement_name                  | INSERT
+ postgres      | public       | work_order_deletions                           | engagement_name                  | REFERENCES
+ postgres      | public       | work_order_deletions                           | engagement_name                  | SELECT
+ postgres      | public       | work_order_deletions                           | engagement_name                  | UPDATE
+ service_role  | public       | work_order_deletions                           | engagement_name                  | SELECT
+ authenticated | public       | work_order_deletions                           | reason                           | SELECT
+ postgres      | public       | work_order_deletions                           | reason                           | INSERT
+ postgres      | public       | work_order_deletions                           | reason                           | REFERENCES
+ postgres      | public       | work_order_deletions                           | reason                           | SELECT
+ postgres      | public       | work_order_deletions                           | reason                           | UPDATE
+ service_role  | public       | work_order_deletions                           | reason                           | SELECT
+ authenticated | public       | work_order_deletions                           | risk_status                      | SELECT
+ postgres      | public       | work_order_deletions                           | risk_status                      | INSERT
+ postgres      | public       | work_order_deletions                           | risk_status                      | REFERENCES
+ postgres      | public       | work_order_deletions                           | risk_status                      | SELECT
+ postgres      | public       | work_order_deletions                           | risk_status                      | UPDATE
+ service_role  | public       | work_order_deletions                           | risk_status                      | SELECT
+ authenticated | public       | work_order_deletions                           | snapshot                         | SELECT
+ postgres      | public       | work_order_deletions                           | snapshot                         | INSERT
+ postgres      | public       | work_order_deletions                           | snapshot                         | REFERENCES
+ postgres      | public       | work_order_deletions                           | snapshot                         | SELECT
+ postgres      | public       | work_order_deletions                           | snapshot                         | UPDATE
+ service_role  | public       | work_order_deletions                           | snapshot                         | SELECT
+ authenticated | public       | work_order_deletions                           | wo_created_at                    | SELECT
+ postgres      | public       | work_order_deletions                           | wo_created_at                    | INSERT
+ postgres      | public       | work_order_deletions                           | wo_created_at                    | REFERENCES
+ postgres      | public       | work_order_deletions                           | wo_created_at                    | SELECT
+ postgres      | public       | work_order_deletions                           | wo_created_at                    | UPDATE
+ service_role  | public       | work_order_deletions                           | wo_created_at                    | SELECT
+ authenticated | public       | work_order_deletions                           | wo_id                            | SELECT
+ postgres      | public       | work_order_deletions                           | wo_id                            | INSERT
+ postgres      | public       | work_order_deletions                           | wo_id                            | REFERENCES
+ postgres      | public       | work_order_deletions                           | wo_id                            | SELECT
+ postgres      | public       | work_order_deletions                           | wo_id                            | UPDATE
+ service_role  | public       | work_order_deletions                           | wo_id                            | SELECT
  authenticated | public       | work_order_summary                             | adjustment_amount                | SELECT
  postgres      | public       | work_order_summary                             | adjustment_amount                | INSERT
  postgres      | public       | work_order_summary                             | adjustment_amount                | REFERENCES
@@ -9059,5 +9155,5 @@
  anon          | storage      | vector_indexes                                 | updated_at                       | SELECT
  authenticated | storage      | vector_indexes                                 | updated_at                       | SELECT
  service_role  | storage      | vector_indexes                                 | updated_at                       | SELECT
-(9059 rows)
+(9155 rows)
 

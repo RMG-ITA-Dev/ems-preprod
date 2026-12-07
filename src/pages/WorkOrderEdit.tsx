@@ -72,6 +72,8 @@ import { toast } from "sonner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { isFinalizedEngagement } from "@/lib/engagementStatus";
 import { classifyWorkOrderApproval } from "@/lib/workOrderListStatus";
+import { WorkOrderDeleteButton } from "@/components/work-orders/WorkOrderDeleteButton";
+import { workOrderDeletionDestination, type WorkOrderDeletionSummary } from "@/lib/workOrderDeletion";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -171,6 +173,8 @@ const WorkOrderEdit = () => {
   const [originalBudgetLines, setOriginalBudgetLines] = useState<string[]>([]);
   const [originalExpenses, setOriginalExpenses] = useState<string[]>([]);
   const [showResyncDialog, setShowResyncDialog] = useState(false);
+  // Eliminar OT (docs/plan-eliminar-ot-consolidado.md §5.2): mientras se elimina, las demás acciones quedan bloqueadas.
+  const [isDeletingWorkOrder, setIsDeletingWorkOrder] = useState(false);
   const [showRejectDialog, setShowRejectDialog] = useState(false);
   const [rejectNotes, setRejectNotes] = useState("");
 
@@ -662,7 +666,15 @@ const WorkOrderEdit = () => {
     completeRiskAssessment.isPending ||
     rejectWorkOrder.isPending ||
     unsubmitWorkOrder.isPending ||
-    saveWorkOrderStaffing.isPending;
+    saveWorkOrderStaffing.isPending ||
+    isDeletingWorkOrder;
+
+  // Eliminar OT: la OT ya no existe. Se libera el bloqueo de salida justo antes de navegar, una sola vez, a la matriz
+  // que quedó sin enlace (ahí se crea de nuevo) o, si no hay, a la lista de OT.
+  const handleWorkOrderDeleted = (summary: WorkOrderDeletionSummary | null) => {
+    allowNextNavigation();
+    navigate(workOrderDeletionDestination(summary));
+  };
 
   // Persists everything "Enviar para Aprobación" doesn't otherwise touch (adjustment,
   // expenses, payment plan, staffing) — the same steps handleSubmit ("Guardar") runs.
@@ -1138,7 +1150,7 @@ const WorkOrderEdit = () => {
                       variant="outline"
                       size="sm"
                       onClick={() => setShowResyncDialog(true)}
-                      disabled={isLocked || resyncWorksheet.isPending || currency === "USDT"}
+                      disabled={isLocked || resyncWorksheet.isPending || isDeletingWorkOrder || currency === "USDT"}
                       className="gap-2 bg-info/10 hover:bg-info/20 text-info border-info/30"
                     >
                       <RefreshCw className={`h-4 w-4 ${resyncWorksheet.isPending ? "animate-spin" : ""}`} />
@@ -1167,6 +1179,13 @@ const WorkOrderEdit = () => {
                     </span>
                   </div>
                 </div>
+                <WorkOrderDeleteButton
+                  workOrder={workOrder}
+                  isDirty={isDirty}
+                  disabled={isSubmitting || resyncWorksheet.isPending}
+                  onDeletingChange={setIsDeletingWorkOrder}
+                  onDeleted={handleWorkOrderDeleted}
+                />
                 <WorkOrderTrackStatus
                   approvalStatus={approvalStatus}
                   approvedAt={workOrder.approved_at}

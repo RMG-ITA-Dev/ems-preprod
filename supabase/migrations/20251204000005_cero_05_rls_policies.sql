@@ -1371,6 +1371,24 @@ CREATE POLICY client_deletions_admin_read ON public.client_deletions FOR SELECT 
 
 --
 --
+-- Name: work_order_deletions; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.work_order_deletions ENABLE ROW LEVEL SECURITY;
+
+--
+--
+-- Name: work_order_deletions work_order_deletions_admin_read; Type: POLICY; Schema: public; Owner: -
+--
+
+-- Eliminar OT (docs/plan-eliminar-ot-consolidado.md §4.7): el registro lo lee solo el admin (por role_key). Sin
+-- politicas de escritura: lo escribe delete_work_order() como dueno.
+CREATE POLICY work_order_deletions_admin_read ON public.work_order_deletions FOR SELECT TO authenticated
+  USING (public.current_role_key() = 'admin');
+
+
+--
+--
 -- Name: wo_installment_expenses wo_installment_expenses_select; Type: POLICY; Schema: public; Owner: -
 --
 
@@ -1942,6 +1960,13 @@ CREATE POLICY "administrative write update" ON public.work_orders AS RESTRICTIVE
   WITH CHECK (public.can_write_administrative_work(engagement_id));
 CREATE POLICY "administrative write delete" ON public.work_orders AS RESTRICTIVE FOR DELETE TO authenticated
   USING (public.can_write_administrative_work(engagement_id));
+
+-- Eliminar OT (docs/plan-eliminar-ot-consolidado.md §4.6): el DELETE directo de una OT queda cerrado para todos, admin
+-- incluido ("Admins can manage work orders" es FOR ALL y lo abria sin registro). El unico camino es delete_work_order(),
+-- que valida estado, firmas, fondos y cobranza, registra y limpia avisos. La cascada de delete_client no pasa por aca:
+-- corre como dueno de la tabla.
+CREATE POLICY "work_orders no direct delete" ON public.work_orders AS RESTRICTIVE FOR DELETE TO authenticated
+  USING (false);
 
 CREATE POLICY "administrative write insert" ON public.activity_worksheets AS RESTRICTIVE FOR INSERT TO authenticated
   WITH CHECK (public.can_write_administrative_work(engagement_id));
