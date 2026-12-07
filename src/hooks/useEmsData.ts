@@ -428,6 +428,32 @@ export function useSocieties() {
   });
 }
 
+/**
+ * Nombre de la sociedad asignada a una ficha aunque esté inactiva: useSocieties() trae solo activas. Con la
+ * sociedad en el catálogo activo no hace ningún GET; si falta, pide SOLO esa fila (mismo criterio y misma
+ * queryKey que el fallback de StaffForm, BUG 1112-223). Lo usa StaffSkillsView.
+ */
+export function useAssignedSocietyName(societyId: string | null | undefined) {
+  const { data: societies } = useSocieties();
+  const fromActive = societyId ? societies?.find((s) => s.society_id === societyId) : undefined;
+  const missing = !!societyId && !!societies && !fromActive;
+  const { data: assigned } = useQuery({
+    queryKey: ['society', societyId ?? null],
+    queryFn: async () => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const { data, error } = await (supabase as any)
+        .from('society')
+        .select('society_id, name, is_active')
+        .eq('society_id', societyId)
+        .maybeSingle();
+      if (error) throw error;
+      return data as Pick<Society, 'society_id' | 'name' | 'is_active'> | null;
+    },
+    enabled: missing,
+  });
+  return fromActive?.name ?? assigned?.name;
+}
+
 export function useTaxonomies(options?: { enabled?: boolean }) {
   return useQuery({
     queryKey: ['taxonomies'],

@@ -4,8 +4,8 @@ import { render, screen, waitFor } from "@/test/utils";
 import userEvent from "@testing-library/user-event";
 
 /**
- * 1110-220 (review de Codex) — en el ALTA de un administrativo, admin elige el cliente interno (que deriva la sociedad) y
- * al Aprobador de horas. Si después cambia al cliente interno de la otra sociedad, un Aprobador con alcance por sociedad
+ * 1110-220 (review de Codex) — en el ALTA de un administrativo, el cliente interno (desde 2026-12-07 siempre Ruizmier
+ * Pelaez) deriva la sociedad, y admin elige al Aprobador de horas. Si después cambia al cliente interno de la otra sociedad, un Aprobador con alcance por sociedad
  * (Contabilidad) deja de valer y el trigger lo rechazaría al guardar: se limpian rol y persona. Desde 2026-11-16 el resto de
  * roles (Gerente, Director, Talento Humano, Riesgos…) aprueba encargos de cualquier sociedad y se conserva.
  */
@@ -134,50 +134,40 @@ const clientTrigger = () =>
   screen.getByText("engagement.client").closest("div")!.querySelector('button[role="combobox"]') as HTMLElement;
 const roleTrigger = () => document.getElementById("hours-approver-role") as HTMLElement;
 
-describe("Alta administrativa: cambiar de sociedad y el Aprobador (review de Codex + operador 2026-11-16)", () => {
-  it("Contabilidad de Pelaez y cambia al cliente de Jauregui: se limpian rol y persona (alcance por sociedad)", async () => {
+// Ajuste administrativas (2026-12-07): el alta administrativa ofrece solo Ruizmier Pelaez, así que la sociedad ya no
+// cambia por cliente (los casos "cambia al cliente de Jauregui" dejaron de ser alcanzables). Queda cubierto qué
+// Aprobadores se ofrecen con la sociedad fija en Pelaez.
+describe("Alta administrativa: cliente fijo en Pelaez y el Aprobador", () => {
+  it("Contabilidad solo ofrece la persona de Pelaez", async () => {
     const user = userEvent.setup();
     render(<EngagementForm administrativeMode />);
 
-    await user.click(clientTrigger());
-    await user.click(await screen.findByRole("option", { name: /^Ruizmier Pelaez S\.R\.L\./ }));
+    await waitFor(() => expect(clientTrigger()).toHaveTextContent(/^Ruizmier Pelaez S\.R\.L\./));
+    expect(clientTrigger()).toBeDisabled();
 
     await waitFor(() => expect(roleTrigger()).not.toBeDisabled());
     await user.click(roleTrigger());
     await user.click(await screen.findByRole("option", { name: "authz.role.accounting_manager" }));
-    expect(roleTrigger()).toHaveTextContent("authz.role.accounting_manager");
     await user.click(screen.getByText("engagement.selectHoursApprover"));
-    await user.click(await screen.findByText("Ana Pelaez"));
-    expect(screen.getByText("Ana Pelaez")).toBeInTheDocument();
-
-    await user.click(clientTrigger());
-    await user.click(await screen.findByRole("option", { name: /^Ruizmier Jauregui S\.R\.L\./ }));
-
-    // El rol vuelve a "elegir rol" (Jauregui también tiene Contabilidad: sin el reset el rol seguiría elegido) y la persona
-    // de Pelaez ya no está.
-    await waitFor(() => expect(roleTrigger()).toHaveTextContent("engagement.selectHoursApproverRole"));
-    expect(screen.queryByText("Ana Pelaez")).not.toBeInTheDocument();
+    expect(await screen.findByText("Ana Pelaez")).toBeInTheDocument();
+    expect(screen.queryByText("Juan Jauregui")).not.toBeInTheDocument();
   });
 
-  it("un Director de Pelaez sigue como Aprobador al cambiar al cliente de Jauregui (aprueba de cualquier sociedad)", async () => {
+  it("admin ve el switch de Requiere OT con la ayuda de administrativos", () => {
+    render(<EngagementForm administrativeMode />);
+    expect(screen.getByText("engagement.workOrderRequired")).toBeInTheDocument();
+    expect(screen.getByText("engagement.workOrderRequiredAdministrativeHelp")).toBeInTheDocument();
+  });
+
+  it("un Director de Pelaez se puede elegir como Aprobador", async () => {
     const user = userEvent.setup();
     render(<EngagementForm administrativeMode />);
-
-    await user.click(clientTrigger());
-    await user.click(await screen.findByRole("option", { name: /^Ruizmier Pelaez S\.R\.L\./ }));
 
     await waitFor(() => expect(roleTrigger()).not.toBeDisabled());
     await user.click(roleTrigger());
     await user.click(await screen.findByRole("option", { name: "authz.role.director" }));
     await user.click(screen.getByText("engagement.selectHoursApprover"));
     await user.click(await screen.findByText("Diego Director"));
-    expect(screen.getByText("Diego Director")).toBeInTheDocument();
-
-    await user.click(clientTrigger());
-    await user.click(await screen.findByRole("option", { name: /^Ruizmier Jauregui S\.R\.L\./ }));
-
-    // Sigue elegible en la sociedad nueva: ni el rol ni la persona se limpian.
-    await waitFor(() => expect(roleTrigger()).toHaveTextContent("authz.role.director"));
     expect(screen.getByText("Diego Director")).toBeInTheDocument();
   });
 });

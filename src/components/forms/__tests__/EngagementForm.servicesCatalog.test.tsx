@@ -668,10 +668,9 @@ describe("0625-148 — role-based service restriction", () => {
     await waitFor(() => screen.getByRole("option", { name: "Auditoría" }));
     await user.click(screen.getByRole("option", { name: "Auditoría" }));
 
-    // La sociedad la deriva el cliente interno elegido.
-    await user.click(screen.getByLabelText(/engagement\.client/));
-    await waitFor(() => screen.getByRole("option", { name: /Ruizmier Pelaez S\.R\.L\./ }));
-    await user.click(screen.getByRole("option", { name: /Ruizmier Pelaez S\.R\.L\./ }));
+    // La sociedad la deriva el cliente interno. Ajuste administrativas (2026-12-07): el alta ofrece solo
+    // Ruizmier Pelaez, preseleccionado y bloqueado.
+    await waitFor(() => expect(screen.getByLabelText(/engagement\.client/)).toHaveTextContent(/Ruizmier Pelaez S\.R\.L\./));
 
     // 1110-220 plan_v5: el Aprobador de horas se elige después del cliente interno, que fija la sociedad (solo se
     // ofrecen personas de esa sociedad). Primero el rol, después la persona.

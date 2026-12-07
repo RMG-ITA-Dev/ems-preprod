@@ -688,6 +688,16 @@
     "inactiveSuffix": "(desactivado)"
   },
   "staff": {
+    "skillsView": {
+      "title": "Ficha del Personal",
+      "contact": "Contacto",
+      "organization": "Organización",
+      "identification": "Identificación",
+      "dates": "Fechas",
+      "readOnlyHint": "Los datos de la persona son de solo lectura. Puede gestionar sus skills.",
+      "inactiveNotice": "Esta persona está inactiva: sus datos y skills son de solo lectura.",
+      "saved": "Skills guardados correctamente"
+    },
     "name": "Nombre",
     "firstName": "Nombre",
     "lastName": "Apellido",
@@ -772,6 +782,7 @@
       "verifiedDateHint": "Fecha en que Talento Humano verificó esta competencia",
       "empty": "Sin competencias asignadas",
       "remove": "Quitar",
+      "noneAvailable": "No hay más competencias disponibles en el catálogo",
       "levels": {
         "beginner": "Principiante",
         "intermediate": "Intermedio",
@@ -1054,7 +1065,7 @@
     "workOrderRequired": "Requiere Orden de Trabajo",
     "workOrderRequiredHelp": "Cuando esta desactivado, aparece en planillas sin Orden de Trabajo",
     "workOrderRequiredLockedByOt": "Este encargo ya tiene OT: esta opción ya no se puede apagar.",
-    "workOrderRequiredAdministrativeHelp": "Sin OT, el encargo aprobado admite horas; sus líneas conservan la aprobación configurada. Los fondos requieren OT aprobada. No se cambia tras la aprobación del encargo.",
+    "workOrderRequiredAdministrativeHelp": "Encendido: el encargo necesita una OT aprobada por el Socio, y solo con ella se pueden solicitar fondos. Apagado: el encargo aprobado admite horas sin OT, pero no puede tener solicitudes de fondos. No se cambia tras la aprobación del encargo.",
     "activityRequired": "Requiere Actividad",
     "activityRequiredHelp": "Cuando esta desactivado, se asigna el código ADM automáticamente",
     "isInternal": "Interno (Todo el Personal)",
@@ -1113,6 +1124,12 @@
     "contractFileTooLarge": "El archivo debe pesar menos de 5MB",
     "downloadContract": "Descargar Contrato",
     "removeContract": "Quitar archivo",
+    "attachment": "Adjunto",
+    "uploadAttachment": "Subir Adjunto",
+    "downloadAttachment": "Descargar Adjunto",
+    "attachmentUploaded": "Adjunto subido correctamente",
+    "attachmentUploadFailed": "No se pudo subir el adjunto",
+    "attachmentDownloadFailed": "No se pudo descargar el adjunto",
     "taxonomy": "Servicio",
     "selectTaxonomy": "Seleccionar servicio",
     "searchTaxonomy": "Buscar servicio...",

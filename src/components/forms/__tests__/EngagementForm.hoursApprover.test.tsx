@@ -277,7 +277,14 @@ describe("Switch Requiere OT con OT creada (review de Codex)", () => {
   const otSwitch = () =>
     screen.getByText("engagement.workOrderRequired").closest("div.flex")!.querySelector('[role="switch"]') as HTMLElement;
 
-  it("el TH creador no puede apagarlo si el encargo ya tiene OT", () => {
+  // Ajuste administrativas (2026-12-07): el switch es solo de admin; TH no lo ve.
+  it("TH no ve el switch de Requiere OT", () => {
+    render(<EngagementForm engagement={{ ...base, work_order_required: true, partner_approval_status: null }} />);
+    expect(screen.queryByText("engagement.workOrderRequired")).not.toBeInTheDocument();
+  });
+
+  it("admin no puede apagarlo si el encargo ya tiene OT", () => {
+    mockRoleKey = "admin";
     render(
       <EngagementForm
         engagement={{
@@ -292,7 +299,8 @@ describe("Switch Requiere OT con OT creada (review de Codex)", () => {
     expect(screen.getByText("engagement.workOrderRequiredLockedByOt")).toBeInTheDocument();
   });
 
-  it("sin OT creada sigue habilitado", () => {
+  it("sin OT creada sigue habilitado para admin", () => {
+    mockRoleKey = "admin";
     render(<EngagementForm engagement={{ ...base, work_order_required: true, partner_approval_status: null }} />);
     expect(otSwitch()).not.toBeDisabled();
     expect(screen.queryByText("engagement.workOrderRequiredLockedByOt")).not.toBeInTheDocument();

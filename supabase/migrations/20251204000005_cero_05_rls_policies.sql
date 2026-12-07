@@ -1653,7 +1653,10 @@ ALTER TABLE public.staff_skills ENABLE ROW LEVEL SECURITY;
 -- Name: staff_skills staff_skills write; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY "staff_skills write" ON public.staff_skills TO authenticated USING (public.has_permission('staff.update'::text)) WITH CHECK (public.has_permission('staff.update'::text));
+-- Ajuste TH skills (2026-12-07, docs/plan-th-skills-personal.md): Talento Humano (hr_manager, hr_analyst) carga
+-- skills del personal sin poder editar la ficha. Se reusa competency.update (catálogo de skills), que tienen
+-- exactamente admin, hr_manager y hr_analyst; staff.update sigue valiendo para admin.
+CREATE POLICY "staff_skills write" ON public.staff_skills TO authenticated USING ((public.has_permission('staff.update'::text) OR public.has_permission('competency.update'::text))) WITH CHECK ((public.has_permission('staff.update'::text) OR public.has_permission('competency.update'::text)));
 
 
 --

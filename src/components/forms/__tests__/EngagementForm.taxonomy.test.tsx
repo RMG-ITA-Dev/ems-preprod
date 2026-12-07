@@ -284,9 +284,11 @@ describe("EngagementForm — taxonomy requiredness (mirrors onSubmit logic, 0602
 });
 
 describe("EngagementForm — legacy null taxonomy on edit (0602-136)", () => {
-  it("edit mode: a legacy non-Cliente engagement with taxonomy_id=null shows the unanswered placeholder (not pre-filled to 'No aplica')", () => {
+  // Ajuste administrativas (2026-12-07): en no-Cliente el Servicio no aplica y se oculta
+  // (antes un NULL legado mostraba el placeholder sin responder).
+  it("edit mode: a legacy non-Cliente engagement hides the Servicio field", () => {
     render(<EngagementForm engagement={mockEngagementLegacyNullTaxonomy} />);
-    const trigger = screen.getByTestId("taxonomy-combobox-trigger");
-    expect(trigger).toHaveTextContent("engagement.selectTaxonomy");
+    expect(screen.queryByTestId("taxonomy-combobox-trigger")).not.toBeInTheDocument();
+    expect(screen.queryByText("engagement.taxonomy")).not.toBeInTheDocument();
   });
 });
