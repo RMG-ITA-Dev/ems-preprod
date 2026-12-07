@@ -491,17 +491,19 @@ BEGIN
   SELECT COUNT(*) INTO v_n FROM public.notification_role_types
    WHERE role_key = 'collections_analyst'
      AND type_key IN ('wo.installment.status_changed', 'wo.installment.due_this_week',
-                      'wo.installment.overdue', 'wo.installment.reminder.weekly');
-  IF v_n <> 4 THEN
-    RAISE EXCEPTION 'TEST FAIL - el Analista de Cobranzas recibe % de los 4 avisos de cuotas', v_n;
+                      'wo.installment.overdue');
+  -- notif (D-15): el recordatorio semanal de cuotas quedo dormido (sin concesiones); quedan tres.
+  IF v_n <> 3 THEN
+    RAISE EXCEPTION 'TEST FAIL - el Analista de Cobranzas recibe % de los 3 avisos de cuotas vigentes', v_n;
   END IF;
 
   SELECT COUNT(*) INTO v_n FROM public.notification_role_types
    WHERE role_key = 'accounting_manager'
      AND type_key IN ('wo.installment.status_changed', 'wo.installment.due_this_week',
-                      'wo.installment.overdue', 'wo.installment.reminder.weekly');
-  IF v_n <> 4 THEN
-    RAISE EXCEPTION 'TEST FAIL - el Gerente de Contabilidad recibe % de los 4 avisos de cuotas', v_n;
+                      'wo.installment.overdue');
+  -- notif (D-15): el recordatorio semanal de cuotas quedo dormido (sin concesiones); quedan tres.
+  IF v_n <> 3 THEN
+    RAISE EXCEPTION 'TEST FAIL - el Gerente de Contabilidad recibe % de los 3 avisos de cuotas vigentes', v_n;
   END IF;
   RAISE NOTICE 'PASS - los avisos de cuotas quedaron en los dos roles de cobranza';
 
@@ -683,13 +685,20 @@ BEGIN
     RAISE EXCEPTION 'TEST FAIL - faltan tipos de aviso de la Fase 3 (hay %)', v_n;
   END IF;
 
-  -- confirmation_pending y billing_late van por campana Y correo (Q12/Q56, Q32);
-  -- rescheduled es solo campana (Q45).
+  -- notif (plan_v2 §3.1, D-06): confirmation_pending y billing_late se multiplican por cuota, asi que dejaron
+  -- el correo individual y van al resumen diario; rescheduled sigue siendo solo campana (Q45). Los correos
+  -- individuales de cuotas son los tres nuevos: confirmed, not_confirmed y billed.
   SELECT COUNT(*) INTO v_n FROM public.notification_types
    WHERE type_key IN ('wo.installment.confirmation_pending', 'wo.installment.billing_late')
      AND email_enabled;
-  IF v_n <> 2 THEN
-    RAISE EXCEPTION 'TEST FAIL - los recordatorios de la Fase 3 deberian salir tambien por correo';
+  IF v_n <> 0 THEN
+    RAISE EXCEPTION 'TEST FAIL - los recordatorios por cuota de la Fase 3 deberian ir al resumen, no por correo individual';
+  END IF;
+  SELECT COUNT(*) INTO v_n FROM public.notification_types
+   WHERE type_key IN ('wo.installment.confirmed', 'wo.installment.not_confirmed', 'wo.installment.billed')
+     AND email_enabled;
+  IF v_n <> 3 THEN
+    RAISE EXCEPTION 'TEST FAIL - faltan los tres correos individuales de cuotas (hay %)', v_n;
   END IF;
   SELECT COUNT(*) INTO v_n FROM public.notification_types
    WHERE type_key = 'wo.installment.rescheduled' AND email_enabled;
@@ -1741,18 +1750,19 @@ BEGIN
   END IF;
   RAISE NOTICE 'PASS - el tipo de una fila no se puede cambiar';
 
-  -- 13.h Los dos avisos de la fase, cada uno por su canal (Q40).
+  -- 13.h Los dos avisos de la fase. notif (D-06): el alta de la fila de gastos ya no manda correo
+  -- individual (va al resumen); ambos quedan como campana.
   SELECT COUNT(*) INTO v_n FROM public.notification_types
    WHERE type_key = 'wo.installment.expense_row_created' AND email_enabled;
-  IF v_n <> 1 THEN
-    RAISE EXCEPTION 'TEST FAIL - el alta de la fila de gastos deberia salir tambien por correo';
+  IF v_n <> 0 THEN
+    RAISE EXCEPTION 'TEST FAIL - el alta de la fila de gastos ya no deberia mandar correo individual';
   END IF;
   SELECT COUNT(*) INTO v_n FROM public.notification_types
    WHERE type_key = 'wo.installment.expense_row_amount_changed' AND email_enabled;
   IF v_n <> 0 THEN
     RAISE EXCEPTION 'TEST FAIL - la correccion del monto deberia ser solo de campana';
   END IF;
-  RAISE NOTICE 'PASS - el alta avisa por campana y correo; la correccion, solo por campana';
+  RAISE NOTICE 'PASS - el alta y la correccion de la fila de gastos avisan solo por campana';
 
   PERFORM set_config('request.jwt.claims', NULL, true);
   RAISE NOTICE 'COBRANZAS FASES 1 A 7: ALL CHECKS PASSED';

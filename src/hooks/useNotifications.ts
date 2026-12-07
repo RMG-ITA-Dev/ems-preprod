@@ -12,6 +12,21 @@ import {
 } from "@/lib/notifications";
 
 /**
+ * Lectura de la bandeja (`get_my_notifications()`). Exportada para que `useCongratsWhenAllClear`
+ * consulte con `queryClient.fetchQuery` exactamente lo mismo que el panel.
+ */
+export async function fetchMyNotifications(): Promise<NotificationsPayload> {
+  const { data, error } = await supabase.rpc("get_my_notifications" as never);
+
+  if (error) {
+    logger.error("Failed to load notifications:", error.message);
+    throw error;
+  }
+
+  return normalizePayload(data);
+}
+
+/**
  * NOTIFICACIONES — FASE 1: lectura de la bandeja del usuario.
  *
  * Consume `get_my_notifications()`, que devuelve eventos + contadores + no leídas en una sola
@@ -76,18 +91,7 @@ export function useNotifications() {
 
   return useQuery({
     queryKey: ["notifications", staffId],
-    queryFn: async (): Promise<NotificationsPayload> => {
-      const { data, error } = await supabase.rpc(
-        "get_my_notifications" as never,
-      );
-
-      if (error) {
-        logger.error("Failed to load notifications:", error.message);
-        throw error;
-      }
-
-      return normalizePayload(data);
-    },
+    queryFn: fetchMyNotifications,
     enabled: !!staffId,
     placeholderData: EMPTY_PAYLOAD,
     staleTime: 2 * 60 * 1000,

@@ -9,6 +9,7 @@ import {
   ClipboardList,
   Clock,
   GraduationCap,
+  ShieldAlert,
   Table2,
   Timer,
   UserCog,
@@ -41,6 +42,8 @@ import {
 import {
   EMPTY_PAYLOAD,
   alarmEngagements,
+  alarmHasUrgent,
+  alarmOtItems,
   bellCount,
   buildPendingSections,
   canOpenScheduler,
@@ -119,6 +122,7 @@ const SECTION_ICON: Partial<Record<PendingSectionKey, LucideIcon>> = {
   payment_plan: Wallet,
   training: GraduationCap,
   coverage: CalendarRange,
+  risk: ShieldAlert,
 };
 
 function SectionHeading({
@@ -164,6 +168,10 @@ function AlarmRow({
       ? pendingApprovalCots(alarm)
       : [];
   const engagements = alarmEngagements(alarm);
+  // D-08: los contadores por OT pintan una ficha por encargo con su cuenta; la urgente lleva la
+  // marca (D-07: urgencia por antigüedad, nunca por cantidad).
+  const otItems = alarmOtItems(alarm);
+  const hasUrgent = alarmHasUrgent(alarm);
 
   const body = (
     <>
@@ -171,6 +179,14 @@ function AlarmRow({
         <span className="min-w-0 flex-1 truncate text-sm leading-snug">
           {t(alarmLabelKey(alarm.typeKey))}
         </span>
+        {hasUrgent && (
+          <Badge
+            variant="outline"
+            className="border-destructive/30 bg-destructive px-1.5 py-0 text-[10px] font-semibold uppercase text-destructive-foreground"
+          >
+            {t("notifications.urgent")}
+          </Badge>
+        )}
         {/* Mejora B: las horas faltantes viajan junto al contador. */}
         {alarm.missingHours !== undefined && (
           <span className="whitespace-nowrap text-xs text-muted-foreground">
@@ -191,6 +207,21 @@ function AlarmRow({
           <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
         )}
       </div>
+
+      {otItems.length > 0 && (
+        <div className="mt-1.5 flex flex-wrap gap-1" data-testid="alarm-ot-items">
+          {otItems.map((i) => (
+            <Badge
+              key={`${i.code}|${i.woId ?? ""}`}
+              variant={i.urgent ? "destructive" : "secondary"}
+              className="px-1.5 py-0 font-mono text-[10px]"
+              title={i.urgent ? t("notifications.urgent") : undefined}
+            >
+              {i.code} · {i.count}
+            </Badge>
+          ))}
+        </div>
+      )}
 
       {/* Mejora C: los COT y los encargos como chips, no como texto corrido. */}
       {(cots.length > 0 || engagements.length > 0) && (

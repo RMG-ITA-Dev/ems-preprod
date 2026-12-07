@@ -1,0 +1,511 @@
+import { describe, expect, it } from "vitest";
+import { renderizarResumenDiario } from "../plantillas/resumen.ts";
+import { renderizarCorreoNotificacion } from "../plantillas/notificaciones.ts";
+import { rutaDeBloqueResumen } from "../plantillas/rutas.ts";
+
+const URL_APP = "https://ems.ruizmier.com";
+
+const resumen = (payload: Record<string, unknown>, nombre: string | null = "Ana") =>
+  renderizarResumenDiario({ payload, urlApp: URL_APP, nombre });
+
+/** Un payload con todos los bloques, con la forma exacta de `notif_emit_daily_digest`. */
+const payloadCompleto = (): Record<string, unknown> => ({
+  dedupe: "2026-12-07",
+  date: "2026-12-07",
+  is_monday: true,
+  urgent: true,
+  importance: "high",
+  blocks: {
+    // Se declaran en desorden a propósito: el orden lo decide la plantilla, no el payload.
+    approved_wo: {
+      urgent: false,
+      items: [
+        {
+          engagement_code: "12-06",
+          partner_approved: true,
+          partner_by: "Luis Pérez",
+          partner_date: "2026-12-04",
+          risk_applies: true,
+          risk_approved: false,
+        },
+      ],
+    },
+    ending_soon: {
+      urgent: true,
+      items: [
+        { engagement_code: "15-01", engagement_name: "Revisión Limitada", end_date: "2026-12-08", days_left: 1 },
+      ],
+    },
+    assignments: {
+      urgent: false,
+      items: [{ type: "engagement.sqr_assigned", context: null, engagement_code: "20-03", engagement_name: "Auditoría" }],
+    },
+    installments: {
+      urgent: true,
+      items: [
+        {
+          bucket: "overdue",
+          engagement_code: "12-06",
+          installment_number: 2,
+          amount: 12500,
+          currency: "BOB",
+          invoice_date: "2026-12-01",
+          confirmed: true,
+          days_late: 6,
+        },
+        {
+          bucket: "upcoming",
+          engagement_code: "12-07",
+          installment_number: 1,
+          amount: 3000,
+          currency: "USD",
+          invoice_date: "2026-12-10",
+          confirmed: false,
+          days_late: null,
+        },
+      ],
+    },
+    expenses_approved_by_manager: {
+      urgent: false,
+      items: [{ engagement_code: "12-06", request_number: "SF-7", n: 3 }],
+    },
+    expenses_to_approve: {
+      urgent: false,
+      items: [{ engagement_code: "12-06", wo_id: "wo-1", count: 2, urgent: false }],
+    },
+    fund_deadlines: {
+      urgent: true,
+      items: [
+        { kind: "requester", request_number: "SF-1", deadline: "2026-12-07", last_day: true, expense_count: 2 },
+        { kind: "manager", request_number: "SF-2", deadline: "2026-12-10", last_day: false, expense_count: 1 },
+      ],
+    },
+    returns: {
+      urgent: false,
+      items: [
+        {
+          type: "fund.expense.returned_no_support",
+          request_number: "SF-1",
+          reason: "Falta factura",
+          description: "Taxi",
+          amount: 80,
+          currency: "BOB",
+          penalty: null,
+        },
+      ],
+    },
+    own_hours: {
+      urgent: false,
+      overdue: { count: 1, missing_hours: 8, items: [{ week_start: "2026-11-30", missing_hours: 8 }] },
+      reverted: { count: 1, items: [{ week_start: "2026-11-23" }] },
+    },
+    hours_to_approve: {
+      urgent: true,
+      items: [
+        {
+          engagement_code: "12-06",
+          count: 2,
+          urgent: true,
+          people: [
+            { name: "Carla Rojas", week_number: 48, week_start: "2026-11-23", sent_date: "2026-11-27", lines: 5, urgent: true },
+            { name: "Diego Vaca", week_number: 49, week_start: "2026-11-30", sent_date: "2026-12-04", lines: 3, urgent: false },
+          ],
+        },
+      ],
+    },
+    congrats: {},
+  },
+});
+
+const posiciones = (texto: string, titulos: string[]) => titulos.map((t) => texto.indexOf(t));
+
+describe("renderizarResumenDiario — asunto", () => {
+  it("lleva URGENTE cuando el payload es urgente", () => {
+    expect(resumen(payloadCompleto()).asunto).toBe("URGENTE — Resumen diario EMS");
+  });
+
+  it("sin urgencia el asunto es el normal", () => {
+    const payload = {
+      date: "2026-12-08",
+      urgent: false,
+      blocks: { assignments: { urgent: false, items: [{ type: "engagement.sqr_assigned", engagement_code: "1" }] } },
+    };
+    expect(resumen(payload).asunto).toBe("Resumen diario EMS");
+  });
+
+  it("urgent ausente cuenta como no urgente", () => {
+    expect(resumen({ blocks: {} }).asunto).toBe("Resumen diario EMS");
+  });
+});
+
+describe("renderizarResumenDiario — orden de bloques", () => {
+  const titulos = [
+    "Horas que le toca aprobar",
+    "Cuotas del plan de pagos",
+    "Plazos de fondos",
+    "Encargos por finalizar",
+    "Sus horas pendientes",
+    "Devoluciones y rechazos",
+    "Gastos por aprobar",
+    "Gastos aprobados por el gerente",
+    "Nuevas asignaciones",
+    "Órdenes de trabajo aprobadas",
+  ];
+
+  it("los urgentes van primero en su orden y el resto sigue el orden fijo", () => {
+    const { cuerpoTexto } = resumen(payloadCompleto());
+    const p = posiciones(cuerpoTexto, titulos);
+    expect(p.every((n) => n >= 0)).toBe(true);
+
+    // Urgentes: horas, cuotas, plazos de fondos, encargos por finalizar. Luego: horas propias,
+    // devoluciones, gastos por aprobar, gastos aprobados, asignaciones, OT aprobadas.
+    const esperado = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+    const orden = [...p.keys()].sort((a, b) => p[a] - p[b]);
+    expect(orden).toEqual(esperado);
+  });
+
+  it("un bloque que podría ser urgente pero no lo es sigue el orden fijo, no sube", () => {
+    const payload = {
+      urgent: true,
+      blocks: {
+        own_hours: { urgent: false, overdue: { count: 1, items: [{ week_start: "2026-11-30", missing_hours: 4 }] } },
+        installments: {
+          urgent: false,
+          items: [{ bucket: "upcoming", engagement_code: "1", installment_number: 1, amount: 10, currency: "BOB" }],
+        },
+        fund_deadlines: {
+          urgent: true,
+          items: [{ kind: "requester", request_number: "SF-1", deadline: "2026-12-07", last_day: true, expense_count: 1 }],
+        },
+      },
+    };
+    const { cuerpoTexto } = resumen(payload);
+    const orden = ["Plazos de fondos", "Sus horas pendientes", "Cuotas del plan de pagos"].map((t) => cuerpoTexto.indexOf(t));
+    expect(orden[0]).toBeGreaterThan(-1);
+    expect(orden[0]).toBeLessThan(orden[1]);
+    expect(orden[1]).toBeLessThan(orden[2]);
+  });
+
+  it("marca como urgentes las secciones y los renglones que lo son", () => {
+    const { cuerpoTexto, cuerpoHtml } = resumen(payloadCompleto());
+    expect(cuerpoTexto).toContain("[URGENTE] Horas que le toca aprobar");
+    expect(cuerpoTexto).toContain("(URGENTE)");
+    expect(cuerpoTexto).not.toContain("[URGENTE] Sus horas pendientes");
+    expect(cuerpoHtml).toContain(">URGENTE</strong>");
+  });
+
+  it("el botón lleva a la pantalla del primer bloque", () => {
+    const { cuerpoTexto, cuerpoHtml } = resumen(payloadCompleto());
+    expect(cuerpoTexto).toContain("Ir a aprobaciones de horas: https://ems.ruizmier.com/timesheet/approvals");
+    expect(cuerpoHtml).toContain('href="https://ems.ruizmier.com/timesheet/approvals"');
+  });
+
+  it("cada bloque siguiente trae el enlace a su pantalla, con rutas que ya existen", () => {
+    const { cuerpoTexto } = resumen(payloadCompleto());
+    expect(cuerpoTexto).toContain("https://ems.ruizmier.com/work-orders");
+    expect(cuerpoTexto).toContain("https://ems.ruizmier.com/fund-requests/approvals");
+    expect(cuerpoTexto).toContain("https://ems.ruizmier.com/engagements");
+    expect(cuerpoTexto).toContain("https://ems.ruizmier.com/timesheet");
+  });
+
+  it("sin_ruta apaga el botón y los enlaces, pero el resumen sale igual", () => {
+    const { cuerpoTexto, cuerpoHtml } = resumen({ ...payloadCompleto(), sin_ruta: true });
+    expect(cuerpoTexto).not.toContain("https://ems.ruizmier.com");
+    expect(cuerpoHtml).not.toContain("<a href=");
+    expect(cuerpoTexto).toContain("Horas que le toca aprobar");
+  });
+});
+
+describe("renderizarResumenDiario — felicitación", () => {
+  it("sale sola cuando es el único bloque, con texto cálido y sin botón", () => {
+    const correo = resumen({ date: "2026-12-07", is_monday: true, urgent: false, blocks: { congrats: {} } });
+    expect(correo.asunto).toBe("Resumen diario EMS");
+    expect(correo.cuerpoTexto).toContain("Estimado/a Ana:");
+    expect(correo.cuerpoTexto).toContain("Felicitaciones");
+    expect(correo.cuerpoTexto).toContain("Gracias por mantener todo al día");
+    expect(correo.cuerpoTexto).not.toContain("Horas que le toca aprobar");
+    expect(correo.cuerpoHtml).not.toContain("<a href=");
+    expect(correo.cuerpoTexto).not.toContain("https://ems.ruizmier.com");
+  });
+
+  it("con otros bloques va como cierre, no como sección", () => {
+    const correo = resumen({
+      urgent: false,
+      blocks: {
+        assignments: { urgent: false, items: [{ type: "engagement.sqr_assigned", engagement_code: "20-03" }] },
+        congrats: {},
+      },
+    });
+    expect(correo.cuerpoTexto).toContain("Nuevas asignaciones");
+    expect(correo.cuerpoTexto).toContain("no tiene horas ni gastos pendientes de aprobación");
+    expect(correo.cuerpoTexto).not.toContain("Felicitaciones");
+  });
+});
+
+describe("renderizarResumenDiario — fechas y moneda", () => {
+  it("todas las fechas salen en DD/MM/YYYY y ninguna en ISO", () => {
+    const { cuerpoTexto, cuerpoHtml } = resumen(payloadCompleto());
+    expect(cuerpoTexto).toContain("Este es su resumen del 07/12/2026.");
+    expect(cuerpoTexto).toContain("del 23/11/2026");
+    expect(cuerpoTexto).toContain("enviada el 27/11/2026");
+    expect(cuerpoTexto).toContain("Facturación: 01/12/2026");
+    expect(cuerpoTexto).toContain("finaliza el 08/12/2026");
+    expect(cuerpoTexto).toContain("el 04/12/2026");
+    expect(cuerpoTexto).not.toMatch(/\d{4}-\d{2}-\d{2}/);
+    expect(cuerpoHtml).not.toMatch(/\d{4}-\d{2}-\d{2}/);
+  });
+
+  it("el día no se corre por zona horaria", () => {
+    const correo = resumen({
+      blocks: {
+        ending_soon: { urgent: false, items: [{ engagement_code: "1", end_date: "2026-01-01", days_left: 7 }] },
+      },
+    });
+    expect(correo.cuerpoTexto).toContain("finaliza el 01/01/2026");
+    expect(correo.cuerpoTexto).not.toContain("31/12/2025");
+  });
+
+  it("los montos llevan moneda, separador de miles y ningún decimal", () => {
+    const { cuerpoTexto } = resumen(payloadCompleto());
+    expect(cuerpoTexto).toContain("BOB 12.500");
+    expect(cuerpoTexto).toContain("USD 3.000");
+    expect(cuerpoTexto).toContain("BOB 80");
+
+    const redondeo = resumen({
+      blocks: {
+        installments: {
+          urgent: false,
+          items: [{ bucket: "upcoming", engagement_code: "1", installment_number: 1, amount: 1234567.89, currency: "USD" }],
+        },
+      },
+    });
+    expect(redondeo.cuerpoTexto).toContain("USD 1.234.568");
+  });
+
+  it("la cuota vencida muestra el atraso y que el cliente la había confirmado", () => {
+    const { cuerpoTexto } = resumen(payloadCompleto());
+    expect(cuerpoTexto).toContain("Vencida: 12-06, cuota 2, BOB 12.500");
+    expect(cuerpoTexto).toContain("6 días de atraso");
+    expect(cuerpoTexto).toContain("6 días de atraso. Confirmada por el cliente");
+    expect(cuerpoTexto).toContain("Próxima: 12-07, cuota 1, USD 3.000");
+  });
+
+  it("la penalidad de una devolución sale con moneda y la multa en cero no", () => {
+    const con = resumen({
+      blocks: {
+        returns: {
+          urgent: false,
+          items: [
+            {
+              type: "fund.expense.iva_penalty",
+              request_number: "SF-9",
+              description: "Hotel",
+              amount: 500,
+              currency: "BOB",
+              penalty: 65,
+            },
+            { type: "fund.expense.returned_no_support", request_number: "SF-9", description: "Taxi", penalty: 0 },
+          ],
+        },
+      },
+    });
+    expect(con.cuerpoTexto).toContain("Multa de IVA aplicada: Hotel (BOB 500) penalidad BOB 65");
+    expect(con.cuerpoTexto).not.toContain("penalidad BOB 0");
+    // Las devoluciones de gastos se agrupan por solicitud: un solo encabezado.
+    expect(con.cuerpoTexto.match(/Solicitud SF-9/g)).toHaveLength(1);
+  });
+});
+
+describe("renderizarResumenDiario — contenido de los bloques", () => {
+  it("horas por aprobar: por encargo, con persona, semana, envío y líneas", () => {
+    const { cuerpoTexto } = resumen(payloadCompleto());
+    expect(cuerpoTexto).toContain("12-06: 2 boletas por aprobar (URGENTE)");
+    expect(cuerpoTexto).toContain("Carla Rojas: semana 48 del 23/11/2026, enviada el 27/11/2026, 5 líneas, URGENTE");
+    expect(cuerpoTexto).toContain("Diego Vaca: semana 49 del 30/11/2026, enviada el 04/12/2026, 3 líneas");
+  });
+
+  it("horas propias: semanas sin enviar con horas faltantes y semanas devueltas", () => {
+    const { cuerpoTexto } = resumen(payloadCompleto());
+    expect(cuerpoTexto).toContain("1 semana sin registrar o sin enviar");
+    expect(cuerpoTexto).toContain("Semana del 30/11/2026: faltan 8 horas");
+    expect(cuerpoTexto).toContain("1 semana devuelta para corrección");
+    expect(cuerpoTexto).toContain("Semana del 23/11/2026");
+  });
+
+  it("plazos de fondos: el último día dice 'hoy' y es urgente", () => {
+    const { cuerpoTexto } = resumen(payloadCompleto());
+    expect(cuerpoTexto).toContain("Solicitud SF-1: 2 gastos sin enviar o por corregir. Vence hoy (07/12/2026) (URGENTE)");
+    expect(cuerpoTexto).toContain("Solicitud SF-2: 1 gasto por aprobar. Vence el 10/12/2026");
+  });
+
+  it("plazo de revisión de Contabilidad", () => {
+    const { cuerpoTexto, cuerpoHtml } = resumen({
+      blocks: {
+        fund_deadlines: {
+          urgent: false,
+          items: [{ kind: "review", deadline: "2026-12-05", last_day: false, expense_count: 4, request_count: 2 }],
+        },
+      },
+    });
+    expect(cuerpoTexto).toContain("Revisión de Contabilidad: 4 gastos aprobados por el gerente en 2 solicitudes. Vence la revisión el 05/12/2026");
+    expect(cuerpoHtml).toContain('href="https://ems.ruizmier.com/fund-requests/disbursements?tab=expenses_review"');
+  });
+
+  it("encargos por finalizar: mañana es urgente; en varios días no", () => {
+    const { cuerpoTexto } = resumen({
+      blocks: {
+        ending_soon: {
+          urgent: true,
+          items: [
+            { engagement_code: "15-01", engagement_name: "Revisión", end_date: "2026-12-08", days_left: 1 },
+            { engagement_code: "15-02", engagement_name: "Otra", end_date: "2026-12-14", days_left: 7 },
+          ],
+        },
+      },
+    });
+    expect(cuerpoTexto).toContain("15-01 — Revisión: finaliza el 08/12/2026 (mañana) (URGENTE)");
+    expect(cuerpoTexto).toContain("15-02 — Otra: finaliza el 14/12/2026 (en 7 días)");
+    expect(cuerpoTexto).not.toContain("(en 7 días) (URGENTE)");
+  });
+
+  it("OT aprobadas: quién, cuándo y qué falta", () => {
+    const { cuerpoTexto } = resumen(payloadCompleto());
+    expect(cuerpoTexto).toContain("Orden de trabajo del encargo 12-06");
+    expect(cuerpoTexto).toContain("Aprobada por el socio Luis Pérez el 04/12/2026");
+    expect(cuerpoTexto).toContain("Falta la aprobación de Riesgos");
+  });
+
+  it("asignaciones y gastos por aprobar", () => {
+    const { cuerpoTexto } = resumen(payloadCompleto());
+    expect(cuerpoTexto).toContain("20-03 — Auditoría: Lo asignaron como Socio de Riesgos");
+    expect(cuerpoTexto).toContain("12-06: 2 gastos por aprobar");
+    expect(cuerpoTexto).toContain("12-06 (solicitud SF-7): 3 gastos aprobados por el gerente");
+  });
+});
+
+describe("renderizarResumenDiario — escape de HTML", () => {
+  it("escapa todo texto dinámico en el HTML", () => {
+    const hostil = '<img src=x onerror="alert(1)">';
+    const correo = resumen(
+      {
+        date: "2026-12-07",
+        urgent: false,
+        blocks: {
+          hours_to_approve: {
+            urgent: false,
+            items: [
+              {
+                engagement_code: hostil,
+                count: 1,
+                people: [{ name: hostil, week_number: 1, week_start: "2026-11-30", sent_date: "2026-12-01", lines: 1 }],
+              },
+            ],
+          },
+          returns: {
+            urgent: false,
+            items: [{ type: "fund.expense.returned_no_support", request_number: hostil, reason: hostil, description: hostil }],
+          },
+          assignments: { urgent: false, items: [{ type: "engagement.sqr_assigned", engagement_code: hostil, engagement_name: "A & B" }] },
+        },
+      },
+      hostil,
+    );
+    expect(correo.cuerpoHtml).not.toContain("<img src=x");
+    expect(correo.cuerpoHtml).toContain("&lt;img src=x onerror=&quot;alert(1)&quot;&gt;");
+    expect(correo.cuerpoHtml).toContain("A &amp; B");
+    // El texto plano no se escapa: no es HTML.
+    expect(correo.cuerpoTexto).toContain(hostil);
+  });
+});
+
+describe("renderizarResumenDiario — tolerancia", () => {
+  it("payload nulo, vacío o sin bloques no lanza", () => {
+    for (const payload of [null, undefined, {}, { blocks: null }, { blocks: [] }, { blocks: "roto" }]) {
+      const correo = renderizarResumenDiario({ payload: payload as never, urlApp: URL_APP });
+      expect(correo.asunto).toBe("Resumen diario EMS");
+      expect(correo.cuerpoTexto).toContain("Estimado/a:");
+      expect(correo.cuerpoTexto).toContain("no tiene pendientes ni novedades");
+    }
+  });
+
+  it("bloques con campos ausentes o de tipo equivocado se omiten o se acomodan, sin lanzar", () => {
+    const payload = {
+      date: 20261207,
+      urgent: "sí",
+      blocks: {
+        hours_to_approve: { items: [{}, { people: [{}, null, "x"] }, null] },
+        own_hours: {},
+        returns: { items: [{}, { type: "fund.expense.iva_penalty", penalty: { a: 1 }, amount: {} }] },
+        fund_deadlines: { items: [{}, { kind: "review" }, { kind: "requester", deadline: {} }] },
+        expenses_to_approve: { items: "roto" },
+        expenses_approved_by_manager: { items: [{}] },
+        installments: { items: [{}, { bucket: "desconocido", amount: "no es número" }] },
+        assignments: { items: [{}] },
+        ending_soon: { items: [{ days_left: "x" }] },
+        approved_wo: { items: [{}] },
+        desconocido: { items: [1, 2, 3] },
+      },
+    };
+    const correo = resumen(payload as never);
+    expect(correo.asunto).toBe("Resumen diario EMS");
+    expect(correo.cuerpoTexto).toContain("Este es su resumen diario.");
+    expect(correo.cuerpoTexto).not.toContain("undefined");
+    expect(correo.cuerpoTexto).not.toContain("null");
+    expect(correo.cuerpoTexto).not.toContain("NaN");
+    expect(correo.cuerpoTexto).not.toContain("[object Object]");
+    expect(correo.cuerpoHtml).not.toContain("undefined");
+    // Un monto que no es número sale tal cual, igual que en los demás correos.
+    expect(correo.cuerpoTexto).toContain("no es número");
+  });
+
+  it("sin nombre el saludo es genérico", () => {
+    expect(resumen({ blocks: { congrats: {} } }, null).cuerpoTexto).toContain("Estimado/a:");
+  });
+});
+
+describe("integración con renderizarCorreoNotificacion", () => {
+  it("digest.daily se desvía al resumen con el nombre del destinatario", () => {
+    const correo = renderizarCorreoNotificacion({
+      typeKey: "digest.daily",
+      entityId: null,
+      payload: payloadCompleto(),
+      urlApp: URL_APP,
+      nombre: "Ana",
+    });
+    expect(correo.asunto).toBe("URGENTE — Resumen diario EMS");
+    expect(correo.cuerpoTexto).toContain("Estimado/a Ana:");
+    expect(correo.adjuntos).toHaveLength(2);
+  });
+
+  it("payload nulo tampoco lanza", () => {
+    const correo = renderizarCorreoNotificacion({ typeKey: "digest.daily", payload: null, urlApp: URL_APP });
+    expect(correo.asunto).toBe("Resumen diario EMS");
+  });
+});
+
+describe("rutaDeBloqueResumen", () => {
+  it("cada bloque lleva a una pantalla existente", () => {
+    expect(rutaDeBloqueResumen("hours_to_approve")).toBe("/timesheet/approvals");
+    expect(rutaDeBloqueResumen("own_hours")).toBe("/timesheet");
+    expect(rutaDeBloqueResumen("expenses_to_approve")).toBe("/fund-requests/approvals");
+    expect(rutaDeBloqueResumen("expenses_approved_by_manager")).toBe(
+      "/fund-requests/disbursements?tab=expenses_review",
+    );
+    expect(rutaDeBloqueResumen("installments")).toBe("/work-orders");
+    expect(rutaDeBloqueResumen("approved_wo")).toBe("/work-orders");
+    expect(rutaDeBloqueResumen("assignments")).toBe("/engagements");
+    expect(rutaDeBloqueResumen("ending_soon")).toBe("/engagements");
+    expect(rutaDeBloqueResumen("congrats")).toBeNull();
+  });
+
+  it("devoluciones y plazos eligen destino según lo que traen", () => {
+    expect(rutaDeBloqueResumen("returns", [{ type: "approval.line_rejected" }])).toBe("/timesheet");
+    expect(rutaDeBloqueResumen("returns", [{ type: "fund.expense.iva_penalty" }])).toBe("/fund-requests");
+    expect(rutaDeBloqueResumen("returns", [])).toBe("/fund-requests");
+    expect(rutaDeBloqueResumen("fund_deadlines", [{ kind: "requester" }])).toBe("/fund-requests");
+    expect(rutaDeBloqueResumen("fund_deadlines", [{ kind: "manager" }])).toBe("/fund-requests/approvals");
+    expect(rutaDeBloqueResumen("fund_deadlines", [{ kind: "review" }])).toBe(
+      "/fund-requests/disbursements?tab=expenses_review",
+    );
+  });
+});

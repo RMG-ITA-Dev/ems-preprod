@@ -772,11 +772,13 @@ DECLARE v_got text;
 BEGIN
   -- Alcance 'assigned' = avisos de Gerente: 22 del set (accounting_manager 20: sin los 2 de fondos que ya tiene con
   -- department) + approval.reminder.weekly + approval.reversal_executed. Les llegan como Gerente elegido.
+  -- notif (plan_v2 §3.1, D-15, D-25): approval.reminder.weekly (dormido) y timesheet.weekly_submitted (informativo
+  -- retirado) ya no tienen concesiones: 2 menos por rol.
   SELECT string_agg(role_key || '=' || n, ', ' ORDER BY role_key) INTO v_got FROM (
     SELECT role_key, count(*) AS n FROM public.notification_role_types
      WHERE role_key IN ('accounting_manager', 'risk_supervisor', 'secretariat_head') AND scope_key = 'assigned'
      GROUP BY role_key) x;
-  IF v_got IS DISTINCT FROM 'accounting_manager=22, risk_supervisor=24, secretariat_head=24' THEN
+  IF v_got IS DISTINCT FROM 'accounting_manager=20, risk_supervisor=22, secretariat_head=22' THEN
     RAISE EXCEPTION '1110-220 FAIL — conteo de avisos de Gerente inesperado: %', v_got;
   END IF;
   IF (SELECT count(*) FROM public.notification_role_types
@@ -801,10 +803,10 @@ BEGIN
   END IF;
   IF (SELECT count(*) FROM public.notification_role_types
        WHERE role_key IN ('accounting_manager', 'risk_supervisor', 'secretariat_head')
-         AND type_key = 'approval.reminder.weekly' AND scope_key = 'assigned') <> 3 THEN
-    RAISE EXCEPTION '1110-220 FAIL — los tres roles reciben el recordatorio semanal de aprobaciones';
+         AND type_key = 'approval.reminder.weekly') <> 0 THEN
+    RAISE EXCEPTION '1110-220 FAIL — el recordatorio semanal de aprobaciones esta dormido: ningun rol lo recibe';
   END IF;
-  RAISE NOTICE 'PASS — avisos: set de gerente para los tres, sin personal/capacitación, con recordatorio semanal';
+  RAISE NOTICE 'PASS — avisos: set de gerente para los tres, sin personal/capacitación, recordatorio semanal dormido';
 END $$;
 
 -- ── 10. plan_v5: firma del Socio sin OT, horas sin OT tras aprobación, candado después de la firma ──────────────────────────────

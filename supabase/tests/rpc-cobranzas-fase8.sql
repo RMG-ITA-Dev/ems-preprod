@@ -882,15 +882,15 @@ BEGIN
   -- 10.i Los dos avisos, con su canal.
   SELECT COUNT(*) INTO v_n FROM public.notification_types
    WHERE type_key = 'wo.installment.adjustment_added' AND email_enabled;
-  IF v_n <> 1 THEN
-    RAISE EXCEPTION 'TEST FAIL - el alta de un ajuste deberia salir tambien por correo';
+  IF v_n <> 0 THEN
+    RAISE EXCEPTION 'TEST FAIL - el alta de un ajuste ya no deberia mandar correo individual (plan_v2 §3.1)';
   END IF;
   SELECT COUNT(*) INTO v_n FROM public.notification_types
    WHERE type_key = 'wo.installment.adjustment_removed' AND email_enabled;
   IF v_n <> 0 THEN
     RAISE EXCEPTION 'TEST FAIL - retirar un ajuste deberia ser solo de campana';
   END IF;
-  RAISE NOTICE 'PASS - el alta avisa por campana y correo; retirarlo, solo por campana';
+  RAISE NOTICE 'PASS - el alta y el retiro de un ajuste avisan solo por campana';
 
 
   -- ══════════════════════════════════════════════════════════════════

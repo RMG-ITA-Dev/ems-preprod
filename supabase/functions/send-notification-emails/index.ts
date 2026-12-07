@@ -41,6 +41,11 @@ type FilaBandeja = {
   entity_id: string | null;
   payload: Record<string, unknown> | null;
   attempts: number;
+  /**
+   * Copias de constancia (columna `cc_emails` de la bandeja). Ausente o null si la RPC
+   * `claim_notification_emails` desplegada es la versión previa a las copias: se trata como [].
+   */
+  cc_emails?: string[] | null;
 };
 
 const jsonResponse = (body: unknown, status = 200) =>
@@ -158,6 +163,9 @@ Deno.serve(async (req) => {
         cuerpoTexto: correo.cuerpoTexto,
         cuerpoHtml: correo.cuerpoHtml,
         adjuntos: correo.adjuntos,
+        copias: fila.cc_emails ?? [],
+        // El resumen diario marca `importance: "high"` en su payload cuando trae algo URGENTE.
+        importancia: fila.payload?.importance === "high" ? "high" : undefined,
       });
 
       const errorCierre = await cerrarResultado({

@@ -2793,6 +2793,8 @@
           "resubmitted": "Gasto corregido reenviado",
           "reviewed": "Contabilidad aprobó tu gasto de {{currency}} {{amount}}",
           "review_pending": "Gastos por revisar",
+          "batch_approved": "Del encargo {{engagement_code}} se aprobaron {{n}}/{{m}} gastos",
+          "batch_sent_to_review": "Del encargo {{engagement_code}} hay {{n}} gastos aprobados por el gerente para revisar",
           "deadline_reminder": "{{expense_count}} gastos sin enviar o por corregir · plazo {{deadline_label}}",
           "approval_reminder": "{{expense_count}} gastos por aprobar · plazo {{deadline_label}}",
           "review_reminder": "{{expense_count}} gastos por revisar · plazo {{deadline_label}}",
@@ -2827,7 +2829,8 @@
       "engagement": {
         "created": "Nuevo encargo a tu cargo: {{engagement_name}}",
         "owners": {
-          "changed": "Cambiaron los responsables del encargo"
+          "changed": "Cambiaron los responsables del encargo",
+          "changed_out": "Dejaste de ser {{role_label}} en {{engagement_code}}"
         },
         "finalized": "El encargo finalizó",
         "deleted": "Se eliminó el encargo {{engagement_name}}",
@@ -2880,6 +2883,11 @@
           "confirmation_pending": "Cuota {{installment_number}} de {{engagement_code}}: falta confirmar con el cliente",
           "billing_late": "Cuota {{installment_number}} de {{engagement_code}}: facturación atrasada",
           "rescheduled": "Cuota {{installment_number}} de {{engagement_code}} se reprogramó al {{new_date}}",
+          "confirmed": "Se confirmó la cuota {{installment_number}} de {{engagement_code}}",
+          "not_confirmed": "La cuota {{installment_number}} del encargo {{engagement_code}} no fue confirmada y se reprogramó al {{new_date}}",
+          "billed": "La cuota {{installment_number}} de {{engagement_code}} cambió de estado",
+          "billed_invoiced": "Se facturó la cuota {{installment_number}} de {{engagement_code}}",
+          "billed_completed": "Se cobró la cuota {{installment_number}} de {{engagement_code}}",
           "note_added": "Nota nueva en la cuota {{installment_number}} de {{engagement_code}}",
           "expense_row_created": "Se facturaron gastos ejecutados de {{engagement_code}} por {{currency}} {{amount}}",
           "expense_row_amount_changed": "Cambió el monto de los gastos facturados de {{engagement_code}} a {{currency}} {{amount}}",
@@ -2956,6 +2964,10 @@
     "dismissAllError": "No se pudieron descartar las novedades",
     "news": "Novedades",
     "allClear": "Todo al día",
+    "urgent": "URGENTE",
+    "congrats": {
+      "allClear": "¡Sin pendientes! Revisaste todo lo que tenías por aprobar"
+    },
     "allClearDescription": "No tiene nada pendiente por ahora.",
     "sections": {
       "time_control": "Control de Tiempo",
@@ -2963,7 +2975,8 @@
       "fund_request": "Solicitudes de Fondos",
       "payment_plan": "Plan de Pagos",
       "training": "Capacitación",
-      "coverage": "Cobertura"
+      "coverage": "Cobertura",
+      "risk": "Riesgos"
     },
     "alarms": {
       "timesheet": {
@@ -2986,16 +2999,21 @@
           "closure_pending": "Solicitudes por cerrar"
         },
         "expense": {
-          "review_pending": "Gastos por revisar"
+          "review_pending": "Gastos por revisar",
+          "approval_pending": "Gastos por aprobar"
         }
       },
       "wo": {
         "installment": {
           "overdue": "Cuotas Vencidas",
           "due_this_week": "Cuotas por Vencer esta Semana"
+        },
+        "risk": {
+          "review_pending": "OT por revisar"
         }
       },
       "approval": {
+        "lines_to_approve": "Horas que te toca aprobar",
         "training_pending": "Capacitaciones por Aprobar"
       },
       "scheduler": {

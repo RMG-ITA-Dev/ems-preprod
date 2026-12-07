@@ -1,0 +1,696 @@
+-- Reestructuración de avisos y correos (bugs/notif-ot/plan_v2.md §9): migración 20261209090000.
+--
+-- Prueba, con datos sintéticos y sobre el esquema final, lo que esa migración cambia y no cubre ninguna otra suite:
+--   * el resumen diario notif_emit_daily_digest (modo informe, dedupe, lunes contra martes, D-17, urgencia por
+--     antigüedad, cuotas en un solo bloque) — casos 1 a 7;
+--   * cuotas confirmada / no confirmada / facturada con copia (CC) — casos 8 a 11 y 19;
+--   * destinatarios: cambio de responsables, OT, especialistas — casos 12 a 14;
+--   * fondos: aviso agrupado n/m, plazos, aprobación por gerente — casos 15 a 17;
+--   * la bandera de correo — caso 18.
+--
+-- Se corre desde supabase/tests/local/run-rls-tests.sh. Transacción única, SIEMPRE ROLLBACK.
+-- Salida de éxito: una NOTICE por caso, terminando en 'NOTIF REESTRUCTURACION: ALL CHECKS PASSED'.
+--
+-- Fixtures (staff 5ad00000-…-0000000000NN, usuario aad00000-…-0000000000NN):
+--   01 M manager      02 P partner      03 X assistant     04 C1 collections_analyst  05 C2 collections_analyst
+--   06 AM accounting_manager   07 AA accounting_analyst    08 RS risk_supervisor      09 RP risk_partner
+--   0a ITA ita_manager (especialista del encargo)          0b ADM admin               0c SEN senior (solicitante)
+--   0d HR hr_manager (D-17: no carga horas propias)
+-- Encargos: NR01 (socio P, gerente M, especialista ITA) para OT, cuotas y fondos; NR02 (gerente M, aprueba horas)
+-- para las boletas.
+
+BEGIN;
+
+CREATE FUNCTION pg_temp.sid(p_n integer) RETURNS uuid LANGUAGE sql IMMUTABLE AS $$
+  SELECT ('5ad00000-0000-4000-8000-' || lpad(to_hex(p_n), 12, '0'))::uuid
+$$;
+
+CREATE FUNCTION pg_temp.uid(p_n integer) RETURNS uuid LANGUAGE sql IMMUTABLE AS $$
+  SELECT ('aad00000-0000-4000-8000-' || lpad(to_hex(p_n), 12, '0'))::uuid
+$$;
+
+CREATE FUNCTION pg_temp.impersonate(p_n integer) RETURNS void LANGUAGE sql AS $$
+  SELECT set_config('request.jwt.claims',
+                    json_build_object('sub', pg_temp.uid(p_n)::text, 'role', 'authenticated')::text, true)
+$$;
+
+CREATE FUNCTION pg_temp.nosession() RETURNS void LANGUAGE sql AS $$
+  SELECT set_config('request.jwt.claims', '', true)
+$$;
+
+-- El último viernes (hora de La Paz): la boleta del caso 6 se envía ese día; lunes = +3, martes = +4, miércoles = +5.
+CREATE FUNCTION pg_temp.fri() RETURNS date LANGUAGE sql STABLE AS $$
+  SELECT d - ((extract(isodow FROM d)::int - 5 + 7) % 7)
+    FROM (SELECT (now() AT TIME ZONE 'America/La_Paz')::date AS d) t
+$$;
+
+-- Los bloques de una persona en un día; NULL si el resumen no le llega.
+CREATE FUNCTION pg_temp.blocks(p_n integer, p_day date) RETURNS jsonb LANGUAGE sql AS $$
+  SELECT blocks FROM public.notif_emit_daily_digest(p_day, true) WHERE staff_id = pg_temp.sid(p_n)
+$$;
+
+CREATE FUNCTION pg_temp.expect(p_label text, p_actual text, p_expected text) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  IF p_actual IS DISTINCT FROM p_expected THEN
+    RAISE EXCEPTION 'NOTIF REESTRUCTURACION FAIL — %: se esperaba [%] y se obtuvo [%]', p_label, p_expected, p_actual;
+  END IF;
+END $$;
+
+-- ── Fixtures ────────────────────────────────────────────────────────────────
+INSERT INTO auth.users (id) SELECT pg_temp.uid(n) FROM generate_series(1, 13) n;
+
+INSERT INTO public.user_roles (user_id, role, role_key)
+SELECT pg_temp.uid(v.n), v.legacy::public.app_role, v.rk
+  FROM (VALUES (1, 'manager', 'manager'), (2, 'manager', 'partner'), (3, 'staff', 'assistant'),
+               (4, 'staff', 'collections_analyst'), (5, 'staff', 'collections_analyst'),
+               (6, 'manager', 'accounting_manager'), (7, 'staff', 'accounting_analyst'),
+               (8, 'manager', 'risk_supervisor'), (9, 'manager', 'risk_partner'),
+               (10, 'staff', 'ita_manager'), (11, 'admin', 'admin'), (12, 'senior', 'senior'),
+               (13, 'manager', 'hr_manager')) AS v(n, legacy, rk)
+ON CONFLICT (user_id) DO UPDATE SET role_key = EXCLUDED.role_key;
+
+INSERT INTO public.staff (staff_id, auth_user_id, first_name, last_name, email, is_active, practica_id, society_id)
+SELECT pg_temp.sid(n), pg_temp.uid(n), 'NR' || n, 'Reest', 'nr-' || n || '@ruizmier.com', true,
+       (SELECT practica_id FROM public.practicas WHERE code = 1),
+       (SELECT society_id FROM public.society ORDER BY name LIMIT 1)
+  FROM generate_series(1, 13) n;
+
+INSERT INTO public.clients (client_id, client_legal_name, tax_id, is_active)
+VALUES ('c0ad0000-0000-4000-8000-000000000001', 'NR Cliente', 'NR-TAX-001', true);
+
+INSERT INTO public.categories (category_id, category_name, practica_id, display_order)
+VALUES ('ca0ad000-0000-4000-8000-000000000001', 'NR Categoria',
+        (SELECT practica_id FROM public.practicas WHERE code = 1), 1);
+
+-- NR01: OT, cuotas, fondos. Alta sin sesión (los triggers de alta avisan, y se limpian abajo).
+INSERT INTO public.engagements (engagement_id, client_id, engagement_name, engagement_code,
+                                partner_id, manager_id, specialist_it_id, created_by_staff_id, fecha_cierre, society_id)
+VALUES ('e0ad0000-0000-4000-8000-000000000001', 'c0ad0000-0000-4000-8000-000000000001', 'NR Encargo Uno', 'NR01',
+        pg_temp.sid(2), pg_temp.sid(1), pg_temp.sid(10), pg_temp.sid(1), '2099-12-31',
+        (SELECT society_id FROM public.society ORDER BY name LIMIT 1));
+
+-- NR02: boletas. Como en 1110-220: dueño con los triggers de réplica apagados.
+SET LOCAL session_replication_role = replica;
+INSERT INTO public.engagements (engagement_id, client_id, engagement_name, engagement_code, funcion, fecha_cierre,
+                                start_date, end_date, approval_required, manager_id, society_id)
+VALUES ('e0ad0000-0000-4000-8000-000000000002', 'c0ad0000-0000-4000-8000-000000000001', 'NR Encargo Dos', 'NR02', 1,
+        '2099-12-31', '2020-01-06', '2099-06-30', true, pg_temp.sid(1),
+        (SELECT society_id FROM public.society ORDER BY name LIMIT 1));
+
+INSERT INTO public.activity_codes (activity_code, description, is_system, practica_id)
+VALUES ('NR-ACT', 'Harness NR reestructuracion', true, NULL)
+ON CONFLICT (activity_code) WHERE (is_active = true) DO NOTHING;
+
+-- La boleta de X: enviada el viernes a las 10:00 de La Paz, semana de ese viernes, una línea pendiente.
+INSERT INTO public.timesheet_periods (period_id, staff_id, week_start_date, week_number, year, submitted_at)
+VALUES ('b0ad0000-0000-4000-8000-000000000001', pg_temp.sid(3), date_trunc('week', pg_temp.fri())::date,
+        extract(week FROM pg_temp.fri())::int, extract(isoyear FROM pg_temp.fri())::int,
+        (pg_temp.fri()::timestamp + time '10:00') AT TIME ZONE 'America/La_Paz');
+
+INSERT INTO public.timesheet_line_approvals (period_id, engagement_id, activity_id, status, approved_by)
+VALUES ('b0ad0000-0000-4000-8000-000000000001', 'e0ad0000-0000-4000-8000-000000000002',
+        (SELECT activity_id FROM public.activity_codes WHERE activity_code = 'NR-ACT'), 'pending', NULL);
+SET LOCAL session_replication_role = origin;
+
+DELETE FROM public.notification_emails;
+DELETE FROM public.notifications;
+
+-- ── Casos 1 a 7: el resumen diario ──────────────────────────────────────────
+DO $$
+DECLARE
+  v_mon date := pg_temp.fri() + 3;
+  v_tue date := pg_temp.fri() + 4;
+  v_wed date := pg_temp.fri() + 5;
+  v_thu date := pg_temp.fri() + 6;
+  v_n   integer;
+  v_m   integer;
+  v_b   jsonb;
+BEGIN
+  PERFORM pg_temp.nosession();
+
+  -- 1. El modo informe no escribe: ni correos, ni campana. (Sin pg_cron en el harness no hay tarea que mirar; la
+  --    función no toca esquema `cron`.)
+  SELECT COUNT(*) INTO v_n FROM public.notif_emit_daily_digest(v_mon, true);
+  IF v_n < 1 THEN
+    RAISE EXCEPTION 'NOTIF REESTRUCTURACION FAIL — el lunes con una boleta pendiente debia dar al menos un destinatario';
+  END IF;
+  SELECT (SELECT COUNT(*) FROM public.notification_emails) + (SELECT COUNT(*) FROM public.notifications) INTO v_m;
+  PERFORM pg_temp.expect('caso 1: el modo informe no escribe', v_m::text, '0');
+  RAISE NOTICE 'PASS 1 — el modo informe devuelve destinatarios y no escribe nada';
+
+  -- 2. Dos corridas el mismo día: una fila por persona (dedupe por persona y día).
+  PERFORM 1 FROM public.notif_emit_daily_digest(v_mon, false);
+  SELECT COUNT(*) INTO v_n FROM public.notification_emails WHERE type_key = 'digest.daily';
+  PERFORM 1 FROM public.notif_emit_daily_digest(v_mon, false);
+  SELECT COUNT(*) INTO v_m FROM public.notification_emails WHERE type_key = 'digest.daily';
+  IF v_n < 1 OR v_m <> v_n THEN
+    RAISE EXCEPTION 'NOTIF REESTRUCTURACION FAIL — la segunda corrida duplico filas (% -> %)', v_n, v_m;
+  END IF;
+  SELECT COUNT(*) INTO v_m FROM (SELECT recipient_staff_id FROM public.notification_emails
+                                  WHERE type_key = 'digest.daily' GROUP BY 1 HAVING COUNT(*) > 1) d;
+  PERFORM pg_temp.expect('caso 2: una fila por persona y dia', v_m::text, '0');
+  -- Y sin campana: el resumen es solo correo.
+  SELECT COUNT(*) INTO v_m FROM public.notifications WHERE type_key = 'digest.daily';
+  PERFORM pg_temp.expect('caso 2: el resumen no deja campana', v_m::text, '0');
+  RAISE NOTICE 'PASS 2 — dos corridas el mismo dia dejan una fila por persona';
+  DELETE FROM public.notification_emails;
+
+  -- 3. Lunes con todos los bloques; martes solo lo urgente, devoluciones, plazos del dia y OT aprobadas.
+  --    El lunes M aprueba la boleta del viernes (aun no urgente); el martes ese bloque no sale.
+  v_b := pg_temp.blocks(1, v_mon);
+  IF v_b IS NULL OR NOT v_b ? 'hours_to_approve' THEN
+    RAISE EXCEPTION 'NOTIF REESTRUCTURACION FAIL — el lunes el gerente debia ver las horas por aprobar (%)', v_b;
+  END IF;
+  v_b := pg_temp.blocks(1, v_tue);
+  IF v_b IS NOT NULL AND v_b ? 'hours_to_approve' THEN
+    RAISE EXCEPTION 'NOTIF REESTRUCTURACION FAIL — el martes una boleta no urgente no debia salir (%)', v_b;
+  END IF;
+  -- Devolucion (a diario) y OT aprobada (a diario): se siembran dentro de la ventana del martes.
+  INSERT INTO public.notifications (recipient_staff_id, type_key, entity_id, payload, created_at)
+  VALUES (pg_temp.sid(3), 'approval.line_rejected', 'b0ad0000-0000-4000-8000-000000000001',
+          '{"engagement_code":"NR02","reason":"falta detalle"}'::jsonb,
+          ((v_tue - 1)::timestamp + time '12:00') AT TIME ZONE 'America/La_Paz');
+  v_b := pg_temp.blocks(3, v_tue);
+  IF v_b IS NULL OR NOT v_b ? 'returns' THEN
+    RAISE EXCEPTION 'NOTIF REESTRUCTURACION FAIL — el martes las devoluciones debian salir (%)', v_b;
+  END IF;
+  DELETE FROM public.notifications;
+  RAISE NOTICE 'PASS 3 — el lunes sale todo; el martes solo lo urgente, las devoluciones y lo del dia';
+
+  -- 4. Sin bloques no hay correo; el lunes, la felicitación sí sale (HR no tiene nada pendiente).
+  IF pg_temp.blocks(13, v_tue) IS NOT NULL THEN
+    RAISE EXCEPTION 'NOTIF REESTRUCTURACION FAIL — una persona sin nada pendiente recibio el resumen del martes (%)',
+      pg_temp.blocks(13, v_tue);
+  END IF;
+  v_b := pg_temp.blocks(13, v_mon);
+  IF v_b IS NULL OR NOT v_b ? 'congrats' THEN
+    RAISE EXCEPTION 'NOTIF REESTRUCTURACION FAIL — el lunes la felicitacion debia salir sola (%)', v_b;
+  END IF;
+  IF (SELECT COUNT(*) FROM jsonb_object_keys(v_b)) <> 1 THEN
+    RAISE EXCEPTION 'NOTIF REESTRUCTURACION FAIL — la felicitacion debia salir como unico bloque (%)', v_b;
+  END IF;
+  RAISE NOTICE 'PASS 4 — sin bloques no hay correo; el lunes la felicitacion sale sola';
+
+  -- 5. D-17: estos roles no reciben el bloque de horas propias atrasadas (ninguno carga horas propias).
+  SELECT COUNT(*) INTO v_n
+    FROM public.notif_emit_daily_digest(v_mon, true) d
+   WHERE d.blocks ? 'own_hours'
+     AND d.staff_id IN (pg_temp.sid(4), pg_temp.sid(5), pg_temp.sid(6), pg_temp.sid(7), pg_temp.sid(8),
+                        pg_temp.sid(11), pg_temp.sid(13));
+  PERFORM pg_temp.expect('caso 5: los roles de D-17 no reciben horas propias', v_n::text, '0');
+  -- No-vacuidad: quien SI carga horas propias (X, assistant) las recibe el lunes.
+  IF NOT COALESCE(pg_temp.blocks(3, v_mon) ? 'own_hours', false) THEN
+    RAISE EXCEPTION 'NOTIF REESTRUCTURACION FAIL — caso 5: quien carga horas debia recibir el bloque de horas propias';
+  END IF;
+  RAISE NOTICE 'PASS 5 — los roles que no cargan horas no reciben el bloque de horas propias';
+
+  -- 6. Boleta enviada el viernes: no urgente el martes, urgente el miércoles y el jueves.
+  v_b := pg_temp.blocks(1, v_tue);
+  PERFORM pg_temp.expect('caso 6: martes no urgente', COALESCE(v_b->'hours_to_approve'->>'urgent', 'sin-bloque'), 'sin-bloque');
+  v_b := pg_temp.blocks(1, v_wed);
+  PERFORM pg_temp.expect('caso 6: miercoles urgente', v_b->'hours_to_approve'->>'urgent', 'true');
+  v_b := pg_temp.blocks(1, v_thu);
+  PERFORM pg_temp.expect('caso 6: jueves urgente', v_b->'hours_to_approve'->>'urgent', 'true');
+  -- La urgencia viaja como importancia alta en el correo.
+  PERFORM 1 FROM public.notif_emit_daily_digest(v_wed, false);
+  SELECT COUNT(*) INTO v_n FROM public.notification_emails
+   WHERE type_key = 'digest.daily' AND recipient_staff_id = pg_temp.sid(1) AND payload->>'importance' = 'high';
+  PERFORM pg_temp.expect('caso 6: importancia alta en el correo urgente', v_n::text, '1');
+  DELETE FROM public.notification_emails;
+  -- Un retiro la saca del bloque.
+  SET LOCAL session_replication_role = replica;
+  UPDATE public.timesheet_periods SET submitted_at = NULL WHERE period_id = 'b0ad0000-0000-4000-8000-000000000001';
+  SET LOCAL session_replication_role = origin;
+  v_b := pg_temp.blocks(1, v_wed);
+  PERFORM pg_temp.expect('caso 6: un retiro la saca', COALESCE(v_b->'hours_to_approve'->>'urgent', 'sin-bloque'), 'sin-bloque');
+  -- Un reenvio usa la fecha nueva: reenviada el martes, el miercoles deja de ser urgente y lo vuelve a ser el miercoles de la semana siguiente.
+  SET LOCAL session_replication_role = replica;
+  UPDATE public.timesheet_periods
+     SET submitted_at = ((pg_temp.fri() + 4)::timestamp + time '10:00') AT TIME ZONE 'America/La_Paz'
+   WHERE period_id = 'b0ad0000-0000-4000-8000-000000000001';
+  SET LOCAL session_replication_role = origin;
+  v_b := pg_temp.blocks(1, v_wed);
+  PERFORM pg_temp.expect('caso 6: reenviada el martes ya no es urgente el miercoles (usa la fecha nueva)',
+                         COALESCE(v_b->'hours_to_approve'->>'urgent', 'sin-bloque'), 'sin-bloque');
+  v_b := pg_temp.blocks(1, pg_temp.fri() + 12);
+  PERFORM pg_temp.expect('caso 6: y si lo es el miercoles de la semana siguiente',
+                         v_b->'hours_to_approve'->>'urgent', 'true');
+  SET LOCAL session_replication_role = replica;
+  UPDATE public.timesheet_periods
+     SET submitted_at = (pg_temp.fri()::timestamp + time '10:00') AT TIME ZONE 'America/La_Paz'
+   WHERE period_id = 'b0ad0000-0000-4000-8000-000000000001';
+  SET LOCAL session_replication_role = origin;
+  RAISE NOTICE 'PASS 6 — la boleta enviada el viernes es urgente desde el miercoles; un retiro la saca';
+END $$;
+
+-- ── Caso 7: las cuotas, cada una en un solo bloque ──────────────────────────
+DO $$
+DECLARE
+  v_mon  date := pg_temp.fri() + 3;
+  v_tue  date := pg_temp.fri() + 4;
+  v_wo   uuid;
+  v_plan uuid;
+  v_i1   uuid;
+  v_i2   uuid;
+  v_i3   uuid;
+  v_n    integer;
+  v_b    jsonb;
+BEGIN
+  PERFORM pg_temp.nosession();
+
+  INSERT INTO public.work_orders (engagement_id, currency, season_mode, approval_status)
+  VALUES ('e0ad0000-0000-4000-8000-000000000001', 'BOB', 'High', 'Draft') RETURNING wo_id INTO v_wo;
+  -- El plan lo crea el gerente del encargo (EXCHANGE_RATE_FORBIDDEN); las cuotas, como el resto, sin sesion.
+  PERFORM pg_temp.impersonate(1);
+  INSERT INTO public.wo_payment_plan (wo_id, payment_days, exchange_rate) VALUES (v_wo, 30, 6.96)
+    RETURNING plan_id INTO v_plan;
+  PERFORM pg_temp.nosession();
+
+  -- i1: factura en 5 días (proxima). i2: confirmada pero con la fecha ya pasada (vencida). i3: factura el propio lunes.
+  INSERT INTO public.wo_payment_installments (plan_id, wo_id, installment_number, percentage, amount, status,
+                                              agreed_invoice_date, agreed_payment_date,
+                                              invoice_exchange_rate, payment_exchange_rate)
+  VALUES (v_plan, v_wo, 1, 40, 400, 'Pending', v_mon + 5, v_mon + 35, 6.96, 6.96) RETURNING installment_id INTO v_i1;
+  INSERT INTO public.wo_payment_installments (plan_id, wo_id, installment_number, percentage, amount, status,
+                                              agreed_invoice_date, agreed_payment_date,
+                                              invoice_exchange_rate, payment_exchange_rate)
+  VALUES (v_plan, v_wo, 2, 30, 300, 'Pending', v_mon - 3, v_mon + 27, 6.96, 6.96) RETURNING installment_id INTO v_i2;
+  INSERT INTO public.wo_payment_installments (plan_id, wo_id, installment_number, percentage, amount, status,
+                                              agreed_invoice_date, agreed_payment_date,
+                                              invoice_exchange_rate, payment_exchange_rate)
+  VALUES (v_plan, v_wo, 3, 30, 300, 'Pending', v_mon, v_mon + 30, 6.96, 6.96) RETURNING installment_id INTO v_i3;
+  -- El plan solo se carga sobre una OT que no esta aprobada; luego se aprueba (solo approval_status, sin firma:
+  -- notify_work_order_events no emite nada por ese salto).
+  UPDATE public.work_orders SET approval_status = 'Approved' WHERE wo_id = v_wo;
+  UPDATE public.wo_payment_installments
+     SET confirmation_status = 'confirmada', confirmed_for_date = v_mon - 3
+   WHERE installment_id = v_i2;
+  DELETE FROM public.notifications;
+
+  -- Lunes: las tres cuotas, cada una UNA vez para Cobranzas (i2 vencida, i1 y i3 proximas).
+  v_b := pg_temp.blocks(4, v_mon) -> 'installments' -> 'items';
+  PERFORM pg_temp.expect('caso 7: Cobranzas ve las tres cuotas el lunes', jsonb_array_length(v_b)::text, '3');
+  PERFORM pg_temp.expect('caso 7: la confirmada con fecha pasada va a Vencidas',
+    (SELECT i->>'bucket' FROM jsonb_array_elements(v_b) i WHERE (i->>'installment_number')::int = 2), 'overdue');
+  PERFORM pg_temp.expect('caso 7: la cuota en su propia fecha es Proxima',
+    (SELECT i->>'bucket' FROM jsonb_array_elements(v_b) i WHERE (i->>'installment_number')::int = 3), 'upcoming');
+  PERFORM pg_temp.expect('caso 7: la de dentro de 5 dias es Proxima',
+    (SELECT i->>'bucket' FROM jsonb_array_elements(v_b) i WHERE (i->>'installment_number')::int = 1), 'upcoming');
+  SELECT COUNT(*) INTO v_n FROM (SELECT i->>'installment_number' FROM jsonb_array_elements(v_b) i
+                                  GROUP BY 1 HAVING COUNT(*) > 1) d;
+  PERFORM pg_temp.expect('caso 7: ninguna cuota se repite entre bloques', v_n::text, '0');
+  -- El gerente de Contabilidad solo recibe las vencidas.
+  PERFORM pg_temp.expect('caso 7: el gerente de Contabilidad solo recibe vencidas',
+    (SELECT string_agg(DISTINCT i->>'bucket', ',') FROM jsonb_array_elements(
+       pg_temp.blocks(6, v_mon) -> 'installments' -> 'items') i), 'overdue');
+  -- Martes: solo vencidas; i3 al dia siguiente de su fecha pasa a vencida.
+  v_b := pg_temp.blocks(4, v_tue) -> 'installments' -> 'items';
+  PERFORM pg_temp.expect('caso 7: el martes solo salen las vencidas (i2 e i3)', jsonb_array_length(v_b)::text, '2');
+  PERFORM pg_temp.expect('caso 7: al dia siguiente la cuota de su fecha esta vencida',
+    (SELECT i->>'bucket' FROM jsonb_array_elements(v_b) i WHERE (i->>'installment_number')::int = 3), 'overdue');
+  PERFORM pg_temp.expect('caso 7: lo vencido es urgente',
+    pg_temp.blocks(4, v_tue) -> 'installments' ->> 'urgent', 'true');
+  RAISE NOTICE 'PASS 7 — cada cuota va en un solo bloque; vencida desde el dia siguiente a su fecha';
+
+  -- Se dejan para los casos 8 a 11.
+  PERFORM set_config('nr.wo', v_wo::text, true);
+  PERFORM set_config('nr.plan', v_plan::text, true);
+  PERFORM set_config('nr.i1', v_i1::text, true);
+END $$;
+
+-- ── Casos 8, 9, 10, 11 y 19: cuotas confirmada / no confirmada / facturada, y la copia (CC) ──────────────
+DO $$
+DECLARE
+  v_wo   uuid := current_setting('nr.wo')::uuid;
+  v_hoy  date := (now() AT TIME ZONE 'America/La_Paz')::date;
+  v_mon  date := pg_temp.fri() + 3;
+  v_i1   uuid;
+  v_i2   uuid;
+  v_i3   uuid;
+  v_row  public.wo_payment_installments;
+  v_n    integer;
+  v_cc   uuid[];
+BEGIN
+  SELECT installment_id INTO v_i1 FROM public.wo_payment_installments WHERE wo_id = v_wo AND installment_number = 1;
+  SELECT installment_id INTO v_i2 FROM public.wo_payment_installments WHERE wo_id = v_wo AND installment_number = 2;
+  SELECT installment_id INTO v_i3 FROM public.wo_payment_installments WHERE wo_id = v_wo AND installment_number = 3;
+  DELETE FROM public.notification_emails;
+  DELETE FROM public.notifications;
+
+  -- 8. El gerente confirma la cuota 1: Cobranzas (los dos analistas) con campana y correo; el gerente va en copia
+  --    SIN campana. Confirmar dos veces la misma fecha da UN aviso por analista.
+  PERFORM pg_temp.impersonate(1);
+  PERFORM public.record_installment_confirmation(v_i1, true, v_mon + 5, NULL, NULL, NULL);
+  PERFORM pg_temp.nosession();
+
+  PERFORM pg_temp.expect('caso 8: campana a los dos analistas de Cobranzas',
+    (SELECT string_agg(right(recipient_staff_id::text, 2), ',' ORDER BY recipient_staff_id::text)
+       FROM public.notifications WHERE type_key = 'wo.installment.confirmed'), '04,05');
+  PERFORM pg_temp.expect('caso 8: el gerente no recibe campana de la confirmacion',
+    (SELECT COUNT(*)::text FROM public.notifications
+      WHERE type_key = 'wo.installment.confirmed' AND recipient_staff_id = pg_temp.sid(1)), '0');
+  PERFORM pg_temp.expect('caso 8: correo a los dos analistas',
+    (SELECT COUNT(*)::text FROM public.notification_emails WHERE type_key = 'wo.installment.confirmed'), '2');
+  PERFORM pg_temp.expect('caso 8 y 19: el gerente queda en cc_staff_ids de la primera fila',
+    (SELECT cc_staff_ids::text FROM public.notification_emails
+      WHERE type_key = 'wo.installment.confirmed' AND recipient_staff_id = pg_temp.sid(4)),
+    '{' || pg_temp.sid(1)::text || '}');
+  PERFORM pg_temp.expect('caso 19: y su direccion en cc_emails',
+    (SELECT cc_emails::text FROM public.notification_emails
+      WHERE type_key = 'wo.installment.confirmed' AND recipient_staff_id = pg_temp.sid(4)), '{nr-1@ruizmier.com}');
+  -- 11. Varios analistas: la copia va SOLO en la primera fila.
+  PERFORM pg_temp.expect('caso 11: la segunda fila no lleva copia',
+    (SELECT cardinality(cc_staff_ids)::text FROM public.notification_emails
+      WHERE type_key = 'wo.installment.confirmed' AND recipient_staff_id = pg_temp.sid(5)), '0');
+  PERFORM pg_temp.expect('caso 11: una sola fila con copia',
+    (SELECT COUNT(*)::text FROM public.notification_emails
+      WHERE type_key = 'wo.installment.confirmed' AND cardinality(cc_staff_ids) > 0), '1');
+
+  PERFORM pg_temp.impersonate(1);
+  PERFORM public.record_installment_confirmation(v_i1, true, v_mon + 5, NULL, NULL, NULL);
+  PERFORM pg_temp.nosession();
+  PERFORM pg_temp.expect('caso 8: confirmar dos veces no duplica la campana',
+    (SELECT COUNT(*)::text FROM public.notifications WHERE type_key = 'wo.installment.confirmed'), '2');
+  PERFORM pg_temp.expect('caso 8: ni el correo',
+    (SELECT COUNT(*)::text FROM public.notification_emails WHERE type_key = 'wo.installment.confirmed'), '2');
+  RAISE NOTICE 'PASS 8, 11 y 19 — confirmada: Cobranzas con campana y correo, gerente en copia solo en la primera fila';
+
+  -- 9. "No confirma": UN aviso not_confirmed por analista (con la fecha nueva) y ningun rescheduled.
+  DELETE FROM public.notification_emails;
+  DELETE FROM public.notifications;
+  PERFORM pg_temp.impersonate(1);
+  PERFORM public.record_installment_confirmation(v_i3, false, v_mon, 'sin liquidez', v_hoy + 60, v_hoy + 90);
+  PERFORM pg_temp.nosession();
+  PERFORM pg_temp.expect('caso 9: un not_confirmed por analista',
+    (SELECT COUNT(*)::text FROM public.notifications WHERE type_key = 'wo.installment.not_confirmed'), '2');
+  PERFORM pg_temp.expect('caso 9: con la fecha nueva',
+    (SELECT COUNT(*)::text FROM public.notifications
+      WHERE type_key = 'wo.installment.not_confirmed' AND COALESCE(payload->>'new_date', '') <> ''), '2');
+  PERFORM pg_temp.expect('caso 9: y ningun rescheduled',
+    (SELECT COUNT(*)::text FROM public.notifications WHERE type_key = 'wo.installment.rescheduled'), '0');
+  PERFORM pg_temp.expect('caso 9: correo con copia al gerente',
+    (SELECT cc_staff_ids::text FROM public.notification_emails
+      WHERE type_key = 'wo.installment.not_confirmed' AND recipient_staff_id = pg_temp.sid(4)),
+    '{' || pg_temp.sid(1)::text || '}');
+  RAISE NOTICE 'PASS 9 — "no confirma" emite un solo aviso con la fecha nueva';
+
+  -- 10. Facturada y realizada: el gerente es el principal; Cobranzas y el gerente de Contabilidad, en copia;
+  --     status_changed se mantiene.
+  DELETE FROM public.notification_emails;
+  DELETE FROM public.notifications;
+  UPDATE public.wo_payment_installments
+     SET status = 'Invoiced',
+         collection_invoice_date = v_hoy - 5,
+         collection_payment_date = v_hoy + 25
+   WHERE installment_id = v_i2;
+  PERFORM pg_temp.expect('caso 10: facturada va al gerente general',
+    (SELECT string_agg(right(recipient_staff_id::text, 2), ',') FROM public.notifications
+      WHERE type_key = 'wo.installment.billed' AND payload->>'context' = 'invoiced'), '01');
+  PERFORM pg_temp.expect('caso 10: con copia a Cobranzas y al gerente de Contabilidad',
+    (SELECT cc_staff_ids::text FROM public.notification_emails
+      WHERE type_key = 'wo.installment.billed' AND recipient_staff_id = pg_temp.sid(1)),
+    '{' || pg_temp.sid(4)::text || ',' || pg_temp.sid(5)::text || ',' || pg_temp.sid(6)::text || '}');
+  PERFORM pg_temp.expect('caso 10: status_changed se mantiene (Cobranzas y Contabilidad)',
+    (SELECT COUNT(*)::text FROM public.notifications
+      WHERE type_key = 'wo.installment.status_changed' AND recipient_staff_id IN
+            (pg_temp.sid(4), pg_temp.sid(5), pg_temp.sid(6))), '3');
+  DELETE FROM public.notification_emails;
+  DELETE FROM public.notifications;
+  UPDATE public.wo_payment_installments
+     SET status = 'Completed', payment_date_actual = v_hoy
+   WHERE installment_id = v_i2;
+  PERFORM pg_temp.expect('caso 10: realizada tambien va al gerente general',
+    (SELECT string_agg(right(recipient_staff_id::text, 2), ',') FROM public.notifications
+      WHERE type_key = 'wo.installment.billed' AND payload->>'context' = 'completed'), '01');
+  RAISE NOTICE 'PASS 10 — facturada y realizada: gerente principal, copia a Cobranzas y Contabilidad, status_changed se mantiene';
+
+  -- 19. La copia nunca incluye al principal ni repite direcciones.
+  DELETE FROM public.notification_emails;
+  DELETE FROM public.notifications;
+  v_n := public.notif_notify_with_cc('wo.installment.billed', ARRAY[pg_temp.sid(1)], 'nr-cc-1', '{}'::jsonb,
+                                     ARRAY[pg_temp.sid(1), pg_temp.sid(4), pg_temp.sid(4)]);
+  SELECT cc_staff_ids INTO v_cc FROM public.notification_emails
+   WHERE type_key = 'wo.installment.billed' AND recipient_staff_id = pg_temp.sid(1);
+  PERFORM pg_temp.expect('caso 19: sin el principal y sin repetidos', v_cc::text, '{' || pg_temp.sid(4)::text || '}');
+  -- claim_notification_emails devuelve las copias.
+  PERFORM pg_temp.expect('caso 19: claim devuelve cc_emails',
+    (SELECT c.cc_emails::text FROM public.claim_notification_emails(10) c WHERE c.type_key = 'wo.installment.billed'),
+    '{nr-4@ruizmier.com}');
+  RAISE NOTICE 'PASS 19 — la copia queda en cc_staff_ids sin el principal ni repetidos, y claim la devuelve';
+END $$;
+
+-- ── Caso 12: cambio de responsables ─────────────────────────────────────────
+DO $$
+DECLARE
+  v_eng uuid := 'e0ad0000-0000-4000-8000-000000000001';
+BEGIN
+  PERFORM pg_temp.nosession();
+  DELETE FROM public.notification_emails;
+  DELETE FROM public.notifications;
+
+  -- En un solo guardado: el Socio P sale y RP entra; el especialista ITA sale de su cargo y entra al de TAX.
+  UPDATE public.engagements
+     SET partner_id = pg_temp.sid(9), specialist_it_id = NULL, specialist_tax_id = pg_temp.sid(10)
+   WHERE engagement_id = v_eng;
+
+  PERFORM pg_temp.expect('caso 12: P recibe un solo aviso, el de salida',
+    (SELECT COUNT(*)::text FROM public.notifications
+      WHERE type_key = 'engagement.owners.changed' AND recipient_staff_id = pg_temp.sid(2)
+        AND payload->'changes' = '[{"role":"partner","direction":"out"}]'::jsonb
+        AND payload->>'context' = 'out'), '1');
+  PERFORM pg_temp.expect('caso 12: RP recibe un solo aviso, el de entrada',
+    (SELECT COUNT(*)::text FROM public.notifications
+      WHERE type_key = 'engagement.owners.changed' AND recipient_staff_id = pg_temp.sid(9)
+        AND payload->'changes' = '[{"role":"partner","direction":"in"}]'::jsonb), '1');
+  PERFORM pg_temp.expect('caso 12: ITA recibe UN aviso con las dos novedades (sale de ITA, entra a TAX)',
+    (SELECT COUNT(*)::text FROM public.notifications
+      WHERE type_key = 'engagement.owners.changed' AND recipient_staff_id = pg_temp.sid(10)
+        AND jsonb_array_length(payload->'changes') = 2), '1');
+  PERFORM pg_temp.expect('caso 12: quien entra no recibe ademas la designacion',
+    (SELECT COUNT(*)::text FROM public.notifications
+      WHERE type_key IN ('engagement.specialist_assigned', 'engagement.sqr_assigned', 'engagement.encargado_assigned')
+        AND recipient_staff_id IN (pg_temp.sid(9), pg_temp.sid(10))), '0');
+  PERFORM pg_temp.expect('caso 12: el admin recibe campana de auditoria',
+    (SELECT COUNT(*)::text FROM public.notifications
+      WHERE type_key = 'engagement.owners.changed' AND recipient_staff_id = pg_temp.sid(11)), '1');
+  PERFORM pg_temp.expect('caso 12: correo individual a quien entra o sale (P, RP e ITA), no al admin',
+    (SELECT string_agg(right(recipient_staff_id::text, 2), ',' ORDER BY recipient_staff_id::text)
+       FROM public.notification_emails WHERE type_key = 'engagement.owners.changed'), '02,09,0a');
+  RAISE NOTICE 'PASS 12 — un aviso por persona y guardado, a quien entra y a quien sale, sin la designacion aparte';
+
+  -- Se devuelve el encargo a como estaba para los casos siguientes.
+  UPDATE public.engagements
+     SET partner_id = pg_temp.sid(2), specialist_it_id = pg_temp.sid(10), specialist_tax_id = NULL
+   WHERE engagement_id = v_eng;
+  DELETE FROM public.notification_emails;
+  DELETE FROM public.notifications;
+END $$;
+
+-- ── Casos 13 y 14: OT (Riesgos, rechazos, especialistas) ────────────────────
+DO $$
+DECLARE
+  v_eng uuid := 'e0ad0000-0000-4000-8000-000000000003';
+  v_wo  uuid;
+BEGIN
+  PERFORM pg_temp.nosession();
+  INSERT INTO public.engagements (engagement_id, client_id, engagement_name, engagement_code,
+                                  partner_id, manager_id, specialist_it_id, created_by_staff_id, fecha_cierre, society_id)
+  VALUES (v_eng, 'c0ad0000-0000-4000-8000-000000000001', 'NR Encargo Tres', 'NR03',
+          pg_temp.sid(2), pg_temp.sid(1), pg_temp.sid(10), pg_temp.sid(1), '2099-12-31',
+          (SELECT society_id FROM public.society ORDER BY name LIMIT 1));
+  INSERT INTO public.work_orders (engagement_id, currency, season_mode, approval_status)
+  VALUES (v_eng, 'BOB', 'High', 'Draft') RETURNING wo_id INTO v_wo;
+  DELETE FROM public.notification_emails;
+  DELETE FROM public.notifications;
+
+  -- La pista de Riesgos exige una sesion autorizada: el admin firma y revierte (como en la suite fase1).
+  PERFORM pg_temp.impersonate(11);
+  UPDATE public.work_orders SET approval_status = 'Pending_Approval' WHERE wo_id = v_wo;
+
+  PERFORM pg_temp.expect('caso 13: submitted_partner al Socio',
+    (SELECT string_agg(right(recipient_staff_id::text, 2), ',') FROM public.notifications
+      WHERE type_key = 'wo.submitted_partner'), '02');
+  PERFORM pg_temp.expect('caso 13: submitted_risk solo al supervisor de Riesgos',
+    (SELECT string_agg(right(recipient_staff_id::text, 2), ',') FROM public.notifications
+      WHERE type_key = 'wo.submitted_risk'), '08');
+  PERFORM pg_temp.expect('caso 13: submitted_partner lleva el dato de cuotas',
+    (SELECT (payload->>'has_installments') FROM public.notifications WHERE type_key = 'wo.submitted_partner'), 'false');
+  PERFORM pg_temp.expect('caso 13: correo al Socio y al supervisor',
+    (SELECT string_agg(right(recipient_staff_id::text, 2), ',' ORDER BY recipient_staff_id::text)
+       FROM public.notification_emails WHERE type_key IN ('wo.submitted_partner', 'wo.submitted_risk')), '02,08');
+
+  UPDATE public.work_orders SET risk_status = 'Rejected', risk_notes = 'faltan datos' WHERE wo_id = v_wo;
+  PERFORM pg_temp.expect('caso 13: el rechazo de Riesgos va solo al gerente general, con correo',
+    (SELECT string_agg(right(recipient_staff_id::text, 2), ',') FROM public.notifications
+      WHERE type_key = 'wo.rejected_risk'), '01');
+  PERFORM pg_temp.expect('caso 13: rechazo con correo inmediato',
+    (SELECT COUNT(*)::text FROM public.notification_emails
+      WHERE type_key = 'wo.rejected_risk' AND recipient_staff_id = pg_temp.sid(1)), '1');
+
+  UPDATE public.work_orders SET emergency_review_by = pg_temp.sid(8), emergency_review_at = now() WHERE wo_id = v_wo;
+  PERFORM pg_temp.expect('caso 13: step1_done solo al Socio de Riesgos',
+    (SELECT string_agg(right(recipient_staff_id::text, 2), ',') FROM public.notifications
+      WHERE type_key = 'wo.emergency.step1_done'), '09');
+  PERFORM pg_temp.expect('caso 13: step1_done con correo',
+    (SELECT COUNT(*)::text FROM public.notification_emails
+      WHERE type_key = 'wo.emergency.step1_done' AND recipient_staff_id = pg_temp.sid(9)), '1');
+  RAISE NOTICE 'PASS 13 — Riesgos y rechazos llegan solo a quien corresponde, con correo';
+
+  -- 14. El gerente especialista (ITA) no recibe avisos de OT ni de horas del encargo.
+  PERFORM pg_temp.nosession();
+  PERFORM pg_temp.expect('caso 14: el especialista no recibe avisos de OT ni de horas',
+    (SELECT COUNT(*)::text FROM public.notifications
+      WHERE recipient_staff_id = pg_temp.sid(10)
+        AND (type_key LIKE 'wo.%' OR type_key LIKE 'timesheet.%' OR type_key LIKE 'approval.%')), '0');
+  PERFORM pg_temp.expect('caso 14: ni ita_manager ni tax_manager tienen wo.approved_risk',
+    (SELECT COUNT(*)::text FROM public.notification_role_types
+      WHERE type_key = 'wo.approved_risk' AND role_key IN ('ita_manager', 'tax_manager')), '0');
+  PERFORM pg_temp.expect('caso 14: el senior no tiene wo.submitted_partner',
+    (SELECT COUNT(*)::text FROM public.notification_role_types
+      WHERE type_key = 'wo.submitted_partner' AND role_key = 'senior'), '0');
+  RAISE NOTICE 'PASS 14 — el especialista no recibe avisos de OT ni de horas';
+  DELETE FROM public.notification_emails;
+  DELETE FROM public.notifications;
+END $$;
+
+-- ── Casos 15, 16 y 17: fondos ───────────────────────────────────────────────
+DO $$
+DECLARE
+  v_wo   uuid;
+  v_fr   uuid := 'f0ad0000-0000-4000-8000-000000000001';
+  v_fr2  uuid := 'f0ad0000-0000-4000-8000-000000000002';
+  v_ids  uuid[];
+  v_one  uuid;
+  v_hoy  date;
+BEGIN
+  PERFORM pg_temp.nosession();
+  SELECT wo_id INTO v_wo FROM public.work_orders WHERE engagement_id = 'e0ad0000-0000-4000-8000-000000000001';
+
+  INSERT INTO public.engagement_assignments (engagement_id, staff_id, category_id, start_date, end_date, status)
+  SELECT 'e0ad0000-0000-4000-8000-000000000001', pg_temp.sid(12),
+         'ca0ad000-0000-4000-8000-000000000001', current_date - 1, current_date + 30, 'CONFIRMED';
+
+  INSERT INTO public.fund_requests (fund_request_id, requester_staff_id, total_requested_amount, currency, status, disbursed_at)
+  VALUES (v_fr, pg_temp.sid(12), 400, 'BOB', 'fondos_entregados', now());
+  INSERT INTO public.fund_request_work_orders (fund_request_id, wo_id, allocated_amount) VALUES (v_fr, v_wo, 400);
+  INSERT INTO public.fund_request_expenses (fund_request_id, wo_id, expense_date, amount, currency, status)
+  SELECT v_fr, v_wo, CURRENT_DATE, 100, 'BOB', 'pendiente_aprobacion' FROM generate_series(1, 4);
+  SELECT array_agg(fre_id ORDER BY fre_id) INTO v_ids FROM public.fund_request_expenses WHERE fund_request_id = v_fr;
+  DELETE FROM public.notification_emails;
+  DELETE FROM public.notifications;
+
+  -- 15. Lote de 3 de 4 aprobados por el gerente en UNA sentencia: un batch_approved (n=3, m=4) al solicitante y un
+  --     batch_sent_to_review a cada persona de Contabilidad. Y ningun aviso por gasto.
+  UPDATE public.fund_request_expenses SET status = 'aprobado_gerente' WHERE fre_id = ANY (v_ids[1:3]);
+
+  PERFORM pg_temp.expect('caso 15: un batch_approved con n=3 y m=4 al solicitante',
+    (SELECT concat_ws('|', COUNT(*), MIN(payload->>'n'), MIN(payload->>'m'), MIN(payload->>'stage'))
+       FROM public.notifications WHERE type_key = 'fund.expense.batch_approved' AND recipient_staff_id = pg_temp.sid(12)),
+    '1|3|4|manager');
+  PERFORM pg_temp.expect('caso 15: un batch_sent_to_review por persona de Contabilidad, con n=3',
+    (SELECT string_agg(right(recipient_staff_id::text, 2) || ':' || (payload->>'n'), ',' ORDER BY recipient_staff_id::text)
+       FROM public.notifications WHERE type_key = 'fund.expense.batch_sent_to_review'), '06:3,07:3');
+  PERFORM pg_temp.expect('caso 15: sin avisos por gasto',
+    (SELECT COUNT(*)::text FROM public.notifications
+      WHERE type_key IN ('fund.expense.decided', 'fund.expense.sent_to_support_review', 'fund.expense.reviewed')), '0');
+  PERFORM pg_temp.expect('caso 15: los avisos agrupados no mandan correo',
+    (SELECT COUNT(*)::text FROM public.notification_emails
+      WHERE type_key IN ('fund.expense.batch_approved', 'fund.expense.batch_sent_to_review')), '0');
+
+  -- La revision contable de 1 gasto: n=1.
+  DELETE FROM public.notifications;
+  PERFORM pg_temp.impersonate(6);  -- Contabilidad: la transicion exige expense_settlement.update
+  UPDATE public.fund_request_expenses SET status = 'revisado_asistente' WHERE fre_id = v_ids[1];
+  PERFORM pg_temp.nosession();
+  PERFORM pg_temp.expect('caso 15: revision contable de 1 gasto, n=1',
+    (SELECT concat_ws('|', COUNT(*), MIN(payload->>'n'), MIN(payload->>'stage'))
+       FROM public.notifications WHERE type_key = 'fund.expense.batch_approved' AND recipient_staff_id = pg_temp.sid(12)),
+    '1|1|accounting');
+  PERFORM pg_temp.expect('caso 15: la revision contable no vuelve a avisar a Contabilidad',
+    (SELECT COUNT(*)::text FROM public.notifications WHERE type_key = 'fund.expense.batch_sent_to_review'), '0');
+  RAISE NOTICE 'PASS 15 — el lote aprobado sale como un aviso n/m, sin avisos por gasto';
+
+  -- 16. Plazos: 7 dias antes del dia 3, el dia 3 y el dia 5 si; el dia 4 no.
+  --     Periodo noviembre: fecha fin = 03/12; fin de revision = 05/12. Hay un borrador (solicitante), un gasto por
+  --     aprobar (gerente) y dos por revisar (Contabilidad).
+  SET LOCAL session_replication_role = replica;
+  UPDATE public.fund_requests SET expense_period_month = date '2026-11-01' WHERE fund_request_id = v_fr;
+  SET LOCAL session_replication_role = origin;
+  INSERT INTO public.fund_request_expenses (fund_request_id, wo_id, expense_date, amount, currency, status)
+  VALUES (v_fr, v_wo, CURRENT_DATE, 50, 'BOB', 'borrador');
+  DELETE FROM public.notifications;
+
+  PERFORM public.notif_emit_fund_deadline_reminders(date '2026-11-26');
+  PERFORM pg_temp.expect('caso 16: 7 dias antes (26/11): solicitante y gerente, no Contabilidad',
+    (SELECT string_agg(right(recipient_staff_id::text, 2) || ':' || type_key, ',' ORDER BY recipient_staff_id::text)
+       FROM public.notifications WHERE type_key LIKE 'fund.expense.%_reminder'),
+    '01:fund.expense.approval_reminder,0c:fund.expense.deadline_reminder');
+  PERFORM pg_temp.expect('caso 16: el plazo viaja como DD/MM/YYYY',
+    (SELECT DISTINCT payload->>'deadline_label' FROM public.notifications WHERE type_key = 'fund.expense.deadline_reminder'),
+    '03/12/2026');
+
+  DELETE FROM public.notifications;
+  PERFORM public.notif_emit_fund_deadline_reminders(date '2026-12-03');
+  PERFORM pg_temp.expect('caso 16: el dia 3: solicitante, gerente y Contabilidad (primer dia de revision)',
+    (SELECT string_agg(right(recipient_staff_id::text, 2) || ':' || type_key, ',' ORDER BY recipient_staff_id::text, type_key)
+       FROM public.notifications WHERE type_key LIKE 'fund.expense.%_reminder'),
+    '01:fund.expense.approval_reminder,06:fund.expense.review_reminder,07:fund.expense.review_reminder,0c:fund.expense.deadline_reminder');
+  PERFORM pg_temp.expect('caso 16: el ultimo dia de registro lo dice',
+    (SELECT DISTINCT payload->>'context' FROM public.notifications WHERE type_key = 'fund.expense.deadline_reminder'),
+    'last_day');
+
+  DELETE FROM public.notifications;
+  PERFORM public.notif_emit_fund_deadline_reminders(date '2026-12-04');
+  PERFORM pg_temp.expect('caso 16: el dia 4 no avisa a nadie',
+    (SELECT COUNT(*)::text FROM public.notifications WHERE type_key LIKE 'fund.expense.%_reminder'), '0');
+
+  PERFORM public.notif_emit_fund_deadline_reminders(date '2026-12-05');
+  PERFORM pg_temp.expect('caso 16: el dia 5 solo Contabilidad, con el ultimo dia',
+    (SELECT string_agg(right(recipient_staff_id::text, 2) || ':' || COALESCE(payload->>'context', '-'), ',' ORDER BY recipient_staff_id::text)
+       FROM public.notifications WHERE type_key LIKE 'fund.expense.%_reminder'),
+    '06:last_day,07:last_day');
+  PERFORM pg_temp.expect('caso 16: los plazos de fondos son solo campana',
+    (SELECT COUNT(*)::text FROM public.notification_emails WHERE type_key LIKE 'fund.expense.%_reminder'), '0');
+  RAISE NOTICE 'PASS 16 — plazos de fondos: dias 3-7, 3 y 5 si; el 4 no';
+
+  -- 17. fund.request.submitted_for_approval: un aviso al gerente con parte pendiente (y correo).
+  INSERT INTO public.fund_requests (fund_request_id, requester_staff_id, total_requested_amount, currency, status)
+  VALUES (v_fr2, pg_temp.sid(12), 200, 'BOB', 'borrador');
+  INSERT INTO public.fund_request_work_orders (fund_request_id, wo_id, allocated_amount) VALUES (v_fr2, v_wo, 200);
+  DELETE FROM public.notification_emails;
+  DELETE FROM public.notifications;
+  UPDATE public.fund_requests SET status = 'pendiente_aprobacion' WHERE fund_request_id = v_fr2;
+  PERFORM pg_temp.expect('caso 17: un aviso al gerente con parte pendiente',
+    (SELECT string_agg(right(recipient_staff_id::text, 2), ',') FROM public.notifications
+      WHERE type_key = 'fund.request.submitted_for_approval'), '01');
+  PERFORM pg_temp.expect('caso 17: con correo',
+    (SELECT COUNT(*)::text FROM public.notification_emails
+      WHERE type_key = 'fund.request.submitted_for_approval' AND recipient_staff_id = pg_temp.sid(1)), '1');
+  RAISE NOTICE 'PASS 17 — la solicitud por aprobar avisa una vez al gerente con parte pendiente';
+END $$;
+
+-- ── Caso 18: un tipo con email_enabled = false no encola nada ───────────────
+DO $$
+DECLARE
+  v_id uuid;
+BEGIN
+  PERFORM pg_temp.nosession();
+  DELETE FROM public.notification_emails;
+  DELETE FROM public.notifications;
+  -- wo.approved_partner: el gerente lo recibe por campana (alcance assigned) y el tipo NO esta entre los 23.
+  v_id := public.notify_staff('wo.approved_partner', pg_temp.sid(1), 'nr-18', '{}'::jsonb);
+  IF v_id IS NULL THEN
+    RAISE EXCEPTION 'NOTIF REESTRUCTURACION FAIL — caso 18: el aviso de campana no se creo';
+  END IF;
+  PERFORM pg_temp.expect('caso 18: sin la bandera no hay correo',
+    (SELECT COUNT(*)::text FROM public.notification_emails WHERE type_key = 'wo.approved_partner'), '0');
+  -- Un tipo con la bandera si encola.
+  PERFORM public.notify_staff('wo.rejected_partner', pg_temp.sid(1), 'nr-18b', '{}'::jsonb);
+  PERFORM pg_temp.expect('caso 18: con la bandera si hay correo',
+    (SELECT COUNT(*)::text FROM public.notification_emails WHERE type_key = 'wo.rejected_partner'), '1');
+  RAISE NOTICE 'PASS 18 — solo los tipos con email_enabled encolan correo';
+END $$;
+
+DO $$ BEGIN RAISE NOTICE 'NOTIF REESTRUCTURACION: ALL CHECKS PASSED (rolled back)'; END $$;
+
+ROLLBACK;

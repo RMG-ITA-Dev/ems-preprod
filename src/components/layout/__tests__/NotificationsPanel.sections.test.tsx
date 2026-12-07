@@ -103,6 +103,64 @@ beforeEach(() => {
   dismissAllState.isPending = false;
 });
 
+describe("NotificationsPanel — contadores por OT (notif D-08)", () => {
+  it("pinta una ficha por OT con su cuenta y marca URGENTE solo cuando el backend lo manda", async () => {
+    setup({
+      aggregates: {
+        "approval.lines_to_approve": {
+          count: 7,
+          items: [
+            { engagement_code: "COT-1", wo_id: "wo-1", count: 2, urgent: false },
+            { engagement_code: "COT-2", count: 5, urgent: true },
+          ],
+        },
+      },
+    });
+    await openPanel();
+
+    expect(screen.getByText("notifications.alarms.approval.lines_to_approve")).toBeInTheDocument();
+    const chips = screen.getByTestId("alarm-ot-items");
+    expect(chips).toHaveTextContent("COT-2 · 5");
+    expect(chips).toHaveTextContent("COT-1 · 2");
+    // Marca de la fila (solo hay una urgente).
+    expect(screen.getAllByText("notifications.urgent")).toHaveLength(1);
+  });
+
+  it("sin urgentes no aparece la marca, y sin items la fila sigue mostrando el total", async () => {
+    setup({
+      aggregates: {
+        "fund.expense.approval_pending": { count: 4 },
+        "approval.lines_to_approve": { count: 1, items: [{ engagement_code: "COT-9", count: 1 }] },
+      },
+    });
+    await openPanel();
+
+    expect(screen.queryByText("notifications.urgent")).not.toBeInTheDocument();
+    expect(screen.getByText("notifications.alarms.fund.expense.approval_pending")).toBeInTheDocument();
+    expect(screen.getAllByText("4").length).toBeGreaterThan(0); // fila + subtotal de la sección
+  });
+
+  it("Riesgos arma su propia seccion y enlaza a /risks con work_order.risk.read", async () => {
+    setup({ aggregates: { "wo.risk.review_pending": { count: 2, items: [{ engagement_code: "COT-5", count: 2 }] } } });
+    await openPanel();
+
+    expect(screen.getByText("notifications.sections.risk")).toBeInTheDocument();
+    expect(
+      screen.getByText("notifications.alarms.wo.risk.review_pending").closest("a"),
+    ).toHaveAttribute("href", "/risks");
+  });
+
+  it("sin permiso sobre la ruta, la fila informa pero no navega", async () => {
+    mockCan.mockImplementation((p: string) => p !== "work_order.risk.read");
+    setup({ aggregates: { "wo.risk.review_pending": { count: 2 } } });
+    await openPanel();
+
+    expect(
+      screen.getByText("notifications.alarms.wo.risk.review_pending").closest("a"),
+    ).toBeNull();
+  });
+});
+
 describe("NotificationsPanel — gateo de secciones", () => {
   it("muestra Control de Tiempo y NO Encargos cuando solo llegan contadores de timesheet", async () => {
     setup({ aggregates: { "timesheet.overdue": { count: 3 } } });

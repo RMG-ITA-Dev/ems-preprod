@@ -108,35 +108,15 @@ BEGIN
    WHERE period_id = 'b1103000-0000-4000-8000-000000000001';
   RAISE NOTICE 'PASS — una línea aprobada sale del contador';
 
-  -- 3. El emisor semanal.
+  -- 3. El emisor semanal quedo dormido (notif D-15, plan_v2 §6): sin concesiones ni tarea programada, aunque el
+  -- aprobador tenga lineas pendientes no encola nada. El contador sigue vivo (secciones 1 y 2) porque lo usa el
+  -- resumen diario (bloque "horas por aprobar").
   PERFORM public.notif_emit_approval_reminder_weekly();
 
-  SELECT payload INTO v_pl FROM public.notification_emails
-   WHERE type_key = 'approval.reminder.weekly' AND recipient_staff_id = c_m;
-  IF v_pl IS NULL THEN
-    RAISE EXCEPTION '1110-220 RECORDATORIO FAIL — el aprobador con líneas pendientes no recibió el recordatorio semanal';
+  IF EXISTS (SELECT 1 FROM public.notification_emails WHERE type_key = 'approval.reminder.weekly') THEN
+    RAISE EXCEPTION '1110-220 RECORDATORIO FAIL — el recordatorio semanal esta dormido y encolo correos';
   END IF;
-  IF (v_pl -> 'por_aprobar' ->> 'count')::int IS DISTINCT FROM 1 THEN
-    RAISE EXCEPTION '1110-220 RECORDATORIO FAIL — el payload del aprobador debía traer por_aprobar = 1 (%)', v_pl;
-  END IF;
-  IF v_pl ? 'sin_ruta' THEN
-    RAISE EXCEPTION '1110-220 RECORDATORIO FAIL — el aprobador perdió el botón a /timesheet/approvals';
-  END IF;
-
-  -- El que envió la semana recibe su recordatorio por `lineas` (sus semanas esperando), sin `por_aprobar`.
-  SELECT payload INTO v_pl FROM public.notification_emails
-   WHERE type_key = 'approval.reminder.weekly' AND recipient_staff_id = c_x;
-  IF v_pl IS NULL OR COALESCE((v_pl -> 'lineas' ->> 'count')::int, 0) < 1
-     OR (v_pl -> 'por_aprobar') IS NOT NULL AND v_pl -> 'por_aprobar' <> 'null'::jsonb THEN
-    RAISE EXCEPTION '1110-220 RECORDATORIO FAIL — el asistente debía recibir solo sus semanas propias (%)', v_pl;
-  END IF;
-
-  -- Sin nada pendiente, no hay correo (CONTINUE WHEN v_total = 0 sigue valiendo).
-  IF EXISTS (SELECT 1 FROM public.notification_emails
-              WHERE type_key = 'approval.reminder.weekly' AND recipient_staff_id = c_m2) THEN
-    RAISE EXCEPTION '1110-220 RECORDATORIO FAIL — un gerente sin nada pendiente recibió el recordatorio';
-  END IF;
-  RAISE NOTICE 'PASS — emisor: el aprobador recibe por_aprobar con botón; el asistente solo sus semanas; sin pendientes no hay correo';
+  RAISE NOTICE 'PASS — emisor dormido: aunque haya lineas por aprobar no se encola el recordatorio semanal';
 
   -- 4. El permiso del botón sigue al contador, con por_aprobar primero (espejo de DESTINOS_POR_CONCEPTO).
   IF public.notif_permiso_de_ruta('approval.reminder.weekly', 'timesheet_approval',

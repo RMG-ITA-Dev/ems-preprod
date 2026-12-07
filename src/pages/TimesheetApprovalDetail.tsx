@@ -22,6 +22,7 @@ import {
 } from "@/hooks/useTimesheetApprovals";
 import type { StaffTimesheetForApproval } from "@/hooks/useTimesheetApprovals";
 import { useCurrentStaff } from "@/hooks/useCurrentStaff";
+import { congratsWhenAllClear } from "@/hooks/useCongratsWhenAllClear";
 import { ApprovalTimesheetGrid } from "@/components/timesheet/ApprovalTimesheetGrid";
 import type { ApprovalDecision } from "@/components/ui/approval-toggle";
 import { format, addDays } from "date-fns";
@@ -188,6 +189,10 @@ const TimesheetApprovalDetail = () => {
 
       // Step E: Navigate only when all lines resolved
       if (summary.stillPending === 0) {
+        // D-51: las DOS mutaciones terminaron bien (si no, Promise.all ya saltó al catch) y la
+        // boleta quedó resuelta completa. La felicitación consulta si al aprobador le queda
+        // algo más por aprobar; no se espera, para no demorar la navegación.
+        void congratsWhenAllClear(queryClient, "approver", staffRecord?.staff_id);
         allowNextNavigation();
         navigate("/timesheet/approvals");
       }

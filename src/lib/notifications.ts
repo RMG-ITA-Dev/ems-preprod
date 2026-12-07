@@ -158,7 +158,8 @@ export type PendingSectionKey =
   | "fund_request"
   | "payment_plan"
   | "training"
-  | "coverage";
+  | "coverage"
+  | "risk";
 
 export interface AlarmSpec {
   typeKey: string;
@@ -188,6 +189,10 @@ export const PENDING_ALARMS: readonly AlarmSpec[] = [
   { typeKey: "timesheet.overdue", section: "time_control", route: "/timesheet", permission: "timesheet.read" },
   { typeKey: "timesheet.reverted", section: "time_control", route: "/timesheet", permission: "timesheet.read" },
   { typeKey: "timesheet.pending_approval", section: "time_control", route: "/timesheet", permission: "timesheet.read" },
+  // D-08 (notif): horas que le toca aprobar al aprobador efectivo, contadas POR OT. Reemplaza al
+  // aviso por boleta/persona: el backend manda `items = [{ engagement_code, wo_id?, count, urgent }]`.
+  // `urgent` = enviada antes del miercoles de la semana pasada y aun pendiente (D-23).
+  { typeKey: "approval.lines_to_approve", section: "time_control", route: "/timesheet/approvals?tab=pending", permission: "timesheet_approval.read" },
   { typeKey: "engagement.rejected_by_partner", section: "engagement_status", route: "/engagements", permission: "engagement.read" },
   { typeKey: "engagement.pending_partner_approval", section: "engagement_status", route: "/engagements", permission: "engagement.read" },
   // FASE 3.a — Fondos. Alcance `department`: son la cola de trabajo del area de
@@ -196,6 +201,9 @@ export const PENDING_ALARMS: readonly AlarmSpec[] = [
   // aprobado_gerente -> to_disburse, listas para liquidar -> ready_to_settle, en_liquidacion
   // (pago/cobro pendiente) -> in_settlement (mapeo de FundRequestDisbursements.tsx).
   { typeKey: "fund.disbursement.pending", section: "fund_request", route: "/fund-requests/disbursements?tab=to_disburse", permission: "fund_disbursement.read" },
+  // D-08/D-51: gastos que el gerente registrado tiene por aprobar, por OT. La cola donde se
+  // aprueban es la pantalla de Aprobaciones de fondos.
+  { typeKey: "fund.expense.approval_pending", section: "fund_request", route: "/fund-requests/approvals", permission: "fund_approval.read" },
   { typeKey: "fund.expense.review_pending", section: "fund_request", route: "/fund-requests/disbursements?tab=expenses_review", permission: "fund_disbursement.read" },
   { typeKey: "fund.settlement.pending", section: "fund_request", route: "/fund-requests/disbursements?tab=ready_to_settle", permission: "fund_disbursement.read" },
   { typeKey: "fund.request.closure_pending", section: "fund_request", route: "/fund-requests/disbursements?tab=in_settlement", permission: "fund_disbursement.read" },
@@ -235,6 +243,9 @@ export const PENDING_ALARMS: readonly AlarmSpec[] = [
   // VITE_SCHEDULER_ENABLED apagado la ruta /scheduler no existe en App.tsx, asi que la fila
   // se pinta sin enlace en vez de mandar a un 404.
   { typeKey: "scheduler.coverage_gap", section: "coverage", route: "/scheduler", permission: "scheduler.view" },
+  // D-66 (notif): OT que Riesgos tiene por revisar (supervisor: paso 1; socio de Riesgos: paso 2).
+  // Lleva a la bandeja de Riesgos, no a la OT: el permiso es el de la propia ruta /risks.
+  { typeKey: "wo.risk.review_pending", section: "risk", route: "/risks", permission: "work_order.risk.read" },
 ];
 
 /**
@@ -367,6 +378,47 @@ export function pendingApprovalCots(alarm: PendingAlarm): string[] {
     }
   }
   return [...seen];
+}
+
+/** Una fila de un contador por OT (D-08): el código del encargo, cuántos pendientes y si urge. */
+export interface AlarmOtItem {
+  code: string;
+  woId: string | null;
+  count: number;
+  urgent: boolean;
+}
+
+/**
+ * Los contadores por OT de `approval.lines_to_approve`, `fund.expense.approval_pending` y
+ * `wo.risk.review_pending`: `items = [{ engagement_code, wo_id?, count, urgent }]`. Tolera
+ * `items` ausente o mal formado (RPC a medias) devolviendo `[]`; las filas sin código o con
+ * `count` no positivo se omiten, y las urgentes van primero (D-07: urgencia por antigüedad).
+ */
+export function alarmOtItems(alarm: PendingAlarm): AlarmOtItem[] {
+  const out: AlarmOtItem[] = [];
+  for (const item of alarm.items) {
+    const row = item as {
+      engagement_code?: unknown;
+      wo_id?: unknown;
+      count?: unknown;
+      urgent?: unknown;
+    };
+    const count = typeof row.count === "number" ? row.count : 0;
+    if (typeof row.engagement_code !== "string" || !row.engagement_code || count <= 0) continue;
+    out.push({
+      code: row.engagement_code,
+      woId: typeof row.wo_id === "string" && row.wo_id ? row.wo_id : null,
+      count,
+      urgent: row.urgent === true,
+    });
+  }
+  // Orden estable: las urgentes primero, el resto conserva el orden del backend.
+  return [...out.filter((i) => i.urgent), ...out.filter((i) => !i.urgent)];
+}
+
+/** ¿Alguna fila del contador es urgente? (marca de la fila completa). */
+export function alarmHasUrgent(alarm: PendingAlarm): boolean {
+  return alarmOtItems(alarm).some((i) => i.urgent);
 }
 
 /** Encargos que la alarma reporta, para linkear cada uno a su detalle (mejora A/C). */
@@ -570,6 +622,8 @@ const TYPE_ROUTE_PERMISSION: Record<string, string> = {
   "approval.reversal_executed": "timesheet_approval.read",
   // Calendario de gastos (Fase 3.9): el recordatorio de revisión va a la bandeja de Contabilidad.
   "fund.expense.review_reminder": "fund_disbursement.read",
+  // D-56: el aviso agrupado a Contabilidad lleva a la misma bandeja de revision.
+  "fund.expense.batch_sent_to_review": "fund_disbursement.read",
 };
 
 /**
@@ -641,6 +695,19 @@ export function notificationRoute(
 
   switch (event.module_key) {
     case "fund_request": {
+      // D-56: los avisos agrupados (n/m gastos) se emiten sobre la SOLICITUD
+      // (el id va en el payload o, si falta, en entity_id) y no sobre un gasto. El de
+      // Contabilidad (batch_sent_to_review) lleva a la bandeja de revision; el del solicitante, a
+      // los gastos de su solicitud.
+      if (event.type_key === "fund.expense.batch_sent_to_review") {
+        return "/fund-requests/disbursements?tab=expenses_review";
+      }
+      if (event.type_key === "fund.expense.batch_approved") {
+        const requestId = event.payload?.fund_request_id ?? event.entity_id;
+        return typeof requestId === "string" && requestId
+          ? `/fund-requests/${requestId}/expenses`
+          : null;
+      }
       // Los eventos de GASTO llevan fre_id en entity_id, que no es parametro de ninguna
       // ruta: el destino es la pantalla de gastos de su solicitud, cuyo id viaja en el
       // payload. Los de SOLICITUD si llevan el fund_request_id directo.
@@ -664,7 +731,9 @@ export function notificationRoute(
       return event.entity_id ? `/fund-requests/${event.entity_id}` : null;
     }
     case "work_order": {
-      // Todos los eventos del modulo llevan wo_id en entity_id, incluidos los de cuota: la
+      // Los de cuota (confirmed / not_confirmed / billed) y los de OT llevan wo_id en entity_id;
+      // el aviso de cuota no confirmada trae ademas la fecha nueva en el payload, pero el destino
+      // es el mismo: la OT. Todos los eventos del modulo llevan wo_id en entity_id, incluidos los de cuota: la
       // cuota no tiene pantalla propia, se edita en la pestania "Plan de pagos" de su OT.
       // Las pestanias no viajan por URL (WorkOrderForm las abre por estado), asi que el
       // destino es la OT y punto.

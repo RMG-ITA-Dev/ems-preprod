@@ -1,0 +1,518 @@
+// supabase/functions/_shared/plantillas/resumen.ts
+
+/**
+ * El correo del resumen diario (`digest.daily`, bugs/notif-ot/plan_v2.md §3.7): UN correo por
+ * persona y día con los bloques que le corresponden.
+ *
+ * El payload lo produce `notif_emit_daily_digest` (migración 20261209090000):
+ *
+ *   { dedupe, date, is_monday, urgent, importance?, blocks: { <bloque>: { urgent, items… } } }
+ *
+ * Qué entra en cada bloque, a quién y con qué cadencia lo decide la base de datos; acá sólo se
+ * redacta. Por eso el armado TOLERA todo lo que falte: un bloque o un campo ausente se omite, nunca
+ * lanza. Un resumen que revienta por un campo nulo deja a la persona sin su correo del día.
+ *
+ * El HTML y el texto salen de `renderizar` (`layout.ts`): esto sólo prepara copia, detalles y
+ * secciones. Todo texto dinámico viaja como texto plano y el layout lo escapa.
+ *
+ * TypeScript puro, sin APIs de Deno ni imports por URL: vitest importa este archivo tal cual.
+ */
+
+import {
+  renderizar,
+  type Copia,
+  type CorreoRenderizado,
+  type ItemSeccion,
+  type SeccionCuerpo,
+} from "./layout.ts";
+import { fechaDdMmAaaa, montoConMoneda } from "./formato.ts";
+import { rutaDeBloqueResumen, urlAbsoluta } from "./rutas.ts";
+
+export type DatosResumen = {
+  payload?: Record<string, unknown> | null;
+  /** Origen de la aplicación: https://ems.ruizmier.com, http://localhost:8080… */
+  urlApp: string;
+  nombre?: string | null;
+};
+
+type Obj = Record<string, unknown>;
+
+/**
+ * Los bloques que pueden salir como URGENTES, en el orden en que encabezan el correo (§3.7): horas
+ * por aprobar, cuotas vencidas, plazos de fondos del último día y encargos que finalizan mañana.
+ * Un bloque entra en este grupo solo si el payload lo marca `urgent: true`.
+ */
+const ORDEN_URGENTES = ["hours_to_approve", "installments", "fund_deadlines", "ending_soon"];
+
+/** El orden fijo del resto (§3.7). La felicitación no está: no es una sección, es el cierre. */
+const ORDEN_BLOQUES = [
+  "hours_to_approve",
+  "own_hours",
+  "returns",
+  "fund_deadlines",
+  "expenses_to_approve",
+  "expenses_approved_by_manager",
+  "installments",
+  "assignments",
+  "ending_soon",
+  "approved_wo",
+];
+
+const ASUNTO = "Resumen diario EMS";
+const ASUNTO_URGENTE = `URGENTE — ${ASUNTO}`;
+
+/** El texto del enlace de cada pantalla. Va por ruta porque algunos bloques eligen destino. */
+const TEXTO_ENLACE: Record<string, string> = {
+  "/timesheet/approvals": "Ir a aprobaciones de horas",
+  "/timesheet": "Ir a mi hoja de tiempo",
+  "/fund-requests": "Ir a solicitudes de fondos",
+  "/fund-requests/approvals": "Ir a aprobación de gastos",
+  "/fund-requests/disbursements?tab=expenses_review": "Ir a revisión de gastos",
+  "/work-orders": "Ir a órdenes de trabajo",
+  "/engagements": "Ir a encargos",
+};
+
+// ── Lectura tolerante del payload ──────────────────────────────────────────────────────────────
+
+function obj(valor: unknown): Obj {
+  return valor && typeof valor === "object" && !Array.isArray(valor) ? (valor as Obj) : {};
+}
+
+/** Los renglones de un bloque. Un renglón que no es objeto o viene vacío no dice nada y se descarta. */
+function lista(valor: unknown): Obj[] {
+  return Array.isArray(valor) ? valor.map(obj).filter((o) => Object.keys(o).length > 0) : [];
+}
+
+/** Texto recortado; los números se aceptan porque jsonb los manda como tales. Vacío si no hay dato. */
+function texto(valor: unknown): string {
+  if (typeof valor === "string") return valor.trim();
+  if (typeof valor === "number" && Number.isFinite(valor)) return String(valor);
+  return "";
+}
+
+function entero(valor: unknown): number | null {
+  if (valor === null || valor === undefined || valor === "") return null;
+  const numero = typeof valor === "number" ? valor : Number(valor);
+  return Number.isFinite(numero) ? Math.trunc(numero) : null;
+}
+
+function fecha(valor: unknown): string {
+  const t = texto(valor);
+  return t ? fechaDdMmAaaa(t) : "";
+}
+
+/** Monto con moneda, o vacío si no hay un valor escalar. Un objeto (p. ej. una penalidad rota) no se muestra. */
+function monto(valor: unknown, moneda: unknown): string {
+  const t = texto(valor);
+  return t ? montoConMoneda(t, moneda) : "";
+}
+
+/** Horas: entero si lo es, un decimal con coma si no ("2,5"). Las horas no son dinero. */
+function horas(valor: unknown): string {
+  const numero = typeof valor === "number" ? valor : Number(valor);
+  if (!Number.isFinite(numero)) return "";
+  return Number.isInteger(numero) ? String(numero) : numero.toFixed(1).replace(".", ",");
+}
+
+function cantidad(n: number, singular: string, plural: string): string {
+  return `${n} ${n === 1 ? singular : plural}`;
+}
+
+/** Une los fragmentos que existan; los vacíos no dejan comas colgando. */
+function unir(partes: (string | null | undefined | false)[], separador: string): string {
+  return partes.filter((p): p is string => typeof p === "string" && p !== "").join(separador);
+}
+
+function codigoDeEncargo(item: Obj): string {
+  return texto(item.engagement_code) || "Sin código";
+}
+
+// ── Bloques ────────────────────────────────────────────────────────────────────────────────────
+
+function seccionHoras(bloque: Obj): ItemSeccion[] {
+  return lista(bloque.items).map((item) => {
+    const personas = lista(item.people);
+    const n = entero(item.count) ?? personas.length;
+    return {
+      texto: `${codigoDeEncargo(item)}: ${cantidad(n, "boleta", "boletas")} por aprobar`,
+      urgente: item.urgent === true,
+      detalle: personas.map((p) =>
+        unir(
+          [
+            texto(p.name) || "Colaborador",
+            unir(
+              [
+                unir(
+                  [
+                    texto(p.week_number) && `semana ${texto(p.week_number)}`,
+                    fecha(p.week_start) && `del ${fecha(p.week_start)}`,
+                  ],
+                  " ",
+                ),
+                fecha(p.sent_date) && `enviada el ${fecha(p.sent_date)}`,
+                entero(p.lines) !== null && cantidad(entero(p.lines) ?? 0, "línea", "líneas"),
+                p.urgent === true && "URGENTE",
+              ],
+              ", ",
+            ),
+          ],
+          ": ",
+        )
+      ),
+    };
+  });
+}
+
+function seccionHorasPropias(bloque: Obj): ItemSeccion[] {
+  const items: ItemSeccion[] = [];
+
+  const atrasadas = obj(bloque.overdue);
+  const semanasAtrasadas = lista(atrasadas.items);
+  const nAtrasadas = entero(atrasadas.count) ?? semanasAtrasadas.length;
+  if (nAtrasadas > 0) {
+    items.push({
+      texto: cantidad(nAtrasadas, "semana sin registrar o sin enviar", "semanas sin registrar o sin enviar"),
+      detalle: semanasAtrasadas.map((s) => {
+        const faltan = horas(s.missing_hours);
+        return unir(
+          [
+            `Semana del ${fecha(s.week_start) || "—"}`,
+            faltan && Number(s.missing_hours) > 0 && `faltan ${faltan} horas`,
+          ],
+          ": ",
+        );
+      }),
+    });
+  }
+
+  const devueltas = obj(bloque.reverted);
+  const semanasDevueltas = lista(devueltas.items);
+  const nDevueltas = entero(devueltas.count) ?? semanasDevueltas.length;
+  if (nDevueltas > 0) {
+    items.push({
+      texto: cantidad(nDevueltas, "semana devuelta para corrección", "semanas devueltas para corrección"),
+      detalle: semanasDevueltas.map((s) => `Semana del ${fecha(s.week_start) || "—"}`),
+    });
+  }
+  return items;
+}
+
+const ETIQUETA_DEVOLUCION: Record<string, string> = {
+  "approval.line_rejected": "Horas rechazadas",
+  "approval.revision_requested": "Corrección de horas solicitada",
+  "fund.expense.returned_no_support": "Gasto devuelto por falta de respaldo",
+  "fund.expense.rejected_by_accounting": "Gasto rechazado por Contabilidad",
+  "fund.expense.iva_penalty": "Multa de IVA aplicada",
+};
+
+/**
+ * Devoluciones y rechazos (D-18, D-42). Las de horas van una por una; las de gastos se agrupan por
+ * solicitud, con el motivo y la penalidad de cada gasto debajo.
+ */
+function seccionDevoluciones(bloque: Obj): ItemSeccion[] {
+  const items: ItemSeccion[] = [];
+  const porSolicitud = new Map<string, ItemSeccion>();
+
+  for (const d of lista(bloque.items)) {
+    const tipo = texto(d.type);
+    const etiqueta = ETIQUETA_DEVOLUCION[tipo] ?? "Novedad";
+    const motivo = texto(d.reason);
+
+    if (tipo.startsWith("approval.")) {
+      items.push({
+        texto: unir(
+          [
+            etiqueta,
+            texto(d.engagement_code) && `encargo ${texto(d.engagement_code)}`,
+            fecha(d.week_start) && `semana del ${fecha(d.week_start)}`,
+          ],
+          " — ",
+        ),
+        detalle: motivo ? [`Motivo: ${motivo}`] : undefined,
+      });
+      continue;
+    }
+
+    const solicitud = texto(d.request_number) || "sin número";
+    let grupo = porSolicitud.get(solicitud);
+    if (!grupo) {
+      grupo = { texto: `Solicitud ${solicitud}`, detalle: [] };
+      porSolicitud.set(solicitud, grupo);
+      items.push(grupo);
+    }
+    const penalidad = Number(texto(d.penalty)) > 0 ? monto(d.penalty, d.currency) : "";
+    grupo.detalle?.push(
+      unir(
+        [
+          unir([etiqueta, texto(d.description)], ": "),
+          monto(d.amount, d.currency) && `(${monto(d.amount, d.currency)})`,
+          penalidad && `penalidad ${penalidad}`,
+          motivo && `Motivo: ${motivo}`,
+        ],
+        " ",
+      ),
+    );
+  }
+  return items;
+}
+
+function vencimiento(item: Obj, prefijo: string): string {
+  const f = fecha(item.deadline);
+  if (item.last_day === true) return `${prefijo} hoy${f ? ` (${f})` : ""}`;
+  return f ? `${prefijo} el ${f}` : "";
+}
+
+/** Plazos de fondos (D-54): el último día es urgente. */
+function seccionPlazosFondos(bloque: Obj): ItemSeccion[] {
+  return lista(bloque.items).map((item) => {
+    const n = entero(item.expense_count) ?? 0;
+    const solicitud = texto(item.request_number);
+    const urgente = item.last_day === true;
+
+    if (item.kind === "review") {
+      const solicitudes = entero(item.request_count);
+      return {
+        texto: unir(
+          [
+            `Revisión de Contabilidad: ${cantidad(n, "gasto aprobado por el gerente", "gastos aprobados por el gerente")}${
+              solicitudes ? ` en ${cantidad(solicitudes, "solicitud", "solicitudes")}` : ""
+            }`,
+            vencimiento(item, "Vence la revisión"),
+          ],
+          ". ",
+        ),
+        urgente,
+      };
+    }
+
+    const queFalta = item.kind === "manager"
+      ? cantidad(n, "gasto por aprobar", "gastos por aprobar")
+      : item.kind === "requester"
+      ? cantidad(n, "gasto sin enviar o por corregir", "gastos sin enviar o por corregir")
+      : cantidad(n, "gasto", "gastos");
+    return {
+      texto: unir(
+        [`Solicitud ${solicitud || "sin número"}: ${queFalta}`, vencimiento(item, "Vence")],
+        ". ",
+      ),
+      urgente,
+    };
+  });
+}
+
+function seccionGastosPorAprobar(bloque: Obj): ItemSeccion[] {
+  return lista(bloque.items).map((item) => ({
+    texto: `${codigoDeEncargo(item)}: ${cantidad(entero(item.count) ?? 0, "gasto", "gastos")} por aprobar`,
+  }));
+}
+
+function seccionGastosAprobados(bloque: Obj): ItemSeccion[] {
+  return lista(bloque.items).map((item) => ({
+    texto: `${codigoDeEncargo(item)}${texto(item.request_number) ? ` (solicitud ${texto(item.request_number)})` : ""}: ${
+      cantidad(entero(item.n) ?? 0, "gasto aprobado", "gastos aprobados")
+    } por el gerente`,
+  }));
+}
+
+const ETIQUETA_CUOTA: Record<string, string> = {
+  overdue: "Vencida",
+  upcoming: "Próxima",
+  confirmed: "Confirmada por el cliente, sin facturar",
+};
+
+/** Cuotas (D-39): cada una en su bloque más grave; las vencidas son urgentes. */
+function seccionCuotas(bloque: Obj): ItemSeccion[] {
+  return lista(bloque.items).map((item) => {
+    const bucket = texto(item.bucket);
+    const atraso = entero(item.days_late);
+    return {
+      texto: unir(
+        [
+          unir(
+            [
+              ETIQUETA_CUOTA[bucket] ?? "Cuota",
+              unir(
+                [
+                  codigoDeEncargo(item),
+                  texto(item.installment_number) && `cuota ${texto(item.installment_number)}`,
+                  monto(item.amount, item.currency),
+                ],
+                ", ",
+              ),
+            ],
+            ": ",
+          ),
+          fecha(item.invoice_date) && `Facturación: ${fecha(item.invoice_date)}`,
+          bucket === "overdue" && atraso !== null && atraso > 0 && cantidad(atraso, "día de atraso", "días de atraso"),
+          // La confirmación se ve aunque la cuota ya esté en un bloque más grave.
+          bucket !== "confirmed" && item.confirmed === true && "Confirmada por el cliente",
+        ],
+        ". ",
+      ),
+      urgente: bucket === "overdue",
+    };
+  });
+}
+
+function seccionAsignaciones(bloque: Obj): ItemSeccion[] {
+  return lista(bloque.items).map((item) => {
+    const contexto = texto(item.context);
+    const como: Record<string, string> = {
+      "engagement.sqr_assigned": "Lo asignaron como Socio de Riesgos",
+      "engagement.encargado_assigned": "Lo asignaron como Encargado",
+      "engagement.specialist_assigned": `Lo asignaron como especialista${
+        contexto === "it" ? " ITA" : contexto === "tax" ? " TAX" : ""
+      }`,
+      "engagement.staffing.changed": "Lo asignaron al equipo de trabajo",
+    };
+    return {
+      texto: unir(
+        [
+          unir([texto(item.engagement_code), texto(item.engagement_name)], " — ") || "Encargo sin identificar",
+          como[texto(item.type)] ?? "Nueva asignación",
+        ],
+        ": ",
+      ),
+    };
+  });
+}
+
+function seccionPorFinalizar(bloque: Obj): ItemSeccion[] {
+  return lista(bloque.items).map((item) => {
+    const dias = entero(item.days_left);
+    const cuando = dias === 1 ? "mañana" : dias !== null && dias > 1 ? `en ${cantidad(dias, "día", "días")}` : "";
+    return {
+      texto: unir(
+        [
+          unir([texto(item.engagement_code), texto(item.engagement_name)], " — ") || "Encargo sin identificar",
+          unir(
+            [`finaliza el ${fecha(item.end_date) || "—"}`, cuando && `(${cuando})`],
+            " ",
+          ),
+        ],
+        ": ",
+      ),
+      urgente: dias === 1,
+    };
+  });
+}
+
+/** OT aprobadas (D-57): quién aprobó, cuándo y qué falta. */
+function seccionOtAprobadas(bloque: Obj): ItemSeccion[] {
+  return lista(bloque.items).map((item) => {
+    const socio = item.partner_approved === true
+      ? unir(["Aprobada por el socio", texto(item.partner_by), fecha(item.partner_date) && `el ${fecha(item.partner_date)}`], " ")
+      : "Falta la aprobación del socio";
+    const riesgos = item.risk_applies === false
+      ? "Riesgos: no aplica"
+      : item.risk_approved === true
+      ? unir(["Aprobada por Riesgos", texto(item.risk_by), fecha(item.risk_date) && `el ${fecha(item.risk_date)}`], " ")
+      : "Falta la aprobación de Riesgos";
+    return {
+      texto: `Orden de trabajo del encargo ${codigoDeEncargo(item)}`,
+      detalle: [socio, riesgos],
+    };
+  });
+}
+
+const BLOQUES: Record<string, { titulo: string; items: (bloque: Obj) => ItemSeccion[] }> = {
+  hours_to_approve: { titulo: "Horas que le toca aprobar", items: seccionHoras },
+  own_hours: { titulo: "Sus horas pendientes", items: seccionHorasPropias },
+  returns: { titulo: "Devoluciones y rechazos", items: seccionDevoluciones },
+  fund_deadlines: { titulo: "Plazos de fondos", items: seccionPlazosFondos },
+  expenses_to_approve: { titulo: "Gastos por aprobar", items: seccionGastosPorAprobar },
+  expenses_approved_by_manager: {
+    titulo: "Gastos aprobados por el gerente, pendientes de su revisión",
+    items: seccionGastosAprobados,
+  },
+  installments: { titulo: "Cuotas del plan de pagos", items: seccionCuotas },
+  assignments: { titulo: "Nuevas asignaciones", items: seccionAsignaciones },
+  ending_soon: { titulo: "Encargos por finalizar", items: seccionPorFinalizar },
+  approved_wo: { titulo: "Órdenes de trabajo aprobadas", items: seccionOtAprobadas },
+};
+
+/** El orden en que salen los bloques presentes: primero los urgentes, luego el resto. */
+function ordenDeBloques(bloques: Obj): string[] {
+  const urgentes = ORDEN_URGENTES.filter((k) => k in bloques && obj(bloques[k]).urgent === true);
+  const resto = ORDEN_BLOQUES.filter((k) => k in bloques && !urgentes.includes(k));
+  return [...urgentes, ...resto];
+}
+
+/** Arma el correo del resumen diario. Nunca lanza por un bloque o un campo ausente. */
+export function renderizarResumenDiario(datos: DatosResumen): CorreoRenderizado {
+  const payload = obj(datos.payload);
+  const bloques = obj(payload.blocks);
+  const urgente = payload.urgent === true;
+  // `sin_ruta` lo marca notify_staff cuando el destinatario no puede abrir la pantalla del tipo.
+  const conEnlaces = payload.sin_ruta !== true;
+
+  const secciones: (SeccionCuerpo & { ruta: string | null })[] = [];
+  for (const clave of ordenDeBloques(bloques)) {
+    const definicion = BLOQUES[clave];
+    if (!definicion) continue;
+    const bloque = obj(bloques[clave]);
+    try {
+      const items = definicion.items(bloque);
+      if (items.length === 0) continue;
+      secciones.push({
+        titulo: definicion.titulo,
+        urgente: bloque.urgent === true,
+        items,
+        enlace: undefined,
+        ruta: rutaDeBloqueResumen(clave, lista(bloque.items)),
+      });
+    } catch {
+      // Un bloque con forma inesperada se omite: el resto del resumen sale igual.
+    }
+  }
+
+  const felicitacion = "congrats" in bloques;
+  // La fecha del resumen viaja como texto ISO (`date` de Postgres); cualquier otra cosa se ignora.
+  const dia = typeof payload.date === "string" ? fecha(payload.date) : "";
+
+  const asunto = urgente ? ASUNTO_URGENTE : ASUNTO;
+
+  // Sin secciones: la felicitación sola (D-65), o un aviso de que no hay nada si el payload vino vacío.
+  if (secciones.length === 0) {
+    const copia: Copia = felicitacion
+      ? {
+          asunto,
+          intro:
+            "¡Felicitaciones! No tiene horas ni gastos pendientes de aprobación. Gracias por mantener todo al día.",
+        }
+      : {
+          asunto,
+          intro: `${dia ? `Resumen del ${dia}: ` : ""}hoy no tiene pendientes ni novedades.`,
+        };
+    return renderizar(copia, null, { nombre: datos.nombre });
+  }
+
+  // El botón lleva a la pantalla del primer bloque; los demás bloques traen su propio enlace.
+  const primero = secciones[0];
+  const enlaceBoton = conEnlaces && primero.ruta ? urlAbsoluta(datos.urlApp, primero.ruta) : null;
+  const boton = primero.ruta ? TEXTO_ENLACE[primero.ruta] ?? "Abrir EMS" : undefined;
+
+  const seccionesFinales: SeccionCuerpo[] = secciones.map(({ ruta, ...seccion }, indice) => ({
+    ...seccion,
+    enlace: conEnlaces && ruta && indice > 0
+      ? { texto: TEXTO_ENLACE[ruta] ?? "Abrir EMS", url: urlAbsoluta(datos.urlApp, ruta) }
+      : undefined,
+  }));
+
+  const copia: Copia = {
+    asunto,
+    intro: unir(
+      [
+        dia ? `Este es su resumen del ${dia}.` : "Este es su resumen diario.",
+        urgente ? "Hay asuntos urgentes: aparecen primero." : "",
+      ],
+      " ",
+    ),
+    boton,
+    cierre: felicitacion
+      ? "Además, no tiene horas ni gastos pendientes de aprobación. Gracias por mantener todo al día."
+      : undefined,
+  };
+
+  return renderizar(copia, enlaceBoton, { nombre: datos.nombre, secciones: seccionesFinales });
+}

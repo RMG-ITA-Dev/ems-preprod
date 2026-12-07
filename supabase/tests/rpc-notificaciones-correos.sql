@@ -74,39 +74,51 @@ BEGIN
   DELETE FROM public.notification_emails;
   DELETE FROM public.notifications;
 
-  -- 18.a El seed trae la bandera, y la trae para los tipos que decidió D-44 (+ D-43, que agrego
-  -- el aviso de asignacion a los gerentes especialistas).
-  -- + 7 del calendario de gastos (plan-contabilidad-gastos Fase 3.9): salen por campana Y correo.
+  -- 18.a notif (plan_v2 §3.1): con correo individual, exactamente estos 23 tipos. El resto va a campana o al
+  -- resumen diario (digest.daily, el unico con delivery = 'email' que sigue activo).
   SELECT COUNT(*) INTO v_n FROM public.notification_types WHERE email_enabled;
-  -- + 1 de la Fase 4 (fund.settlement.confirmed).
-  -- + 2 de Cobranzas Fase 3 (decisiones Q12/Q56 y Q32): confirmation_pending y billing_late
-  --   salen por campana Y correo. El tercer tipo nuevo, rescheduled, es solo campana (Q45):
-  --   avisa que algo se movio, no es una tarea que alguien tenga que hacer hoy.
-  -- + 1 de la Fase 7: expense_row_created (el cambio de monto es solo campana).
-  -- + 1 de 1028-211: client.pending_activation (client.activated es solo campana).
-  -- + 1 del rechazo de clientes: client.rejected (el creador tiene que corregir y reenviar).
-  IF v_n <> 46 THEN
-    RAISE EXCEPTION 'TEST FAIL - hay % tipos con email_enabled, se esperaban 46', v_n;
+  IF v_n <> 23 THEN
+    RAISE EXCEPTION 'TEST FAIL - hay % tipos con email_enabled, se esperaban 23', v_n;
   END IF;
   SELECT COUNT(*) INTO v_n
     FROM public.notification_types
-   WHERE type_key IN (
-     'engagement.created',
-     'engagement.owners.changed',
-     'engagement.staffing.changed',
-     'timesheet.team_submitted_for_approval'
-   )
+   WHERE email_enabled
+     AND type_key = ANY (ARRAY[
+       'auth.role.changed', 'client.pending_activation', 'client.rejected', 'engagement.owners.changed',
+       'wo.submitted_partner', 'wo.submitted_risk', 'wo.risk.resubmitted', 'wo.rejected_partner',
+       'wo.rejected_risk', 'wo.approval_reverted', 'wo.emergency.deadline_near',
+       'wo.emergency.deadline_passed', 'wo.emergency.step1_done',
+       'fund.request.submitted_for_approval', 'fund.request.decided', 'fund.disbursement.done',
+       'fund.settlement.recorded', 'fund.settlement.confirmed', 'fund.expense.expired',
+       'wo.installment.confirmed', 'wo.installment.not_confirmed', 'wo.installment.billed',
+       'digest.daily']);
+  IF v_n <> 23 THEN
+    RAISE EXCEPTION 'TEST FAIL - la lista de tipos con correo no es la aprobada (coinciden %)', v_n;
+  END IF;
+  -- Lo que se multiplica por boleta/gasto/asignacion NO manda correo por evento.
+  SELECT COUNT(*) INTO v_n
+    FROM public.notification_types
+   WHERE type_key IN ('engagement.created', 'engagement.staffing.changed',
+                      'timesheet.team_submitted_for_approval')
      AND email_enabled;
-  IF v_n <> 4 THEN
-    RAISE EXCEPTION 'TEST FAIL - faltan correos de asignacion/aprobacion (activos: %)', v_n;
+  IF v_n <> 0 THEN
+    RAISE EXCEPTION 'TEST FAIL - un tipo que va al resumen sigue mandando correo por evento (%)', v_n;
   END IF;
   SELECT COUNT(*) INTO v_n
     FROM public.notification_types
    WHERE email_enabled AND delivery = 'email';
-  IF v_n <> 4 THEN
-    RAISE EXCEPTION 'TEST FAIL - hay % recordatorios (delivery=email con correo), se esperaban 4', v_n;
+  IF v_n <> 1 THEN
+    RAISE EXCEPTION 'TEST FAIL - hay % tipos delivery=email con correo, se esperaba 1 (digest.daily)', v_n;
   END IF;
-  RAISE NOTICE 'PASS - el seed trae 32 tipos con correo, 4 de ellos recordatorios';
+  SELECT COUNT(*) INTO v_n
+    FROM public.notification_role_types nrt
+    JOIN public.notification_types nt USING (type_key)
+   WHERE nt.type_key IN ('timesheet.reminder.daily', 'approval.reminder.weekly',
+                         'fund.reminder.weekly', 'wo.installment.reminder.weekly');
+  IF v_n <> 0 THEN
+    RAISE EXCEPTION 'TEST FAIL - un recordatorio retirado conserva concesiones (%)', v_n;
+  END IF;
+  RAISE NOTICE 'PASS - el seed trae 23 tipos con correo individual y un solo resumen diario';
 
   -- 18.b Un tipo marcado, con destinatario de alcance `own`: campana Y correo.
   v_id := public.notify_staff('auth.role.changed', c_own, 'ent-1', '{}'::jsonb);
@@ -172,17 +184,17 @@ BEGIN
   DELETE FROM public.notification_emails;
   DELETE FROM public.notifications;
 
-  v_id := public.notify_staff('timesheet.reminder.daily', c_own, NULL,
+  v_id := public.notify_staff('digest.daily', c_own, NULL,
                               jsonb_build_object('dedupe', '2026-09-14', 'pendientes', 3));
   IF v_id IS NOT NULL THEN
     RAISE EXCEPTION 'TEST FAIL - un recordatorio devolvio notification_id';
   END IF;
-  SELECT COUNT(*) INTO v_n FROM public.notifications WHERE type_key = 'timesheet.reminder.daily';
+  SELECT COUNT(*) INTO v_n FROM public.notifications WHERE type_key = 'digest.daily';
   IF v_n <> 0 THEN
     RAISE EXCEPTION 'TEST FAIL - el recordatorio dejo % filas en la campana', v_n;
   END IF;
   SELECT COUNT(*) INTO v_n FROM public.notification_emails
-   WHERE type_key = 'timesheet.reminder.daily' AND notification_id IS NULL;
+   WHERE type_key = 'digest.daily' AND notification_id IS NULL;
   IF v_n <> 1 THEN
     RAISE EXCEPTION 'TEST FAIL - el recordatorio no encolo correo';
   END IF;
@@ -190,10 +202,10 @@ BEGIN
 
   -- 18.f.2 El alcance `firm` SI recibe el recordatorio, que es la otra mitad de la regla: no
   --        recibe correo por suceso porque serian cien, y recibe el resumen porque es uno.
-  PERFORM public.notify_staff('approval.reminder.weekly', c_firm, NULL,
+  PERFORM public.notify_staff('digest.daily', c_firm, NULL,
                               jsonb_build_object('dedupe', '2026-W38', 'total', 5));
   SELECT COUNT(*) INTO v_n FROM public.notification_emails
-   WHERE recipient_staff_id = c_firm AND type_key = 'approval.reminder.weekly';
+   WHERE recipient_staff_id = c_firm AND type_key = 'digest.daily';
   IF v_n <> 1 THEN
     RAISE EXCEPTION 'TEST FAIL - el alcance firm no recibio el recordatorio (% filas)', v_n;
   END IF;
@@ -201,19 +213,19 @@ BEGIN
 
   -- 18.g Repetir el mismo recordatorio en la misma ventana NO duplica. Es lo que permite que el
   --      cron corra dos veces sin que nadie reciba el correo dos veces.
-  PERFORM public.notify_staff('timesheet.reminder.daily', c_own, NULL,
+  PERFORM public.notify_staff('digest.daily', c_own, NULL,
                               jsonb_build_object('dedupe', '2026-09-14', 'pendientes', 4));
   SELECT COUNT(*) INTO v_n FROM public.notification_emails
-   WHERE type_key = 'timesheet.reminder.daily';
+   WHERE type_key = 'digest.daily' AND recipient_staff_id = c_own;
   IF v_n <> 1 THEN
     RAISE EXCEPTION 'TEST FAIL - la segunda corrida del cron encolo otro correo (% filas)', v_n;
   END IF;
 
   -- Y la ventana siguiente SI es un correo nuevo.
-  PERFORM public.notify_staff('timesheet.reminder.daily', c_own, NULL,
+  PERFORM public.notify_staff('digest.daily', c_own, NULL,
                               jsonb_build_object('dedupe', '2026-09-15'));
   SELECT COUNT(*) INTO v_n FROM public.notification_emails
-   WHERE type_key = 'timesheet.reminder.daily';
+   WHERE type_key = 'digest.daily' AND recipient_staff_id = c_own;
   IF v_n <> 2 THEN
     RAISE EXCEPTION 'TEST FAIL - la ventana siguiente no encolo (% filas)', v_n;
   END IF;
@@ -462,13 +474,20 @@ BEGIN
   --      error de sintaxis o de permisos en una funcion que solo se ejecuta 9 AM de un lunes se
   --      descubre 9 AM de un lunes. Con la base limpia no hay nada pendiente, asi que avisan a 0.
   DELETE FROM public.notification_emails;
+  -- Los cuatro viejos siguen en el esquema (dormidos: sin concesiones ni tarea programada) y el resumen
+  -- diario corre en seco.
   IF public.notif_emit_timesheet_reminder_daily() IS NULL
      OR public.notif_emit_approval_reminder_weekly() IS NULL
      OR public.notif_emit_fund_reminder_weekly() IS NULL
      OR public.notif_emit_wo_installment_reminder_weekly() IS NULL THEN
     RAISE EXCEPTION 'TEST FAIL - un emisor de recordatorio devolvio NULL';
   END IF;
-  RAISE NOTICE 'PASS - los cuatro emisores de recordatorio corren';
+  PERFORM 1 FROM public.notif_emit_daily_digest((now() AT TIME ZONE 'America/La_Paz')::date, true);
+  SELECT COUNT(*) INTO v_n FROM public.notification_emails;
+  IF v_n <> 0 THEN
+    RAISE EXCEPTION 'TEST FAIL - los emisores dormidos o el resumen en seco encolaron correos (%)', v_n;
+  END IF;
+  RAISE NOTICE 'PASS - los emisores corren (los viejos dormidos, el resumen en seco) y no encolan nada';
 
   -- 18.m El origen del cambio de rol: fuera de la sincronizacion de categoria es `direct`.
   IF public.notif_origen_cambio_rol() <> 'direct' THEN
@@ -482,241 +501,29 @@ BEGIN
   RAISE NOTICE 'PASS - el origen del cambio de rol se lee del marcador';
 END $$;
 
--- -- Grupo 19 -- El recordatorio semanal no entrega contadores que la matriz no concede ------
---
--- Los contadores de fondos y el de "cuotas por vencer" son de TODA la firma, asi que se calculan
--- una vez por corrida y no por destinatario. Eso hacia facil el error: gatear por rol solo el
--- total decide bien A QUIEN se le manda y mal QUE lee, porque `detallesDeRecordatorio()`
--- (plantillas/notificaciones.ts) pinta todo bucket con count > 0 que le llegue en el payload.
---
--- Lo que se rompia en concreto:
---   * un accounting_analyst, que de los cuatro contadores de fondos solo tiene
---     `fund.expense.review_pending`, recibia ademas los tres de Contabilidad;
---   * un manager, que tiene el recordatorio de cuotas con alcance `assigned` y NO tiene
---     `wo.installment.due_this_week`, recibia las cuotas por vencer de toda la firma —
---     justo lo que el alcance de la mora se cuida de no hacer.
---
--- Los fixtures viven dentro del bloque a proposito: el Grupo 18 cuenta filas por tipo sobre
--- toda la tabla, y dos empleados de Contabilidad mas le moverian el piso.
+-- -- Grupo 19 -- Los recordatorios semanales quedaron dormidos (D-15) ---------------------
+-- Sus contadores y la compuerta por alcance se probaban aqui. Con el resumen diario la audiencia es otra
+-- (todos los roles reciben digest.daily) y se prueba en rpc-notif-reestructuracion.sql. Lo que se fija
+-- aqui es la mitad que no debe romperse: que los viejos emisores, aun presentes, no manden nada.
 DO $$
 DECLARE
-  c_mgr   constant uuid := '59c00000-0000-4000-8000-000000000001';  -- S_OWN, manager con correo
-  c_acan  constant uuid := '59c00000-0000-4000-8000-000000000004';  -- accounting_analyst
-  c_acmg  constant uuid := '59c00000-0000-4000-8000-000000000005';  -- accounting_manager
-  c_cli   constant uuid := 'c9c00000-0000-4000-8000-000000000001';
-  c_eng   constant uuid := 'e9c00000-0000-4000-8000-000000000001';
-  c_eng2  constant uuid := 'e9c00000-0000-4000-8000-000000000002';
-  c_fr    constant uuid := 'f9c00000-0000-4000-8000-000000000001';
-  v_wo    uuid;
-  v_wo2   uuid;
-  v_plan  uuid;
-  v_pay   jsonb;
-  v_hoy   date := (now() AT TIME ZONE 'America/La_Paz')::date;
+  v_n integer;
 BEGIN
   PERFORM set_config('request.jwt.claims', '', true);
-
-  -- ---- Los dos de Contabilidad, que el fixture base no tiene --------------------------------
-  IF to_regclass('auth.users') IS NOT NULL THEN
-    INSERT INTO auth.users (id, instance_id, aud, role, email, encrypted_password,
-                            email_confirmed_at, created_at, updated_at,
-                            raw_app_meta_data, raw_user_meta_data)
-    SELECT ('a9c00000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid,
-           '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
-           'correo-test-' || n || '@ruizmier.com', 'x', now(), now(), now(),
-           '{}'::jsonb, '{}'::jsonb
-      FROM generate_series(4, 5) n
-    ON CONFLICT (id) DO NOTHING;
-  END IF;
-
-  INSERT INTO public.user_roles (user_id, role, role_key) VALUES
-    ('a9c00000-0000-4000-8000-000000000004', 'senior',  'accounting_analyst'),
-    ('a9c00000-0000-4000-8000-000000000005', 'manager', 'accounting_manager')
-  ON CONFLICT DO NOTHING;
-
-  INSERT INTO public.staff (staff_id, auth_user_id, first_name, last_name, email, is_active,
-                            practica_id, society_id, weekly_capacity_hours, hire_date, city)
-  VALUES
-    (c_acan, 'a9c00000-0000-4000-8000-000000000004', 'CORREO', 'Analista',
-     'analista@ruizmier.com', true,
-     (SELECT practica_id FROM public.practicas WHERE code = 1),
-     (SELECT society_id FROM public.society ORDER BY name LIMIT 1), 40, '2020-01-01', 'La Paz'),
-    (c_acmg, 'a9c00000-0000-4000-8000-000000000005', 'CORREO', 'ContaGerente',
-     'conta@ruizmier.com', true,
-     (SELECT practica_id FROM public.practicas WHERE code = 1),
-     (SELECT society_id FROM public.society ORDER BY name LIMIT 1), 40, '2020-01-01', 'La Paz');
-
-  -- ---- Dos encargos del manager con correo, uno por OT -------------------------------------
-  -- Hacen falta DOS porque `work_orders` es UNIQUE por encargo y las dos mitades de la prueba
-  -- piden estados opuestos: el plan de pagos no se puede crear sobre una OT aprobada o en
-  -- revisión (trg_wo_payment_plan_guard_exchange_rate, EXCHANGE_RATE_LOCKED) y una solicitud de
-  -- fondos sólo se puede imputar a una OT aprobada (fr_wo_validate_approved).
-  INSERT INTO public.clients (client_id, client_legal_name, tax_id)
-  VALUES (c_cli, 'CORREO Cliente Uno', 'CORREO-9C01');
-
-  INSERT INTO public.engagements (engagement_id, client_id, engagement_name, engagement_code,
-                                  manager_id, created_by_staff_id, fecha_cierre, society_id)
-  VALUES (c_eng,  c_cli, 'CORREO Encargo Uno', '9C01', c_mgr, c_mgr, '2026-12-31',
-          (SELECT society_id FROM public.society ORDER BY name LIMIT 1)),
-         (c_eng2, c_cli, 'CORREO Encargo Dos', '9C02', c_mgr, c_mgr, '2026-12-31',
-          (SELECT society_id FROM public.society ORDER BY name LIMIT 1));
-
-  -- La del plan de pagos y las cuotas.
-  INSERT INTO public.work_orders (engagement_id, currency, season_mode, approval_status)
-  VALUES (c_eng, 'BOB', 'High', 'Draft')
-  RETURNING wo_id INTO v_wo;
-
-  -- La de los fondos.
-  INSERT INTO public.work_orders (engagement_id, currency, season_mode, approval_status)
-  VALUES (c_eng2, 'BOB', 'High', 'Approved')
-  RETURNING wo_id INTO v_wo2;
-
-  -- ---- Un pendiente en cada uno de los cuatro contadores de fondos --------------------------
-  -- Desembolsos: aprobada por el gerente y sin desembolsar.
-  INSERT INTO public.fund_requests (requester_staff_id, total_requested_amount, currency, status)
-  VALUES (c_mgr, 100, 'BOB', 'aprobado_gerente');
-  -- Liquidaciones: lista para liquidar (plan-contabilidad-gastos Fase 4). Fondos entregados,
-  -- sin gastos en curso y con la fecha fin ya pasada (mes de hace dos meses): se liquida igual,
-  -- como devolución total.
-  INSERT INTO public.fund_requests (requester_staff_id, total_requested_amount, currency, status,
-                                    disbursed_at, expense_period_month)
-  VALUES (c_mgr, 100, 'BOB', 'fondos_entregados', now() - interval '2 months',
-          (date_trunc('month', now() - interval '2 months'))::date);
-  -- Cierres: liquidada y sin cerrar. `settled_at` va en el INSERT para no pelear con el guard
-  -- de columnas de Contabilidad, que mira los UPDATE.
-  INSERT INTO public.fund_requests (requester_staff_id, total_requested_amount, currency,
-                                    status, settled_at)
-  VALUES (c_mgr, 100, 'BOB', 'en_liquidacion', now());
-  -- Gastos por revisar: fondos entregados con un gasto en `aprobado_gerente`.
-  INSERT INTO public.fund_requests (fund_request_id, requester_staff_id, total_requested_amount,
-                                    currency, status, disbursed_at)
-  VALUES (c_fr, c_mgr, 300, 'BOB', 'fondos_entregados', now());
-  INSERT INTO public.fund_request_work_orders (fund_request_id, wo_id, allocated_amount)
-  VALUES (c_fr, v_wo2, 300);
-  INSERT INTO public.fund_request_expenses (fund_request_id, wo_id, expense_date, amount,
-                                            currency, status)
-  VALUES (c_fr, v_wo2, CURRENT_DATE, 300, 'BOB', 'aprobado_gerente');
-
-  -- ---- Dos cuotas: una vencida (del manager) y una por vencer esta semana -------------------
-  -- El plan SI necesita sesion: trg_wo_payment_plan_guard_exchange_rate exige ser el gerente
-  -- del encargo o admin. El resto de los fixtures va sin sesion, como en fase1.
-  PERFORM set_config('request.jwt.claims',
-                     json_build_object('sub',  'a9c00000-0000-4000-8000-000000000001',
-                                       'role', 'authenticated')::text, true);
-  -- exchange_rate explicito (no confiar en el DEFAULT latest_exchange_rate() de dash_socio):
-  -- este grupo prueba recordatorios de fondos, no tipo de cambio, y exchange_rate_mode sigue
-  -- en su DEFAULT 'fijo' -- con un TC real acá, las 2 cuotas de abajo deben declarar el mismo
-  -- valor o el guard EXCHANGE_RATE_LOCKED las rechaza (mismo hallazgo que en
-  -- rpc-notificaciones-fase1.sql, grupo 9: antes exchange_rate era NULL por default y NULL
-  -- "coincidia" gratis con el NULL de una cuota nueva).
-  INSERT INTO public.wo_payment_plan (wo_id, payment_days, exchange_rate)
-  VALUES (v_wo, 30, 6.96) RETURNING plan_id INTO v_plan;
-  PERFORM set_config('request.jwt.claims', '', true);
-
-  INSERT INTO public.wo_payment_installments (plan_id, wo_id, installment_number, percentage,
-                                              amount, status, agreed_invoice_date,
-                                              agreed_payment_date, invoice_exchange_rate,
-                                              payment_exchange_rate)
-  VALUES (v_plan, v_wo, 1, 50, 500, 'Pending', v_hoy - 14, v_hoy - 7, 6.96, 6.96);
-
-  -- El domingo de esta semana: cae siempre entre hoy y el fin de la ventana, sea cual sea el
-  -- dia en que corra la suite.
-  INSERT INTO public.wo_payment_installments (plan_id, wo_id, installment_number, percentage,
-                                              amount, status, agreed_invoice_date,
-                                              agreed_payment_date, invoice_exchange_rate,
-                                              payment_exchange_rate)
-  VALUES (v_plan, v_wo, 2, 50, 500, 'Pending', v_hoy,
-          date_trunc('week', v_hoy)::date + 6, 6.96, 6.96);
-
-  -- Cobranzas Fase 1 (decision del operador Q4): los dos contadores de este grupo
-  -- ("vencidas" y "por vencer esta semana") dejaron de mirar agreed_payment_date y miran el
-  -- vencimiento REAL, que solo existe una vez FACTURADA la cuota -- una cuota todavia
-  -- Pendiente con su fecha pasada ya no es mora, es facturacion atrasada. Asi que las dos
-  -- cuotas se facturan de verdad, con las fechas de cobranza que corresponden a lo que cada
-  -- una representa. La OT se aprueba primero porque el guard exige OT aprobada para
-  -- transicionar el estado (y el plan ya se inserto arriba, con la OT todavia en Draft,
-  -- que es cuando el otro guard lo permite).
-  UPDATE public.work_orders SET approval_status = 'Approved' WHERE wo_id = v_wo;
-
-  -- La vencida del gerente: facturada hace 37 dias, vencio hace 7.
-  UPDATE public.wo_payment_installments
-     SET status = 'Invoiced',
-         collection_invoice_date = v_hoy - 37,
-         collection_payment_date = v_hoy - 7
-   WHERE plan_id = v_plan AND installment_number = 1;
-
-  -- La que vence esta semana: facturada hace 30 dias, vence el domingo.
-  UPDATE public.wo_payment_installments
-     SET status = 'Invoiced',
-         collection_invoice_date = v_hoy - 30,
-         collection_payment_date = date_trunc('week', v_hoy)::date + 6
-   WHERE plan_id = v_plan AND installment_number = 2;
-
-  -- ---- 19.a Fondos: el analista recibe los MISMOS cuatro contadores que el gerente ---------
-  -- Paridad contable (2026-10-08, docs/matriz-notificaciones.md): Gerente y Analista de
-  -- Contabilidad tienen los mismos permisos en Fondos, así que la matriz les concede los mismos
-  -- contadores. Antes el analista solo tenía revision_gastos.
   DELETE FROM public.notification_emails;
+
   PERFORM public.notif_emit_fund_reminder_weekly();
-
-  SELECT payload INTO v_pay FROM public.notification_emails
-   WHERE type_key = 'fund.reminder.weekly' AND recipient_staff_id = c_acan;
-  IF v_pay IS NULL THEN
-    RAISE EXCEPTION 'TEST FAIL - el analista de contabilidad no recibio el recordatorio de fondos';
-  END IF;
-  IF COALESCE((v_pay->'revision_gastos'->>'count')::int, 0) < 1
-     OR COALESCE((v_pay->'desembolsos'->>'count')::int, 0)   < 1
-     OR COALESCE((v_pay->'liquidaciones'->>'count')::int, 0) < 1
-     OR COALESCE((v_pay->'cierres'->>'count')::int, 0)       < 1 THEN
-    RAISE EXCEPTION 'TEST FAIL - al analista le faltan contadores de Contabilidad: %', v_pay;
-  END IF;
-  -- Y el total es la suma de lo que se le entrega: el asunto del correo no promete un numero
-  -- que el cuerpo no puede explicar.
-  IF (v_pay->>'total')::int <> COALESCE((v_pay->'revision_gastos'->>'count')::int, 0)
-                              + COALESCE((v_pay->'desembolsos'->>'count')::int, 0)
-                              + COALESCE((v_pay->'liquidaciones'->>'count')::int, 0)
-                              + COALESCE((v_pay->'cierres'->>'count')::int, 0) THEN
-    RAISE EXCEPTION 'TEST FAIL - el total del analista no coincide con lo que se le entrega: %', v_pay;
-  END IF;
-  RAISE NOTICE 'PASS - el recordatorio de fondos le entrega al analista los cuatro contadores';
-
-  -- El Gerente de Contabilidad, que los tiene los cuatro, no pierde ninguno.
-  SELECT payload INTO v_pay FROM public.notification_emails
-   WHERE type_key = 'fund.reminder.weekly' AND recipient_staff_id = c_acmg;
-  IF v_pay IS NULL THEN
-    RAISE EXCEPTION 'TEST FAIL - el gerente de contabilidad no recibio el recordatorio de fondos';
-  END IF;
-  IF COALESCE((v_pay->'revision_gastos'->>'count')::int, 0) < 1
-     OR COALESCE((v_pay->'desembolsos'->>'count')::int, 0)   < 1
-     OR COALESCE((v_pay->'liquidaciones'->>'count')::int, 0) < 1
-     OR COALESCE((v_pay->'cierres'->>'count')::int, 0)       < 1 THEN
-    RAISE EXCEPTION 'TEST FAIL - el gerente de contabilidad perdio contadores que si tiene: %', v_pay;
-  END IF;
-  RAISE NOTICE 'PASS - el recordatorio de fondos conserva los cuatro contadores de Contabilidad';
-
-  -- ---- 19.b Cuotas: el gerente no ve las por vencer de toda la firma ------------------------
-  DELETE FROM public.notification_emails;
   PERFORM public.notif_emit_wo_installment_reminder_weekly();
+  PERFORM public.notif_emit_approval_reminder_weekly();
+  PERFORM public.notif_emit_timesheet_reminder_daily();
 
-  SELECT payload INTO v_pay FROM public.notification_emails
-   WHERE type_key = 'wo.installment.reminder.weekly' AND recipient_staff_id = c_mgr;
-  IF v_pay IS NULL THEN
-    RAISE EXCEPTION 'TEST FAIL - el gerente no recibio el recordatorio de cuotas';
+  SELECT COUNT(*) INTO v_n FROM public.notification_emails
+   WHERE type_key IN ('fund.reminder.weekly', 'wo.installment.reminder.weekly',
+                      'approval.reminder.weekly', 'timesheet.reminder.daily');
+  IF v_n <> 0 THEN
+    RAISE EXCEPTION 'TEST FAIL - un recordatorio retirado encolo % correos', v_n;
   END IF;
-  IF COALESCE((v_pay->'vencidas'->>'count')::int, 0) < 1 THEN
-    RAISE EXCEPTION 'TEST FAIL - al gerente le falta la mora de su propio encargo: %', v_pay;
-  END IF;
-  IF COALESCE((v_pay->'por_vencer'->>'count')::int, 0) <> 0 THEN
-    RAISE EXCEPTION 'TEST FAIL - el gerente recibio las cuotas por vencer de toda la firma: %', v_pay;
-  END IF;
-  RAISE NOTICE 'PASS - el recordatorio de cuotas no le filtra al gerente el contador de Contabilidad';
-
-  -- Y a Contabilidad, que SI lo tiene, le llega.
-  SELECT payload INTO v_pay FROM public.notification_emails
-   WHERE type_key = 'wo.installment.reminder.weekly' AND recipient_staff_id = c_acmg;
-  IF COALESCE((v_pay->'por_vencer'->>'count')::int, 0) < 1 THEN
-    RAISE EXCEPTION 'TEST FAIL - Contabilidad perdio el contador de cuotas por vencer: %', v_pay;
-  END IF;
-  RAISE NOTICE 'PASS - el recordatorio de cuotas conserva el contador de Contabilidad';
+  RAISE NOTICE 'PASS - los cuatro recordatorios retirados no mandan correo';
 
   RAISE NOTICE 'NOTIFICACIONES CORREOS: ALL CHECKS PASSED';
 END $$;

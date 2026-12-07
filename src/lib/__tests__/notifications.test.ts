@@ -20,6 +20,9 @@ import {
   canOpenScheduler,
   canOpenTrainingApprovals,
   alarmEngagements,
+  alarmOtItems,
+  alarmHasUrgent,
+  type PendingAlarm,
   type NotificationEvent,
   type NotificationModule,
 } from "../notifications";
@@ -336,6 +339,68 @@ describe("buildPendingSections", () => {
     expect(result[0].alarms[0].route).toBeNull();
   });
 
+  // notif (D-08, D-66): los tres contadores nuevos.
+  it("registra los contadores nuevos con su seccion, ruta y permiso", () => {
+    const byKey = Object.fromEntries(PENDING_ALARMS.map((a) => [a.typeKey, a]));
+    expect(byKey["approval.lines_to_approve"]).toMatchObject({
+      section: "time_control", route: "/timesheet/approvals?tab=pending", permission: "timesheet_approval.read",
+    });
+    expect(byKey["fund.expense.approval_pending"]).toMatchObject({
+      section: "fund_request", route: "/fund-requests/approvals", permission: "fund_approval.read",
+    });
+    expect(byKey["wo.risk.review_pending"]).toMatchObject({
+      section: "risk", route: "/risks", permission: "work_order.risk.read",
+    });
+  });
+
+  it("los contadores nuevos arman sus secciones y respetan el permiso de la ruta", () => {
+    const aggregates = {
+      "approval.lines_to_approve": { count: 3, items: [{ engagement_code: "COT-1", count: 3, urgent: true }] },
+      "wo.risk.review_pending": { count: 1, items: [{ engagement_code: "COT-2", wo_id: "wo-2", count: 1, urgent: false }] },
+    };
+    const sections = buildPendingSections(aggregates, (p) => p !== "work_order.risk.read");
+    expect(sections.map((s) => s.section)).toEqual(["time_control", "risk"]);
+    expect(sections[0].alarms[0].route).toBe("/timesheet/approvals?tab=pending");
+    expect(sections[1].alarms[0].route).toBeNull();
+  });
+
+  describe("contadores por OT (D-08)", () => {
+    const alarmWith = (items: Array<Record<string, unknown>>): PendingAlarm => ({
+      ...PENDING_ALARMS[0],
+      count: items.length,
+      route: "/x",
+      items,
+    });
+
+    it("lee engagement_code, wo_id, count y urgent, con las urgentes primero", () => {
+      const alarm = alarmWith([
+        { engagement_code: "COT-1", wo_id: "wo-1", count: 2, urgent: false },
+        { engagement_code: "COT-2", count: 5, urgent: true },
+      ]);
+      expect(alarmOtItems(alarm)).toEqual([
+        { code: "COT-2", woId: null, count: 5, urgent: true },
+        { code: "COT-1", woId: "wo-1", count: 2, urgent: false },
+      ]);
+      expect(alarmHasUrgent(alarm)).toBe(true);
+    });
+
+    it("tolera items ausentes o mal formados y omite filas sin codigo o sin cuenta", () => {
+      expect(alarmOtItems(alarmWith([]))).toEqual([]);
+      expect(alarmHasUrgent(alarmWith([]))).toBe(false);
+      expect(alarmOtItems(alarmWith([
+        { engagement_code: "", count: 2 },
+        { count: 2 },
+        { engagement_code: "COT-3", count: 0 },
+        { engagement_code: "COT-4", count: "2" },
+      ]))).toEqual([]);
+    });
+
+    it("sin urgent=true la urgencia no se infiere de la cantidad (D-07)", () => {
+      const alarm = alarmWith([{ engagement_code: "COT-1", count: 99 }]);
+      expect(alarmHasUrgent(alarm)).toBe(false);
+    });
+  });
+
   it("cada alarma del catalogo declara seccion, ruta y permiso", () => {
     // Una alarma sin ruta rompe el <Link> del panel en tiempo de render, no de tipos; una
     // sin permiso manda al usuario a un 403 en vez de no navegar.
@@ -589,6 +654,31 @@ describe("notificationRoute", () => {
     const e = { ...event("n1", "work_order"), type_key: "wo.installment.status_changed",
                 entity_id: "wo-7", payload: { installment_id: "i-3" } };
     expect(notificationRoute(e)).toBe("/work-orders/wo-7");
+  });
+
+  // notif (D-34/D-35/D-36): los avisos nuevos de cuota llevan a la OT, igual que el resto.
+  it.each(["wo.installment.confirmed", "wo.installment.not_confirmed", "wo.installment.billed"])(
+    "%s lleva a la OT",
+    (type_key) => {
+      const e = { ...event("n1", "work_order"), type_key, entity_id: "wo-9",
+                  payload: { installment_id: "i-1", new_date: "2026-12-20", context: "invoiced" } };
+      expect(notificationRoute(e)).toBe("/work-orders/wo-9");
+    },
+  );
+
+  // notif (D-56): el aviso agrupado "n/m gastos" no es de un gasto: lleva a los gastos de su solicitud.
+  it("fund.expense.batch_approved lleva a los gastos de la solicitud (payload o entity_id)", () => {
+    const base = { ...event("n1", "fund_request"), type_key: "fund.expense.batch_approved" };
+    expect(notificationRoute({ ...base, payload: { fund_request_id: "fr-3", n: 2, m: 3 } }))
+      .toBe("/fund-requests/fr-3/expenses");
+    expect(notificationRoute({ ...base, entity_id: "fr-4" })).toBe("/fund-requests/fr-4/expenses");
+    expect(notificationRoute(base)).toBeNull();
+  });
+
+  it("fund.expense.batch_sent_to_review lleva a la bandeja de revision y exige fund_disbursement.read", () => {
+    const e = { ...event("n1", "fund_request"), type_key: "fund.expense.batch_sent_to_review", entity_id: "fr-3" };
+    expect(notificationRoute(e, () => true)).toBe("/fund-requests/disbursements?tab=expenses_review");
+    expect(notificationRoute(e, (p) => p !== "fund_disbursement.read")).toBeNull();
   });
 
   it("una OT sin entity_id no rutea", () => {
