@@ -2084,6 +2084,38 @@
     }
   },
   "workOrders": {
+    "delete": {
+      "button": "Delete WO",
+      "confirmTitle": "Delete this work order?",
+      "confirmDescription": "The work order of {{code}} ({{currency}}, {{status}}) will be deleted. This action cannot be undone.",
+      "willDelete": "Deleted with the work order:",
+      "budgetLines": "{{count}} hour budget lines ({{hours}} budgeted h)",
+      "expenseBudget": "{{count}} budgeted expenses",
+      "staffing": "{{count}} staffing requirements",
+      "paymentPlan": "The payment plan with {{count}} installments",
+      "notes": "{{count}} payment plan notes",
+      "keeps": "The engagement, the logged hours and the work matrix are kept; the matrix is ready to create the work order again.",
+      "reasonLabel": "Reason",
+      "reasonPlaceholder": "For example: it was created in the wrong currency",
+      "reasonCounter": "{{count}}/{{max}}",
+      "reasonRequired": "Enter the reason (up to {{max}} characters).",
+      "unsavedChanges": "Save or discard your changes before deleting the work order.",
+      "previewError": "Could not check whether the work order can be deleted. Reload the page.",
+      "confirm": "Delete",
+      "success": "Work order deleted. You can create it again from the matrix.",
+      "errors": {
+        "WO_DELETE_STATE": "Only a draft or rejected work order without current approvals or signatures can be deleted.",
+        "WO_ENGAGEMENT_CLOSED": "Cannot delete: the engagement is cancelled or finalized.",
+        "WO_HAS_FUNDS": "Cannot delete: the work order is in a fund request.",
+        "WO_HAS_COLLECTIONS": "Cannot delete: the work order has invoiced installments or billed expenses.",
+        "WO_DELETION_CHANGED": "The work order changed since you opened the confirmation. Review the updated summary and confirm again.",
+        "WO_REASON_INVALID": "Enter the reason (up to 500 characters).",
+        "WO_DELETE_FORBIDDEN": "You do not have permission to delete this work order.",
+        "WO_NOT_FOUND": "The work order does not exist or is not available.",
+        "WO_PAYLOAD_INVALID": "The request could not be processed. Reload the page.",
+        "generic": "Could not delete the work order. Try again."
+      }
+    },
     "title": "Work Orders",
     "searchPlaceholder": "Search work orders...",
     "newWorkOrder": "New Work Order",
@@ -2631,6 +2663,11 @@
     }
   },
   "workMatrix": {
+    "createWOErrors": {
+      "alreadyExists": "The engagement already has a work order. Open it from the work orders list.",
+      "notAuthorized": "You do not have permission to create the work order for this engagement.",
+      "archived": "The matrix is archived: a work order cannot be created from it."
+    },
     "title": "Work Matrix",
     "newWorksheet": "New Worksheet",
     "editWorksheet": "Edit Worksheet",
