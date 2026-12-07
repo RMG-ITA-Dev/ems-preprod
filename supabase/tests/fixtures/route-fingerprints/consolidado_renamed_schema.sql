@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict qpuwz4J2eTSEtAhxr903sP4foXoz5mttXcfaIv2ccnyeApWwUfSO9m4wZZvBz4F
+\restrict KXUBb4HNmFryJwPiPRNsRcs30ipefMq3DHPLYeJJqbciMn0dculY7I1rbwtMR3z
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.12 (Ubuntu 17.12-1.pgdg26.04+1)
@@ -34468,7 +34468,7 @@ ALTER TABLE public.staff_skills ENABLE ROW LEVEL SECURITY;
 -- Name: staff_skills staff_skills write; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY "staff_skills write" ON public.staff_skills TO authenticated USING (public.has_permission('staff.update'::text)) WITH CHECK (public.has_permission('staff.update'::text));
+CREATE POLICY "staff_skills write" ON public.staff_skills TO authenticated USING ((public.has_permission('staff.update'::text) OR public.has_permission('competency.update'::text))) WITH CHECK ((public.has_permission('staff.update'::text) OR public.has_permission('competency.update'::text)));
 
 
 --
@@ -35061,5 +35061,5 @@ CREATE EVENT TRIGGER pgrst_drop_watch ON sql_drop
 -- PostgreSQL database dump complete
 --
 
-\unrestrict qpuwz4J2eTSEtAhxr903sP4foXoz5mttXcfaIv2ccnyeApWwUfSO9m4wZZvBz4F
+\unrestrict KXUBb4HNmFryJwPiPRNsRcs30ipefMq3DHPLYeJJqbciMn0dculY7I1rbwtMR3z
 
