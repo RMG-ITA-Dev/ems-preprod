@@ -12184,8 +12184,8 @@ $$;
 -- borra nada, no se limpian avisos y no queda registro.
 --   1. Veredicto sin bloquear (rechazo rapido) y motivo (1 a 500 caracteres tras btrim).
 --   2. Bloqueos en orden fijo: encargo (FOR NO KEY UPDATE: serializa cambios de override sin frenar altas de horas),
---      OT (FOR UPDATE: serializa envio, aprobaciones y altas de fondos, cuyas FK toman KEY SHARE), cuotas y matrices
---      enlazadas. Mismo sentido que delete_client (encargo -> OT) y sync_worksheet_to_wo_budget (OT -> matriz).
+--      OT (FOR UPDATE: serializa envio, aprobaciones y altas de fondos, cuyas FK toman KEY SHARE), cada fila hija que
+--      entra en la huella (presupuesto, gastos, staffing, plan, cuotas y lo que cuelga de ellas) y matrices enlazadas. Mismo sentido que delete_client (encargo -> OT) y sync_worksheet_to_wo_budget (OT -> matriz).
 --   3. Repite el veredicto y compara la huella con p_expected_revision (WO_DELETION_CHANGED si difiere).
 --   4. Registro en work_order_deletions, limpieza de avisos y correos pending de la OT, y DELETE: lo que cuelga de la OT
 --      cae por CASCADE; las matrices quedan con wo_id NULL (SET NULL). Las FK de fondos y el guard de cuotas siguen como
@@ -12220,7 +12220,27 @@ BEGIN
      WHERE w.wo_id = p_wo_id
        FOR NO KEY UPDATE OF e;
     PERFORM 1 FROM public.work_orders w WHERE w.wo_id = p_wo_id FOR UPDATE;
+    -- Todo lo que entra en la huella: el bloqueo de la OT frena altas (sus FK toman KEY SHARE), pero no los UPDATE o
+    -- DELETE de filas hijas que no tocan la FK. Sin estos bloqueos, un cambio confirmado despues de leer la huella
+    -- caeria por CASCADE sin WO_DELETION_CHANGED. Bloquear la fila padre de cada nivel frena tambien las altas del nivel
+    -- siguiente (habilidades, gastos de cuota, versiones de nota).
+    PERFORM 1 FROM public.wo_budget_lines b WHERE b.wo_id = p_wo_id ORDER BY b.wo_line_id FOR UPDATE;
+    PERFORM 1 FROM public.wo_expense_budget x WHERE x.wo_id = p_wo_id ORDER BY x.wo_exp_id FOR UPDATE;
+    PERFORM 1 FROM public.wo_staffing_requirements r WHERE r.wo_id = p_wo_id ORDER BY r.id FOR UPDATE;
+    PERFORM 1 FROM public.wo_staffing_requirement_skills s
+      JOIN public.wo_staffing_requirements r ON r.id = s.requirement_id
+     WHERE r.wo_id = p_wo_id ORDER BY s.id FOR UPDATE OF s;
+    PERFORM 1 FROM public.wo_payment_plan p WHERE p.wo_id = p_wo_id ORDER BY p.plan_id FOR UPDATE;
     PERFORM 1 FROM public.wo_payment_installments i WHERE i.wo_id = p_wo_id ORDER BY i.installment_id FOR UPDATE;
+    PERFORM 1 FROM public.wo_installment_expenses ie
+      JOIN public.wo_payment_installments i ON i.installment_id = ie.installment_id
+     WHERE i.wo_id = p_wo_id ORDER BY ie.installment_id, ie.fre_id FOR UPDATE OF ie;
+    PERFORM 1 FROM public.wo_installment_adjustments a WHERE a.wo_id = p_wo_id ORDER BY a.adjustment_id FOR UPDATE;
+    PERFORM 1 FROM public.wo_installment_events ev WHERE ev.wo_id = p_wo_id ORDER BY ev.event_id FOR UPDATE;
+    PERFORM 1 FROM public.wo_installment_notes n WHERE n.wo_id = p_wo_id ORDER BY n.note_id FOR UPDATE;
+    PERFORM 1 FROM public.wo_installment_note_versions nv
+      JOIN public.wo_installment_notes n ON n.note_id = nv.note_id
+     WHERE n.wo_id = p_wo_id ORDER BY nv.version_id FOR UPDATE OF nv;
     PERFORM 1 FROM public.activity_worksheets a WHERE a.wo_id = p_wo_id ORDER BY a.id FOR UPDATE;
     v_code := public.work_order_deletion_check(p_wo_id);
   END IF;
@@ -12322,6 +12342,20 @@ BEGIN
   RETURNING wo_id INTO v_wo;
 
   PERFORM public.sync_worksheet_to_wo_budget(p_worksheet_id, v_wo);
+
+  -- El UPDATE de la sincronizacion deja la matriz bloqueada hasta el COMMIT; se vuelve a leer para que un archivado o
+  -- un enlace confirmado despues de la primera lectura no pasen. Sin bloquear antes: con SECURITY INVOKER, FOR UPDATE
+  -- exige la politica de UPDATE de la matriz, que no tiene todo el que puede crear la OT.
+  SELECT * INTO v_ws FROM public.activity_worksheets a WHERE a.id = p_worksheet_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'WORKSHEET_NOT_FOUND: la matriz no existe o no esta disponible';
+  END IF;
+  IF v_ws.status = 'archived' THEN
+    RAISE EXCEPTION 'WORKSHEET_ARCHIVED: la matriz esta archivada';
+  END IF;
+  IF v_ws.wo_id IS DISTINCT FROM v_wo THEN
+    RAISE EXCEPTION 'WORKSHEET_ALREADY_LINKED: la matriz ya esta enlazada a una OT';
+  END IF;
 
   RETURN v_wo;
 END;
