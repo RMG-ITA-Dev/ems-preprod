@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict CKFLwNGHEdOEex4QQPKUn9Mp2j51S20WXGqMeJCCaJkKluhv25YUVg1bFDQxkit
+\restrict qpuwz4J2eTSEtAhxr903sP4foXoz5mttXcfaIv2ccnyeApWwUfSO9m4wZZvBz4F
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.12 (Ubuntu 17.12-1.pgdg26.04+1)
@@ -3611,6 +3611,65 @@ $_$;
 
 
 --
+-- Name: create_work_order_from_worksheet(uuid, text, text, numeric); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.create_work_order_from_worksheet(p_worksheet_id uuid, p_currency text, p_season_mode text, p_tax_rate numeric) RETURNS uuid
+    LANGUAGE plpgsql
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_ws public.activity_worksheets%ROWTYPE;
+  v_wo uuid;
+BEGIN
+  -- Sin rol de sesion (sin usuario) no se crea: sync_worksheet_to_wo_budget dejaria pasar una llamada sin sesion.
+  IF public.current_role_key() IS NULL THEN
+    RAISE EXCEPTION 'NOT_AUTHORIZED' USING ERRCODE = '42501';
+  END IF;
+  IF p_worksheet_id IS NULL
+     OR p_currency IS NULL OR p_currency NOT IN ('USD', 'BOB')
+     OR p_season_mode IS NULL OR p_season_mode NOT IN ('High', 'Low')
+     OR p_tax_rate IS NULL OR p_tax_rate < 0 OR p_tax_rate >= 1 THEN
+    RAISE EXCEPTION 'WO_CREATE_PAYLOAD_INVALID: faltan o no son validos la matriz, la moneda, la temporada o el impuesto';
+  END IF;
+
+  SELECT * INTO v_ws FROM public.activity_worksheets a WHERE a.id = p_worksheet_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'WORKSHEET_NOT_FOUND: la matriz no existe o no esta disponible';
+  END IF;
+  IF v_ws.status = 'archived' THEN
+    RAISE EXCEPTION 'WORKSHEET_ARCHIVED: la matriz esta archivada';
+  END IF;
+  IF v_ws.wo_id IS NOT NULL THEN
+    RAISE EXCEPTION 'WORKSHEET_ALREADY_LINKED: la matriz ya esta enlazada a una OT';
+  END IF;
+
+  INSERT INTO public.work_orders (engagement_id, currency, season_mode, tax_rate, adjustment_amount, approval_status)
+  VALUES (v_ws.engagement_id, p_currency, p_season_mode, p_tax_rate, 0, 'Draft')
+  RETURNING wo_id INTO v_wo;
+
+  PERFORM public.sync_worksheet_to_wo_budget(p_worksheet_id, v_wo);
+
+  -- El UPDATE de la sincronizacion deja la matriz bloqueada hasta el COMMIT; se vuelve a leer para que un archivado o
+  -- un enlace confirmado despues de la primera lectura no pasen. Sin bloquear antes: con SECURITY INVOKER, FOR UPDATE
+  -- exige la politica de UPDATE de la matriz, que no tiene todo el que puede crear la OT.
+  SELECT * INTO v_ws FROM public.activity_worksheets a WHERE a.id = p_worksheet_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'WORKSHEET_NOT_FOUND: la matriz no existe o no esta disponible';
+  END IF;
+  IF v_ws.status = 'archived' THEN
+    RAISE EXCEPTION 'WORKSHEET_ARCHIVED: la matriz esta archivada';
+  END IF;
+  IF v_ws.wo_id IS DISTINCT FROM v_wo THEN
+    RAISE EXCEPTION 'WORKSHEET_ALREADY_LINKED: la matriz ya esta enlazada a una OT';
+  END IF;
+
+  RETURN v_wo;
+END;
+$$;
+
+
+--
 -- Name: current_role_key(); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -3994,6 +4053,114 @@ BEGIN
   RETURNING * INTO v_note;
 
   RETURN v_note;
+END;
+$$;
+
+
+--
+-- Name: delete_work_order(uuid, text, text); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.delete_work_order(p_wo_id uuid, p_reason text, p_expected_revision text) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_reason  text := btrim(p_reason);
+  v_code    text;
+  v_wo      public.work_orders%ROWTYPE;
+  v_eng     public.engagements%ROWTYPE;
+  v_me      uuid := public.get_my_staff_id();
+  v_email   text;
+  v_deleted uuid;
+BEGIN
+  IF p_wo_id IS NULL OR p_expected_revision IS NULL THEN
+    v_code := 'WO_PAYLOAD_INVALID';
+  ELSE
+    v_code := public.work_order_deletion_check(p_wo_id);
+  END IF;
+
+  IF v_code IS NULL AND (v_reason IS NULL OR char_length(v_reason) NOT BETWEEN 1 AND 500) THEN
+    v_code := 'WO_REASON_INVALID';
+  END IF;
+
+  IF v_code IS NULL THEN
+    PERFORM 1 FROM public.engagements e
+      JOIN public.work_orders w ON w.engagement_id = e.engagement_id
+     WHERE w.wo_id = p_wo_id
+       FOR NO KEY UPDATE OF e;
+    PERFORM 1 FROM public.work_orders w WHERE w.wo_id = p_wo_id FOR UPDATE;
+    -- Todo lo que entra en la huella: el bloqueo de la OT frena altas (sus FK toman KEY SHARE), pero no los UPDATE o
+    -- DELETE de filas hijas que no tocan la FK. Sin estos bloqueos, un cambio confirmado despues de leer la huella
+    -- caeria por CASCADE sin WO_DELETION_CHANGED. Bloquear la fila padre de cada nivel frena tambien las altas del nivel
+    -- siguiente (habilidades, gastos de cuota, versiones de nota).
+    PERFORM 1 FROM public.wo_budget_lines b WHERE b.wo_id = p_wo_id ORDER BY b.wo_line_id FOR UPDATE;
+    PERFORM 1 FROM public.wo_expense_budget x WHERE x.wo_id = p_wo_id ORDER BY x.wo_exp_id FOR UPDATE;
+    PERFORM 1 FROM public.wo_staffing_requirements r WHERE r.wo_id = p_wo_id ORDER BY r.id FOR UPDATE;
+    PERFORM 1 FROM public.wo_staffing_requirement_skills s
+      JOIN public.wo_staffing_requirements r ON r.id = s.requirement_id
+     WHERE r.wo_id = p_wo_id ORDER BY s.id FOR UPDATE OF s;
+    PERFORM 1 FROM public.wo_payment_plan p WHERE p.wo_id = p_wo_id ORDER BY p.plan_id FOR UPDATE;
+    PERFORM 1 FROM public.wo_payment_installments i WHERE i.wo_id = p_wo_id ORDER BY i.installment_id FOR UPDATE;
+    PERFORM 1 FROM public.wo_installment_expenses ie
+      JOIN public.wo_payment_installments i ON i.installment_id = ie.installment_id
+     WHERE i.wo_id = p_wo_id ORDER BY ie.installment_id, ie.fre_id FOR UPDATE OF ie;
+    PERFORM 1 FROM public.wo_installment_adjustments a WHERE a.wo_id = p_wo_id ORDER BY a.adjustment_id FOR UPDATE;
+    PERFORM 1 FROM public.wo_installment_events ev WHERE ev.wo_id = p_wo_id ORDER BY ev.event_id FOR UPDATE;
+    PERFORM 1 FROM public.wo_installment_notes n WHERE n.wo_id = p_wo_id ORDER BY n.note_id FOR UPDATE;
+    PERFORM 1 FROM public.wo_installment_note_versions nv
+      JOIN public.wo_installment_notes n ON n.note_id = nv.note_id
+     WHERE n.wo_id = p_wo_id ORDER BY nv.version_id FOR UPDATE OF nv;
+    PERFORM 1 FROM public.activity_worksheets a WHERE a.wo_id = p_wo_id ORDER BY a.id FOR UPDATE;
+    v_code := public.work_order_deletion_check(p_wo_id);
+  END IF;
+
+  IF v_code IS NOT NULL THEN
+    RAISE EXCEPTION '%', v_code || ': ' || CASE v_code
+        WHEN 'WO_PAYLOAD_INVALID'   THEN 'faltan la OT o la huella de la confirmacion'
+        WHEN 'WO_REASON_INVALID'    THEN 'el motivo es obligatorio (1 a 500 caracteres)'
+        WHEN 'WO_DELETE_FORBIDDEN'  THEN 'no tiene permiso para eliminar esta OT'
+        WHEN 'WO_NOT_FOUND'         THEN 'la OT no existe'
+        WHEN 'WO_DELETE_STATE'      THEN 'solo se elimina una OT en borrador o rechazada sin aprobaciones ni firmas vigentes'
+        WHEN 'WO_ENGAGEMENT_CLOSED' THEN 'el encargo esta cancelado o finalizado'
+        WHEN 'WO_HAS_FUNDS'         THEN 'la OT esta en una solicitud de fondos'
+        WHEN 'WO_HAS_COLLECTIONS'   THEN 'la OT tiene cuotas facturadas o gastos facturados'
+        ELSE 'no se puede eliminar la OT' END
+      USING ERRCODE = CASE WHEN v_code = 'WO_DELETE_FORBIDDEN' THEN '42501' ELSE 'P0001' END;
+  END IF;
+
+  IF public.work_order_deletion_revision(p_wo_id) IS DISTINCT FROM p_expected_revision THEN
+    RAISE EXCEPTION 'WO_DELETION_CHANGED: la OT cambio desde la confirmacion; revise el resumen y confirme de nuevo';
+  END IF;
+
+  SELECT * INTO v_wo FROM public.work_orders w WHERE w.wo_id = p_wo_id;
+  SELECT * INTO v_eng FROM public.engagements e WHERE e.engagement_id = v_wo.engagement_id;
+  SELECT u.email INTO v_email FROM auth.users u WHERE u.id = auth.uid();
+
+  INSERT INTO public.work_order_deletions (wo_id, engagement_id, engagement_code, engagement_name, approval_status,
+                                           risk_status, currency, wo_created_at, snapshot, reason,
+                                           deleted_by_auth_user_id, deleted_by_email, deleted_by_staff_id,
+                                           deleted_by_name)
+  VALUES (v_wo.wo_id, v_wo.engagement_id, v_eng.engagement_code, v_eng.engagement_name, v_wo.approval_status,
+          v_wo.risk_status, v_wo.currency, v_wo.created_at, public.work_order_deletion_content(p_wo_id), v_reason,
+          auth.uid(), v_email, v_me,
+          (SELECT NULLIF(btrim(concat_ws(' ', s.first_name, s.last_name)), '')
+             FROM public.staff s WHERE s.staff_id = v_me));
+
+  -- Avisos de la OT (aprobacion, reenvio, emergencia y cuotas usan entity_id = wo_id). Los correos pending se borran por
+  -- entity_id porque pueden no tener notification_id (ON DELETE SET NULL). Un correo ya en sending puede llegar.
+  DELETE FROM public.notification_emails
+   WHERE entity_id = p_wo_id::text
+     AND status = 'pending';
+  DELETE FROM public.notifications
+   WHERE entity_id = p_wo_id::text;
+
+  DELETE FROM public.work_orders w WHERE w.wo_id = p_wo_id RETURNING w.wo_id INTO v_deleted;
+  IF v_deleted IS DISTINCT FROM p_wo_id THEN
+    RAISE EXCEPTION 'WO_NOT_FOUND: la OT no existe';
+  END IF;
+
+  RETURN v_deleted;
 END;
 $$;
 
@@ -23411,6 +23578,198 @@ $$;
 
 
 --
+-- Name: work_order_deletion_check(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.work_order_deletion_check(p_wo_id uuid) RETURNS text
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_role  text := public.current_role_key();
+  v_me    uuid := public.get_my_staff_id();
+  v_email text;
+  v_scope text;
+  v_wo    public.work_orders%ROWTYPE;
+  v_eng   public.engagements%ROWTYPE;
+BEGIN
+  IF p_wo_id IS NULL THEN
+    RETURN 'WO_PAYLOAD_INVALID';
+  END IF;
+  IF auth.uid() IS NULL OR v_role IS NULL THEN
+    RETURN 'WO_DELETE_FORBIDDEN';
+  END IF;
+  SELECT u.email INTO v_email FROM auth.users u WHERE u.id = auth.uid();
+  IF v_email IS NULL OR btrim(v_email) = '' THEN
+    RETURN 'WO_DELETE_FORBIDDEN';
+  END IF;
+
+  SELECT * INTO v_wo FROM public.work_orders w WHERE w.wo_id = p_wo_id;
+  IF NOT FOUND THEN
+    RETURN 'WO_NOT_FOUND';
+  END IF;
+  SELECT * INTO v_eng FROM public.engagements e WHERE e.engagement_id = v_wo.engagement_id;
+  IF NOT FOUND THEN
+    RETURN 'WO_NOT_FOUND';
+  END IF;
+
+  IF v_role <> 'admin' THEN
+    IF COALESCE(v_eng.funcion, 1) <> 1 THEN
+      RETURN 'WO_DELETE_FORBIDDEN';
+    END IF;
+    v_scope := public.permission_scope('work_order.update');
+    IF NOT COALESCE(public.has_permission('work_order.update')
+                    AND (v_scope IN ('firm', 'department')
+                         OR (v_scope = 'assigned_engagements' AND v_me IS NOT NULL AND v_eng.manager_id = v_me)),
+                    false) THEN
+      RETURN 'WO_DELETE_FORBIDDEN';
+    END IF;
+  END IF;
+
+  IF NOT COALESCE(v_wo.approval_status IN ('Draft', 'Rejected')
+                  AND v_wo.approved_at IS NULL
+                  AND v_wo.risk_status IN ('Pending', 'Rejected')
+                  AND v_wo.risk_approved_at IS NULL
+                  AND v_wo.emergency_review_at IS NULL
+                  AND v_wo.emergency_partner_at IS NULL, false) THEN
+    RETURN 'WO_DELETE_STATE';
+  END IF;
+
+  IF v_eng.engagement_state_override IN (6, 7) THEN
+    RETURN 'WO_ENGAGEMENT_CLOSED';
+  END IF;
+
+  IF EXISTS (SELECT 1 FROM public.fund_request_work_orders f WHERE f.wo_id = p_wo_id)
+     OR EXISTS (SELECT 1 FROM public.fund_request_expenses x WHERE x.wo_id = p_wo_id) THEN
+    RETURN 'WO_HAS_FUNDS';
+  END IF;
+
+  IF EXISTS (SELECT 1 FROM public.wo_payment_installments i
+              WHERE i.wo_id = p_wo_id
+                AND (i.status IS DISTINCT FROM 'Pending' OR i.installment_type IS DISTINCT FROM 'fee')) THEN
+    RETURN 'WO_HAS_COLLECTIONS';
+  END IF;
+
+  RETURN NULL;
+END;
+$$;
+
+
+--
+-- Name: work_order_deletion_content(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.work_order_deletion_content(p_wo_id uuid) RETURNS jsonb
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+  SELECT jsonb_build_object(
+    'v', 1,
+    'engagement_id', e.engagement_id,
+    'engagement_code', e.engagement_code,
+    'engagement_name', e.engagement_name,
+    'currency', w.currency,
+    'approval_status', w.approval_status,
+    'risk_status', w.risk_status,
+    'budget_lines', (SELECT jsonb_build_object('count', count(*), 'budgeted_hours', COALESCE(sum(b.budgeted_hours), 0))
+                       FROM public.wo_budget_lines b WHERE b.wo_id = w.wo_id),
+    'expense_budget', (SELECT jsonb_build_object('count', count(*), 'amount', COALESCE(sum(x.budgeted_amount), 0))
+                         FROM public.wo_expense_budget x WHERE x.wo_id = w.wo_id),
+    'staffing_requirements', (SELECT count(*) FROM public.wo_staffing_requirements r WHERE r.wo_id = w.wo_id),
+    'payment_plan', jsonb_build_object(
+        'exists', EXISTS (SELECT 1 FROM public.wo_payment_plan p WHERE p.wo_id = w.wo_id),
+        'exchange_rate', (SELECT p.exchange_rate FROM public.wo_payment_plan p WHERE p.wo_id = w.wo_id
+                           ORDER BY p.created_at LIMIT 1),
+        'installments', (SELECT count(*) FROM public.wo_payment_installments i WHERE i.wo_id = w.wo_id),
+        'amount', (SELECT COALESCE(sum(i.amount), 0) FROM public.wo_payment_installments i WHERE i.wo_id = w.wo_id)),
+    'installment_notes', (SELECT count(*) FROM public.wo_installment_notes n
+                           WHERE n.wo_id = w.wo_id AND n.deleted_at IS NULL),
+    'worksheets_unlinked', (SELECT COALESCE(jsonb_agg(jsonb_build_object('id', a.id, 'version', a.version,
+                                                                         'status', a.status)
+                                                      ORDER BY a.version DESC), '[]'::jsonb)
+                              FROM public.activity_worksheets a WHERE a.wo_id = w.wo_id),
+    'approval', jsonb_build_object(
+        'approved_at', w.approved_at,
+        'risk_approved_at', w.risk_approved_at,
+        'emergency_review_at', w.emergency_review_at,
+        'emergency_partner_at', w.emergency_partner_at,
+        'notes', w.notes,
+        'risk_notes', w.risk_notes))
+    FROM public.work_orders w
+    JOIN public.engagements e ON e.engagement_id = w.engagement_id
+   WHERE w.wo_id = p_wo_id;
+$$;
+
+
+--
+-- Name: work_order_deletion_preview(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.work_order_deletion_preview(p_wo_id uuid) RETURNS jsonb
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_code text := public.work_order_deletion_check(p_wo_id);
+BEGIN
+  IF v_code IN ('WO_PAYLOAD_INVALID', 'WO_DELETE_FORBIDDEN', 'WO_NOT_FOUND') THEN
+    RETURN jsonb_build_object('can_delete', false, 'reason', v_code, 'summary', NULL, 'revision', NULL);
+  END IF;
+
+  RETURN jsonb_build_object(
+    'can_delete', v_code IS NULL,
+    'reason', v_code,
+    'summary', public.work_order_deletion_content(p_wo_id),
+    'revision', CASE WHEN v_code IS NULL THEN public.work_order_deletion_revision(p_wo_id) END);
+END;
+$$;
+
+
+--
+-- Name: work_order_deletion_revision(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.work_order_deletion_revision(p_wo_id uuid) RETURNS text
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+  SELECT md5(jsonb_build_object(
+    'wo', (SELECT to_jsonb(w) FROM public.work_orders w WHERE w.wo_id = p_wo_id),
+    'budget_lines', (SELECT COALESCE(jsonb_agg(to_jsonb(b) ORDER BY b.wo_line_id), '[]'::jsonb)
+                       FROM public.wo_budget_lines b WHERE b.wo_id = p_wo_id),
+    'expense_budget', (SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.wo_exp_id), '[]'::jsonb)
+                         FROM public.wo_expense_budget x WHERE x.wo_id = p_wo_id),
+    'staffing', (SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY r.id), '[]'::jsonb)
+                   FROM public.wo_staffing_requirements r WHERE r.wo_id = p_wo_id),
+    'staffing_skills', (SELECT COALESCE(jsonb_agg(to_jsonb(s) ORDER BY s.id), '[]'::jsonb)
+                          FROM public.wo_staffing_requirement_skills s
+                          JOIN public.wo_staffing_requirements r ON r.id = s.requirement_id
+                         WHERE r.wo_id = p_wo_id),
+    'plan', (SELECT COALESCE(jsonb_agg(to_jsonb(p) ORDER BY p.plan_id), '[]'::jsonb)
+               FROM public.wo_payment_plan p WHERE p.wo_id = p_wo_id),
+    'installments', (SELECT COALESCE(jsonb_agg(to_jsonb(i) ORDER BY i.installment_id), '[]'::jsonb)
+                       FROM public.wo_payment_installments i WHERE i.wo_id = p_wo_id),
+    'installment_expenses', (SELECT COALESCE(jsonb_agg(to_jsonb(ie) ORDER BY ie.installment_id, ie.fre_id), '[]'::jsonb)
+                               FROM public.wo_installment_expenses ie
+                               JOIN public.wo_payment_installments i ON i.installment_id = ie.installment_id
+                              WHERE i.wo_id = p_wo_id),
+    'adjustments', (SELECT COALESCE(jsonb_agg(to_jsonb(a) ORDER BY a.adjustment_id), '[]'::jsonb)
+                      FROM public.wo_installment_adjustments a WHERE a.wo_id = p_wo_id),
+    'events', (SELECT COALESCE(jsonb_agg(to_jsonb(ev) ORDER BY ev.event_id), '[]'::jsonb)
+                 FROM public.wo_installment_events ev WHERE ev.wo_id = p_wo_id),
+    'notes', (SELECT COALESCE(jsonb_agg(to_jsonb(n) ORDER BY n.note_id), '[]'::jsonb)
+                FROM public.wo_installment_notes n WHERE n.wo_id = p_wo_id),
+    'note_versions', (SELECT COALESCE(jsonb_agg(to_jsonb(nv) ORDER BY nv.version_id), '[]'::jsonb)
+                        FROM public.wo_installment_note_versions nv
+                        JOIN public.wo_installment_notes n ON n.note_id = nv.note_id
+                       WHERE n.wo_id = p_wo_id),
+    'worksheets', (SELECT COALESCE(jsonb_agg(a.id ORDER BY a.id), '[]'::jsonb)
+                     FROM public.activity_worksheets a WHERE a.wo_id = p_wo_id)
+  )::text);
+$$;
+
+
+--
 -- Name: apply_rls(jsonb, integer); Type: FUNCTION; Schema: realtime; Owner: -
 --
 
@@ -27414,6 +27773,31 @@ CREATE TABLE public.wo_staffing_requirements (
 
 
 --
+-- Name: work_order_deletions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.work_order_deletions (
+    deletion_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    wo_id uuid NOT NULL,
+    engagement_id uuid NOT NULL,
+    engagement_code text,
+    engagement_name text,
+    approval_status text NOT NULL,
+    risk_status text,
+    currency text NOT NULL,
+    wo_created_at timestamp with time zone,
+    snapshot jsonb NOT NULL,
+    reason text NOT NULL,
+    deleted_by_auth_user_id uuid NOT NULL,
+    deleted_by_email text NOT NULL,
+    deleted_by_staff_id uuid,
+    deleted_by_name text,
+    deleted_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT work_order_deletions_reason_check CHECK (((char_length(btrim(reason)) >= 1) AND (char_length(btrim(reason)) <= 500)))
+);
+
+
+--
 -- Name: work_order_summary; Type: VIEW; Schema: public; Owner: -
 --
 
@@ -27454,54 +27838,6 @@ PARTITION BY RANGE (inserted_at);
 
 
 --
--- Name: messages_2026_12_03; Type: TABLE; Schema: realtime; Owner: -
---
-
-CREATE TABLE realtime.messages_2026_12_03 (
-    topic text NOT NULL,
-    extension text NOT NULL,
-    payload jsonb,
-    event text,
-    private boolean DEFAULT false,
-    updated_at timestamp without time zone DEFAULT now() NOT NULL,
-    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
-    id uuid DEFAULT gen_random_uuid() NOT NULL
-);
-
-
---
--- Name: messages_2026_12_04; Type: TABLE; Schema: realtime; Owner: -
---
-
-CREATE TABLE realtime.messages_2026_12_04 (
-    topic text NOT NULL,
-    extension text NOT NULL,
-    payload jsonb,
-    event text,
-    private boolean DEFAULT false,
-    updated_at timestamp without time zone DEFAULT now() NOT NULL,
-    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
-    id uuid DEFAULT gen_random_uuid() NOT NULL
-);
-
-
---
--- Name: messages_2026_12_05; Type: TABLE; Schema: realtime; Owner: -
---
-
-CREATE TABLE realtime.messages_2026_12_05 (
-    topic text NOT NULL,
-    extension text NOT NULL,
-    payload jsonb,
-    event text,
-    private boolean DEFAULT false,
-    updated_at timestamp without time zone DEFAULT now() NOT NULL,
-    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
-    id uuid DEFAULT gen_random_uuid() NOT NULL
-);
-
-
---
 -- Name: messages_2026_12_06; Type: TABLE; Schema: realtime; Owner: -
 --
 
@@ -27522,6 +27858,54 @@ CREATE TABLE realtime.messages_2026_12_06 (
 --
 
 CREATE TABLE realtime.messages_2026_12_07 (
+    topic text NOT NULL,
+    extension text NOT NULL,
+    payload jsonb,
+    event text,
+    private boolean DEFAULT false,
+    updated_at timestamp without time zone DEFAULT now() NOT NULL,
+    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL
+);
+
+
+--
+-- Name: messages_2026_12_08; Type: TABLE; Schema: realtime; Owner: -
+--
+
+CREATE TABLE realtime.messages_2026_12_08 (
+    topic text NOT NULL,
+    extension text NOT NULL,
+    payload jsonb,
+    event text,
+    private boolean DEFAULT false,
+    updated_at timestamp without time zone DEFAULT now() NOT NULL,
+    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL
+);
+
+
+--
+-- Name: messages_2026_12_09; Type: TABLE; Schema: realtime; Owner: -
+--
+
+CREATE TABLE realtime.messages_2026_12_09 (
+    topic text NOT NULL,
+    extension text NOT NULL,
+    payload jsonb,
+    event text,
+    private boolean DEFAULT false,
+    updated_at timestamp without time zone DEFAULT now() NOT NULL,
+    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL
+);
+
+
+--
+-- Name: messages_2026_12_10; Type: TABLE; Schema: realtime; Owner: -
+--
+
+CREATE TABLE realtime.messages_2026_12_10 (
     topic text NOT NULL,
     extension text NOT NULL,
     payload jsonb,
@@ -27814,27 +28198,6 @@ CREATE TABLE supabase_migrations.schema_migrations (
 
 
 --
--- Name: messages_2026_12_03; Type: TABLE ATTACH; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_03 FOR VALUES FROM ('2026-12-03 00:00:00') TO ('2026-12-04 00:00:00');
-
-
---
--- Name: messages_2026_12_04; Type: TABLE ATTACH; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_04 FOR VALUES FROM ('2026-12-04 00:00:00') TO ('2026-12-05 00:00:00');
-
-
---
--- Name: messages_2026_12_05; Type: TABLE ATTACH; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_05 FOR VALUES FROM ('2026-12-05 00:00:00') TO ('2026-12-06 00:00:00');
-
-
---
 -- Name: messages_2026_12_06; Type: TABLE ATTACH; Schema: realtime; Owner: -
 --
 
@@ -27846,6 +28209,27 @@ ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_06
 --
 
 ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_07 FOR VALUES FROM ('2026-12-07 00:00:00') TO ('2026-12-08 00:00:00');
+
+
+--
+-- Name: messages_2026_12_08; Type: TABLE ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_08 FOR VALUES FROM ('2026-12-08 00:00:00') TO ('2026-12-09 00:00:00');
+
+
+--
+-- Name: messages_2026_12_09; Type: TABLE ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_09 FOR VALUES FROM ('2026-12-09 00:00:00') TO ('2026-12-10 00:00:00');
+
+
+--
+-- Name: messages_2026_12_10; Type: TABLE ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_10 FOR VALUES FROM ('2026-12-10 00:00:00') TO ('2026-12-11 00:00:00');
 
 
 --
@@ -28799,6 +29183,14 @@ ALTER TABLE ONLY public.wo_staffing_requirements
 
 
 --
+-- Name: work_order_deletions work_order_deletions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.work_order_deletions
+    ADD CONSTRAINT work_order_deletions_pkey PRIMARY KEY (deletion_id);
+
+
+--
 -- Name: work_orders work_orders_engagement_id_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -28823,30 +29215,6 @@ ALTER TABLE ONLY realtime.messages
 
 
 --
--- Name: messages_2026_12_03 messages_2026_12_03_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages_2026_12_03
-    ADD CONSTRAINT messages_2026_12_03_pkey PRIMARY KEY (id, inserted_at);
-
-
---
--- Name: messages_2026_12_04 messages_2026_12_04_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages_2026_12_04
-    ADD CONSTRAINT messages_2026_12_04_pkey PRIMARY KEY (id, inserted_at);
-
-
---
--- Name: messages_2026_12_05 messages_2026_12_05_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages_2026_12_05
-    ADD CONSTRAINT messages_2026_12_05_pkey PRIMARY KEY (id, inserted_at);
-
-
---
 -- Name: messages_2026_12_06 messages_2026_12_06_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
 --
 
@@ -28860,6 +29228,30 @@ ALTER TABLE ONLY realtime.messages_2026_12_06
 
 ALTER TABLE ONLY realtime.messages_2026_12_07
     ADD CONSTRAINT messages_2026_12_07_pkey PRIMARY KEY (id, inserted_at);
+
+
+--
+-- Name: messages_2026_12_08 messages_2026_12_08_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages_2026_12_08
+    ADD CONSTRAINT messages_2026_12_08_pkey PRIMARY KEY (id, inserted_at);
+
+
+--
+-- Name: messages_2026_12_09 messages_2026_12_09_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages_2026_12_09
+    ADD CONSTRAINT messages_2026_12_09_pkey PRIMARY KEY (id, inserted_at);
+
+
+--
+-- Name: messages_2026_12_10 messages_2026_12_10_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages_2026_12_10
+    ADD CONSTRAINT messages_2026_12_10_pkey PRIMARY KEY (id, inserted_at);
 
 
 --
@@ -29992,27 +30384,6 @@ CREATE INDEX messages_inserted_at_topic_index ON ONLY realtime.messages USING bt
 
 
 --
--- Name: messages_2026_12_03_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
---
-
-CREATE INDEX messages_2026_12_03_inserted_at_topic_idx ON realtime.messages_2026_12_03 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
-
-
---
--- Name: messages_2026_12_04_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
---
-
-CREATE INDEX messages_2026_12_04_inserted_at_topic_idx ON realtime.messages_2026_12_04 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
-
-
---
--- Name: messages_2026_12_05_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
---
-
-CREATE INDEX messages_2026_12_05_inserted_at_topic_idx ON realtime.messages_2026_12_05 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
-
-
---
 -- Name: messages_2026_12_06_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
 --
 
@@ -30024,6 +30395,27 @@ CREATE INDEX messages_2026_12_06_inserted_at_topic_idx ON realtime.messages_2026
 --
 
 CREATE INDEX messages_2026_12_07_inserted_at_topic_idx ON realtime.messages_2026_12_07 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
+
+
+--
+-- Name: messages_2026_12_08_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
+--
+
+CREATE INDEX messages_2026_12_08_inserted_at_topic_idx ON realtime.messages_2026_12_08 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
+
+
+--
+-- Name: messages_2026_12_09_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
+--
+
+CREATE INDEX messages_2026_12_09_inserted_at_topic_idx ON realtime.messages_2026_12_09 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
+
+
+--
+-- Name: messages_2026_12_10_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
+--
+
+CREATE INDEX messages_2026_12_10_inserted_at_topic_idx ON realtime.messages_2026_12_10 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
 
 
 --
@@ -30125,48 +30517,6 @@ CREATE INDEX supabase_functions_hooks_request_id_idx ON supabase_functions.hooks
 
 
 --
--- Name: messages_2026_12_03_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_03_inserted_at_topic_idx;
-
-
---
--- Name: messages_2026_12_03_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_03_pkey;
-
-
---
--- Name: messages_2026_12_04_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_04_inserted_at_topic_idx;
-
-
---
--- Name: messages_2026_12_04_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_04_pkey;
-
-
---
--- Name: messages_2026_12_05_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_05_inserted_at_topic_idx;
-
-
---
--- Name: messages_2026_12_05_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_05_pkey;
-
-
---
 -- Name: messages_2026_12_06_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
 --
 
@@ -30192,6 +30542,48 @@ ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.
 --
 
 ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_07_pkey;
+
+
+--
+-- Name: messages_2026_12_08_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_08_inserted_at_topic_idx;
+
+
+--
+-- Name: messages_2026_12_08_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_08_pkey;
+
+
+--
+-- Name: messages_2026_12_09_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_09_inserted_at_topic_idx;
+
+
+--
+-- Name: messages_2026_12_09_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_09_pkey;
+
+
+--
+-- Name: messages_2026_12_10_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_10_inserted_at_topic_idx;
+
+
+--
+-- Name: messages_2026_12_10_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_10_pkey;
 
 
 --
@@ -34386,6 +34778,19 @@ CREATE POLICY wo_team_update ON public.work_orders FOR UPDATE TO authenticated U
 
 
 --
+-- Name: work_order_deletions; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.work_order_deletions ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: work_order_deletions work_order_deletions_admin_read; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY work_order_deletions_admin_read ON public.work_order_deletions FOR SELECT TO authenticated USING ((public.current_role_key() = 'admin'::text));
+
+
+--
 -- Name: work_orders; Type: ROW SECURITY; Schema: public; Owner: -
 --
 
@@ -34403,6 +34808,13 @@ CREATE POLICY "work_orders assigned read" ON public.work_orders FOR SELECT TO au
 --
 
 CREATE POLICY "work_orders firm read" ON public.work_orders FOR SELECT TO authenticated USING ((( SELECT public.has_permission('work_order.read'::text) AS has_permission) AND (( SELECT public.permission_scope('work_order.read'::text) AS permission_scope) = ANY (ARRAY['firm'::text, 'department'::text]))));
+
+
+--
+-- Name: work_orders work_orders no direct delete; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY "work_orders no direct delete" ON public.work_orders AS RESTRICTIVE FOR DELETE TO authenticated USING (false);
 
 
 --
@@ -34649,5 +35061,5 @@ CREATE EVENT TRIGGER pgrst_drop_watch ON sql_drop
 -- PostgreSQL database dump complete
 --
 
-\unrestrict CKFLwNGHEdOEex4QQPKUn9Mp2j51S20WXGqMeJCCaJkKluhv25YUVg1bFDQxkit
+\unrestrict qpuwz4J2eTSEtAhxr903sP4foXoz5mttXcfaIv2ccnyeApWwUfSO9m4wZZvBz4F
 

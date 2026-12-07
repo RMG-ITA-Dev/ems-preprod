@@ -1253,6 +1253,15 @@
  public       | service_role  | wo_staffing_requirements                       | TRIGGER
  public       | service_role  | wo_staffing_requirements                       | TRUNCATE
  public       | service_role  | wo_staffing_requirements                       | UPDATE
+ public       | authenticated | work_order_deletions                           | SELECT
+ public       | postgres      | work_order_deletions                           | DELETE
+ public       | postgres      | work_order_deletions                           | INSERT
+ public       | postgres      | work_order_deletions                           | REFERENCES
+ public       | postgres      | work_order_deletions                           | SELECT
+ public       | postgres      | work_order_deletions                           | TRIGGER
+ public       | postgres      | work_order_deletions                           | TRUNCATE
+ public       | postgres      | work_order_deletions                           | UPDATE
+ public       | service_role  | work_order_deletions                           | SELECT
  public       | authenticated | work_order_summary                             | SELECT
  public       | postgres      | work_order_summary                             | DELETE
  public       | postgres      | work_order_summary                             | INSERT
@@ -1405,5 +1414,5 @@
  storage      | anon          | vector_indexes                                 | SELECT
  storage      | authenticated | vector_indexes                                 | SELECT
  storage      | service_role  | vector_indexes                                 | SELECT
-(1405 rows)
+(1414 rows)
 
