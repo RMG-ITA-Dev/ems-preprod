@@ -127,8 +127,8 @@ export function WorkOrderDeleteButton({ workOrder, isDirty, disabled, onDeleting
     <Button
       type="button"
       size="sm"
-      variant="outline"
-      className="min-h-[44px] border-destructive/60 text-destructive hover:border-destructive hover:bg-destructive/10 hover:text-destructive sm:min-h-0"
+      variant="destructive"
+      className="w-full min-h-[44px] sm:w-auto sm:min-h-0"
       disabled={!ready || disabled || pending}
       aria-describedby={blockedHint ? "work-order-delete-hint" : undefined}
       onClick={() => {
@@ -164,7 +164,7 @@ export function WorkOrderDeleteButton({ workOrder, isDirty, disabled, onDeleting
           <Tooltip>
             <TooltipTrigger asChild>
               {/* El botón deshabilitado no recibe eventos: el span lleva el tooltip. */}
-              <span tabIndex={0} className="inline-flex">
+              <span tabIndex={0} className="inline-flex w-full sm:w-auto">
                 {trigger}
               </span>
             </TooltipTrigger>
