@@ -154,15 +154,14 @@ describe.each(["hr_manager", "hr_analyst"])("1116-238 — %s en el alta administ
     expect(screen.getByText("engagement.societyFromInternalClientHint")).toBeInTheDocument();
   });
 
-  it("ofrece los dos clientes internos y el de la otra sociedad deriva esa sociedad", async () => {
-    const user = userEvent.setup();
+  // Ajuste administrativas (2026-12-07): el alta ofrece solo Ruizmier Pelaez (solo front), preseleccionado
+  // y bloqueado, aunque TH pueda elegir sociedad en la base (1116-238).
+  it("ofrece solo Ruizmier Pelaez, preseleccionado y bloqueado, y deriva esa sociedad", async () => {
     render(<EngagementForm administrativeMode />);
 
-    await user.click(clientTrigger());
-    expect(await screen.findByRole("option", { name: /^Ruizmier Pelaez S\.R\.L\./ })).toBeInTheDocument();
-    await user.click(screen.getByRole("option", { name: /^Ruizmier Jauregui S\.R\.L\./ }));
-
-    await waitFor(() => expect(society()).toHaveTextContent("Ruizmier Jauregui S.R.L."));
+    await waitFor(() => expect(clientTrigger()).toHaveTextContent(/^Ruizmier Pelaez S\.R\.L\./));
+    expect(clientTrigger()).toBeDisabled();
+    await waitFor(() => expect(society()).toHaveTextContent("Ruizmier Pelaez S.R.L."));
   });
 
   it("una recarga de la ficha no pisa práctica, oficina ni la sociedad derivada del cliente", async () => {
@@ -170,9 +169,7 @@ describe.each(["hr_manager", "hr_analyst"])("1116-238 — %s en el alta administ
     const { rerender } = render(<EngagementForm administrativeMode />);
     await waitFor(() => expect(practica()).toHaveTextContent("Tax"));
 
-    await user.click(clientTrigger());
-    await user.click(await screen.findByRole("option", { name: /^Ruizmier Jauregui S\.R\.L\./ }));
-    await waitFor(() => expect(society()).toHaveTextContent("Ruizmier Jauregui S.R.L."));
+    await waitFor(() => expect(society()).toHaveTextContent("Ruizmier Pelaez S.R.L."));
 
     await user.click(practica());
     await user.click(await screen.findByRole("option", { name: "Auditoría" }));
@@ -189,7 +186,20 @@ describe.each(["hr_manager", "hr_analyst"])("1116-238 — %s en el alta administ
 
     await waitFor(() => expect(practica()).toHaveTextContent("Auditoría"));
     expect(oficina()).toHaveTextContent("engagement.oficina_ambos");
-    expect(society()).toHaveTextContent("Ruizmier Jauregui S.R.L.");
+    expect(society()).toHaveTextContent("Ruizmier Pelaez S.R.L.");
+  });
+
+  // Ajuste administrativas (2026-12-07): sin Servicio, el archivo se llama "Adjunto" y Talento Humano no ve
+  // "Requiere OT" (sí la aprobación de horas).
+  it("sin Servicio, 'Adjunto' en lugar de contrato y sin el switch de Requiere OT", async () => {
+    render(<EngagementForm administrativeMode />);
+
+    await waitFor(() => expect(screen.getByText("engagement.attachment")).toBeInTheDocument());
+    expect(screen.queryByTestId("taxonomy-combobox-trigger")).not.toBeInTheDocument();
+    expect(screen.getByText("engagement.uploadAttachment")).toBeInTheDocument();
+    expect(screen.queryByText("engagement.contractScanned")).toBeNull();
+    expect(screen.queryByText("engagement.workOrderRequired")).toBeNull();
+    expect(screen.getByText("engagement.approvalRequired")).toBeInTheDocument();
   });
 
   it("la ficha completa se sigue exigiendo: sin ciudad, aviso y Crear deshabilitado", async () => {

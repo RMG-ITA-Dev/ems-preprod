@@ -217,15 +217,15 @@ describe("EngagementForm — edición según asignación (1110-220, D8 y plan_v3
   });
 
   // 1110-220 plan_v3 (N15/N16): en un administrativo TH elige si lleva OT; la aprobación es fija.
-  // 1110-220 plan_v5 (Q3): TH elige en su administrativo si lleva OT y si sus horas requieren aprobación; el resto de
-  // la Política de Planilla sigue siendo de admin.
-  it("hr_manager ve el switch de OT y el de aprobación de horas en el administrativo que creó", () => {
+  // 1110-220 plan_v5 (Q3): TH elige en su administrativo si sus horas requieren aprobación; el resto de la Política
+  // de Planilla sigue siendo de admin. Ajuste administrativas (2026-12-07): "Requiere OT" ya no es de TH (oculto).
+  it("hr_manager ve solo el switch de aprobación de horas en el administrativo que creó", () => {
     mockRoleKey = "hr_manager";
     render(<EngagementForm engagement={{ ...mockEngagement, funcion: 0, created_by_staff_id: "staff-manager" }} />);
-    expect(screen.getByText("engagement.workOrderRequired")).toBeInTheDocument();
+    expect(screen.queryByText("engagement.workOrderRequired")).not.toBeInTheDocument();
     expect(screen.getByText("engagement.approvalRequired")).toBeInTheDocument();
     const switches = screen.getAllByRole("switch");
-    expect(switches).toHaveLength(2);
+    expect(switches).toHaveLength(1);
     switches.forEach((s) => expect(s).not.toBeDisabled());
     expect(screen.queryByText("engagement.isInternal")).not.toBeInTheDocument();
   });
