@@ -10,7 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Form } from "@/components/ui/form";
 import { LoadingButton } from "@/components/ui/loading-button";
-import { useActiveSkills, useServices, useSocieties, type StaffFull } from "@/hooks/useEmsData";
+import { useActiveSkills, useAssignedSocietyName, useServices, type StaffFull } from "@/hooks/useEmsData";
 import { formatFullDate, fromISODateString } from "@/lib/timesheetUtils";
 import {
   StaffCompetenciesTable,
@@ -63,7 +63,6 @@ const formatDate = (iso: string | null | undefined) => (iso ? formatFullDate(fro
 
 export function StaffSkillsView({ staff, onDirtyChange, onCancel, onSaveSuccess }: StaffSkillsViewProps) {
   const { t } = useTranslation();
-  const { data: societies } = useSocieties();
   const { data: services } = useServices();
   const { data: activeSkills } = useActiveSkills();
   const { sync, isPending } = useSyncStaffCompetencies();
@@ -95,10 +94,8 @@ export function StaffSkillsView({ staff, onDirtyChange, onCancel, onSaveSuccess 
     onDirtyChange?.(isDirty);
   }, [isDirty, onDirtyChange]);
 
-  const societyName = useMemo(
-    () => societies?.find((s) => s.society_id === staff.society_id)?.name,
-    [societies, staff.society_id]
-  );
+  // Review (Codex): la sociedad asignada puede estar inactiva (useSocieties trae solo activas).
+  const societyName = useAssignedSocietyName(staff.society_id);
   const practiceName = useMemo(
     () => services?.find((s) => s.practica_id === staff.practica_id)?.name,
     [services, staff.practica_id]

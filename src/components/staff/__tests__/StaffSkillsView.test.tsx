@@ -35,7 +35,7 @@ vi.mock("react-i18next", () => ({
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 vi.mock("@/hooks/useEmsData", () => ({
-  useSocieties: () => ({ data: [{ society_id: "soc-pel", name: "Ruizmier Pelaez S.R.L.", is_active: true, created_at: "" }] }),
+  useAssignedSocietyName: (id: string) => ({ "soc-pel": "Ruizmier Pelaez S.R.L." } as Record<string, string>)[id],
   useServices: () => ({ data: [{ practica_id: "svc-aud", name: "Auditoría", code: 1, is_active: true, created_at: "" }] }),
   useActiveSkills: () => ({
     data: [
