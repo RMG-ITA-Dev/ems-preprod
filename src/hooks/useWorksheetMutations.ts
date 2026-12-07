@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { logger } from "@/lib/logger";
 import { createMutationErrorHandler } from "@/lib/error-handler";
+import { rpcUntyped } from "@/lib/rpcUntyped";
 
 interface CreateWorksheetInput {
   engagement_id: string;
@@ -247,7 +248,9 @@ export function useResyncWorksheetToWorkOrder() {
   });
 }
 
-// Create Work Order from Worksheet using sync_worksheet_to_wo_budget RPC
+// Create Work Order from Worksheet (docs/plan-eliminar-ot-consolidado.md §8): create_work_order_from_worksheet hace el
+// alta y la sincronización de la matriz en una sola transacción. Antes eran dos llamadas y, si la sincronización
+// fallaba, quedaba una OT vacía y sin enlace que impedía crear otra. El encargo lo toma el servidor de la matriz.
 interface CreateWOFromWorksheetInput {
   worksheetId: string;
   engagementId: string;
@@ -256,47 +259,44 @@ interface CreateWOFromWorksheetInput {
   taxRate: number;
 }
 
+// Rechazos con texto propio; el resto va al mensaje genérico de alta.
+const CREATE_WO_ERROR_KEYS: Array<[(e: { message?: string; code?: string }) => boolean, string]> = [
+  [(e) => e.code === "23505" || /work_orders_engagement_id_key/.test(e.message ?? ""), "workMatrix.createWOErrors.alreadyExists"],
+  [(e) => /^WORKSHEET_ALREADY_LINKED/.test(e.message ?? ""), "workMatrix.createWOErrors.alreadyExists"],
+  [(e) => /^(NOT_AUTHORIZED|WORKSHEET_NOT_FOUND)/.test(e.message ?? "") || e.code === "42501", "workMatrix.createWOErrors.notAuthorized"],
+  [(e) => /^WORKSHEET_ARCHIVED/.test(e.message ?? ""), "workMatrix.createWOErrors.archived"],
+];
+
 export function useCreateWorkOrderFromWorksheet() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
 
   return useMutation({
     mutationFn: async (input: CreateWOFromWorksheetInput) => {
-      // 1. Create the work order first
-      const { data: wo, error: woError } = await supabase
-        .from("work_orders")
-        .insert({
-          engagement_id: input.engagementId,
-          currency: input.currency,
-          season_mode: input.seasonMode,
-          tax_rate: input.taxRate,
-          adjustment_amount: 0,
-          approval_status: 'Draft',
-        })
-        .select()
-        .single();
-
-      if (woError) throw woError;
-
-      // 2. Call the sync function to populate budget lines from worksheet
-      const { error: syncError } = await supabase.rpc('sync_worksheet_to_wo_budget', {
+      const { data: woId, error } = await rpcUntyped<string>("create_work_order_from_worksheet", {
         p_worksheet_id: input.worksheetId,
-        p_wo_id: wo.wo_id,
+        p_currency: input.currency,
+        p_season_mode: input.seasonMode,
+        p_tax_rate: input.taxRate,
       });
-
-      if (syncError) throw syncError;
-
-      return wo;
+      if (error) throw error;
+      if (!woId) throw new Error("WO_CREATE_UNCONFIRMED: la OT no se confirmó");
+      return { wo_id: woId, engagement_id: input.engagementId };
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["worksheets"] });
+      // La matriz queda enlazada a la OT nueva.
+      queryClient.invalidateQueries({ queryKey: ["worksheet"] });
+      queryClient.invalidateQueries({ queryKey: ["worksheet-by-engagement"] });
       queryClient.invalidateQueries({ queryKey: ["work_orders"] });
       queryClient.invalidateQueries({ queryKey: ["engagements-without-worksheet"] });
       toast.success(t("messages.createSuccess", { entity: t("entities.workOrder") }));
     },
     onError: (error) => {
       logger.error("Error creating work order from worksheet:", error);
-      toast.error(t("messages.createError", { entity: t("entities.workOrder") }));
+      const e = error as { message?: string; code?: string };
+      const key = CREATE_WO_ERROR_KEYS.find(([match]) => match(e))?.[1];
+      toast.error(key ? t(key) : t("messages.createError", { entity: t("entities.workOrder") }));
     },
   });
 }

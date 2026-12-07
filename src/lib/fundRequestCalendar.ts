@@ -48,6 +48,26 @@ export function selectableMonths(today: string): string[] {
   return Array.from({ length: 6 }, (_, i) => addMonths(first, i));
 }
 
+/** Días desde hoy hasta la fecha fin (0 = hoy es el último día; negativo = ya venció). Fechas
+ *  'YYYY-MM-DD' parseadas en UTC: el horario de verano del navegador no corre el conteo. */
+export function daysUntilDeadline(month: string, today: string): number {
+  return Math.round((Date.parse(fundRequestDeadline(month)) - Date.parse(today)) / 86_400_000);
+}
+
+/** Con menos de estos días para la fecha fin, el desembolso ofrece pasar al mes siguiente. */
+export const SHORT_WINDOW_DAYS = 5;
+
+/**
+ * Desembolso con poco plazo (cambio B, 2026-12-04): la fecha fin no venció pero quedan menos de
+ * SHORT_WINDOW_DAYS días. Devuelve el mes que se ofrece (el siguiente al elegido, siempre
+ * seleccionable en ese momento) o null si el plazo alcanza o ya venció (U1).
+ */
+export function shortWindowNextMonth(month: string, today: string): string | null {
+  const days = daysUntilDeadline(month, today);
+  if (days < 0 || days >= SHORT_WINDOW_DAYS) return null;
+  return addMonths(monthStart(month), 1);
+}
+
 /** ¿Ya pasó la fecha fin? (el día 3 todavía cuenta). */
 export function isDeadlinePassed(month: string, today: string): boolean {
   return today > fundRequestDeadline(month);
@@ -64,18 +84,24 @@ export function laPazDate(isoTimestamp: string): string {
 }
 
 /**
- * Rango válido para la fecha de un gasto: desde el día del desembolso en adelante (la fecha "Al"
- * va desde la fecha "Del" en adelante). null si todavía no hay desembolso o la ventana para
- * registrar ya cerró (pasó la fecha fin).
+ * Rango válido para la fecha de un gasto: desde el menor entre el 1.º del mes ORIGINAL de la
+ * solicitud y el día del desembolso, sin tope (la fecha "Al" va desde la fecha "Del" en adelante).
+ * Mes original = startMonth si el desembolso pasó la solicitud de mes; si no, el mes elegido.
+ * Acepta gastos hechos antes del desembolso con dinero propio (reembolso); con un mes elegido
+ * futuro, siguen valiendo los gastos del anticipo desde el desembolso. null si todavía no hay
+ * desembolso o la ventana para registrar ya cerró (pasó la fecha fin).
  */
 export function expenseDateRange(
   disbursedAt: string | null,
   month: string,
   today: string,
+  startMonth?: string | null,
 ): { min: string } | null {
   if (!disbursedAt) return null;
   if (today > fundRequestDeadline(month)) return null;
-  return { min: laPazDate(disbursedAt) };
+  const fromMonth = monthStart(startMonth ?? month);
+  const fromDisbursement = laPazDate(disbursedAt);
+  return { min: fromMonth < fromDisbursement ? fromMonth : fromDisbursement };
 }
 
 /** 'YYYY-MM-DD' → 'DD/MM/YYYY'. */

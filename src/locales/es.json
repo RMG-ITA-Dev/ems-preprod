@@ -2084,6 +2084,38 @@
     }
   },
   "workOrders": {
+    "delete": {
+      "button": "Eliminar OT",
+      "confirmTitle": "¿Eliminar esta orden de trabajo?",
+      "confirmDescription": "Se eliminará la OT de {{code}} ({{currency}}, {{status}}). Esta acción no se puede deshacer.",
+      "willDelete": "Se elimina con la OT:",
+      "budgetLines": "{{count}} líneas de presupuesto de horas ({{hours}} h presupuestadas)",
+      "expenseBudget": "{{count}} gastos presupuestados",
+      "staffing": "{{count}} requerimientos de staffing",
+      "paymentPlan": "El plan de pagos con {{count}} cuotas",
+      "notes": "{{count}} notas del plan de pagos",
+      "keeps": "Se conservan el encargo, las horas registradas y la matriz de trabajo, que queda lista para crear la OT de nuevo.",
+      "reasonLabel": "Motivo",
+      "reasonPlaceholder": "Por ejemplo: se creó en la moneda equivocada",
+      "reasonCounter": "{{count}}/{{max}}",
+      "reasonRequired": "Escriba el motivo (máximo {{max}} caracteres).",
+      "unsavedChanges": "Guarde o descarte los cambios antes de eliminar la OT.",
+      "previewError": "No se pudo comprobar si la OT se puede eliminar. Recargue la página.",
+      "confirm": "Eliminar",
+      "success": "OT eliminada. Ya puede crearla de nuevo desde la matriz.",
+      "errors": {
+        "WO_DELETE_STATE": "Solo se puede eliminar una OT en borrador o rechazada que no tenga aprobaciones ni firmas vigentes.",
+        "WO_ENGAGEMENT_CLOSED": "No se puede eliminar: el encargo está cancelado o finalizado.",
+        "WO_HAS_FUNDS": "No se puede eliminar: la OT está en una solicitud de fondos.",
+        "WO_HAS_COLLECTIONS": "No se puede eliminar: la OT tiene cuotas facturadas o gastos facturados.",
+        "WO_DELETION_CHANGED": "La OT cambió desde que abrió la confirmación. Revise el resumen actualizado y confirme de nuevo.",
+        "WO_REASON_INVALID": "Escriba el motivo (máximo 500 caracteres).",
+        "WO_DELETE_FORBIDDEN": "No tiene permiso para eliminar esta OT.",
+        "WO_NOT_FOUND": "La OT no existe o no está disponible.",
+        "WO_PAYLOAD_INVALID": "No se pudo procesar la solicitud. Recargue la página.",
+        "generic": "No se pudo eliminar la OT. Intente de nuevo."
+      }
+    },
     "title": "Órdenes de Trabajo",
     "searchPlaceholder": "Buscar órdenes de trabajo...",
     "newWorkOrder": "Nueva Orden de Trabajo",
@@ -2631,6 +2663,11 @@
     }
   },
   "workMatrix": {
+    "createWOErrors": {
+      "alreadyExists": "El encargo ya tiene una OT. Ábrala desde la lista de órdenes de trabajo.",
+      "notAuthorized": "No tiene permiso para crear la OT de este encargo.",
+      "archived": "La matriz está archivada: no se puede crear una OT desde ella."
+    },
     "title": "Matriz de Trabajo",
     "newWorksheet": "Nueva Matriz",
     "editWorksheet": "Editar Matriz",
@@ -3112,7 +3149,11 @@
       "notesPlaceholderRequired": "Detalle el motivo (obligatorio)...",
       "notesPlaceholderOptional": "Nota opcional para el solicitante...",
       "disburseExpired": "La fecha fin de esta solicitud ({{date}}) ya venció. Elige un mes nuevo para que el solicitante tenga plazo para rendir.",
-      "newMonth": "Mes nuevo"
+      "newMonth": "Mes nuevo",
+      "disburseShortWindow_one": "Queda {{count}} día para que el solicitante rinda (fecha fin {{date}}).",
+      "disburseShortWindow_other": "Quedan {{count}} días para que el solicitante rinda (fecha fin {{date}}).",
+      "disburseShortWindowToday": "Hoy ({{date}}) es el último día para que el solicitante rinda.",
+      "disburseMoveMonth": "Pasar la solicitud a {{month}} (fecha fin {{date}}). Los gastos del mes original se siguen aceptando."
     },
     "confirmDelete": {
       "title": "¿Eliminar solicitud?",
@@ -3436,6 +3477,7 @@
       "resentToAccountingSuccess": "Gasto reenviado a Contabilidad",
       "rejectedByAccountingSuccess": "Gasto rechazado"
     },
+    "dateMinHint": "La Fecha (Del) debe ser igual o posterior al <b>{{min}}</b>.",
     "errors": {
       "workOrderRequired": "Debe seleccionar una OT",
       "dateRequired": "Debe indicar la fecha del gasto",
@@ -3445,11 +3487,14 @@
       "noInvoiceNotesRequired": "Indique qué respaldo falta antes de devolver",
       "attachmentRequired": "Adjunte el respaldo antes de reenviar",
       "notPermittedOrChanged": "No se aplicó el cambio: no tiene permiso o el gasto ya cambió de estado",
-      "dateOutOfRange": "La fecha del gasto no puede ser anterior al {{min}} (día del desembolso).",
+      "dateOutOfRange": "La fecha del gasto no puede ser anterior al {{min}}.",
       "reviewNotesRequired": "Escribe el motivo."
     },
     "window": {
-      "open": "Tienes hasta el {{date}} para registrar y enviar tus gastos.",
+      "open": "Tienes hasta el <b>{{date}}</b> para registrar y enviar tus gastos.",
+      "daysLeft_one": "Queda {{count}} día.",
+      "daysLeft_other": "Quedan {{count}} días.",
+      "lastDay": "Hoy es el último día.",
       "closed": "El plazo para registrar y enviar gastos venció el {{date}}."
     },
     "autoApproved": {

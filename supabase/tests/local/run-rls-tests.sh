@@ -581,6 +581,10 @@ assert_suite supabase/tests/rpc-1116-237-client-relations.sql 'CLIENT RELATIONS 
 # Eliminar clientes (docs/plan-eliminar-cliente-consolidado.md): matriz admin/creador, cascada de encargos en borrador,
 # cancelados y rechazados sin historial, vista previa, registro, avisos, atomicidad y ACL.
 assert_suite supabase/tests/rls-client-deletion.sql 'CLIENT DELETION: ALL CHECKS PASSED'
+# Eliminar OT (docs/plan-eliminar-ot-consolidado.md): quién (admin y gerente; no Cliente solo admin), Draft/Rejected sin
+# firmas vigentes (también tras Retirar de Aprobación), fondos, cobranza, motivo, huella, cascada con matrices conservadas,
+# registro, avisos, atomicidad, DELETE directo cerrado y la creación desde la matriz en una sola transacción.
+assert_suite supabase/tests/rls-work-order-deletion.sql 'WORK ORDER DELETION: ALL CHECKS PASSED'
 # Rechazo de clientes (docs/plan-rechazo-cliente-consolidado.md): quién rechaza, motivo, avisos y correos, protección de
 # las columnas, reenvío del creador, admin y eliminación del Rechazado.
 assert_suite supabase/tests/rls-client-rejection.sql 'CLIENT REJECTION: ALL CHECKS PASSED'

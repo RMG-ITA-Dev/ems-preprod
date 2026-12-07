@@ -30,13 +30,10 @@ describe("useWorksheetMutations — sincronización con la OT (BUG 1113-233)", (
     vi.clearAllMocks();
   });
 
-  it("alta desde la matriz: inserta la OT en Draft y después sincroniza con el wo_id devuelto", async () => {
-    const created = { wo_id: "wo-new", engagement_id: "eng-1", approval_status: "Draft" };
-    const mockSingle = vi.fn().mockResolvedValue({ data: created, error: null });
-    const mockSelect = vi.fn().mockReturnValue({ single: mockSingle });
-    const mockInsert = vi.fn().mockReturnValue({ select: mockSelect });
-    vi.mocked(supabase.from).mockReturnValue({ insert: mockInsert } as any);
-    vi.mocked(supabase.rpc).mockResolvedValue({ data: null, error: null } as any);
+  // Eliminar OT, entrega 2 (docs/plan-eliminar-ot-consolidado.md §8): el alta y la sincronización van en una sola RPC
+  // transaccional; el navegador ya no hace el INSERT. Si la sincronización falla, no queda OT.
+  it("alta desde la matriz: una sola RPC create_work_order_from_worksheet, sin INSERT desde el navegador", async () => {
+    vi.mocked(supabase.rpc).mockResolvedValue({ data: "wo-new", error: null } as any);
 
     const { result } = renderHook(() => useCreateWorkOrderFromWorksheet(), { wrapper: createWrapper() });
     result.current.mutate({
@@ -49,17 +46,30 @@ describe("useWorksheetMutations — sincronización con la OT (BUG 1113-233)", (
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
-    expect(supabase.from).toHaveBeenCalledWith("work_orders");
-    expect(mockInsert).toHaveBeenCalledWith(expect.objectContaining({ approval_status: "Draft" }));
-    expect(supabase.rpc).toHaveBeenCalledWith("sync_worksheet_to_wo_budget", {
+    expect(supabase.rpc).toHaveBeenCalledTimes(1);
+    expect(supabase.rpc).toHaveBeenCalledWith("create_work_order_from_worksheet", {
       p_worksheet_id: "ws-1",
-      p_wo_id: "wo-new",
+      p_currency: "BOB",
+      p_season_mode: "High",
+      p_tax_rate: 0.13,
     });
-    // El INSERT va antes que la RPC: la RPC lee el estado de la OT ya creada.
-    expect(mockInsert.mock.invocationCallOrder[0]).toBeLessThan(
-      vi.mocked(supabase.rpc).mock.invocationCallOrder[0],
-    );
-    expect(result.current.data).toEqual(created);
+    expect(supabase.from).not.toHaveBeenCalledWith("work_orders");
+    expect(result.current.data).toEqual({ wo_id: "wo-new", engagement_id: "eng-1" });
+  });
+
+  it.each([
+    [{ code: "23505", message: "duplicate key value violates unique constraint \"work_orders_engagement_id_key\"" }, "workMatrix.createWOErrors.alreadyExists"],
+    [{ message: "WORKSHEET_ALREADY_LINKED: la matriz ya esta enlazada a una OT" }, "workMatrix.createWOErrors.alreadyExists"],
+    [{ code: "42501", message: "NOT_AUTHORIZED" }, "workMatrix.createWOErrors.notAuthorized"],
+    [{ message: "WORKSHEET_ARCHIVED: la matriz esta archivada" }, "workMatrix.createWOErrors.archived"],
+    [{ message: "boom" }, "messages.createError"],
+  ])("alta rechazada (%o): toast con la causa", async (error, key) => {
+    vi.mocked(supabase.rpc).mockResolvedValue({ data: null, error } as any);
+    const { result } = renderHook(() => useCreateWorkOrderFromWorksheet(), { wrapper: createWrapper() });
+    result.current.mutate({ worksheetId: "ws-1", engagementId: "eng-1", currency: "USD", seasonMode: "High", taxRate: 0.13 });
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(toast.error).toHaveBeenCalledWith(key);
+    expect(toast.success).not.toHaveBeenCalled();
   });
 
   it("resync rechazado por el backend (WORK_ORDER_NOT_DRAFT): la mutación falla y no hay toast de éxito", async () => {

@@ -53,6 +53,9 @@ export interface FundRequest {
   purpose: string | null;
   /** Mes de la solicitud ('YYYY-MM-01'). Fecha fin = día 3 del mes siguiente (fundRequestCalendar). */
   expense_period_month: string;
+  /** Mes original ('YYYY-MM-01') si el desembolso pasó la solicitud de mes; null = el mes elegido.
+   *  La fecha "Del" de un gasto va desde el 1.º de este mes (fundRequestCalendar.expenseDateRange). */
+  expense_start_month: string | null;
   submitted_at: string | null;
   manager_decided_at: string | null;
   manager_notes: string | null;

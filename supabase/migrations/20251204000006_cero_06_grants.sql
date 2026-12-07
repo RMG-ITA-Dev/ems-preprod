@@ -2383,6 +2383,25 @@ GRANT EXECUTE ON FUNCTION public.delete_client(p_client_id uuid, p_expected_enga
 REVOKE ALL ON TABLE public.client_deletions FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT ON TABLE public.client_deletions TO authenticated, service_role;
 
+-- Eliminar OT (docs/plan-eliminar-ot-consolidado.md §4.7). delete_work_order y work_order_deletion_preview validan la
+-- sesion dentro; check, content y revision no tienen autorizacion propia y no se exponen. work_order_deletions: solo
+-- lectura (la RLS deja solo al admin). create_work_order_from_worksheet es INVOKER: la autorizan las politicas de alta
+-- de work_orders y sync_worksheet_to_wo_budget; nunca PUBLIC ni anon.
+REVOKE ALL ON FUNCTION public.work_order_deletion_check(p_wo_id uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.work_order_deletion_check(p_wo_id uuid) TO service_role;
+REVOKE ALL ON FUNCTION public.work_order_deletion_content(p_wo_id uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.work_order_deletion_content(p_wo_id uuid) TO service_role;
+REVOKE ALL ON FUNCTION public.work_order_deletion_revision(p_wo_id uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.work_order_deletion_revision(p_wo_id uuid) TO service_role;
+REVOKE ALL ON FUNCTION public.work_order_deletion_preview(p_wo_id uuid) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.work_order_deletion_preview(p_wo_id uuid) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.delete_work_order(p_wo_id uuid, p_reason text, p_expected_revision text) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.delete_work_order(p_wo_id uuid, p_reason text, p_expected_revision text) TO authenticated, service_role;
+REVOKE ALL ON TABLE public.work_order_deletions FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT ON TABLE public.work_order_deletions TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.create_work_order_from_worksheet(p_worksheet_id uuid, p_currency text, p_season_mode text, p_tax_rate numeric) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.create_work_order_from_worksheet(p_worksheet_id uuid, p_currency text, p_season_mode text, p_tax_rate numeric) TO authenticated, service_role;
+
 -- Rechazo de clientes (docs/plan-rechazo-cliente-consolidado.md §12). reject_client valida la sesion y client.activate
 -- dentro; nunca PUBLIC ni anon.
 REVOKE ALL ON FUNCTION public.reject_client(p_client_id uuid, p_reason text) FROM PUBLIC, anon, authenticated, service_role;

@@ -2084,6 +2084,38 @@
     }
   },
   "workOrders": {
+    "delete": {
+      "button": "Delete WO",
+      "confirmTitle": "Delete this work order?",
+      "confirmDescription": "The work order of {{code}} ({{currency}}, {{status}}) will be deleted. This action cannot be undone.",
+      "willDelete": "Deleted with the work order:",
+      "budgetLines": "{{count}} hour budget lines ({{hours}} budgeted h)",
+      "expenseBudget": "{{count}} budgeted expenses",
+      "staffing": "{{count}} staffing requirements",
+      "paymentPlan": "The payment plan with {{count}} installments",
+      "notes": "{{count}} payment plan notes",
+      "keeps": "The engagement, the logged hours and the work matrix are kept; the matrix is ready to create the work order again.",
+      "reasonLabel": "Reason",
+      "reasonPlaceholder": "For example: it was created in the wrong currency",
+      "reasonCounter": "{{count}}/{{max}}",
+      "reasonRequired": "Enter the reason (up to {{max}} characters).",
+      "unsavedChanges": "Save or discard your changes before deleting the work order.",
+      "previewError": "Could not check whether the work order can be deleted. Reload the page.",
+      "confirm": "Delete",
+      "success": "Work order deleted. You can create it again from the matrix.",
+      "errors": {
+        "WO_DELETE_STATE": "Only a draft or rejected work order without current approvals or signatures can be deleted.",
+        "WO_ENGAGEMENT_CLOSED": "Cannot delete: the engagement is cancelled or finalized.",
+        "WO_HAS_FUNDS": "Cannot delete: the work order is in a fund request.",
+        "WO_HAS_COLLECTIONS": "Cannot delete: the work order has invoiced installments or billed expenses.",
+        "WO_DELETION_CHANGED": "The work order changed since you opened the confirmation. Review the updated summary and confirm again.",
+        "WO_REASON_INVALID": "Enter the reason (up to 500 characters).",
+        "WO_DELETE_FORBIDDEN": "You do not have permission to delete this work order.",
+        "WO_NOT_FOUND": "The work order does not exist or is not available.",
+        "WO_PAYLOAD_INVALID": "The request could not be processed. Reload the page.",
+        "generic": "Could not delete the work order. Try again."
+      }
+    },
     "title": "Work Orders",
     "searchPlaceholder": "Search work orders...",
     "newWorkOrder": "New Work Order",
@@ -2631,6 +2663,11 @@
     }
   },
   "workMatrix": {
+    "createWOErrors": {
+      "alreadyExists": "The engagement already has a work order. Open it from the work orders list.",
+      "notAuthorized": "You do not have permission to create the work order for this engagement.",
+      "archived": "The matrix is archived: a work order cannot be created from it."
+    },
     "title": "Work Matrix",
     "newWorksheet": "New Worksheet",
     "editWorksheet": "Edit Worksheet",
@@ -3112,7 +3149,11 @@
       "notesPlaceholderRequired": "Detail the reason (required)...",
       "notesPlaceholderOptional": "Optional note for the requester...",
       "disburseExpired": "This request's end date ({{date}}) has passed. Choose a new month so the requester has time to report expenses.",
-      "newMonth": "New month"
+      "newMonth": "New month",
+      "disburseShortWindow_one": "{{count}} day left for the requester to report expenses (end date {{date}}).",
+      "disburseShortWindow_other": "{{count}} days left for the requester to report expenses (end date {{date}}).",
+      "disburseShortWindowToday": "Today ({{date}}) is the last day for the requester to report expenses.",
+      "disburseMoveMonth": "Move the request to {{month}} (end date {{date}}). Expenses from the original month are still accepted."
     },
     "confirmDelete": {
       "title": "Delete request?",
@@ -3436,6 +3477,7 @@
       "resentToAccountingSuccess": "Expense resent to Accounting",
       "rejectedByAccountingSuccess": "Expense rejected"
     },
+    "dateMinHint": "Date (From) must be on or after <b>{{min}}</b>.",
     "errors": {
       "workOrderRequired": "You must select a WO",
       "dateRequired": "You must provide the expense date",
@@ -3445,11 +3487,14 @@
       "noInvoiceNotesRequired": "Indicate which receipt is missing before returning",
       "attachmentRequired": "Attach the receipt before resending",
       "notPermittedOrChanged": "Change not applied: you lack permission or the expense already changed state",
-      "dateOutOfRange": "The expense date can't be before {{min}} (the disbursement day).",
+      "dateOutOfRange": "The expense date can't be before {{min}}.",
       "reviewNotesRequired": "Write the reason."
     },
     "window": {
-      "open": "You have until {{date}} to register and send your expenses.",
+      "open": "You have until <b>{{date}}</b> to register and send your expenses.",
+      "daysLeft_one": "{{count}} day left.",
+      "daysLeft_other": "{{count}} days left.",
+      "lastDay": "Today is the last day.",
       "closed": "The deadline to register and send expenses was {{date}}."
     },
     "autoApproved": {
