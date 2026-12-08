@@ -3,14 +3,13 @@ import { format } from "date-fns";
 /**
  * Nombre automático del encargo: los usuarios ya no lo escriben.
  *
- *   "<RAZÓN SOCIAL EN MAYÚSCULAS> · <abreviatura del servicio> · <fecha de corte>"
- *
- * - Cliente (funcion 1):        "BANCO X S.A. · AUD-NR · 31/12/2026" (servicio del mapa de abajo;
+ * - Cliente (funcion 1):        "<RAZÓN SOCIAL EN MAYÚSCULAS> · <abreviatura del servicio> · <fecha de corte>"
+ *                               → "BANCO X S.A. · AUD-NR · 31/12/2026" (servicio del mapa de abajo;
  *                               si no está en el mapa, la abreviatura de la práctica: "AUD")
- * - No-Cliente (funcion 0/2/3): la función va en lugar del servicio y al final una descripción
- *                               que escribe el usuario (obligatoria; sin ella todos los
- *                               administrativos se llamarían igual) →
- *                               "RUIZMIER PELAEZ S.R.L. · Administrativa · 30/09/2027 · Vacación"
+ * - No-Cliente (funcion 0/2/3): "ADM <ÁREA> <Descripción>" → "ADM GRAL Vacación", la convención que
+ *                               ya usaba la firma (2026-12-08). Cliente y fecha no aportan en
+ *                               estos (todos son de Ruizmier y cierran el 30/09); lo que los
+ *                               distingue es la descripción, que escribe el usuario.
  *
  * La fecha de corte es la fecha de cierre del encargo (dd/MM/yyyy). El año fiscal no va: lo
  * decidió el área usuaria (2026-12-08). El separador es el punto medio porque las razones sociales
@@ -23,16 +22,62 @@ import { format } from "date-fns";
 
 export const ENGAGEMENT_NAME_MAX_LENGTH = 200;
 export const ENGAGEMENT_NAME_SEPARATOR = " · ";
-/** Largo máximo de la descripción de un no-Cliente (deja lugar a la razón social en los 200). */
+/** Largo máximo de la descripción de un no-Cliente. */
 export const ENGAGEMENT_NAME_DESCRIPTION_MAX_LENGTH = 80;
 
 const FUNCION_CLIENTE = 1;
 
-const FUNCION_NAME: Record<number, string> = {
-  0: "Administrativa",
-  2: "Capacitación",
-  3: "Control de Calidad",
-};
+/**
+ * Áreas de los no-Cliente: las que ya usaban los administrativos de producción (2026-12-08). Lista
+ * fija a propósito, como el mapa de servicios: un área nueva se agrega aquí.
+ * Administrativa (0) elige entre estas; Capacitación (2) y Control de Calidad (3) tienen área fija
+ * (CAP y CC; CC lo pidió el área usuaria aunque el único de prod se llamaba "ADM RI …").
+ */
+export const ADMINISTRATIVE_AREAS = ["GRAL", "TH", "AUD", "RI", "SP"] as const;
+const FIXED_AREA_BY_FUNCION: Record<number, string> = { 2: "CAP", 3: "CC" };
+const ALL_AREAS = new Set<string>([...ADMINISTRATIVE_AREAS, ...Object.values(FIXED_AREA_BY_FUNCION)]);
+const ADMINISTRATIVE_PREFIX = "ADM";
+
+/** Área fija de la función (CAP, CC) o null si el usuario la elige (Administrativa). */
+export function fixedAdministrativeArea(funcion: number | null | undefined): string | null {
+  return funcion != null ? FIXED_AREA_BY_FUNCION[funcion] ?? null : null;
+}
+
+/** Áreas que se ofrecen para la función. */
+export function administrativeAreaOptions(funcion: number | null | undefined): string[] {
+  const fixed = fixedAdministrativeArea(funcion);
+  return fixed ? [fixed] : [...ADMINISTRATIVE_AREAS];
+}
+
+const normalizeDescription = (description: string | null | undefined) =>
+  description?.trim().replace(/\s+/g, " ").slice(0, ENGAGEMENT_NAME_DESCRIPTION_MAX_LENGTH).trim() || null;
+
+/** "ADM <ÁREA> <Descripción>"; null si falta el área o la descripción. */
+export function buildAdministrativeName({
+  area,
+  description,
+}: {
+  area: string | null | undefined;
+  description: string | null | undefined;
+}): string | null {
+  const desc = normalizeDescription(description);
+  if (!area || !desc) return null;
+  return `${ADMINISTRATIVE_PREFIX} ${area} ${desc}`;
+}
+
+/**
+ * Área y descripción de un nombre guardado de no-Cliente, para precargarlas al editar. Un nombre
+ * que no sigue "ADM <ÁREA> …" con un área conocida devuelve área null y el nombre entero como
+ * descripción, así no se pierde lo que lo distinguía.
+ */
+export function parseAdministrativeName(name: string | null | undefined): { area: string | null; description: string } {
+  const trimmed = name?.trim() ?? "";
+  const match = /^ADM\s+(\S+)\s+(.+)$/i.exec(trimmed);
+  if (match && ALL_AREAS.has(match[1].toUpperCase())) {
+    return { area: match[1].toUpperCase(), description: match[2].trim() };
+  }
+  return { area: null, description: trimmed };
+}
 
 /**
  * Abreviatura del Servicio para el nombre, decidida con el área usuaria (2026-12-08). Mapa fijo a
@@ -70,7 +115,8 @@ export interface EngagementNameParts {
   service?: { name?: string | null; code?: string | null } | null;
   practicaAbbreviation: string | null | undefined;
   closingDate: Date | null | undefined;
-  /** Texto libre al final, solo en no-Cliente (funcion 0/2/3); se ignora en Cliente. */
+  /** Solo no-Cliente (funcion 0/2/3): área (GRAL, TH, …) y descripción escrita por el usuario. */
+  area?: string | null;
   description?: string | null;
 }
 
@@ -78,35 +124,17 @@ export function isClienteFuncion(funcion: number | null | undefined): boolean {
   return funcion === FUNCION_CLIENTE;
 }
 
-/**
- * La descripción de un nombre guardado de no-Cliente, para precargarla al editar: lo que sigue a
- * "RAZÓN SOCIAL · función · fecha · ". Un nombre viejo que no sigue el formato ("ADM GRAL
- * Vacación") se devuelve entero, así no se pierde lo que lo distinguía.
- */
-export function extractEngagementNameDescription(name: string | null | undefined): string {
-  if (!name) return "";
-  const parts = name.split(ENGAGEMENT_NAME_SEPARATOR);
-  // Se busca el par "función · fecha" en vez de descartar siempre las 3 primeras partes: la razón
-  // social puede traer " · " (ClientForm no lo impide) y correría el corte.
-  const functionNames = new Set(Object.values(FUNCION_NAME));
-  for (let i = 1; i + 2 < parts.length; i++) {
-    if (functionNames.has(parts[i]) && /^\d{2}\/\d{2}\/\d{4}$/.test(parts[i + 1])) {
-      return parts.slice(i + 2).join(ENGAGEMENT_NAME_SEPARATOR).trim();
-    }
-  }
-  return name.trim();
-}
-
 export interface EngagementNameSegments {
   /** Razón social en mayúsculas, ya recortada si hace falta para no pasar del máximo. */
   client: string;
-  /** Lo que sigue a la razón social, en orden: servicio o función, fecha de corte y, en no-Cliente, la descripción. */
+  /** Lo que sigue a la razón social, en orden: servicio y fecha de corte. */
   details: string[];
 }
 
 /**
  * Cada parte por separado, null la que todavía falta. La pantalla la usa para armar el nombre
  * a medida que se llena el formulario (las partes que faltan se muestran con su etiqueta).
+ * Cliente: razón social, servicio y fecha. No-Cliente: área y descripción.
  */
 export function buildEngagementNamePreview({
   clientName,
@@ -114,38 +142,39 @@ export function buildEngagementNamePreview({
   service,
   practicaAbbreviation,
   closingDate,
+  area,
   description,
 }: EngagementNameParts): {
   client: string | null;
   service: string | null;
   closingDate: string | null;
-  /** undefined = no aplica (Cliente); null = falta (no-Cliente sin descripción). */
-  description: string | null | undefined;
+  area: string | null;
+  description: string | null;
 } {
   const client = clientName?.trim().replace(/\s+/g, " ").toLocaleUpperCase("es") || null;
   const serviceLabel =
-    funcion == null
-      ? null
-      : funcion === FUNCION_CLIENTE
-        ? serviceAbbreviation(service) ?? (practicaAbbreviation?.trim() || null)
-        : FUNCION_NAME[funcion] ?? null;
+    funcion === FUNCION_CLIENTE ? serviceAbbreviation(service) ?? (practicaAbbreviation?.trim() || null) : null;
   const closing =
     closingDate && !Number.isNaN(closingDate.getTime()) ? format(closingDate, "dd/MM/yyyy") : null;
-  const descriptionLabel = isClienteFuncion(funcion) || funcion == null
-    ? undefined
-    : description?.trim().replace(/\s+/g, " ").slice(0, ENGAGEMENT_NAME_DESCRIPTION_MAX_LENGTH).trim() || null;
-  return { client, service: serviceLabel, closingDate: closing, description: descriptionLabel };
+  return {
+    client,
+    service: serviceLabel,
+    closingDate: closing,
+    area: fixedAdministrativeArea(funcion) ?? (area || null),
+    description: normalizeDescription(description),
+  };
 }
 
 /**
- * El nombre por partes. La pantalla las usa por separado: recorta solo la razón social cuando no
- * entra y pinta el separador en negrita. Null si falta un dato.
+ * El nombre de Cliente por partes. La pantalla las usa por separado: recorta solo la razón social
+ * cuando no entra y pinta el separador en negrita. Null si falta un dato o si no es Cliente.
  */
 export function buildEngagementNameSegments(parts: EngagementNameParts): EngagementNameSegments | null {
-  const { client, service: serviceLabel, closingDate, description } = buildEngagementNamePreview(parts);
-  if (!client || !serviceLabel || !closingDate || description === null) return null;
+  if (!isClienteFuncion(parts.funcion)) return null;
+  const { client, service: serviceLabel, closingDate } = buildEngagementNamePreview(parts);
+  if (!client || !serviceLabel || !closingDate) return null;
 
-  const details = description ? [serviceLabel, closingDate, description] : [serviceLabel, closingDate];
+  const details = [serviceLabel, closingDate];
   // Una razón social muy larga se corta para que práctica y fecha nunca se pierdan.
   const suffixLength = details.reduce((total, part) => total + ENGAGEMENT_NAME_SEPARATOR.length + part.length, 0);
   const maxClientLength = ENGAGEMENT_NAME_MAX_LENGTH - suffixLength;
@@ -158,6 +187,11 @@ export function joinEngagementNameSegments({ client, details }: EngagementNameSe
 
 /** Devuelve null mientras falte alguno de los datos que componen el nombre. */
 export function buildEngagementName(parts: EngagementNameParts): string | null {
+  if (parts.funcion == null) return null;
+  if (!isClienteFuncion(parts.funcion)) {
+    const { area, description } = buildEngagementNamePreview(parts);
+    return buildAdministrativeName({ area, description });
+  }
   const segments = buildEngagementNameSegments(parts);
   return segments ? joinEngagementNameSegments(segments) : null;
 }

@@ -643,7 +643,10 @@ describe("0625-148 — role-based service restriction", () => {
     // 1110-220 plan_v3 (N18): los no-Cliente se crean solo desde Encargos Administrativos.
     render(<EngagementForm administrativeMode />);
 
-    // No-Cliente: el nombre es automático pero lleva una descripción escrita a mano al final.
+    // No-Cliente: el nombre es "ADM <ÁREA> <Descripción>"; el área se elige y la descripción se escribe.
+    await user.click(screen.getByLabelText(/engagement\.nameArea/));
+    await waitFor(() => screen.getByRole("option", { name: /^GRAL/ }));
+    await user.click(screen.getByRole("option", { name: /^GRAL/ }));
     await user.type(screen.getByLabelText(/engagement\.nameDescription/), "Vacación");
 
     const partnerSelect = screen.getByLabelText(/engagement\.partner/);
@@ -699,15 +702,43 @@ describe("0625-148 — role-based service restriction", () => {
       expect(screen.getByText("engagement.createAnother")).toBeInTheDocument();
     });
     expect(screen.queryByText("engagement.goToWorkMatrix")).not.toBeInTheDocument();
-    expect(mockCreateMutateAsync.mock.calls[0][0].engagement_name).toMatch(
-      /^RUIZMIER PELAEZ S\.R\.L\. · Administrativa · \d{2}\/\d{2}\/\d{4} · Vacación$/,
-    );
+    expect(mockCreateMutateAsync.mock.calls[0][0].engagement_name).toBe("ADM GRAL Vacación");
 
     // 0722-160 (review fix, Codex): el resumen resolvia el cliente contra clientOptions, que
     // nunca contiene a los clientes internos — vienen del RPC list_administrative_internal_clients.
     // Para hr_manager/hr_analyst (engagement.create sin client.read) clientOptions ademas viene
     // vacio, asi que el modal mostraba el cliente en blanco pese a haberse guardado bien.
     expect(screen.getByTestId("created-client-name")).toHaveTextContent("Ruizmier Pelaez S.R.L.");
+  }, 15000);
+
+  // Nombre ADM: el área elegida en Administrativa no se arrastra al cambiar de función. Capacitación
+  // fija CAP; al volver a Administrativa el área queda vacía para elegirla de nuevo.
+  it("resets the ADM area when the función changes", async () => {
+    vi.mocked(useUserRole).mockReturnValue({ isAdmin: true, isLoading: false } as any);
+    const user = userEvent.setup();
+    render(<EngagementForm administrativeMode />);
+
+    await user.click(screen.getByLabelText(/engagement\.nameArea/));
+    await waitFor(() => screen.getByRole("option", { name: /^GRAL/ }));
+    await user.click(screen.getByRole("option", { name: /^GRAL/ }));
+    await user.type(screen.getByLabelText(/engagement\.nameDescription/), "Vacación");
+    await waitFor(() => expect(screen.getByTestId("engagement-name-display")).toHaveTextContent("ADM GRAL Vacación"));
+
+    await user.click(screen.getByLabelText(/engagement\.funcion/));
+    await user.click(await screen.findByRole("option", { name: "engagement.funcion_cap" }));
+    await waitFor(() => expect(screen.getByTestId("engagement-name-display")).toHaveTextContent("ADM CAP Vacación"));
+    expect(screen.getByLabelText(/engagement\.nameArea/)).toBeDisabled();
+
+    await user.click(screen.getByLabelText(/engagement\.funcion/));
+    await user.click(await screen.findByRole("option", { name: "engagement.funcion_adm" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("engagement-name-display")).toHaveTextContent(/^ADM engagement\.namePartArea Vacación$/),
+    );
+    expect(screen.getByLabelText(/engagement\.nameDescription/)).toHaveValue("Vacación");
+
+    await user.click(screen.getByLabelText(/engagement\.nameArea/));
+    await user.click(await screen.findByRole("option", { name: /^TH/ }));
+    await waitFor(() => expect(screen.getByTestId("engagement-name-display")).toHaveTextContent("ADM TH Vacación"));
   }, 15000);
 
   // 1110-220 plan_v3 (N18): desde Encargos el alta es SIEMPRE Cliente, también para admin (el cruce
@@ -817,8 +848,8 @@ describe("0722-160 — clientes internos filtrados por sociedad en EDICION", () 
     vi.mocked(useCurrentStaff).mockReturnValue({ staffRecord: completeStaffRecord } as any);
   });
 
-  // Nombre automático: un administrativo viejo con nombre escrito a mano no se reescribe al abrirlo;
-  // ese nombre entero queda como descripción, y cambiarla arma el nombre nuevo con ella al final.
+  // Nombre automático: un administrativo viejo fuera de formato no se reescribe al abrirlo; ese nombre
+  // entero queda como descripción, y al cambiarla el nombre pasa a "ADM <ÁREA> <Descripción>".
   it("administrativo viejo: conserva el nombre al abrir y precarga la descripción con él", async () => {
     const user = userEvent.setup();
     render(<EngagementForm engagement={mockEngagementAdministrative} />);
@@ -830,10 +861,8 @@ describe("0722-160 — clientes internos filtrados por sociedad en EDICION", () 
     await user.clear(description);
     await user.type(description, "Feriado");
     await waitFor(() =>
-      // El fixture no trae fecha de cierre: esa parte se ve con su etiqueta (vista parcial).
-      expect(screen.getByTestId("engagement-name-display")).toHaveTextContent(
-        /^RUIZMIER JAUREGUI S\.R\.L\. · Administrativa · .+ · Feriado$/,
-      ),
+      // Sin área reconocible en el nombre viejo: el área se ve con su etiqueta hasta que se elige.
+      expect(screen.getByTestId("engagement-name-display")).toHaveTextContent(/^ADM engagement\.namePartArea Feriado$/),
     );
   });
 

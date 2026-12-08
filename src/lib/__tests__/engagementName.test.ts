@@ -1,9 +1,10 @@
 import { describe, it, expect } from "vitest";
 import {
+  administrativeAreaOptions,
   buildEngagementName,
   buildEngagementNamePreview,
   buildEngagementNameSegments,
-  extractEngagementNameDescription,
+  parseAdministrativeName,
   joinEngagementNameSegments,
   ENGAGEMENT_NAME_MAX_LENGTH,
 } from "../engagementName";
@@ -49,60 +50,61 @@ describe("buildEngagementName", () => {
     expect(buildEngagementName({ ...base, service })).toBe("BANCO X S.A. · AUD · 31/12/2026");
   });
 
-  it("no-Cliente ignora el servicio: va la función", () => {
-    expect(
-      buildEngagementName({ ...base, funcion: 2, service: { name: "Audit Engagements Regulados Nuevos" }, description: "Cursos" })
-    ).toBe(
-      "BANCO X S.A. · Capacitación · 31/12/2026 · Cursos"
-    );
-  });
-
   it("pasa a mayúsculas con tildes y eñes", () => {
     expect(
       buildEngagementName({ ...base, clientName: "Compañía Andina de Energía", closingDate: new Date(2027, 2, 31) })
     ).toBe("COMPAÑÍA ANDINA DE ENERGÍA · AUD · 31/03/2027");
   });
 
+  // No-Cliente: "ADM <ÁREA> <Descripción>" (convención de la firma, 2026-12-08).
   const adm = { clientName: "Ruizmier Pelaez S.R.L.", practicaAbbreviation: "FIR", closingDate: new Date(2027, 8, 30) };
 
-  it.each([
-    [0, "RUIZMIER PELAEZ S.R.L. · Administrativa · 30/09/2027 · Vacación"],
-    [2, "RUIZMIER PELAEZ S.R.L. · Capacitación · 30/09/2027 · Vacación"],
-    [3, "RUIZMIER PELAEZ S.R.L. · Control de Calidad · 30/09/2027 · Vacación"],
-  ])("no-Cliente (funcion %i): función en lugar del servicio y la descripción al final", (funcion, expected) => {
-    expect(buildEngagementName({ ...adm, funcion, description: "  Vacación " })).toBe(expected);
+  it("Administrativa: ADM + área elegida + descripción; cliente y fecha no van", () => {
+    expect(buildEngagementName({ ...adm, funcion: 0, area: "GRAL", description: "  Vacación " })).toBe("ADM GRAL Vacación");
+    expect(buildEngagementName({ ...adm, funcion: 0, area: "TH", description: "Onboarding" })).toBe("ADM TH Onboarding");
   });
 
   it.each([
-    ["sin descripción", undefined],
-    ["descripción en blanco", "   "],
-  ])("no-Cliente %s: no hay nombre (todos los administrativos se llamarían igual)", (_label, description) => {
-    expect(buildEngagementName({ ...adm, funcion: 0, description })).toBeNull();
+    [2, "ADM CAP Cursos MGI"],
+    [3, "ADM CC Cursos MGI"],
+  ])("funcion %i: área fija, aunque venga otra elegida", (funcion, expected) => {
+    expect(buildEngagementName({ ...adm, funcion, area: "GRAL", description: "Cursos MGI" })).toBe(expected);
   });
 
-  it("Cliente ignora la descripción", () => {
-    expect(buildEngagementName({ ...base, description: "algo" })).toBe("BANCO X S.A. · AUD · 31/12/2026");
+  it.each([
+    ["sin descripción", { area: "GRAL", description: undefined }],
+    ["descripción en blanco", { area: "GRAL", description: "   " }],
+    ["Administrativa sin área", { area: "", description: "Vacación" }],
+  ])("no-Cliente %s: no hay nombre", (_label, extra) => {
+    expect(buildEngagementName({ ...adm, funcion: 0, ...extra })).toBeNull();
+  });
+
+  it("Cliente ignora área y descripción", () => {
+    expect(buildEngagementName({ ...base, area: "GRAL", description: "algo" })).toBe("BANCO X S.A. · AUD · 31/12/2026");
   });
 
   it("la descripción se corta a 80 caracteres", () => {
-    const name = buildEngagementName({ ...adm, funcion: 0, description: "x".repeat(120) })!;
-    expect(name.endsWith(` · ${"x".repeat(80)}`)).toBe(true);
+    expect(buildEngagementName({ ...adm, funcion: 0, area: "GRAL", description: "x".repeat(120) })).toBe(
+      `ADM GRAL ${"x".repeat(80)}`
+    );
+  });
+
+  it("áreas por función: Administrativa elige; Capacitación y Control de Calidad, fija", () => {
+    expect(administrativeAreaOptions(0)).toEqual(["GRAL", "TH", "AUD", "RI", "SP"]);
+    expect(administrativeAreaOptions(2)).toEqual(["CAP"]);
+    expect(administrativeAreaOptions(3)).toEqual(["CC"]);
   });
 
   it.each([
-    ["nombre con formato", "RUIZMIER PELAEZ S.R.L. · Administrativa · 30/09/2027 · Vacación", "Vacación"],
-    ["nombre viejo a mano: se devuelve entero", "ADM GRAL Vacación", "ADM GRAL Vacación"],
-    ["Cliente sin descripción", "BANCO X · AUD · 31/12/2026", "BANCO X · AUD · 31/12/2026"],
-    ["vacío", "", ""],
-    // Review greptile: la razón social puede traer " · "; se corta en el par función · fecha.
-    [
-      "razón social con ' · '",
-      "EMPRESA · BOLIVIA · Administrativa · 31/12/2026 · Vacación",
-      "Vacación",
-    ],
-    ["descripción con ' · '", "RUIZMIER · Capacitación · 30/09/2027 · Cursos · MGI", "Cursos · MGI"],
-  ])("extractEngagementNameDescription: %s", (_label, name, expected) => {
-    expect(extractEngagementNameDescription(name)).toBe(expected);
+    ["formato de la firma", "ADM GRAL Vacación", { area: "GRAL", description: "Vacación" }],
+    ["área en minúsculas", "adm th Onboarding", { area: "TH", description: "Onboarding" }],
+    ["con guion tras el área", "ADM TH - Bienestar en movimiento", { area: "TH", description: "- Bienestar en movimiento" }],
+    ["RI viejo de Control de Calidad", "ADM RI Revisión de Documentos", { area: "RI", description: "Revisión de Documentos" }],
+    ["área desconocida: entero como descripción", "ADM XYZ Algo", { area: null, description: "ADM XYZ Algo" }],
+    ["nombre fuera de formato", "Administrativa Jauregui", { area: null, description: "Administrativa Jauregui" }],
+    ["vacío", "", { area: null, description: "" }],
+  ])("parseAdministrativeName: %s", (_label, name, expected) => {
+    expect(parseAdministrativeName(name)).toEqual(expected);
   });
 
   it("normaliza espacios de la razón social", () => {
@@ -129,7 +131,13 @@ describe("buildEngagementName", () => {
 
   it("vista parcial: cada parte aparece apenas tiene su dato, null la que falta", () => {
     const empty = { clientName: null, funcion: null, service: null, practicaAbbreviation: null, closingDate: null };
-    expect(buildEngagementNamePreview(empty)).toEqual({ client: null, service: null, closingDate: null, description: undefined });
+    expect(buildEngagementNamePreview(empty)).toEqual({
+      client: null,
+      service: null,
+      closingDate: null,
+      area: null,
+      description: null,
+    });
     expect(buildEngagementNamePreview({ ...empty, clientName: "Banco X" })).toMatchObject({
       client: "BANCO X",
       service: null,
@@ -137,15 +145,19 @@ describe("buildEngagementName", () => {
     });
     expect(
       buildEngagementNamePreview({ ...empty, clientName: "Banco X", funcion: 1, service: { name: "Audit Engagements Regulados Nuevos" } })
-    ).toEqual({ client: "BANCO X", service: "AUD-RN", closingDate: null, description: undefined });
+    ).toMatchObject({ client: "BANCO X", service: "AUD-RN", closingDate: null });
     expect(buildEngagementNamePreview({ ...empty, closingDate: dec31 })).toMatchObject({
       client: null,
       service: null,
       closingDate: "31/12/2026",
     });
-    // No-Cliente: la descripción es una parte más (null mientras falta).
-    expect(buildEngagementNamePreview({ ...empty, funcion: 0 })).toMatchObject({ service: "Administrativa", description: null });
-    expect(buildEngagementNamePreview({ ...empty, funcion: 0, description: "Feriado" })).toMatchObject({ description: "Feriado" });
+    // No-Cliente: área y descripción (null mientras faltan); el área fija aparece sola.
+    expect(buildEngagementNamePreview({ ...empty, funcion: 0 })).toMatchObject({ area: null, description: null });
+    expect(buildEngagementNamePreview({ ...empty, funcion: 2 })).toMatchObject({ area: "CAP", description: null });
+    expect(buildEngagementNamePreview({ ...empty, funcion: 0, area: "TH", description: "Feriado" })).toMatchObject({
+      area: "TH",
+      description: "Feriado",
+    });
   });
 
   it("segmentos: la razón social aparte de los detalles, para recortar solo la primera en pantalla", () => {

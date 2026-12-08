@@ -100,10 +100,12 @@ import {
   buildEngagementNamePreview,
   buildEngagementNameSegments,
   ENGAGEMENT_NAME_DESCRIPTION_MAX_LENGTH,
+  administrativeAreaOptions,
+  buildEngagementName,
+  fixedAdministrativeArea,
   ENGAGEMENT_NAME_MAX_LENGTH,
   ENGAGEMENT_NAME_SEPARATOR,
-  joinEngagementNameSegments,
-  extractEngagementNameDescription,
+  parseAdministrativeName,
 } from "@/lib/engagementName";
 import { clientNameWithSeq } from "@/lib/clientLabels";
 import { ClientHomonymTag } from "@/components/clients/ClientHomonymTag";
@@ -236,6 +238,9 @@ const formSchema = z.object({
   // de 80 caracteres precargado aquí bloquearía el guardado aunque no se toque; el input limita lo
   // que se teclea y buildEngagementName corta a 80 lo que entra al nombre.
   name_description: z.string().optional(),
+  // Solo Administrativa (funcion 0): área del nombre "ADM <ÁREA> <Descripción>" (GRAL, TH, …).
+  // Capacitación y Control de Calidad tienen área fija (CAP, CC). Tampoco viaja al backend.
+  name_area: z.string().optional(),
   anio_fiscal: z.number().int().min(2020).max(2100, "Invalid fiscal year").optional(),
   oficina:     z.number().int().min(0).max(2,   "Invalid office").optional(),
   practica:    z.number().int().min(0).max(9,   "Invalid practice").optional(),
@@ -696,6 +701,7 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
     defaultValues: {
       engagement_name: "",
       name_description: "",
+      name_area: "",
       anio_fiscal: suggestFiscalYear(),
       oficina: undefined,
       practica: undefined,
@@ -1057,9 +1063,13 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
       const closingDateOption = storedClosing ? (closingInWindow ? storedClosing : "Otro") : undefined;
       form.reset({
         engagement_name: engagement.engagement_name,
-        // Solo no-Cliente: en Cliente no hay descripción (el campo no se muestra).
+        // Solo no-Cliente: área y descripción salen del nombre guardado ("ADM TH Onboarding").
+        // En Cliente quedan vacías (no se muestran ni se validan).
         name_description: engagement.funcion != null && engagement.funcion !== FUNCION_CLIENTE
-          ? extractEngagementNameDescription(engagement.engagement_name)
+          ? parseAdministrativeName(engagement.engagement_name).description
+          : "",
+        name_area: engagement.funcion != null && engagement.funcion !== FUNCION_CLIENTE
+          ? parseAdministrativeName(engagement.engagement_name).area ?? ""
           : "",
         anio_fiscal: engagement.anio_fiscal ?? undefined,
         oficina:     engagement.oficina     ?? undefined,
@@ -1172,7 +1182,7 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
   // El usuario ya no lo escribe. En edición se conserva el nombre guardado mientras no cambien el
   // cliente, el servicio ni la fecha de cierre (práctica y función son inmutables tras el alta):
   // abrir un encargo viejo no lo reescribe, pero cambiarle cualquiera de esos datos sí lo regenera.
-  const [wNamePractica, wNameTaxonomyId, wNameDescription] = form.watch(["practica", "taxonomy_id", "name_description"]);
+  const [wNamePractica, wNameTaxonomyId, wNameDescription, wNameArea] = form.watch(["practica", "taxonomy_id", "name_description", "name_area"]);
   const resolvedClosingDateKey = resolvedClosingDate ? format(resolvedClosingDate, "yyyy-MM-dd") : null;
   const engagementNameParts = useMemo(() => {
     const client =
@@ -1188,25 +1198,43 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
       service: servicio,
       practicaAbbreviation: practica?.abbreviation?.trim() || practica?.name,
       closingDate: resolvedClosingDateKey ? parseDateLocal(resolvedClosingDateKey) : null,
+      area: wNameArea,
       description: wNameDescription,
     };
-  }, [clients, administrativeInternalClients, allServices, allTaxonomies, selectedClientId, selectedFuncion, wNamePractica, wNameTaxonomyId, resolvedClosingDateKey, wNameDescription]);
+  }, [clients, administrativeInternalClients, allServices, allTaxonomies, selectedClientId, selectedFuncion, wNamePractica, wNameTaxonomyId, resolvedClosingDateKey, wNameDescription, wNameArea]);
   const generatedNameSegments = useMemo(() => buildEngagementNameSegments(engagementNameParts), [engagementNameParts]);
   // Vista parcial: cada parte aparece apenas se elige su dato; la que falta se muestra con su
   // etiqueta atenuada. Solo pantalla: el valor del formulario es el nombre completo o vacío.
   const engagementNamePreview = useMemo(() => buildEngagementNamePreview(engagementNameParts), [engagementNameParts]);
-  const generatedEngagementName = generatedNameSegments
-    ? joinEngagementNameSegments(generatedNameSegments)
-    : null;
+  const generatedEngagementName = useMemo(() => buildEngagementName(engagementNameParts), [engagementNameParts]);
+  const fixedNameArea = fixedAdministrativeArea(selectedFuncion);
+  // Al cambiar la función en el alta, el área elegida antes deja de valer si la nueva función la
+  // fija (Capacitación → CAP, Control de Calidad → CC) o no la ofrece: se limpia y se vuelve a
+  // elegir. La descripción se conserva.
+  useEffect(() => {
+    if (isEdit) return;
+    const area = form.getValues("name_area");
+    if (area && (fixedNameArea != null || !administrativeAreaOptions(selectedFuncion).includes(area))) {
+      form.setValue("name_area", "", { shouldDirty: false, shouldValidate: false });
+    }
+  }, [isEdit, selectedFuncion, fixedNameArea, form]);
+  const savedAdministrativeName = useMemo(
+    () => parseAdministrativeName(engagement?.engagement_name),
+    [engagement?.engagement_name],
+  );
+  // En edición, el nombre guardado se conserva mientras no cambie lo que lo compone.
+  // Cliente: cliente, servicio y fecha de cierre. No-Cliente: solo lo que escribe o elige el
+  // usuario (descripción y, en Administrativa, el área); el área fija no cuenta, así un
+  // "ADM RI …" viejo de Control de Calidad no pasa solo a "ADM CC …" al abrirlo.
   const nameInputsMatchSaved =
     isEdit &&
     !!engagement &&
-    selectedClientId === engagement.client_id &&
-    (wNameTaxonomyId && wNameTaxonomyId !== NO_APLICA_VALUE ? wNameTaxonomyId : null) === (engagement.taxonomy_id || null) &&
-    resolvedClosingDateKey === (engagement.fecha_cierre?.slice(0, 10) ?? null) &&
-    // No-Cliente: la descripción también regenera el nombre (en Cliente no se usa).
-    (!isAdministrativeFunction ||
-      (wNameDescription ?? "").trim() === extractEngagementNameDescription(engagement.engagement_name));
+    (isAdministrativeFunction
+      ? (wNameDescription ?? "").trim() === savedAdministrativeName.description &&
+        (fixedNameArea != null || (wNameArea || null) === savedAdministrativeName.area)
+      : selectedClientId === engagement.client_id &&
+        (wNameTaxonomyId && wNameTaxonomyId !== NO_APLICA_VALUE ? wNameTaxonomyId : null) === (engagement.taxonomy_id || null) &&
+        resolvedClosingDateKey === (engagement.fecha_cierre?.slice(0, 10) ?? null));
   useEffect(() => {
     if (!engagementLoaded || readOnly) return;
     const next = nameInputsMatchSaved
@@ -1392,7 +1420,15 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
       if (missingCodeField) { focusFirstInvalidField(); return; }
     }
 
-    if (isAdministrativeFunction && !data.name_description?.trim()) {
+    // Área y descripción se exigen solo si el nombre se va a regenerar: un administrativo viejo fuera
+    // de formato ("Old Client Engagement") que se guarda sin tocar su nombre no se bloquea.
+    if (isAdministrativeFunction && !nameInputsMatchSaved && !fixedNameArea && !data.name_area) {
+      form.setError("name_area", { message: t("engagement.nameAreaRequired") });
+      focusFirstInvalidField();
+      return;
+    }
+
+    if (isAdministrativeFunction && !nameInputsMatchSaved && !data.name_description?.trim()) {
       form.setError("name_description", { message: t("engagement.nameDescriptionRequired") });
       focusFirstInvalidField();
       return;
@@ -1849,6 +1885,7 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
     form.reset({
       engagement_name: "",
       name_description: "",
+      name_area: "",
       anio_fiscal: suggestFiscalYear(),
       oficina: canChooseProfileScopeFreely ? undefined : derivedOficina,
       practica: canChooseProfileScopeFreely ? undefined : derivedPractica,
@@ -2290,6 +2327,23 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
                         {field.value && field.value !== generatedEngagementName ? (
                           // Nombre guardado que no sigue el formato (encargo viejo sin cambios).
                           <span className="truncate">{field.value}</span>
+                        ) : isAdministrativeFunction ? (
+                          // No-Cliente: "ADM <ÁREA> <Descripción>"; la descripción se recorta si no entra.
+                          <>
+                            <span className="shrink-0 whitespace-pre">
+                              {"ADM "}
+                              <span className={cn(!engagementNamePreview.area && "italic text-muted-foreground")}>
+                                {engagementNamePreview.area ?? t("engagement.namePartArea")}
+                              </span>
+                              {" "}
+                            </span>
+                            <span
+                              className={cn("min-w-0 truncate", !engagementNamePreview.description && "italic text-muted-foreground")}
+                              data-testid="engagement-name-description"
+                            >
+                              {engagementNamePreview.description ?? t("engagement.namePartDescription")}
+                            </span>
+                          </>
                         ) : (
                           <>
                             <span
@@ -2310,15 +2364,6 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
                                 </span>
                               ))}
                             </span>
-                            {/* Solo no-Cliente: la descripción también se recorta ("…") si no entra. */}
-                            {engagementNamePreview.description !== undefined && (
-                              <span className="min-w-0 truncate whitespace-pre" data-testid="engagement-name-description">
-                                <strong className="font-bold">{ENGAGEMENT_NAME_SEPARATOR}</strong>
-                                <span className={cn(!engagementNamePreview.description && "italic text-muted-foreground")}>
-                                  {engagementNamePreview.description ?? t("engagement.namePartDescription")}
-                                </span>
-                              </span>
-                            )}
                           </>
                         )}
                       </div>
@@ -2330,29 +2375,6 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
                   )}
                 />
 
-                {/* Solo no-Cliente: lo que distingue a cada administrativo ("Vacación", "Feriado"…),
-                    va al final del nombre automático. */}
-                {isAdministrativeFunction && (
-                  <FormField
-                    control={form.control}
-                    name="name_description"
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t("engagement.nameDescription")} <span className="text-destructive">*</span></FormLabel>
-                        <FormControl>
-                          <Input
-                            placeholder={t("engagement.nameDescriptionPlaceholder")}
-                            maxLength={ENGAGEMENT_NAME_DESCRIPTION_MAX_LENGTH}
-                            disabled={readOnly}
-                            {...field}
-                            value={field.value ?? ""}
-                          />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                )}
                 </div>
 
                 {showContractSection && (
@@ -2713,6 +2735,64 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
                     <FormMessage />
                   </FormItem>
                 )} />
+
+                {/* Solo no-Cliente: área + descripción del nombre "ADM <ÁREA> <Descripción>". La
+                    descripción es lo que distingue a cada administrativo ("Vacación", "Feriado"…). Van después
+                    de Función porque dependen de ella (Capacitación y Control de Calidad fijan el área). */}
+                {isAdministrativeFunction && (
+                  <div className="col-span-full grid grid-cols-1 sm:grid-cols-[12rem_minmax(0,1fr)] gap-4">
+                  <FormField
+                    control={form.control}
+                    name="name_area"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{t("engagement.nameArea")} <span className="text-destructive">*</span></FormLabel>
+                        <Select
+                          // Remonta al cambiar la función: la lista de áreas cambia (5 o 1 fija) y
+                          // Radix no debe arrastrar el valor anterior. Ignora el "" espurio de Radix.
+                          key={selectedFuncion ?? "none"}
+                          value={fixedNameArea ?? (field.value || undefined)}
+                          onValueChange={(v) => { if (v !== "") field.onChange(v); }}
+                          disabled={readOnly || fixedNameArea != null}
+                        >
+                          <FormControl>
+                            <SelectTrigger className="[&_svg]:text-info [&_svg]:opacity-100">
+                              <SelectValue placeholder={t("engagement.namePartArea")} />
+                            </SelectTrigger>
+                          </FormControl>
+                          <SelectContent>
+                            {administrativeAreaOptions(selectedFuncion).map((area) => (
+                              <SelectItem key={area} value={area}>
+                                {area} - {t(`engagement.nameAreas.${area}`)}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  <FormField
+                    control={form.control}
+                    name="name_description"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{t("engagement.nameDescription")} <span className="text-destructive">*</span></FormLabel>
+                        <FormControl>
+                          <Input
+                            placeholder={t("engagement.nameDescriptionPlaceholder")}
+                            maxLength={ENGAGEMENT_NAME_DESCRIPTION_MAX_LENGTH}
+                            disabled={readOnly}
+                            {...field}
+                            value={field.value ?? ""}
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  </div>
+                )}
               </div>
               </div>
             </div>
