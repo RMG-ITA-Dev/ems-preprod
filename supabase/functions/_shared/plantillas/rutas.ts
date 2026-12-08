@@ -171,11 +171,11 @@ export function rutaDeBloqueResumen(bloque: string, items: unknown[] = []): stri
         ? "/timesheet"
         : "/fund-requests";
     case "fund_deadlines":
-      if (primero.kind === "manager") return "/fund-requests/approvals";
+      if (primero.kind === "manager") return "/fund-requests/approvals?tab=expenses";
       if (primero.kind === "review") return "/fund-requests/disbursements?tab=expenses_review";
       return "/fund-requests";
     case "expenses_to_approve":
-      return "/fund-requests/approvals";
+      return "/fund-requests/approvals?tab=expenses";
     case "expenses_approved_by_manager":
       return "/fund-requests/disbursements?tab=expenses_review";
     case "installments":

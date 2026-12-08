@@ -2903,6 +2903,7 @@
           "status_changed": "Installment {{installment_number}} changed status",
           "due_this_week": "Installments due this week",
           "confirmation_pending": "Installment {{installment_number}} of {{engagement_code}}: confirmation with the client is still pending",
+          "confirmation_pending_confirmed": "Installment {{installment_number}} of {{engagement_code}}: confirmed with the client, billing is due soon",
           "billing_late": "Installment {{installment_number}} of {{engagement_code}}: billing overdue",
           "rescheduled": "Installment {{installment_number}} of {{engagement_code}} was rescheduled to {{new_date}}",
           "confirmed": "Installment {{installment_number}} of {{engagement_code}} was confirmed",
@@ -3045,6 +3046,14 @@
     },
     "missingHours": "{{hours}} h missing",
     "moreItems": "+{{count}} more",
+    "roles": {
+      "partner": "Partner",
+      "manager": "General Manager",
+      "sqr": "SQR",
+      "encargado": "Engagement Lead",
+      "specialist_it": "ITA Specialist Manager",
+      "specialist_tax": "TAX Specialist Manager"
+    },
     "genericEvent": "System update",
     "markAllRead": "Mark all as read",
     "modules": {

@@ -482,6 +482,10 @@ run supabase/migrations/20261125121050_1125-242_dash_hours_tracking_overview.sql
 
 # notif (bugs/notif-ot/plan_v2.md): reestructuracion de avisos y correos (copias, catalogo de 23 tipos con correo, resumen diario,
 # cuotas, fondos). Va despues de todas las migraciones que redefinen funciones de notificaciones. Tambien dos veces: idempotencia.
+# Una base con libro de migraciones ya tenia registrados el seed y el 03_disparadores ANTES de sus ediciones en sitio: no trae el helper
+# `notif_engagement_managers_all` (nace en esta migracion, con los privilegios por defecto de Supabase: review R3/M1) ni el tipo `client.rejected`
+# (M2). Se simulan quitandolos antes de aplicar la migracion; rpc-notif-reestructuracion.sql (casos 21.1 y 21.2) verifica el resultado.
+psql -v ON_ERROR_STOP=1 -d "$DB" -c "DROP FUNCTION public.notif_engagement_managers_all(uuid); DELETE FROM public.notification_role_types WHERE type_key = 'client.rejected'; DELETE FROM public.notification_types WHERE type_key = 'client.rejected';"
 run supabase/migrations/20261209090000_notif_reestructuracion_avisos.sql
 run supabase/migrations/20261209090000_notif_reestructuracion_avisos.sql
 

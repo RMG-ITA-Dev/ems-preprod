@@ -243,10 +243,10 @@ export const PENDING_ALARMS: readonly AlarmSpec[] = [
   // VITE_SCHEDULER_ENABLED apagado la ruta /scheduler no existe en App.tsx, asi que la fila
   // se pinta sin enlace en vez de mandar a un 404.
   //
-  // O5 (notif, plan_v2 R4): el contador cuenta OT con posiciones sin cubrir y el destino es la
-  // ficha del encargo (1 item -> `/engagements/<id>`; si no, el listado), igual que
-  // "Estado de encargos generados". Por eso el permiso es `engagement.read` y ya no el
-  // sintetico `scheduler.view`.
+  // O5 + §19 A6/A7 (notif): el contador cuenta OT con posiciones sin cubrir y trae `items` para los tres alcances
+  // (el panel pinta hasta 5 chips y un "+N mas"). Cada chip enlaza a `/engagements/<id>#asignaciones` (la ficha baja a
+  // esa seccion); la cabecera de la fila va al listado `/engagements`. Por eso el permiso es `engagement.read` y ya
+  // no el sintetico `scheduler.view`.
   { typeKey: "scheduler.coverage_gap", section: "coverage", route: "/engagements", permission: "engagement.read" },
   // D-66 (notif): OT que Riesgos tiene por revisar (supervisor: paso 1; socio de Riesgos: paso 2).
   // Lleva a la bandeja de Riesgos, no a la OT: el permiso es el de la propia ruta /risks.
@@ -545,6 +545,33 @@ export function isLegacyWoPendingDuplicated(
 }
 
 /**
+ * Parametros con los que se interpola el texto de un evento en la campana.
+ *
+ * El payload viaja tal como lo escribio el servidor (fechas ISO, cargo en espanol, que es el idioma del correo), asi
+ * que aqui se adapta a quien lo mira: toda `*_date` ISO pasa a DD/MM/YYYY (reordenando el texto, sin construir un
+ * `Date` que desplace el dia por la zona horaria) y, si el payload trae `role_code`, el cargo se traduce con
+ * `notifications.roles.<code>`; sin codigo se conserva `role_label`.
+ */
+export function notificationLabelParams(
+  payload: Record<string, unknown> | null | undefined,
+  t: (key: string) => string,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...(payload ?? {}) };
+  for (const [key, value] of Object.entries(out)) {
+    if (!key.endsWith("_date") || typeof value !== "string") continue;
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
+    if (m) out[key] = `${m[3]}/${m[2]}/${m[1]}`;
+  }
+  const code = out.role_code;
+  if (typeof code === "string" && code) {
+    const key = `notifications.roles.${code}`;
+    const label = t(key);
+    if (label && label !== key) out.role_label = label;
+  }
+  return out;
+}
+
+/**
  * Clave i18n del texto de un evento. Casi siempre es `label_key`; la nota de un plan de pagos entero (sin cuota) usa
  * `<label_key>_plan` porque no tiene numero de cuota que interpolar ("Nota nueva en la cuota {{installment_number}}"
  * salia con la llave sin resolver).
@@ -555,6 +582,10 @@ export function notificationLabelKey(
   if (event.type_key === "wo.installment.note_added") {
     const n = event.payload?.installment_number;
     if (n === undefined || n === null || n === "") return `${event.label_key}_plan`;
+  }
+  // M7b: el aviso de cuota próxima también sale si ya estaba confirmada; ese texto no pide confirmar de nuevo.
+  if (event.type_key === "wo.installment.confirmation_pending" && event.payload?.context === "confirmed") {
+    return `${event.label_key}_confirmed`;
   }
   return event.label_key;
 }

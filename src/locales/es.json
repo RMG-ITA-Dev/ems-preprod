@@ -2903,6 +2903,7 @@
           "status_changed": "Cuota {{installment_number}} cambió de estado",
           "due_this_week": "Cuotas por vencer esta semana",
           "confirmation_pending": "Cuota {{installment_number}} de {{engagement_code}}: falta confirmar con el cliente",
+          "confirmation_pending_confirmed": "Cuota {{installment_number}} de {{engagement_code}}: confirmada con el cliente, se factura pronto",
           "billing_late": "Cuota {{installment_number}} de {{engagement_code}}: facturación atrasada",
           "rescheduled": "Cuota {{installment_number}} de {{engagement_code}} se reprogramó al {{new_date}}",
           "confirmed": "Se confirmó la cuota {{installment_number}} de {{engagement_code}}",
@@ -3045,6 +3046,14 @@
     },
     "missingHours": "{{hours}} h faltantes",
     "moreItems": "+{{count}} más",
+    "roles": {
+      "partner": "Socio",
+      "manager": "Gerente general",
+      "sqr": "SQR",
+      "encargado": "Encargado",
+      "specialist_it": "Gerente especialista ITA",
+      "specialist_tax": "Gerente especialista TAX"
+    },
     "genericEvent": "Novedad del sistema",
     "markAllRead": "Marcar todo como leído",
     "modules": {

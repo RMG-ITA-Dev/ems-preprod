@@ -48,6 +48,52 @@ describe("useNotificationRefreshKey (O6)", () => {
     expect(screen.getByTestId("key").textContent).toBe("2");
   });
 
+  it("la clave no sube hasta que termina el refetch (respuesta diferida)", async () => {
+    const { router, spy } = setup();
+    let resolve!: () => void;
+    spy.mockImplementation(() => new Promise<void>((r) => { resolve = r; }));
+    await act(async () => {
+      await router.navigate("/p", { state: notificationRefreshState(), replace: true });
+    });
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("key").textContent).toBe("0");
+    await act(async () => {
+      resolve();
+    });
+    expect(screen.getByTestId("key").textContent).toBe("1");
+  });
+
+  it("dos clics con el primer refetch pendiente: solo el ultimo remonta", async () => {
+    const { router, spy } = setup();
+    const resolvers: Array<() => void> = [];
+    spy.mockImplementation(() => new Promise<void>((r) => { resolvers.push(r); }));
+    await act(async () => {
+      await router.navigate("/p", { state: notificationRefreshState(), replace: true });
+    });
+    await act(async () => {
+      await router.navigate("/p", { state: notificationRefreshState(), replace: true });
+    });
+    expect(resolvers).toHaveLength(2);
+    await act(async () => {
+      resolvers[1]();
+    });
+    expect(screen.getByTestId("key").textContent).toBe("1");
+    // El primero termina tarde: es obsoleto y no vuelve a remontar.
+    await act(async () => {
+      resolvers[0]();
+    });
+    expect(screen.getByTestId("key").textContent).toBe("1");
+  });
+
+  it("un refetch que falla igual remonta", async () => {
+    const { router, spy } = setup();
+    spy.mockImplementation(() => Promise.reject(new Error("red")));
+    await act(async () => {
+      await router.navigate("/p", { state: notificationRefreshState(), replace: true });
+    });
+    expect(screen.getByTestId("key").textContent).toBe("1");
+  });
+
   it("el mismo nonce repetido no refresca de nuevo", async () => {
     const { router, spy } = setup();
     const state = notificationRefreshState();

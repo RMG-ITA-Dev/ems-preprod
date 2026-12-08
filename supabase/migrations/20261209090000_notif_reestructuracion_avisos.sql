@@ -55,6 +55,26 @@ ON CONFLICT (type_key) DO UPDATE
        is_active     = true,
        email_enabled = EXCLUDED.email_enabled;
 
+-- `client.rejected` (D-29) lo creó la función de rechazo de clientes editando EN SITIO el seed 20260911100100: una base
+-- que ya tenía registrado ese seed no lo trae, y sin el tipo `notify_staff` descarta el evento en silencio. Se asegura
+-- aquí, sin re-correr el seed (volvería a conceder los tipos dormidos): tipo y sus 9 concesiones, solo si faltan (M2).
+INSERT INTO public.notification_types
+  (type_key, module_key, label_key, delivery, display_order, is_active, email_enabled) VALUES
+  ('client.rejected', 'client', 'notifications.types.client.rejected', 'event', 95, true, true)
+ON CONFLICT (type_key) DO NOTHING;
+
+INSERT INTO public.notification_role_types (role_key, type_key, scope_key) VALUES
+  ('admin',          'client.rejected', 'own'),
+  ('senior_partner', 'client.rejected', 'own'),
+  ('partner',        'client.rejected', 'own'),
+  ('sqr',            'client.rejected', 'own'),
+  ('director',       'client.rejected', 'own'),
+  ('manager',        'client.rejected', 'own'),
+  ('ita_manager',    'client.rejected', 'own'),
+  ('tax_manager',    'client.rejected', 'own'),
+  ('risk_partner',   'client.rejected', 'own')
+ON CONFLICT DO NOTHING;
+
 -- Con correo individual: exactamente estos 23 (plan_v2 §3.1). Todo lo demás (incluidos los dormidos) en false:
 -- lo que se multiplica por boleta, cuota, gasto o asignación va en el resumen (D-06). Lo que ninguna
 -- decisión toca se queda como estaba (I-1): auth.role.changed, wo.approval_reverted, wo.emergency.deadline_*,
@@ -215,6 +235,14 @@ CREATE OR REPLACE FUNCTION public.notif_engagement_managers_all(p_engagement_id 
     SELECT e.specialist_tax_id FROM public.engagements e WHERE e.engagement_id = p_engagement_id
   ) q WHERE s IS NOT NULL
 $BODY$;
+
+-- Resolutores internos (SECURITY DEFINER, sin chequeo del llamador): solo service_role. En una base con libro de
+-- migraciones el 03_disparadores editado en sitio se salta, así que `notif_engagement_managers_all` nace AQUÍ con los
+-- privilegios por defecto de Supabase (anon/authenticated) y hay que cerrarlos explícitamente (review R3/M1).
+REVOKE ALL ON FUNCTION public.notif_engagement_managers(uuid)     FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.notif_engagement_managers_all(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.notif_engagement_managers(uuid)     TO service_role;
+GRANT EXECUTE ON FUNCTION public.notif_engagement_managers_all(uuid) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.notif_agg_wo_installment_overdue(p_staff_id uuid, p_scope text, p_society_id uuid DEFAULT NULL)
     RETURNS jsonb
@@ -680,7 +708,7 @@ BEGIN
                   NEW.engagement_id::text,
                   v_base || jsonb_build_object('changes', v_rec.changes)
                   || CASE WHEN v_cargo IS NULL THEN '{}'::jsonb
-                          ELSE jsonb_build_object('role_label', CASE v_cargo
+                          ELSE jsonb_build_object('role_code', v_cargo, 'role_label', CASE v_cargo
                                  WHEN 'partner'        THEN 'Socio'
                                  WHEN 'manager'        THEN 'Gerente general'
                                  WHEN 'sqr'            THEN 'SQR'
@@ -1709,6 +1737,7 @@ BEGIN
   FOR v_rec IN
     SELECT i.installment_id, i.installment_number, i.amount,
            COALESCE(i.current_invoice_date, i.agreed_invoice_date) AS invoice_date,
+           (i.confirmation_status = 'confirmada') AS confirmed,
            public.wo_installment_calendar_state(
              i.status, i.agreed_invoice_date, i.current_invoice_date,
              i.agreed_payment_date, i.collection_payment_date, v_today) AS calendar_state,
@@ -1726,13 +1755,10 @@ BEGIN
              i.status, i.agreed_invoice_date, i.current_invoice_date,
              i.agreed_payment_date, i.collection_payment_date, v_today)
            IN ('billing_due_soon', 'billing_late')
-       -- "Confirmación pendiente" es solo mientras nadie gestionó el check. Una cuota ya
-       -- confirmada no necesita recordatorio; una reprogramada vuelve a 'sin_gestionar' y
-       -- por eso vuelve a entrar acá, con su fecha nueva.
-       AND (i.confirmation_status = 'sin_gestionar'
-            OR public.wo_installment_calendar_state(
-                 i.status, i.agreed_invoice_date, i.current_invoice_date,
-                 i.agreed_payment_date, i.collection_payment_date, v_today) = 'billing_late')
+       -- CA-22 / plan §3.5 (review M7b): el aviso de cuota PRÓXIMA sale una sola vez por (cuota, fecha vigente,
+       -- destinatario), esté sin gestionar o ya confirmada: Cobranzas y el gerente necesitan saber que se factura pronto.
+       -- Una reprogramada trae fecha nueva y vuelve a entrar acá. Si ya estaba confirmada, el payload lo marca
+       -- (`context = 'confirmed'`) para que el texto no pida confirmar de nuevo.
   LOOP
     -- El gerente del encargo es quien marca el check (decisión Q11/Q56), así que el
     -- recordatorio de confirmación le llega a él además de a Contabilidad. El de facturación
@@ -1767,7 +1793,9 @@ BEGIN
                                 'installment_id',     v_rec.installment_id,
                                 'installment_number', v_rec.installment_number,
                                 'amount',             v_rec.amount,
-                                'invoice_date',       v_rec.invoice_date)) IS NOT NULL THEN
+                                'invoice_date',       v_rec.invoice_date)
+             || CASE WHEN v_type = 'wo.installment.confirmation_pending' AND v_rec.confirmed
+                     THEN jsonb_build_object('context', 'confirmed') ELSE '{}'::jsonb END) IS NOT NULL THEN
           v_sent := v_sent + 1;
         END IF;
       END IF;
@@ -2299,10 +2327,14 @@ CREATE OR REPLACE FUNCTION public.notif_agg_fund_expense_approval_pending(p_staf
                       'engagement_code', q.engagement_code,
                       'wo_id',           q.wo_id,
                       'count',           q.n,
+                      -- CA-34: fecha límite para aprobar (día 3 del mes siguiente); la más próxima de las solicitudes.
+                      'deadline',        q.deadline,
                       'urgent',          false) ORDER BY q.engagement_code), '[]'::jsonb))
     FROM (
-      SELECT w.wo_id, COALESCE(e.engagement_code, '—') AS engagement_code, COUNT(*) AS n
+      SELECT w.wo_id, COALESCE(e.engagement_code, '—') AS engagement_code, COUNT(*) AS n,
+             MIN(public.fund_request_deadline(fr.expense_period_month)) AS deadline
         FROM public.fund_request_expenses x
+        JOIN public.fund_requests fr ON fr.fund_request_id = x.fund_request_id
         JOIN public.fund_request_work_orders frw
           ON frw.fund_request_id = x.fund_request_id AND frw.wo_id = x.wo_id
         JOIN public.work_orders w ON w.wo_id = x.wo_id
@@ -2343,6 +2375,13 @@ CREATE OR REPLACE FUNCTION public.notif_agg_wo_risk_review_pending(p_staff_id uu
                AND w.approval_status = 'Pending_Approval'
                AND w.risk_status = 'Pending'
                AND w.emergency_review_at IS NULL)
+           -- Regularización de una emergencia: el gerente completó los datos (useCompleteRiskAssessment deja la OT
+           -- 'Approved' con las dos firmas de emergencia y devuelve risk_status a 'Pending'). approve_wo_risk exige
+           -- justo ese estado, así que es una revisión normal pendiente del supervisor (review R1/R4, M10).
+           OR (ur.role_key = 'risk_supervisor'
+               AND w.approval_status = 'Approved'
+               AND w.risk_status = 'Pending'
+               AND w.emergency_partner_at IS NOT NULL)
            OR (ur.role_key = 'risk_partner'
                AND w.risk_status = 'Pending'
                AND w.emergency_review_at IS NOT NULL
@@ -2352,7 +2391,7 @@ CREATE OR REPLACE FUNCTION public.notif_agg_wo_risk_review_pending(p_staff_id uu
 $BODY$;
 
 COMMENT ON FUNCTION public.notif_agg_wo_risk_review_pending(uuid) IS
-  'D-66: OT por revisar de la cola de Riesgos de p_staff_id (risk_supervisor: pendientes de veredicto o del paso 1; risk_partner: paso 2 de la emergencia). Alimenta el contador y la felicitación de Riesgos.';
+  'D-66: OT por revisar de la cola de Riesgos de p_staff_id (risk_supervisor: pendientes de veredicto, del paso 1 o de la regularización de una emergencia; risk_partner: paso 2 de la emergencia). Alimenta el contador y la felicitación de Riesgos.';
 
 -- ---------------------------------------------------------------------
 -- 6b) Cobertura por OT (O5, punto 2 de notif, 07/12/2026, R4-R6)
@@ -2363,8 +2402,9 @@ COMMENT ON FUNCTION public.notif_agg_wo_risk_review_pending(uuid) IS
 -- encargo y categoría), así que la regla es determinista y nada se cuenta dos veces. Hoy ningún encargo tiene más de
 -- una OT aprobada.
 --
--- Alcance: `firm` (admin, senior_partner) y `society` devuelven solo el número (items = []); `assigned` filtra por
--- partner_id / manager_id (el cargo, no el rol) y trae los ítems [{wo_id, engagement_id, engagement_code, count}].
+-- Alcance (§19 A6): los tres alcances (`firm`: admin y senior_partner; `society`; `assigned`) devuelven los ítems
+-- [{wo_id, engagement_id, engagement_code, count}] por OT; `assigned` además filtra por partner_id / manager_id (el cargo,
+-- no el rol).
 -- La elegibilidad (OT aprobada, override NULL/4/5, asignaciones con vida por delante, hora de La Paz) es la del
 -- contador anterior (01_catalogo, D-40).
 CREATE OR REPLACE FUNCTION public.notif_agg_scheduler_coverage_gap(p_staff_id uuid, p_scope text)
@@ -2613,6 +2653,46 @@ CREATE TRIGGER trg_fund_expense_batch_notify
 -- Los bloques que salen SOLO el lunes leen una ventana semanal (desde el lunes anterior 09:00): con la diaria
 -- perderían lo ocurrido de martes a jueves.
 --
+-- Hito en día no laborable (review M13): el plazo de fondos es el día 3 CALENDARIO del mes siguiente (el de revisión,
+-- el día 5) y el resumen solo corre de lunes a viernes. Un hito que cae en sábado o domingo se emite el viernes
+-- anterior; el vencimiento real no cambia y el correo sigue diciendo su fecha. No hay calendario de feriados (fuera de
+-- alcance, plan §15): un feriado entre semana no se traslada.
+CREATE OR REPLACE FUNCTION public.notif_hito_habil(p_fecha date)
+    RETURNS date
+    LANGUAGE sql IMMUTABLE
+    AS $BODY$
+  SELECT p_fecha - CASE extract(isodow FROM p_fecha)::integer WHEN 6 THEN 1 WHEN 7 THEN 2 ELSE 0 END;
+$BODY$;
+
+-- Permiso que exige la pantalla a la que lleva cada bloque del resumen (review R6/M6). El tipo `digest.daily` hereda el
+-- permiso de su módulo (timesheet.read), que no sirve para un correo con bloques de pantallas distintas: Contabilidad y
+-- Cobranzas perdían TODOS los enlaces. Aquí se decide por bloque; espejo de rutaDeBloqueResumen (plantillas/rutas.ts) y
+-- de PENDING_ALARMS (src/lib/notifications.ts). NULL = sin permiso que exigir.
+CREATE OR REPLACE FUNCTION public.notif_digest_block_permission(p_block text, p_items jsonb)
+    RETURNS text
+    LANGUAGE sql IMMUTABLE
+    SET search_path TO 'public'
+    AS $BODY$
+  SELECT CASE p_block
+    WHEN 'hours_to_approve'            THEN 'timesheet_approval.read'
+    WHEN 'own_hours'                   THEN 'timesheet.read'
+    -- Devoluciones de horas viven en la hoja de tiempo; las de gastos, en las solicitudes.
+    WHEN 'returns'                     THEN CASE WHEN COALESCE(p_items->0->>'type', '') LIKE 'approval.%'
+                                                 THEN 'timesheet.read' ELSE 'fund_request.read' END
+    WHEN 'fund_deadlines'              THEN CASE COALESCE(p_items->0->>'kind', '')
+                                                 WHEN 'manager' THEN 'fund_approval.read'
+                                                 WHEN 'review'  THEN 'fund_disbursement.read'
+                                                 ELSE 'fund_request.read' END
+    WHEN 'expenses_to_approve'         THEN 'fund_approval.read'
+    WHEN 'expenses_approved_by_manager' THEN 'fund_disbursement.read'
+    WHEN 'installments'                THEN 'work_order.read'
+    WHEN 'approved_wo'                 THEN 'work_order.read'
+    WHEN 'assignments'                 THEN 'engagement.read'
+    WHEN 'ending_soon'                 THEN 'engagement.read'
+    ELSE NULL
+  END;
+$BODY$;
+
 -- p_today NULL = fecha de La Paz. p_dry_run = true no escribe nada (CA-16): devuelve quién recibiría qué.
 CREATE OR REPLACE FUNCTION public.notif_emit_daily_digest(
     p_today   date    DEFAULT NULL,
@@ -2734,7 +2814,7 @@ BEGIN
              'fund_request_id', q.fund_request_id,
              'request_number',  q.request_number,
              'deadline',        q.deadline,
-             'last_day',        q.deadline = v_today,
+             'last_day',        public.notif_hito_habil(q.deadline) = v_today,
              'expense_count',   q.n) ORDER BY q.request_number), '[]'::jsonb)
       INTO v_exp
       FROM (
@@ -2746,8 +2826,8 @@ BEGIN
           FROM public.fund_requests fr
          WHERE fr.requester_staff_id = v_r.sid
            AND fr.status = 'fondos_entregados'
-           AND v_today IN (public.fund_request_deadline(fr.expense_period_month) - 7,
-                           public.fund_request_deadline(fr.expense_period_month))
+           AND v_today IN (public.notif_hito_habil(public.fund_request_deadline(fr.expense_period_month) - 7),
+                           public.notif_hito_habil(public.fund_request_deadline(fr.expense_period_month)))
       ) q
      WHERE q.n > 0;
     v_items := v_items || v_exp;
@@ -2758,7 +2838,7 @@ BEGIN
              'fund_request_id', q.fund_request_id,
              'request_number',  q.request_number,
              'deadline',        q.deadline,
-             'last_day',        q.deadline = v_today,
+             'last_day',        public.notif_hito_habil(q.deadline) = v_today,
              'expense_count',   q.n) ORDER BY q.request_number), '[]'::jsonb)
       INTO v_exp
       FROM (
@@ -2772,8 +2852,8 @@ BEGIN
          WHERE e.status = 'pendiente_aprobacion'
            AND frw.manager_staff_id = v_r.sid
            AND fr.status = 'fondos_entregados'
-           AND v_today IN (public.fund_request_deadline(fr.expense_period_month) - 7,
-                           public.fund_request_deadline(fr.expense_period_month))
+           AND v_today IN (public.notif_hito_habil(public.fund_request_deadline(fr.expense_period_month) - 7),
+                           public.notif_hito_habil(public.fund_request_deadline(fr.expense_period_month)))
          GROUP BY fr.fund_request_id, fr.request_number, fr.expense_period_month
       ) q;
     v_items := v_items || v_exp;
@@ -2786,7 +2866,7 @@ BEGIN
                'expense_count', q.n,
                'request_count', q.reqs,
                'deadline',      q.review,
-               'last_day',      q.review = v_today))
+               'last_day',      public.notif_hito_habil(q.review) = v_today))
         INTO v_exp
         FROM (
           SELECT COUNT(*) AS n, COUNT(DISTINCT e.fund_request_id) AS reqs,
@@ -2795,8 +2875,8 @@ BEGIN
             JOIN public.fund_requests fr ON fr.fund_request_id = e.fund_request_id
            WHERE fr.status = 'fondos_entregados'
              AND e.status = 'aprobado_gerente'
-             AND v_today IN (public.fund_request_deadline(fr.expense_period_month),
-                             public.fund_request_review_deadline(fr.expense_period_month))
+             AND v_today IN (public.notif_hito_habil(public.fund_request_deadline(fr.expense_period_month)),
+                             public.notif_hito_habil(public.fund_request_review_deadline(fr.expense_period_month)))
              AND (v_soc IS NULL OR public.fund_request_society_id(fr.fund_request_id) = v_soc)
         ) q
        WHERE q.n > 0;
@@ -2822,13 +2902,17 @@ BEGIN
     -- ── Gastos aprobados por el gerente (D-56b): Contabilidad ──
     IF v_monday OR NOT c_gastos_aprobados_lunes THEN
       v_since := CASE WHEN c_gastos_aprobados_lunes THEN v_since_week ELSE v_since_day END;
-      SELECT COALESCE(jsonb_agg(jsonb_build_object('engagement_code', q.code, 'request_number', q.req, 'n', q.n)
+      SELECT COALESCE(jsonb_agg(jsonb_build_object('engagement_code', q.code, 'request_number', q.req, 'n', q.n,
+                                                   'deadline', q.review)
                                 ORDER BY q.code, q.req), '[]'::jsonb)
         INTO v_items
         FROM (
           SELECT n.payload->>'engagement_code' AS code, n.payload->>'request_number' AS req,
-                 SUM(COALESCE((n.payload->>'n')::integer, 0)) AS n
+                 SUM(COALESCE((n.payload->>'n')::integer, 0)) AS n,
+                 -- CA-34: el correo sobre fondos sin cerrar dice cuándo vence la revisión (día 5 del mes siguiente).
+                 MIN(public.fund_request_review_deadline(fr.expense_period_month)) AS review
             FROM public.notifications n
+            LEFT JOIN public.fund_requests fr ON fr.fund_request_id = (n.payload->>'fund_request_id')::uuid
            WHERE n.recipient_staff_id = v_r.sid
              AND n.type_key = 'fund.expense.batch_sent_to_review'
              AND n.created_at >= v_since AND n.created_at < v_until
@@ -2865,8 +2949,14 @@ BEGIN
                    COALESCE(e.engagement_code, '—') AS code,
                    e.manager_id, e.society_id,
                    COALESCE(i.current_invoice_date, i.agreed_invoice_date) AS invoice_date,
-                   COALESCE(i.collection_payment_date, i.agreed_payment_date,
-                            COALESCE(i.current_invoice_date, i.agreed_invoice_date)) AS due_ref,
+                   -- Fecha contra la que se mide el atraso (review R7/M7): una cuota Pending está tarde contra su fecha de
+                   -- FACTURACIÓN (billing_late); una Invoiced/Overdue, contra su vencimiento de PAGO. Misma regla que
+                   -- installment_calendar_state, para que "días de atraso" y el bloque URGENTE hablen de la misma fecha.
+                   CASE WHEN i.status = 'Pending'
+                        THEN COALESCE(i.current_invoice_date, i.agreed_invoice_date)
+                        ELSE COALESCE(i.collection_payment_date, i.agreed_payment_date,
+                                      COALESCE(i.current_invoice_date, i.agreed_invoice_date))
+                   END AS due_ref,
                    (i.confirmation_status = 'confirmada') AS confirmed,
                    public.wo_installment_calendar_state(
                      i.status, i.agreed_invoice_date, i.current_invoice_date,
@@ -2978,6 +3068,19 @@ BEGIN
 
     CONTINUE WHEN v_blocks = '{}'::jsonb;
 
+    -- Enlaces por bloque (R6/M6): el bloque lleva `sin_ruta` si el rol no puede abrir SU pantalla. La plantilla omite
+    -- solo ese enlace y no mira el `sin_ruta` global que notify_staff calcula con el permiso del módulo del tipo.
+    SELECT COALESCE(jsonb_object_agg(x.k,
+             CASE WHEN x.perm IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM public.authorization_role_permissions arp
+                                        WHERE arp.role_key = v_r.role_key AND arp.permission_key = x.perm)
+                  THEN x.b || jsonb_build_object('sin_ruta', true)
+                  ELSE x.b END), '{}'::jsonb)
+      INTO v_blocks
+      FROM (SELECT e.key AS k, e.value AS b,
+                   public.notif_digest_block_permission(e.key, e.value->'items') AS perm
+              FROM jsonb_each(v_blocks) e) x;
+
     staff_id  := v_r.sid;
     email     := v_r.mail;
     is_monday := v_monday;
@@ -3012,6 +3115,8 @@ REVOKE ALL ON FUNCTION public.notif_agg_fund_expense_approval_pending(uuid) FROM
 REVOKE ALL ON FUNCTION public.notif_agg_wo_risk_review_pending(uuid) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.notif_fund_expense_batch_notify() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.notif_emit_daily_digest(date, boolean) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.notif_digest_block_permission(text, jsonb) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.notif_hito_habil(date) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.notif_attach_cc(uuid, uuid[]) TO service_role;
 GRANT EXECUTE ON FUNCTION public.notif_notify_with_cc(text, uuid[], text, jsonb, uuid[]) TO service_role;
 GRANT EXECUTE ON FUNCTION public.notif_installment_confirmed(public.wo_payment_installments) TO service_role;
@@ -3020,6 +3125,8 @@ GRANT EXECUTE ON FUNCTION public.notif_agg_fund_expense_approval_pending(uuid) T
 GRANT EXECUTE ON FUNCTION public.notif_agg_wo_risk_review_pending(uuid) TO service_role;
 GRANT EXECUTE ON FUNCTION public.notif_fund_expense_batch_notify() TO service_role;
 GRANT EXECUTE ON FUNCTION public.notif_emit_daily_digest(date, boolean) TO service_role;
+GRANT EXECUTE ON FUNCTION public.notif_digest_block_permission(text, jsonb) TO service_role;
+GRANT EXECUTE ON FUNCTION public.notif_hito_habil(date) TO service_role;
 
 -- ---------------------------------------------------------------------
 -- 9) Cola: claim_notification_emails devuelve las copias (CA-25)

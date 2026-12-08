@@ -67,6 +67,7 @@ const TEXTO_ENLACE: Record<string, string> = {
   "/timesheet": "Ir a mi hoja de tiempo",
   "/fund-requests": "Ir a solicitudes de fondos",
   "/fund-requests/approvals": "Ir a aprobación de gastos",
+  "/fund-requests/approvals?tab=expenses": "Ir a aprobación de gastos",
   "/fund-requests/disbursements?tab=expenses_review": "Ir a revisión de gastos",
   "/work-orders": "Ir a órdenes de trabajo",
   "/engagements": "Ir a encargos",
@@ -256,14 +257,24 @@ function seccionDevoluciones(bloque: Obj): ItemSeccion[] {
   return items;
 }
 
-function vencimiento(item: Obj, prefijo: string): string {
+/**
+ * "Vence ..." con la fecha real. Un vencimiento en sábado o domingo se avisa el viernes (M13): ahí `last_day` es
+ * verdadero pero la fecha no es la de hoy, así que no se escribe "hoy" y se aclara que es el último día hábil.
+ * `hoy` es la fecha del resumen (ISO); sin ella se asume que el último día es hoy.
+ */
+function vencimiento(item: Obj, prefijo: string, hoy = ""): string {
   const f = fecha(item.deadline);
-  if (item.last_day === true) return `${prefijo} hoy${f ? ` (${f})` : ""}`;
+  if (item.last_day === true) {
+    const esHoy = !hoy || texto(item.deadline) === hoy;
+    return esHoy
+      ? `${prefijo} hoy${f ? ` (${f})` : ""}`
+      : `${prefijo} el ${f} (hoy es el último día hábil)`;
+  }
   return f ? `${prefijo} el ${f}` : "";
 }
 
 /** Plazos de fondos (D-54): el último día es urgente. */
-function seccionPlazosFondos(bloque: Obj): ItemSeccion[] {
+function seccionPlazosFondos(bloque: Obj, hoy = ""): ItemSeccion[] {
   return lista(bloque.items).map((item) => {
     const n = entero(item.expense_count) ?? 0;
     const solicitud = texto(item.request_number);
@@ -277,7 +288,7 @@ function seccionPlazosFondos(bloque: Obj): ItemSeccion[] {
             `Revisión de Contabilidad: ${cantidad(n, "gasto aprobado por el gerente", "gastos aprobados por el gerente")}${
               solicitudes ? ` en ${cantidad(solicitudes, "solicitud", "solicitudes")}` : ""
             }`,
-            vencimiento(item, "Vence la revisión"),
+            vencimiento(item, "Vence la revisión", hoy),
           ],
           ". ",
         ),
@@ -292,7 +303,7 @@ function seccionPlazosFondos(bloque: Obj): ItemSeccion[] {
       : cantidad(n, "gasto", "gastos");
     return {
       texto: unir(
-        [`Solicitud ${solicitud || "sin número"}: ${queFalta}`, vencimiento(item, "Vence")],
+        [`Solicitud ${solicitud || "sin número"}: ${queFalta}`, vencimiento(item, "Vence", hoy)],
         ". ",
       ),
       urgente,
@@ -302,15 +313,28 @@ function seccionPlazosFondos(bloque: Obj): ItemSeccion[] {
 
 function seccionGastosPorAprobar(bloque: Obj): ItemSeccion[] {
   return lista(bloque.items).map((item) => ({
-    texto: `${codigoDeEncargo(item)}: ${cantidad(entero(item.count) ?? 0, "gasto", "gastos")} por aprobar`,
+    // CA-34: un correo sobre fondos sin cerrar dice cuándo vence (día 3 del mes siguiente).
+    texto: unir(
+      [
+        `${codigoDeEncargo(item)}: ${cantidad(entero(item.count) ?? 0, "gasto", "gastos")} por aprobar`,
+        vencimiento(item, "Vence"),
+      ],
+      ". ",
+    ),
   }));
 }
 
 function seccionGastosAprobados(bloque: Obj): ItemSeccion[] {
   return lista(bloque.items).map((item) => ({
-    texto: `${codigoDeEncargo(item)}${texto(item.request_number) ? ` (solicitud ${texto(item.request_number)})` : ""}: ${
-      cantidad(entero(item.n) ?? 0, "gasto aprobado", "gastos aprobados")
-    } por el gerente`,
+    texto: unir(
+      [
+        `${codigoDeEncargo(item)}${texto(item.request_number) ? ` (solicitud ${texto(item.request_number)})` : ""}: ${
+          cantidad(entero(item.n) ?? 0, "gasto aprobado", "gastos aprobados")
+        } por el gerente`,
+        vencimiento(item, "Vence la revisión"),
+      ],
+      ". ",
+    ),
   }));
 }
 
@@ -415,7 +439,7 @@ function seccionOtAprobadas(bloque: Obj): ItemSeccion[] {
   });
 }
 
-const BLOQUES: Record<string, { titulo: string; items: (bloque: Obj) => ItemSeccion[] }> = {
+const BLOQUES: Record<string, { titulo: string; items: (bloque: Obj, hoy: string) => ItemSeccion[] }> = {
   hours_to_approve: { titulo: "Horas que le toca aprobar", items: seccionHoras },
   own_hours: { titulo: "Sus horas pendientes", items: seccionHorasPropias },
   returns: { titulo: "Devoluciones y rechazos", items: seccionDevoluciones },
@@ -443,8 +467,10 @@ export function renderizarResumenDiario(datos: DatosResumen): CorreoRenderizado 
   const payload = obj(datos.payload);
   const bloques = obj(payload.blocks);
   const urgente = payload.urgent === true;
-  // `sin_ruta` lo marca notify_staff cuando el destinatario no puede abrir la pantalla del tipo.
-  const conEnlaces = payload.sin_ruta !== true;
+  // Los enlaces se deciden POR BLOQUE (R6/M6): notif_emit_daily_digest marca `sin_ruta` en el bloque cuyo destino el
+  // rol no puede abrir. El `sin_ruta` global del payload NO se mira: notify_staff lo calcula con el permiso del módulo
+  // del tipo (timesheet.read), que no representa a un correo con pantallas distintas.
+  const hoy = typeof payload.date === "string" ? payload.date : "";
 
   const secciones: (SeccionCuerpo & { ruta: string | null })[] = [];
   for (const clave of ordenDeBloques(bloques)) {
@@ -452,14 +478,14 @@ export function renderizarResumenDiario(datos: DatosResumen): CorreoRenderizado 
     if (!definicion) continue;
     const bloque = obj(bloques[clave]);
     try {
-      const items = definicion.items(bloque);
+      const items = definicion.items(bloque, hoy);
       if (items.length === 0) continue;
       secciones.push({
         titulo: definicion.titulo,
         urgente: bloque.urgent === true,
         items,
         enlace: undefined,
-        ruta: rutaDeBloqueResumen(clave, lista(bloque.items)),
+        ruta: bloque.sin_ruta === true ? null : rutaDeBloqueResumen(clave, lista(bloque.items)),
       });
     } catch {
       // Un bloque con forma inesperada se omite: el resto del resumen sale igual.
@@ -487,14 +513,15 @@ export function renderizarResumenDiario(datos: DatosResumen): CorreoRenderizado 
     return renderizar(copia, null, { nombre: datos.nombre });
   }
 
-  // El botón lleva a la pantalla del primer bloque; los demás bloques traen su propio enlace.
-  const primero = secciones[0];
-  const enlaceBoton = conEnlaces && primero.ruta ? urlAbsoluta(datos.urlApp, primero.ruta) : null;
-  const boton = primero.ruta ? TEXTO_ENLACE[primero.ruta] ?? "Abrir EMS" : undefined;
+  // El botón lleva a la pantalla del primer bloque que el destinatario puede abrir; los demás traen su propio enlace.
+  const indiceBoton = secciones.findIndex((s) => s.ruta !== null);
+  const primero = indiceBoton >= 0 ? secciones[indiceBoton] : null;
+  const enlaceBoton = primero?.ruta ? urlAbsoluta(datos.urlApp, primero.ruta) : null;
+  const boton = primero?.ruta ? TEXTO_ENLACE[primero.ruta] ?? "Abrir EMS" : undefined;
 
   const seccionesFinales: SeccionCuerpo[] = secciones.map(({ ruta, ...seccion }, indice) => ({
     ...seccion,
-    enlace: conEnlaces && ruta && indice > 0
+    enlace: ruta && indice !== indiceBoton
       ? { texto: TEXTO_ENLACE[ruta] ?? "Abrir EMS", url: urlAbsoluta(datos.urlApp, ruta) }
       : undefined,
   }));

@@ -903,8 +903,225 @@ BEGIN
        FROM unnest(ARRAY['authenticated', 'anon']) r,
             unnest(ARRAY['public.notif_engagement_assignment_release(uuid)',
                          'public.notif_engagement_is_workable(uuid)',
-                         'public.notif_agg_scheduler_coverage_gap(uuid,text)']) f), 'false');
+                         'public.notif_agg_scheduler_coverage_gap(uuid,text)',
+                         'public.notif_engagement_managers_all(uuid)', 'public.notif_engagement_managers(uuid)']) f), 'false');
   RAISE NOTICE 'PASS 20c — doble cargo sin repetir, encargos sin OT, reasignacion previa, cargos vacios y privilegios';
+END $$;
+
+-- ── Caso 21: reviews de la iteración 1 y 2 (bugs/notif-ot/review.md) ─────────────────────────────────────────
+-- R1/M10 cola de Riesgos con la emergencia regularizada · R3/M1 privilegios de los resolutores · M2 client.rejected ·
+-- M7b aviso de cuota próxima también si está confirmada · R7 días de atraso · M13 plazos de fondos en fin de semana y
+-- fecha de cierre · R6/M6 enlaces por bloque · S5 cobertura que faltaba (OT aprobadas, veredictos de horas).
+DO $$
+DECLARE
+  v_soc   uuid := (SELECT society_id FROM public.society ORDER BY name LIMIT 1);
+  v_cli   uuid := 'c0ad0000-0000-4000-8000-000000000001';
+  v_eng   uuid := 'e0ad0000-0000-4000-8000-000000000030';
+  v_eng2  uuid := 'e0ad0000-0000-4000-8000-000000000031';
+  v_wo    uuid;
+  v_wo2   uuid;
+  v_plan  uuid;
+  v_i1    uuid;
+  v_i2    uuid;
+  v_n     integer;
+  v_hoy   date := (now() AT TIME ZONE 'America/La_Paz')::date;
+  v_fr    uuid := 'f0ad0000-0000-4000-8000-000000000001';
+  v_wofr  uuid;
+  v_b     jsonb;
+BEGIN
+  PERFORM pg_temp.nosession();
+
+  -- 21.1 R3/M1: ningún usuario ejecuta los resolutores ni los auxiliares internos; service_role sí. La harness borra el
+  --      helper antes de la migración para simular una base con libro, donde nace con los privilegios por defecto.
+  PERFORM pg_temp.expect('caso 21.1: authenticated y anon no ejecutan los resolutores internos',
+    (SELECT bool_or(has_function_privilege(r, f, 'EXECUTE'))::text
+       FROM unnest(ARRAY['authenticated', 'anon']) r,
+            unnest(ARRAY['public.notif_engagement_managers_all(uuid)', 'public.notif_engagement_managers(uuid)',
+                         'public.notif_digest_block_permission(text,jsonb)', 'public.notif_hito_habil(date)']) f),
+    'false');
+  PERFORM pg_temp.expect('caso 21.1: service_role conserva el EXECUTE de los resolutores',
+    (SELECT bool_and(has_function_privilege('service_role', f, 'EXECUTE'))::text
+       FROM unnest(ARRAY['public.notif_engagement_managers_all(uuid)', 'public.notif_engagement_managers(uuid)',
+                         'public.notif_digest_block_permission(text,jsonb)', 'public.notif_hito_habil(date)']) f),
+    'true');
+  RAISE NOTICE 'PASS 21.1 — los resolutores internos solo los ejecuta service_role';
+
+  -- 21.2 M2: client.rejected existe aunque la base ya tuviera registrado el seed (la harness lo borra antes de la
+  --      migración): el tipo, con correo, y sus 9 concesiones.
+  PERFORM pg_temp.expect('caso 21.2: el tipo client.rejected existe con correo',
+    (SELECT email_enabled::text FROM public.notification_types WHERE type_key = 'client.rejected'), 'true');
+  PERFORM pg_temp.expect('caso 21.2: client.rejected tiene sus 9 concesiones',
+    (SELECT COUNT(*)::text FROM public.notification_role_types WHERE type_key = 'client.rejected'), '9');
+  RAISE NOTICE 'PASS 21.2 — client.rejected se asegura en la migración';
+
+  -- 21.3 R1/M10: la regularización de una emergencia cuenta en la cola del supervisor (no en la del Socio de Riesgos).
+  INSERT INTO public.engagements (engagement_id, client_id, engagement_name, engagement_code, partner_id, manager_id,
+                                  created_by_staff_id, fecha_cierre, society_id)
+  VALUES (v_eng, v_cli, 'NR Encargo Treinta', 'NR30', pg_temp.sid(2), pg_temp.sid(1), pg_temp.sid(1), '2099-12-31', v_soc);
+  INSERT INTO public.work_orders (engagement_id, currency, season_mode, approval_status)
+  VALUES (v_eng, 'BOB', 'High', 'Draft') RETURNING wo_id INTO v_wo;
+  PERFORM pg_temp.impersonate(11);
+  UPDATE public.work_orders SET approval_status = 'Pending_Approval' WHERE wo_id = v_wo;
+  UPDATE public.work_orders SET emergency_review_by = pg_temp.sid(8), emergency_review_at = now() WHERE wo_id = v_wo;
+  UPDATE public.work_orders SET risk_status = 'Emergency_Approved', emergency_partner_by = pg_temp.sid(9),
+                                emergency_partner_at = now(), emergency_deadline_at = now() + interval '7 days'
+   WHERE wo_id = v_wo;
+  UPDATE public.work_orders SET approved_by = pg_temp.sid(2), approved_at = now() WHERE wo_id = v_wo;
+  UPDATE public.work_orders SET approval_status = 'Approved' WHERE wo_id = v_wo;
+  PERFORM pg_temp.nosession();
+  PERFORM pg_temp.expect('caso 21.3: la emergencia firmada y aprobada no está en la cola del supervisor',
+    (SELECT COUNT(*)::text FROM jsonb_array_elements(public.notif_agg_wo_risk_review_pending(pg_temp.sid(8)) -> 'items') i
+      WHERE i ->> 'wo_id' = v_wo::text), '0');
+  -- El gerente completa los datos de riesgo: risk_status vuelve a Pending con las firmas de emergencia intactas.
+  UPDATE public.work_orders SET risk_status = 'Pending' WHERE wo_id = v_wo;
+  PERFORM pg_temp.expect('caso 21.3: la regularización pendiente cuenta para el supervisor',
+    (SELECT COUNT(*)::text FROM jsonb_array_elements(public.notif_agg_wo_risk_review_pending(pg_temp.sid(8)) -> 'items') i
+      WHERE i ->> 'wo_id' = v_wo::text), '1');
+  PERFORM pg_temp.expect('caso 21.3: ... y no para el Socio de Riesgos (paso 2 ya firmado)',
+    (SELECT COUNT(*)::text FROM jsonb_array_elements(public.notif_agg_wo_risk_review_pending(pg_temp.sid(9)) -> 'items') i
+      WHERE i ->> 'wo_id' = v_wo::text), '0');
+  PERFORM pg_temp.impersonate(11);
+  UPDATE public.work_orders SET risk_status = 'Approved' WHERE wo_id = v_wo;
+  PERFORM pg_temp.nosession();
+  PERFORM pg_temp.expect('caso 21.3: aprobada la regularización, sale de la cola',
+    (SELECT COUNT(*)::text FROM jsonb_array_elements(public.notif_agg_wo_risk_review_pending(pg_temp.sid(8)) -> 'items') i
+      WHERE i ->> 'wo_id' = v_wo::text), '0');
+  RAISE NOTICE 'PASS 21.3 — la regularización de una emergencia cuenta en la cola de Riesgos hasta su veredicto';
+
+  -- 21.4 S5: las OT aprobadas llegan como bloque del resumen del martes (D-57) al gerente general.
+  INSERT INTO public.notifications (recipient_staff_id, type_key, entity_id, payload, created_at)
+  VALUES (pg_temp.sid(1), 'wo.approved_partner', v_wo::text, '{"engagement_code":"NR30"}'::jsonb,
+          ((date '2027-01-05' - 1)::timestamp + time '12:00') AT TIME ZONE 'America/La_Paz');
+  v_b := pg_temp.blocks(1, date '2027-01-05') -> 'approved_wo' -> 'items';
+  PERFORM pg_temp.expect('caso 21.4: el bloque OT aprobadas lista la OT del gerente',
+    (SELECT COUNT(*)::text FROM jsonb_array_elements(COALESCE(v_b, '[]'::jsonb)) i WHERE i ->> 'engagement_code' = 'NR30'), '1');
+  DELETE FROM public.notifications WHERE type_key = 'wo.approved_partner' AND entity_id = v_wo::text;
+  RAISE NOTICE 'PASS 21.4 — OT aprobadas en el resumen';
+
+  -- 21.5 S5/A5: los tres veredictos de horas llegan a todos los roles que reciben timesheet.pending_approval.
+  PERFORM pg_temp.expect('caso 21.5: los 3 veredictos de horas están concedidos a todos los roles de timesheet.pending_approval',
+    (SELECT COUNT(*)::text FROM (
+       SELECT t.type_key, r.role_key
+         FROM (VALUES ('approval.line_approved'), ('approval.line_rejected'), ('approval.revision_requested')) t(type_key),
+              (SELECT DISTINCT role_key FROM public.notification_role_types WHERE type_key = 'timesheet.pending_approval') r
+       EXCEPT
+       SELECT type_key, role_key FROM public.notification_role_types) d), '0');
+  RAISE NOTICE 'PASS 21.5 — veredictos de horas concedidos a los roles que cargan horas';
+
+  -- 21.6 M7b: el aviso de cuota próxima sale también si ya estaba confirmada, con su texto propio, y una sola vez.
+  INSERT INTO public.engagements (engagement_id, client_id, engagement_name, engagement_code, partner_id, manager_id,
+                                  created_by_staff_id, fecha_cierre, society_id)
+  VALUES (v_eng2, v_cli, 'NR Encargo Treinta y uno', 'NR31', pg_temp.sid(2), pg_temp.sid(1), pg_temp.sid(1), '2099-12-31', v_soc);
+  INSERT INTO public.work_orders (engagement_id, currency, season_mode, approval_status)
+  VALUES (v_eng2, 'BOB', 'High', 'Draft') RETURNING wo_id INTO v_wo2;
+  PERFORM pg_temp.impersonate(1);
+  INSERT INTO public.wo_payment_plan (wo_id, payment_days, exchange_rate) VALUES (v_wo2, 30, 6.96) RETURNING plan_id INTO v_plan;
+  PERFORM pg_temp.nosession();
+  INSERT INTO public.wo_payment_installments (plan_id, wo_id, installment_number, percentage, amount, status,
+                                              agreed_invoice_date, agreed_payment_date,
+                                              invoice_exchange_rate, payment_exchange_rate)
+  VALUES (v_plan, v_wo2, 1, 50, 500, 'Pending', v_hoy + 3, v_hoy + 33, 6.96, 6.96) RETURNING installment_id INTO v_i1;
+  INSERT INTO public.wo_payment_installments (plan_id, wo_id, installment_number, percentage, amount, status,
+                                              agreed_invoice_date, agreed_payment_date,
+                                              invoice_exchange_rate, payment_exchange_rate)
+  VALUES (v_plan, v_wo2, 2, 50, 500, 'Pending', v_hoy + 4, v_hoy + 34, 6.96, 6.96) RETURNING installment_id INTO v_i2;
+  UPDATE public.work_orders SET approval_status = 'Approved' WHERE wo_id = v_wo2;
+  UPDATE public.wo_payment_installments SET confirmation_status = 'confirmada', confirmed_for_date = v_hoy + 3
+   WHERE installment_id = v_i1;
+  DELETE FROM public.notifications WHERE type_key = 'wo.installment.confirmation_pending';
+  PERFORM public.notif_wo_daily_scheduled();
+  SELECT COUNT(*) INTO v_n FROM public.notifications
+   WHERE type_key = 'wo.installment.confirmation_pending' AND payload ->> 'installment_id' = v_i1::text;
+  IF v_n < 1 THEN
+    RAISE EXCEPTION 'NOTIF REESTRUCTURACION FAIL — caso 21.6: la cuota próxima ya confirmada no generó aviso';
+  END IF;
+  PERFORM pg_temp.expect('caso 21.6: el aviso de la confirmada lleva context = confirmed',
+    (SELECT COUNT(*)::text FROM public.notifications
+      WHERE type_key = 'wo.installment.confirmation_pending' AND payload ->> 'installment_id' = v_i1::text
+        AND payload ->> 'context' = 'confirmed'), v_n::text);
+  PERFORM pg_temp.expect('caso 21.6: el de la sin gestionar no lleva context',
+    (SELECT COUNT(*)::text FROM public.notifications
+      WHERE type_key = 'wo.installment.confirmation_pending' AND payload ->> 'installment_id' = v_i2::text
+        AND payload ? 'context'), '0');
+  PERFORM public.notif_wo_daily_scheduled();
+  PERFORM pg_temp.expect('caso 21.6: correr el cron otra vez el mismo día no repite el aviso',
+    (SELECT COUNT(*)::text FROM public.notifications
+      WHERE type_key = 'wo.installment.confirmation_pending' AND payload ->> 'installment_id' = v_i1::text), v_n::text);
+  RAISE NOTICE 'PASS 21.6 — la cuota próxima avisa también si está confirmada, una sola vez';
+
+  -- 21.7 R7: los días de atraso de una cuota Pending se miden desde su fecha de FACTURACIÓN, no desde la de pago.
+  --      La cuota 2 de NR31 (Pending) pasa a facturarse hace 3 días y a pagarse en 27: está en mora de FACTURACIÓN.
+  SET LOCAL session_replication_role = replica;
+  UPDATE public.wo_payment_installments SET agreed_invoice_date = v_hoy - 3, agreed_payment_date = v_hoy + 27
+   WHERE installment_id = v_i2;
+  SET LOCAL session_replication_role = origin;
+  v_b := pg_temp.blocks(4, v_hoy) -> 'installments' -> 'items';
+  PERFORM pg_temp.expect('caso 21.7: atraso de una cuota Pending vencida = hoy - su fecha de facturación',
+    (SELECT i ->> 'days_late' FROM jsonb_array_elements(v_b) i
+      WHERE (i ->> 'installment_number')::int = 2 AND i ->> 'engagement_code' = 'NR31'), '3');
+  RAISE NOTICE 'PASS 21.7 — el atraso se cuenta desde la facturación para una cuota por facturar';
+
+  -- 21.8 M13: plazos de fondos en fin de semana. Periodo diciembre/2026: plazo = dom 03/01/2027 (revisión: mar 05/01);
+  --      7 días antes = dom 27/12. El resumen solo corre de lunes a viernes: se avisa el viernes anterior.
+  SELECT wo_id INTO v_wofr FROM public.work_orders WHERE engagement_id = 'e0ad0000-0000-4000-8000-000000000001';
+  SET LOCAL session_replication_role = replica;
+  UPDATE public.fund_requests SET expense_period_month = date '2026-12-01', status = 'fondos_entregados'
+   WHERE fund_request_id = v_fr;
+  SET LOCAL session_replication_role = origin;
+  INSERT INTO public.fund_request_expenses (fund_request_id, wo_id, expense_date, amount, currency, status)
+  VALUES (v_fr, v_wofr, CURRENT_DATE, 10, 'BOB', 'borrador'),
+         (v_fr, v_wofr, CURRENT_DATE, 10, 'BOB', 'pendiente_aprobacion'),
+         (v_fr, v_wofr, CURRENT_DATE, 10, 'BOB', 'aprobado_gerente');
+
+  -- Viernes 25/12/2026: 7 días antes del domingo 03/01 cae en domingo 27/12 -> se avisa hoy; no es el último día.
+  v_b := pg_temp.blocks(12, date '2026-12-25') -> 'fund_deadlines' -> 'items';
+  PERFORM pg_temp.expect('caso 21.8: el viernes 25/12 avisa el hito de 7 días que cae en domingo (solicitante)',
+    (SELECT COUNT(*)::text FROM jsonb_array_elements(COALESCE(v_b, '[]'::jsonb)) i
+      WHERE i ->> 'kind' = 'requester' AND i ->> 'deadline' = '2027-01-03' AND i ->> 'last_day' = 'false'), '1');
+  -- Viernes 01/01/2027: el plazo (domingo 03/01) se avisa hoy y es el último día hábil.
+  v_b := pg_temp.blocks(12, date '2027-01-01') -> 'fund_deadlines' -> 'items';
+  PERFORM pg_temp.expect('caso 21.8: el viernes 01/01 avisa el plazo que cae en domingo como último día (solicitante)',
+    (SELECT COUNT(*)::text FROM jsonb_array_elements(COALESCE(v_b, '[]'::jsonb)) i
+      WHERE i ->> 'kind' = 'requester' AND i ->> 'deadline' = '2027-01-03' AND i ->> 'last_day' = 'true'), '1');
+  v_b := pg_temp.blocks(1, date '2027-01-01') -> 'fund_deadlines' -> 'items';
+  PERFORM pg_temp.expect('caso 21.8: ... y al gerente por sus gastos por aprobar',
+    (SELECT COUNT(*)::text FROM jsonb_array_elements(COALESCE(v_b, '[]'::jsonb)) i
+      WHERE i ->> 'kind' = 'manager' AND i ->> 'last_day' = 'true'), '1');
+  -- El lunes 04/01 ya no se avisa (el hito se trasladó al viernes).
+  PERFORM pg_temp.expect('caso 21.8: el lunes 04/01 el plazo del domingo no se repite',
+    COALESCE((pg_temp.blocks(12, date '2027-01-04') -> 'fund_deadlines')::text, 'sin bloque'), 'sin bloque');
+  -- Contabilidad: la revisión vence el martes 05/01 (día laborable, sin traslado) y se avisa ese día como último.
+  v_b := pg_temp.blocks(6, date '2027-01-05') -> 'fund_deadlines' -> 'items';
+  PERFORM pg_temp.expect('caso 21.8: el martes 05/01 Contabilidad ve la revisión como último día',
+    (SELECT COUNT(*)::text FROM jsonb_array_elements(COALESCE(v_b, '[]'::jsonb)) i
+      WHERE i ->> 'kind' = 'review' AND i ->> 'deadline' = '2027-01-05' AND i ->> 'last_day' = 'true'), '1');
+  RAISE NOTICE 'PASS 21.8 — los hitos de fondos en fin de semana se avisan el viernes con su fecha real';
+
+  -- 21.9 M13/CA-34: los bloques de gastos abiertos traen la fecha de cierre (lunes 04/01/2027).
+  v_b := pg_temp.blocks(1, date '2027-01-04') -> 'expenses_to_approve' -> 'items';
+  PERFORM pg_temp.expect('caso 21.9: gastos por aprobar con su fecha límite (día 3 del mes siguiente)',
+    (SELECT COUNT(*)::text FROM jsonb_array_elements(COALESCE(v_b, '[]'::jsonb)) i WHERE i ->> 'deadline' = '2027-01-03'), '1');
+  INSERT INTO public.notifications (recipient_staff_id, type_key, entity_id, payload, created_at)
+  VALUES (pg_temp.sid(6), 'fund.expense.batch_sent_to_review', v_fr::text,
+          jsonb_build_object('fund_request_id', v_fr, 'request_number', 'SF-21', 'engagement_code', 'NR01', 'n', 2),
+          ((date '2027-01-04' - 1)::timestamp + time '12:00') AT TIME ZONE 'America/La_Paz');
+  v_b := pg_temp.blocks(6, date '2027-01-04') -> 'expenses_approved_by_manager' -> 'items';
+  PERFORM pg_temp.expect('caso 21.9: gastos aprobados por el gerente con la fecha de la revisión (día 5)',
+    (SELECT COUNT(*)::text FROM jsonb_array_elements(COALESCE(v_b, '[]'::jsonb)) i WHERE i ->> 'deadline' = '2027-01-05'), '1');
+  DELETE FROM public.notifications WHERE type_key = 'fund.expense.batch_sent_to_review' AND entity_id = v_fr::text;
+  RAISE NOTICE 'PASS 21.9 — los bloques de gastos abiertos dicen cuándo vencen';
+
+  -- 21.10 R6/M6: el enlace se decide por bloque con el permiso de SU pantalla. Se quita work_order.read a Cobranzas
+  --       (dentro de esta transacción): su bloque de cuotas pierde SOLO el enlace; el de Contabilidad lo conserva.
+  DELETE FROM public.authorization_role_permissions
+   WHERE role_key = 'collections_analyst' AND permission_key = 'work_order.read';
+  PERFORM pg_temp.expect('caso 21.10: Cobranzas sin work_order.read recibe el bloque de cuotas marcado sin_ruta',
+    COALESCE(pg_temp.blocks(4, pg_temp.fri() + 3) -> 'installments' ->> 'sin_ruta', 'no'), 'true');
+  PERFORM pg_temp.expect('caso 21.10: el gerente de Contabilidad, que sí puede abrir la pantalla, no lleva la marca',
+    COALESCE(pg_temp.blocks(6, pg_temp.fri() + 3) -> 'installments' ->> 'sin_ruta', 'no'), 'no');
+  PERFORM pg_temp.expect('caso 21.10: la felicitación nunca lleva sin_ruta (no tiene pantalla)',
+    COALESCE(pg_temp.blocks(13, pg_temp.fri() + 3) -> 'congrats' ->> 'sin_ruta', 'no'), 'no');
+  RAISE NOTICE 'PASS 21.10 — los enlaces del resumen se deciden por bloque y por rol';
 END $$;
 
 DO $$ BEGIN RAISE NOTICE 'NOTIF REESTRUCTURACION: ALL CHECKS PASSED (rolled back)'; END $$;

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { MessageSquare, Pencil, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -20,6 +20,11 @@ interface InstallmentNotesThreadProps {
   currentStaffId?: string | null;
   canWrite: boolean;
   isAdmin?: boolean;
+  /**
+   * Avisa si hay texto escrito sin enviar (nota nueva o edicion con cambios). La pantalla lo suma a su proteccion
+   * de salida: un clic de aviso hacia la misma OT remonta la pagina y descartaria el borrador (O6, CA-O6-04).
+   */
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 /**
@@ -37,11 +42,23 @@ export function InstallmentNotesThread({
   currentStaffId,
   canWrite,
   isAdmin = false,
+  onDirtyChange,
 }: InstallmentNotesThreadProps) {
   const { t } = useTranslation();
   const [draft, setDraft] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
+
+  const editingOriginal = editingId ? notes.find((n) => n.note_id === editingId)?.body : undefined;
+  const dirty =
+    draft.trim() !== "" || (editingId !== null && editingOriginal !== undefined && editDraft !== editingOriginal);
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
+  useEffect(() => {
+    onDirtyChangeRef.current?.(dirty);
+  }, [dirty]);
+  // Al desmontarse (cerrar el dialogo, salir) el borrador ya no existe: deja de contar como cambio sin guardar.
+  useEffect(() => () => onDirtyChangeRef.current?.(false), []);
 
   const addNote = useAddInstallmentNote();
   const editNote = useEditInstallmentNote();

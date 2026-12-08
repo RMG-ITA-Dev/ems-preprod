@@ -57,6 +57,7 @@ import {
   isLegacyWoPendingDuplicated,
   legacyAlertRoute,
   notificationLabelKey,
+  notificationLabelParams,
   notificationMeta,
   notificationRoleChange,
   notificationRoute,
@@ -385,7 +386,7 @@ function EventRow({
       <div className="flex items-baseline justify-between gap-2">
         <p className="min-w-0 flex-1 text-sm leading-snug">
           {t(notificationLabelKey(event), {
-            ...payload,
+            ...notificationLabelParams(payload, (k) => t(k)),
             defaultValue: t("notifications.genericEvent"),
           })}
         </p>

@@ -203,13 +203,38 @@ describe("renderizarResumenDiario — orden de bloques", () => {
   it("cada bloque siguiente trae el enlace a su pantalla, con rutas que ya existen", () => {
     const { cuerpoTexto } = resumen(payloadCompleto());
     expect(cuerpoTexto).toContain("https://ems.ruizmier.com/work-orders");
-    expect(cuerpoTexto).toContain("https://ems.ruizmier.com/fund-requests/approvals");
+    // O7: los gastos por aprobar abren la pestaña Gastos de la bandeja del gerente.
+    expect(cuerpoTexto).toContain("https://ems.ruizmier.com/fund-requests/approvals?tab=expenses");
     expect(cuerpoTexto).toContain("https://ems.ruizmier.com/engagements");
     expect(cuerpoTexto).toContain("https://ems.ruizmier.com/timesheet");
   });
 
-  it("sin_ruta apaga el botón y los enlaces, pero el resumen sale igual", () => {
-    const { cuerpoTexto, cuerpoHtml } = resumen({ ...payloadCompleto(), sin_ruta: true });
+  it("el sin_ruta GLOBAL del payload se ignora: los enlaces se deciden por bloque (R6/M6)", () => {
+    const { cuerpoTexto } = resumen({ ...payloadCompleto(), sin_ruta: true });
+    expect(cuerpoTexto).toContain("https://ems.ruizmier.com/timesheet/approvals");
+    expect(cuerpoTexto).toContain("https://ems.ruizmier.com/work-orders");
+  });
+
+  it("un bloque con sin_ruta pierde SOLO su enlace; el resto conserva el suyo y el botón pasa al primer bloque con ruta", () => {
+    const base = payloadCompleto();
+    const bloques = base.blocks as Record<string, Record<string, unknown>>;
+    bloques.hours_to_approve = { ...bloques.hours_to_approve, sin_ruta: true };
+    bloques.installments = { ...bloques.installments, sin_ruta: true };
+    const { cuerpoTexto, cuerpoHtml } = resumen(base);
+    // Sin enlace de horas por aprobar ni de cuotas, pero el contenido sale.
+    expect(cuerpoTexto).toContain("Horas que le toca aprobar");
+    expect(cuerpoTexto).not.toContain("https://ems.ruizmier.com/timesheet/approvals");
+    expect(cuerpoTexto).not.toContain("https://ems.ruizmier.com/work-orders: ");
+    // Las demás pantallas siguen con enlace y hay un botón (el primer bloque con ruta).
+    expect(cuerpoTexto).toContain("https://ems.ruizmier.com/fund-requests");
+    expect(cuerpoHtml).toContain("<a href=");
+  });
+
+  it("un rol sin permiso para NINGUNA pantalla recibe el resumen sin botón ni enlaces", () => {
+    const base = payloadCompleto();
+    const bloques = base.blocks as Record<string, Record<string, unknown>>;
+    for (const clave of Object.keys(bloques)) bloques[clave] = { ...bloques[clave], sin_ruta: true };
+    const { cuerpoTexto, cuerpoHtml } = resumen(base);
     expect(cuerpoTexto).not.toContain("https://ems.ruizmier.com");
     expect(cuerpoHtml).not.toContain("<a href=");
     expect(cuerpoTexto).toContain("Horas que le toca aprobar");
@@ -338,6 +363,21 @@ describe("renderizarResumenDiario — contenido de los bloques", () => {
     expect(cuerpoTexto).toContain("Solicitud SF-2: 1 gasto por aprobar. Vence el 10/12/2026");
   });
 
+  it("un vencimiento en fin de semana avisado el viernes dice la fecha real y no 'hoy' (M13)", () => {
+    // Viernes 2027-01-01; el plazo cae el domingo 2027-01-03.
+    const { cuerpoTexto } = resumen({
+      date: "2027-01-01",
+      blocks: {
+        fund_deadlines: {
+          urgent: true,
+          items: [{ kind: "requester", request_number: "SF-9", deadline: "2027-01-03", last_day: true, expense_count: 1 }],
+        },
+      },
+    });
+    expect(cuerpoTexto).toContain("Vence el 03/01/2027 (hoy es el último día hábil)");
+    expect(cuerpoTexto).not.toContain("Vence hoy");
+  });
+
   it("plazo de revisión de Contabilidad", () => {
     const { cuerpoTexto, cuerpoHtml } = resumen({
       blocks: {
@@ -380,6 +420,23 @@ describe("renderizarResumenDiario — contenido de los bloques", () => {
     expect(cuerpoTexto).toContain("20-03 — Auditoría: Lo asignaron como Socio de Riesgos");
     expect(cuerpoTexto).toContain("12-06: 2 gastos por aprobar");
     expect(cuerpoTexto).toContain("12-06 (solicitud SF-7): 3 gastos aprobados por el gerente");
+  });
+
+  it("los bloques de gastos abiertos dicen cuándo vencen (CA-34)", () => {
+    const { cuerpoTexto } = resumen({
+      blocks: {
+        expenses_to_approve: {
+          urgent: false,
+          items: [{ engagement_code: "12-06", wo_id: "wo-1", count: 2, deadline: "2026-12-03", urgent: false }],
+        },
+        expenses_approved_by_manager: {
+          urgent: false,
+          items: [{ engagement_code: "12-06", request_number: "SF-7", n: 3, deadline: "2026-12-05" }],
+        },
+      },
+    });
+    expect(cuerpoTexto).toContain("12-06: 2 gastos por aprobar. Vence el 03/12/2026");
+    expect(cuerpoTexto).toContain("3 gastos aprobados por el gerente. Vence la revisión el 05/12/2026");
   });
 });
 
@@ -487,7 +544,7 @@ describe("rutaDeBloqueResumen", () => {
   it("cada bloque lleva a una pantalla existente", () => {
     expect(rutaDeBloqueResumen("hours_to_approve")).toBe("/timesheet/approvals");
     expect(rutaDeBloqueResumen("own_hours")).toBe("/timesheet");
-    expect(rutaDeBloqueResumen("expenses_to_approve")).toBe("/fund-requests/approvals");
+    expect(rutaDeBloqueResumen("expenses_to_approve")).toBe("/fund-requests/approvals?tab=expenses");
     expect(rutaDeBloqueResumen("expenses_approved_by_manager")).toBe(
       "/fund-requests/disbursements?tab=expenses_review",
     );
@@ -503,7 +560,7 @@ describe("rutaDeBloqueResumen", () => {
     expect(rutaDeBloqueResumen("returns", [{ type: "fund.expense.iva_penalty" }])).toBe("/fund-requests");
     expect(rutaDeBloqueResumen("returns", [])).toBe("/fund-requests");
     expect(rutaDeBloqueResumen("fund_deadlines", [{ kind: "requester" }])).toBe("/fund-requests");
-    expect(rutaDeBloqueResumen("fund_deadlines", [{ kind: "manager" }])).toBe("/fund-requests/approvals");
+    expect(rutaDeBloqueResumen("fund_deadlines", [{ kind: "manager" }])).toBe("/fund-requests/approvals?tab=expenses");
     expect(rutaDeBloqueResumen("fund_deadlines", [{ kind: "review" }])).toBe(
       "/fund-requests/disbursements?tab=expenses_review",
     );

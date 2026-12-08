@@ -28,9 +28,13 @@ import {
   type NotificationModule,
   isLegacyWoPendingDuplicated,
   notificationLabelKey,
+  notificationLabelParams,
   coverageChipRoute,
 } from "../notifications";
 import { canSeePlanning } from "@/lib/schedulerAccess";
+import i18next from "i18next";
+import es from "@/locales/es.json";
+import en from "@/locales/en.json";
 
 function event(
   id: string,
@@ -1140,6 +1144,12 @@ describe("notificationLabelKey (nota de cuota vs nota del plan)", () => {
       notificationLabelKey({ type_key: "wo.approved_risk", label_key: "notifications.types.wo.approved_risk", payload: {} }),
     ).toBe("notifications.types.wo.approved_risk");
   });
+
+  it("cuota próxima ya confirmada usa el texto que no pide confirmar de nuevo (M7b)", () => {
+    const pend = { type_key: "wo.installment.confirmation_pending", label_key: "notifications.types.wo.installment.confirmation_pending" };
+    expect(notificationLabelKey({ ...pend, payload: { context: "confirmed" } })).toBe(`${pend.label_key}_confirmed`);
+    expect(notificationLabelKey({ ...pend, payload: {} })).toBe(pend.label_key);
+  });
 });
 
 describe("coverageChipRoute", () => {
@@ -1151,5 +1161,63 @@ describe("coverageChipRoute", () => {
 
   it("sin encargo en el item no hay destino", () => {
     expect(coverageChipRoute({ code: "X", woId: "w", engagementId: null, count: 2, urgent: false })).toBeNull();
+  });
+});
+
+describe("notificationLabelParams (M14: idioma y formato de la campana)", () => {
+  const make = async (lng: "es" | "en") => {
+    const i18n = i18next.createInstance();
+    await i18n.init({
+      lng,
+      resources: { [lng]: { translation: lng === "es" ? es : en } },
+      interpolation: { escapeValue: false },
+    });
+    return i18n;
+  };
+
+  it("fecha ISO a DD/MM/YYYY en el texto de la cuota reprogramada (ES y EN)", async () => {
+    const payload = { installment_number: 2, engagement_code: "COT-1", new_date: "2026-12-05" };
+    for (const lng of ["es", "en"] as const) {
+      const i18n = await make(lng);
+      const text = i18n.t("notifications.types.wo.installment.not_confirmed", {
+        ...notificationLabelParams(payload, (k) => i18n.t(k)),
+      });
+      expect(text).toContain("05/12/2026");
+      expect(text).not.toContain("2026-12-05");
+    }
+  });
+
+  it("el cargo saliente se traduce con role_code y el texto completo sale en cada idioma", async () => {
+    const payload = { engagement_code: "COT-7", role_code: "specialist_it", role_label: "Gerente especialista ITA" };
+    const es_ = await make("es");
+    const en_ = await make("en");
+    const key = "notifications.types.engagement.owners.changed_out";
+    expect(es_.t(key, notificationLabelParams(payload, (k) => es_.t(k)))).toBe(
+      "Dejaste de ser Gerente especialista ITA en COT-7",
+    );
+    expect(en_.t(key, notificationLabelParams(payload, (k) => en_.t(k)))).toBe(
+      "You are no longer ITA Specialist Manager on COT-7",
+    );
+  });
+
+  it("sin role_code conserva role_label del payload", async () => {
+    const en_ = await make("en");
+    const out = notificationLabelParams({ role_label: "Socio" }, (k) => en_.t(k));
+    expect(out.role_label).toBe("Socio");
+  });
+
+  it("un role_code desconocido no pisa role_label", async () => {
+    const en_ = await make("en");
+    const out = notificationLabelParams({ role_code: "otro", role_label: "Socio" }, (k) => en_.t(k));
+    expect(out.role_label).toBe("Socio");
+  });
+
+  it("no toca valores que no son fechas ISO ni muta el payload original", () => {
+    const payload = { new_date: "05/12/2026", other: "2026-12-05", end_date: "2026-01-31T00:00:00Z" };
+    const out = notificationLabelParams(payload, (k) => k);
+    expect(out.new_date).toBe("05/12/2026");
+    expect(out.other).toBe("2026-12-05");
+    expect(out.end_date).toBe("31/01/2026");
+    expect(payload.end_date).toBe("2026-01-31T00:00:00Z");
   });
 });
