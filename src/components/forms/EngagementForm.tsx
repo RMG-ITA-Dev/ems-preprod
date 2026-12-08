@@ -96,6 +96,19 @@ import {
   EngagementState,
 } from "@/lib/engagementStatus";
 import { getUpcomingClosingDates, getFiscalYearForDate } from "@/lib/fiscalCalculations";
+import {
+  buildEngagementNamePreview,
+  buildEngagementNameSegments,
+  ENGAGEMENT_NAME_DESCRIPTION_MAX_LENGTH,
+  administrativeAreaOptions,
+  buildEngagementName,
+  fixedAdministrativeArea,
+  ENGAGEMENT_NAME_MAX_LENGTH,
+  ENGAGEMENT_NAME_MANUAL_MIN_LENGTH,
+  STRUCTURED_ADMINISTRATIVE_NAME_ENABLED,
+  ENGAGEMENT_NAME_SEPARATOR,
+  parseAdministrativeName,
+} from "@/lib/engagementName";
 import { clientNameWithSeq } from "@/lib/clientLabels";
 import { ClientHomonymTag } from "@/components/clients/ClientHomonymTag";
 
@@ -219,9 +232,17 @@ const FUNCION_LABEL_KEYS: Record<number, string> = {
 const FUNCION_CLIENTE = 1
 
 const formSchema = z.object({
-  engagement_name: z.string()
-    .min(5, "Engagement name must be at least 5 characters")
-    .max(200, "Engagement name cannot exceed 200 characters"),
+  // Nombre automático (src/lib/engagementName.ts): sin mínimo en Zod. Si falta un dato que lo
+  // compone, el error sale en ese campo (onSubmit), no en el nombre, que no es editable.
+  engagement_name: z.string().max(ENGAGEMENT_NAME_MAX_LENGTH),
+  // Solo no-Cliente: texto que va al final del nombre automático ("… · Vacación"). No viaja al
+  // backend por separado: forma parte de engagement_name. Sin max() en Zod: un nombre viejo de más
+  // de 80 caracteres precargado aquí bloquearía el guardado aunque no se toque; el input limita lo
+  // que se teclea y buildEngagementName corta a 80 lo que entra al nombre.
+  name_description: z.string().optional(),
+  // Solo Administrativa (funcion 0): área del nombre "ADM <ÁREA> <Descripción>" (GRAL, TH, …).
+  // Capacitación y Control de Calidad tienen área fija (CAP, CC). Tampoco viaja al backend.
+  name_area: z.string().optional(),
   anio_fiscal: z.number().int().min(2020).max(2100, "Invalid fiscal year").optional(),
   oficina:     z.number().int().min(0).max(2,   "Invalid office").optional(),
   practica:    z.number().int().min(0).max(9,   "Invalid practice").optional(),
@@ -681,6 +702,8 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
     resolver: zodResolver(formSchema),
     defaultValues: {
       engagement_name: "",
+      name_description: "",
+      name_area: "",
       anio_fiscal: suggestFiscalYear(),
       oficina: undefined,
       practica: undefined,
@@ -1042,6 +1065,14 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
       const closingDateOption = storedClosing ? (closingInWindow ? storedClosing : "Otro") : undefined;
       form.reset({
         engagement_name: engagement.engagement_name,
+        // Solo no-Cliente: área y descripción salen del nombre guardado ("ADM TH Onboarding").
+        // En Cliente quedan vacías (no se muestran ni se validan).
+        name_description: engagement.funcion != null && engagement.funcion !== FUNCION_CLIENTE
+          ? parseAdministrativeName(engagement.engagement_name).description
+          : "",
+        name_area: engagement.funcion != null && engagement.funcion !== FUNCION_CLIENTE
+          ? parseAdministrativeName(engagement.engagement_name).area ?? ""
+          : "",
         anio_fiscal: engagement.anio_fiscal ?? undefined,
         oficina:     engagement.oficina     ?? undefined,
         practica:    engagement.practica    ?? undefined,
@@ -1146,6 +1177,83 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
       form.setValue("anio_fiscal", derivedFiscalYear ?? undefined, { shouldValidate: false, shouldDirty: false });
     }
   }, [derivedFiscalYear, effectiveOverride, engagementLoaded, form]);
+
+  // Nombre automático del encargo (src/lib/engagementName.ts):
+  // RAZÓN SOCIAL · servicio (o función) · fecha de corte (sin año fiscal desde 2026-12-08).
+  // El servicio sale del mapa fijo por nombre o código (AUD-RN…); si no está, la práctica (AUD).
+  // El usuario ya no lo escribe. En edición se conserva el nombre guardado mientras no cambien el
+  // cliente, el servicio ni la fecha de cierre (práctica y función son inmutables tras el alta):
+  // abrir un encargo viejo no lo reescribe, pero cambiarle cualquiera de esos datos sí lo regenera.
+  const [wNamePractica, wNameTaxonomyId, wNameDescription, wNameArea] = form.watch(["practica", "taxonomy_id", "name_description", "name_area"]);
+  const resolvedClosingDateKey = resolvedClosingDate ? format(resolvedClosingDate, "yyyy-MM-dd") : null;
+  const engagementNameParts = useMemo(() => {
+    const client =
+      clients?.find((c) => c.client_id === selectedClientId) ??
+      administrativeInternalClients?.find((c) => c.client_id === selectedClientId);
+    // `practicas.abbreviation` es nullable (una práctica nueva de Configuración puede no tenerla):
+    // en ese caso va el nombre de la práctica.
+    const practica = (allServices ?? []).find((s) => s.code === wNamePractica);
+    const servicio = (allTaxonomies ?? []).find((tx) => tx.taxonomy_id === wNameTaxonomyId);
+    return {
+      clientName: client?.client_legal_name,
+      funcion: selectedFuncion,
+      service: servicio,
+      practicaAbbreviation: practica?.abbreviation?.trim() || practica?.name,
+      closingDate: resolvedClosingDateKey ? parseDateLocal(resolvedClosingDateKey) : null,
+      area: wNameArea,
+      description: wNameDescription,
+    };
+  }, [clients, administrativeInternalClients, allServices, allTaxonomies, selectedClientId, selectedFuncion, wNamePractica, wNameTaxonomyId, resolvedClosingDateKey, wNameDescription, wNameArea]);
+  const generatedNameSegments = useMemo(() => buildEngagementNameSegments(engagementNameParts), [engagementNameParts]);
+  // Vista parcial: cada parte aparece apenas se elige su dato; la que falta se muestra con su
+  // etiqueta atenuada. Solo pantalla: el valor del formulario es el nombre completo o vacío.
+  const engagementNamePreview = useMemo(() => buildEngagementNamePreview(engagementNameParts), [engagementNameParts]);
+  const generatedEngagementName = useMemo(() => buildEngagementName(engagementNameParts), [engagementNameParts]);
+  const fixedNameArea = fixedAdministrativeArea(selectedFuncion);
+  // No-Cliente: con el formato ADM apagado (ver STRUCTURED_ADMINISTRATIVE_NAME_ENABLED) el nombre se
+  // escribe a mano, como antes; con él encendido se arma con área + descripción.
+  // En edición la función no cambia: se toma la guardada para que el campo sea editable desde el
+  // primer render, antes de que el formulario termine de hidratarse.
+  const nameFuncion = isEdit && engagement ? engagement.funcion : selectedFuncion;
+  const nameIsAdministrative = nameFuncion != null && nameFuncion !== FUNCION_CLIENTE;
+  const structuredAdministrativeName = nameIsAdministrative && STRUCTURED_ADMINISTRATIVE_NAME_ENABLED;
+  const manualAdministrativeName = nameIsAdministrative && !STRUCTURED_ADMINISTRATIVE_NAME_ENABLED;
+  // Al cambiar la función en el alta, el área elegida antes deja de valer si la nueva función la
+  // fija (Capacitación → CAP, Control de Calidad → CC) o no la ofrece: se limpia y se vuelve a
+  // elegir. La descripción se conserva.
+  useEffect(() => {
+    if (isEdit) return;
+    const area = form.getValues("name_area");
+    if (area && (fixedNameArea != null || !administrativeAreaOptions(selectedFuncion).includes(area))) {
+      form.setValue("name_area", "", { shouldDirty: false, shouldValidate: false });
+    }
+  }, [isEdit, selectedFuncion, fixedNameArea, form]);
+  const savedAdministrativeName = useMemo(
+    () => parseAdministrativeName(engagement?.engagement_name),
+    [engagement?.engagement_name],
+  );
+  // En edición, el nombre guardado se conserva mientras no cambie lo que lo compone.
+  // Cliente: cliente, servicio y fecha de cierre. No-Cliente: solo lo que escribe o elige el
+  // usuario (descripción y, en Administrativa, el área); el área fija no cuenta, así un
+  // "ADM RI …" viejo de Control de Calidad no pasa solo a "ADM CC …" al abrirlo.
+  const nameInputsMatchSaved =
+    isEdit &&
+    !!engagement &&
+    (isAdministrativeFunction
+      ? (wNameDescription ?? "").trim() === savedAdministrativeName.description &&
+        (fixedNameArea != null || (wNameArea || null) === savedAdministrativeName.area)
+      : selectedClientId === engagement.client_id &&
+        (wNameTaxonomyId && wNameTaxonomyId !== NO_APLICA_VALUE ? wNameTaxonomyId : null) === (engagement.taxonomy_id || null) &&
+        resolvedClosingDateKey === (engagement.fecha_cierre?.slice(0, 10) ?? null));
+  useEffect(() => {
+    if (!engagementLoaded || readOnly || manualAdministrativeName) return;
+    const next = nameInputsMatchSaved
+      ? engagement?.engagement_name ?? ""
+      : generatedEngagementName ?? "";
+    if (form.getValues("engagement_name") !== next) {
+      form.setValue("engagement_name", next, { shouldValidate: false, shouldDirty: false });
+    }
+  }, [engagementLoaded, readOnly, manualAdministrativeName, nameInputsMatchSaved, generatedEngagementName, engagement?.engagement_name, form]);
 
   const handleOverrideToggle = (checked: boolean) => {
     setOverrideOn(checked);
@@ -1320,6 +1428,32 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
       if (!data.society_id) { form.setError("society_id", { message: t("engagement.requiredSociety")    }); missingCodeField = true; }
       if (data.closing_date_option === undefined) { form.setError("closing_date_option", { message: t("engagement.requiredClosingDate") }); missingCodeField = true; }
       if (missingCodeField) { focusFirstInvalidField(); return; }
+    }
+
+    // Área y descripción se exigen solo si el nombre se va a regenerar: un administrativo viejo fuera
+    // de formato ("Old Client Engagement") que se guarda sin tocar su nombre no se bloquea.
+    if (structuredAdministrativeName && !nameInputsMatchSaved && !fixedNameArea && !data.name_area) {
+      form.setError("name_area", { message: t("engagement.nameAreaRequired") });
+      focusFirstInvalidField();
+      return;
+    }
+
+    if (structuredAdministrativeName && !nameInputsMatchSaved && !data.name_description?.trim()) {
+      form.setError("name_description", { message: t("engagement.nameDescriptionRequired") });
+      focusFirstInvalidField();
+      return;
+    }
+
+    if (manualAdministrativeName && data.engagement_name.trim().length < ENGAGEMENT_NAME_MANUAL_MIN_LENGTH) {
+      form.setError("engagement_name", { message: t("engagement.nameManualMinLength", { min: ENGAGEMENT_NAME_MANUAL_MIN_LENGTH }) });
+      focusFirstInvalidField();
+      return;
+    }
+
+    if (!data.engagement_name.trim()) {
+      form.setError("engagement_name", { message: t("engagement.nameNotGenerated") });
+      focusFirstInvalidField();
+      return;
     }
 
     // BUG #0625-151: el contrato escaneado es obligatorio solo para encargos de cliente
@@ -1766,6 +1900,8 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
     profileOverriddenRef.current.clear();
     form.reset({
       engagement_name: "",
+      name_description: "",
+      name_area: "",
       anio_fiscal: suggestFiscalYear(),
       oficina: canChooseProfileScopeFreely ? undefined : derivedOficina,
       practica: canChooseProfileScopeFreely ? undefined : derivedPractica,
@@ -2174,19 +2310,97 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="min-w-0 space-y-4">
                 <FormField
                   control={form.control}
                   name="engagement_name"
-                  render={({ field }) => (
+                  render={({ field }) => manualAdministrativeName ? (
+                    // No-Cliente con el formato ADM apagado: nombre libre, como antes.
                     <FormItem>
                       <FormLabel>{t("engagement.name")} <span className="text-destructive">*</span></FormLabel>
                       <FormControl>
-                        <Input placeholder="Annual Audit 2024" disabled={readOnly} {...field} />
+                        <Input maxLength={ENGAGEMENT_NAME_MAX_LENGTH} disabled={readOnly} {...field} />
                       </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  ) : (
+                    <FormItem>
+                      {/* Sin asterisco: no se escribe, lo arma el sistema. */}
+                      <FormLabel>{t("engagement.name")}</FormLabel>
+                      {/* El input real queda solo para lectores de pantalla y el formulario; lo visible
+                          es la caja de abajo, que recorta SOLO la razón social ("COMPAÑÍA BOLIVIANA DE… ·
+                          AUD · 31/12/2026") para que práctica/función y fecha se vean siempre, con el
+                          separador en negrita. Se guarda completo y en texto plano. */}
+                      <FormControl>
+                        <input
+                          readOnly
+                          tabIndex={-1}
+                          className="sr-only"
+                          disabled={readOnly}
+                          {...field}
+                        />
+                      </FormControl>
+                      <div
+                        aria-hidden="true"
+                        data-testid="engagement-name-display"
+                        title={field.value || undefined}
+                        className={cn(
+                          "flex h-10 w-full min-w-0 items-center overflow-hidden rounded-md border border-input bg-muted px-3 text-sm",
+                          readOnly && "cursor-not-allowed opacity-50",
+                        )}
+                      >
+                        {field.value && field.value !== generatedEngagementName ? (
+                          // Nombre guardado que no sigue el formato (encargo viejo sin cambios).
+                          <span className="truncate">{field.value}</span>
+                        ) : isAdministrativeFunction ? (
+                          // No-Cliente: "ADM <ÁREA> <Descripción>"; la descripción se recorta si no entra.
+                          <>
+                            <span className="shrink-0 whitespace-pre">
+                              {"ADM "}
+                              <span className={cn(!engagementNamePreview.area && "italic text-muted-foreground")}>
+                                {engagementNamePreview.area ?? t("engagement.namePartArea")}
+                              </span>
+                              {" "}
+                            </span>
+                            <span
+                              className={cn("min-w-0 truncate", !engagementNamePreview.description && "italic text-muted-foreground")}
+                              data-testid="engagement-name-description"
+                            >
+                              {engagementNamePreview.description ?? t("engagement.namePartDescription")}
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <span
+                              className={cn("min-w-0 truncate", !engagementNamePreview.client && "italic text-muted-foreground")}
+                            >
+                              {generatedNameSegments?.client ?? engagementNamePreview.client ?? t("engagement.namePartClient")}
+                            </span>
+                            <span className="shrink-0 whitespace-pre" data-testid="engagement-name-details">
+                              {[
+                                { key: "service", value: engagementNamePreview.service, label: t("engagement.namePartService") },
+                                { key: "closing", value: engagementNamePreview.closingDate, label: t("engagement.namePartClosingDate") },
+                              ].map((part) => (
+                                <span key={part.key}>
+                                  <strong className="font-bold">{ENGAGEMENT_NAME_SEPARATOR}</strong>
+                                  <span className={cn(!part.value && "italic text-muted-foreground")}>
+                                    {part.value ?? part.label}
+                                  </span>
+                                </span>
+                              ))}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        {t(isAdministrativeFunction ? "engagement.nameAutoHelperAdministrative" : "engagement.nameAutoHelper")}
+                      </p>
                       <FormMessage />
                     </FormItem>
                   )}
                 />
+
+                </div>
 
                 {showContractSection && (
                   <div className="space-y-2">
@@ -2546,6 +2760,64 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
                     <FormMessage />
                   </FormItem>
                 )} />
+
+                {/* Solo no-Cliente: área + descripción del nombre "ADM <ÁREA> <Descripción>". La
+                    descripción es lo que distingue a cada administrativo ("Vacación", "Feriado"…). Van después
+                    de Función porque dependen de ella (Capacitación y Control de Calidad fijan el área). */}
+                {structuredAdministrativeName && (
+                  <div className="col-span-full grid grid-cols-1 sm:grid-cols-[12rem_minmax(0,1fr)] gap-4">
+                  <FormField
+                    control={form.control}
+                    name="name_area"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{t("engagement.nameArea")} <span className="text-destructive">*</span></FormLabel>
+                        <Select
+                          // Remonta al cambiar la función: la lista de áreas cambia (5 o 1 fija) y
+                          // Radix no debe arrastrar el valor anterior. Ignora el "" espurio de Radix.
+                          key={selectedFuncion ?? "none"}
+                          value={fixedNameArea ?? (field.value || undefined)}
+                          onValueChange={(v) => { if (v !== "") field.onChange(v); }}
+                          disabled={readOnly || fixedNameArea != null}
+                        >
+                          <FormControl>
+                            <SelectTrigger className="[&_svg]:text-info [&_svg]:opacity-100">
+                              <SelectValue placeholder={t("engagement.namePartArea")} />
+                            </SelectTrigger>
+                          </FormControl>
+                          <SelectContent>
+                            {administrativeAreaOptions(selectedFuncion).map((area) => (
+                              <SelectItem key={area} value={area}>
+                                {area} - {t(`engagement.nameAreas.${area}`)}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  <FormField
+                    control={form.control}
+                    name="name_description"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{t("engagement.nameDescription")} <span className="text-destructive">*</span></FormLabel>
+                        <FormControl>
+                          <Input
+                            placeholder={t("engagement.nameDescriptionPlaceholder")}
+                            maxLength={ENGAGEMENT_NAME_DESCRIPTION_MAX_LENGTH}
+                            disabled={readOnly}
+                            {...field}
+                            value={field.value ?? ""}
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  </div>
+                )}
               </div>
               </div>
             </div>

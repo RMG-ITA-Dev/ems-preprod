@@ -145,7 +145,8 @@ describe("EngagementForm — section order after the 0722-157 reorder", () => {
     const { container } = render(<EngagementForm />);
     const labels = Array.from(container.querySelectorAll("label")).map((l) => l.textContent ?? "");
 
-    const nameIdx = labels.findIndex((t) => t.startsWith("engagement.name "));
+    // Nombre automático: la etiqueta ya no lleva asterisco (no se escribe).
+    const nameIdx = labels.findIndex((t) => t === "engagement.name");
     const contractIdx = labels.findIndex((t) => t.startsWith("engagement.contractScanned"));
 
     expect(nameIdx).toBeGreaterThanOrEqual(0);
