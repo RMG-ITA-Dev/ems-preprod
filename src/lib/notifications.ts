@@ -203,7 +203,7 @@ export const PENDING_ALARMS: readonly AlarmSpec[] = [
   { typeKey: "fund.disbursement.pending", section: "fund_request", route: "/fund-requests/disbursements?tab=to_disburse", permission: "fund_disbursement.read" },
   // D-08/D-51: gastos que el gerente registrado tiene por aprobar, por OT. La cola donde se
   // aprueban es la pantalla de Aprobaciones de fondos.
-  { typeKey: "fund.expense.approval_pending", section: "fund_request", route: "/fund-requests/approvals", permission: "fund_approval.read" },
+  { typeKey: "fund.expense.approval_pending", section: "fund_request", route: "/fund-requests/approvals?tab=expenses", permission: "fund_approval.read" },
   { typeKey: "fund.expense.review_pending", section: "fund_request", route: "/fund-requests/disbursements?tab=expenses_review", permission: "fund_disbursement.read" },
   { typeKey: "fund.settlement.pending", section: "fund_request", route: "/fund-requests/disbursements?tab=ready_to_settle", permission: "fund_disbursement.read" },
   { typeKey: "fund.request.closure_pending", section: "fund_request", route: "/fund-requests/disbursements?tab=in_settlement", permission: "fund_disbursement.read" },
@@ -242,7 +242,12 @@ export const PENDING_ALARMS: readonly AlarmSpec[] = [
   // resuelve como "el modulo esta habilitado Y el usuario puede ver encargos". Con
   // VITE_SCHEDULER_ENABLED apagado la ruta /scheduler no existe en App.tsx, asi que la fila
   // se pinta sin enlace en vez de mandar a un 404.
-  { typeKey: "scheduler.coverage_gap", section: "coverage", route: "/scheduler", permission: "scheduler.view" },
+  //
+  // O5 (notif, plan_v2 R4): el contador cuenta OT con posiciones sin cubrir y el destino es la
+  // ficha del encargo (1 item -> `/engagements/<id>`; si no, el listado), igual que
+  // "Estado de encargos generados". Por eso el permiso es `engagement.read` y ya no el
+  // sintetico `scheduler.view`.
+  { typeKey: "scheduler.coverage_gap", section: "coverage", route: "/engagements", permission: "engagement.read" },
   // D-66 (notif): OT que Riesgos tiene por revisar (supervisor: paso 1; socio de Riesgos: paso 2).
   // Lleva a la bandeja de Riesgos, no a la OT: el permiso es el de la propia ruta /risks.
   { typeKey: "wo.risk.review_pending", section: "risk", route: "/risks", permission: "work_order.risk.read" },
@@ -335,7 +340,7 @@ export function buildPendingSections(
     // 1110-220: "Estado de encargos generados" con UN solo encargo lleva directo a ese encargo; con varios, al listado
     // que corresponde a quien mira (Encargos o Encargos Administrativos).
     let route = spec.route;
-    if (spec.section === "engagement_status") {
+    if (spec.section === "engagement_status" || spec.section === "coverage") {
       const single = items.length === 1 ? (items[0] as { engagement_id?: unknown }).engagement_id : null;
       route = typeof single === "string" && single ? `/engagements/${single}` : engagementListRoute;
     }
@@ -439,6 +444,19 @@ export function alarmEngagements(
     }
   }
   return out;
+}
+
+/**
+ * Chips de encargo que de verdad hay que pintar (O4, notif): los de `alarmEngagements` MENOS
+ * los encargos cuyo codigo ya sale como ficha `codigo · N` en `alarmOtItems`. Un item que trae
+ * `engagement_id` y tambien `count` (p. ej. `approval.lines_to_approve`) se pintaba dos veces:
+ * `2027.111.027 · 2` y `2027.111.027`.
+ */
+export function alarmEngagementChips(
+  alarm: PendingAlarm,
+): Array<{ id: string; code: string }> {
+  const counted = new Set(alarmOtItems(alarm).map((i) => i.code));
+  return alarmEngagements(alarm).filter((e) => !counted.has(e.code));
 }
 
 /* ------------------------------------------------------------------------- *

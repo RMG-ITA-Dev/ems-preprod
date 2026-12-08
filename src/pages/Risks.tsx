@@ -71,7 +71,7 @@ const Risks = () => {
   const { data, isLoading, isError, refetch } = useRiskWorkOrders();
   const rows = useMemo(() => data ?? [], [data]);
 
-  // El filtro inicial sale de los datos (Emergencia, Pendiente, Aprobado o Todas, en ese orden según lo que haya) y se fija UNA
+  // El filtro inicial sale de los datos (Pendiente, Aprobado o Todas, en ese orden según lo que haya; O1 07/12 enmienda D-11/AC-09: ya no Emergencia) y se fija UNA
   // sola vez tras la primera carga correcta: los refetch conservan lo que eligió la persona.
   const [filter, setFilter] = useState<RiskListFilter | null>(null);
   useEffect(() => {

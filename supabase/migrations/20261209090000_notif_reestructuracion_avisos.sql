@@ -150,6 +150,17 @@ DELETE FROM public.notification_role_types
     OR (type_key = 'wo.approved_risk' AND role_key IN ('ita_manager', 'tax_manager'))
     OR (type_key = 'wo.submitted_partner' AND role_key = 'senior');
 
+-- O5 (punto 2 de notif, 07/12/2026, R6): "Posiciones por cubrir" lo ven solo quienes asignan personal. El alcance
+-- lo decide el CARGO (partner_id / manager_id), no el rol: salen sqr y senior (no asignan), partner pasa de
+-- `society` a `assigned`; admin y senior_partner conservan `firm` (el admin ve solo el número), y director,
+-- manager, ita_manager y tax_manager conservan `assigned`. Idempotente.
+DELETE FROM public.notification_role_types
+ WHERE type_key = 'scheduler.coverage_gap' AND role_key IN ('sqr', 'senior');
+
+UPDATE public.notification_role_types
+   SET scope_key = 'assigned'
+ WHERE type_key = 'scheduler.coverage_gap' AND role_key = 'partner' AND scope_key <> 'assigned';
+
 -- client.pending_activation: el admin recibe el correo cuando el creador no tiene sociedad (D-28). Con
 -- alcance `firm` notify_staff() no manda correo de eventos, así que pasa a `own`.
 UPDATE public.notification_role_types
@@ -439,6 +450,111 @@ $BODY$;
 -- 3d) Encargos: entra y sale de cada cargo (D-26) y sin doble aviso al que entra (D-62)
 -- ---------------------------------------------------------------------
 
+-- O2/O3 (punto 2 de notif, 07/12/2026, R1-R3): el aviso del cargo (SQR, encargado, especialistas) sale cuando
+-- el encargo ya está habilitado para trabajar, no en el alta. "Habilitado" es la misma regla que los grupos A y
+-- B de list_loggable_engagements() (sin el override manual 4/5): una OT aprobada (normal o de emergencia) y no
+-- rechazada por Riesgos, o un encargo sin OT que ya puede cargar horas (Cliente, o no-Cliente con la firma del
+-- Socio).
+CREATE OR REPLACE FUNCTION public.notif_engagement_is_workable(p_engagement_id uuid)
+    RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $BODY$
+  SELECT EXISTS (
+           SELECT 1 FROM public.work_orders wo
+            WHERE wo.engagement_id = p_engagement_id
+              AND wo.approval_status = 'Approved'
+              AND COALESCE(wo.risk_status, '') <> 'Rejected')
+      OR EXISTS (
+           SELECT 1 FROM public.engagements e
+            WHERE e.engagement_id = p_engagement_id
+              AND e.work_order_required IS FALSE
+              AND (COALESCE(e.funcion, 1) = 1 OR e.partner_approval_status = 'approved'));
+$BODY$;
+
+COMMENT ON FUNCTION public.notif_engagement_is_workable(uuid) IS
+  'O2/O3: ¿el encargo ya se puede trabajar? OT aprobada (normal o de emergencia) y no rechazada por Riesgos, o encargo sin OT de Cliente / no-Cliente con la firma del Socio. Misma regla que los grupos A y B de list_loggable_engagements, sin el override manual 4/5.';
+
+-- Libera el aviso del cargo: SQR, encargado y los dos especialistas reciben UNA vez su "Te asignaron como ...".
+-- Se omite el cargo vacío, a quien ya es socio o gerente del encargo (ya recibió "a tu cargo") y a quien ya tiene
+-- ese aviso (leído o descartado incluido: la fila de notifications es el registro de emisión, igual que en los
+-- emisores del cron), así que una segunda OT o una reaprobación no lo reenvían. Para los especialistas la clave
+-- incluye el `context`: una misma persona que sea ITA y TAX recibe sus dos avisos, como siempre. Devuelve cuántos
+-- avisos salieron.
+CREATE OR REPLACE FUNCTION public.notif_engagement_assignment_release(p_engagement_id uuid)
+    RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $BODY$
+DECLARE
+  v_eng     record;
+  v_cliente text;
+  v_base    jsonb;
+  v_rec     record;
+  v_ctx     text;
+  v_id      uuid;
+  v_count   integer := 0;
+BEGIN
+  SELECT e.engagement_id, e.engagement_code, e.engagement_name, e.client_id,
+         e.partner_id, e.manager_id, e.sqr_id, e.encargado_id,
+         e.specialist_it_id, e.specialist_tax_id
+    INTO v_eng
+    FROM public.engagements e
+   WHERE e.engagement_id = p_engagement_id;
+  IF NOT FOUND THEN
+    RETURN 0;
+  END IF;
+
+  SELECT c.client_legal_name INTO v_cliente
+    FROM public.clients c
+   WHERE c.client_id = v_eng.client_id;
+
+  v_base := jsonb_build_object(
+    'engagement_code', COALESCE(v_eng.engagement_code, ''),
+    'engagement_name', COALESCE(v_eng.engagement_name, ''),
+    'client_name',     COALESCE(v_cliente, ''),
+    'engagement_id',   v_eng.engagement_id);
+
+  FOR v_rec IN
+    SELECT t.sid, t.tipo, t.ctx
+      FROM (VALUES (1, v_eng.sqr_id,           'engagement.sqr_assigned',        NULL::text),
+                   (2, v_eng.encargado_id,     'engagement.encargado_assigned',  NULL::text),
+                   (3, v_eng.specialist_it_id, 'engagement.specialist_assigned', 'it'),
+                   (4, v_eng.specialist_tax_id,'engagement.specialist_assigned', 'tax')
+           ) AS t(orden, sid, tipo, ctx)
+     WHERE t.sid IS NOT NULL
+     ORDER BY t.orden
+  LOOP
+    CONTINUE WHEN v_rec.sid IS NOT DISTINCT FROM v_eng.partner_id
+               OR v_rec.sid IS NOT DISTINCT FROM v_eng.manager_id;
+    v_ctx := v_rec.ctx;
+    CONTINUE WHEN EXISTS (
+      SELECT 1 FROM public.notifications n
+       WHERE n.recipient_staff_id = v_rec.sid
+         AND n.type_key           = v_rec.tipo
+         AND n.entity_id          = p_engagement_id::text
+         AND COALESCE(n.payload->>'context', '') = COALESCE(v_ctx, ''));
+
+    v_id := public.notify_staff(v_rec.tipo, v_rec.sid, p_engagement_id::text,
+              v_base || CASE WHEN v_ctx IS NULL THEN '{}'::jsonb
+                             ELSE jsonb_build_object('context', v_ctx) END);
+    IF v_id IS NOT NULL THEN
+      v_count := v_count + 1;
+    END IF;
+  END LOOP;
+
+  RETURN v_count;
+END;
+$BODY$;
+
+COMMENT ON FUNCTION public.notif_engagement_assignment_release(uuid) IS
+  'O2/O3: emite una vez el aviso "Te asignaron como ..." de SQR, encargado y especialistas ITA/TAX cuando el encargo queda habilitado para trabajar. Omite cargos vacíos, a socio y gerente (ya reciben engagement.created) y a quien ya tiene la fila. Devuelve cuántos avisos salieron.';
+
+REVOKE ALL ON FUNCTION public.notif_engagement_is_workable(uuid)          FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.notif_engagement_assignment_release(uuid)   FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.notif_engagement_is_workable(uuid)        TO service_role;
+GRANT EXECUTE ON FUNCTION public.notif_engagement_assignment_release(uuid) TO service_role;
+
 CREATE OR REPLACE FUNCTION public.notify_engagement_events() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'public'
@@ -455,6 +571,9 @@ DECLARE
   v_solo_sale boolean;
   -- D-62: quien ya recibió el aviso de cambio de responsable no recibe además el de designación.
   v_owner_notified uuid[] := '{}';
+  -- O2/O3: el aviso del cargo sale al habilitarse el encargo (notif_engagement_is_workable).
+  v_workable boolean := false;
+  v_released boolean := false;
 BEGIN
   -- OLD en el borrado, NEW en todo lo demás: así el resto del cuerpo no repite el CASE.
   IF TG_OP = 'DELETE' THEN v_row := OLD; ELSE v_row := NEW; END IF;
@@ -485,12 +604,21 @@ BEGIN
   END IF;
 
   -- ── Alta ──
+  -- O2/O3 (07/12/2026, R1): "Nuevo encargo a tu cargo" es solo del socio y del gerente. SQR, encargado y
+  -- especialistas reciben su aviso de cargo cuando el encargo se habilita (notif_engagement_assignment_release),
+  -- que en el alta ocurre solo si ya nace habilitado (sin OT de Cliente, o sin OT y ya firmado).
   IF TG_OP = 'INSERT' THEN
-    FOR v_rec IN SELECT staff_id FROM public.notif_engagement_owners(NEW.engagement_id)
+    FOR v_rec IN SELECT DISTINCT x AS staff_id
+                   FROM unnest(ARRAY[NEW.partner_id, NEW.manager_id]) AS x
+                  WHERE x IS NOT NULL
     LOOP
       PERFORM public.notify_staff('engagement.created', v_rec.staff_id,
                                   NEW.engagement_id::text, v_base);
     END LOOP;
+
+    IF public.notif_engagement_is_workable(NEW.engagement_id) THEN
+      PERFORM public.notif_engagement_assignment_release(NEW.engagement_id);
+    END IF;
   END IF;
 
   -- ── Cambio de responsables ──
@@ -558,44 +686,64 @@ BEGIN
     END IF;
   END IF;
 
-  -- ── "Te asignaron como SQR / Encargado" (alcance `own`) ──
-  -- Se emiten TAMBIÉN en el alta (decisión del operador 2026-09-10): el formulario pide las
-  -- dos personas al crear el encargo, y si sólo se emitieran al reasignar, un Encargado no se
-  -- enteraría nunca de su primer encargo — en `engagement.created` la columna Senior está en
-  -- `no`, así que ese aviso no le llega.
-  IF NEW.sqr_id IS NOT NULL
-     AND (TG_OP = 'INSERT' OR NEW.sqr_id IS DISTINCT FROM OLD.sqr_id)
-     AND NOT (NEW.sqr_id = ANY (v_owner_notified)) THEN
-    PERFORM public.notify_staff('engagement.sqr_assigned', NEW.sqr_id,
-                                NEW.engagement_id::text, v_base);
-  END IF;
+  -- ── "Te asignaron como SQR / Encargado / Especialista" (alcance `own`) ──
+  -- O2/O3 (07/12/2026, R1-R3): solo con el encargo YA habilitado para trabajar (notif_engagement_is_workable).
+  -- Antes de eso no sale ninguno, ni en el alta ni al reasignar: cuando el encargo se habilita los emite
+  -- notif_engagement_assignment_release con los titulares vigentes (decisión del operador del 10/09/2026, que los
+  -- emitía en el alta, queda reemplazada). Quien ya recibió el aviso de cambio de responsable no recibe además el
+  -- de designación (D-62).
+  IF TG_OP = 'UPDATE' THEN
+    v_workable := public.notif_engagement_is_workable(NEW.engagement_id);
 
-  IF NEW.encargado_id IS NOT NULL
-     AND (TG_OP = 'INSERT' OR NEW.encargado_id IS DISTINCT FROM OLD.encargado_id)
-     AND NOT (NEW.encargado_id = ANY (v_owner_notified)) THEN
-    PERFORM public.notify_staff('engagement.encargado_assigned', NEW.encargado_id,
-                                NEW.engagement_id::text, v_base);
-  END IF;
+    -- Habilitación por el propio encargo (sin OT): pasó a poder trabajarse con este guardado y no hay una OT
+    -- aprobada que ya la hubiera liberado. La habilitación por OT la libera notify_work_order_events.
+    IF v_workable
+       AND NOT (OLD.work_order_required IS FALSE
+                AND (COALESCE(OLD.funcion, 1) = 1 OR OLD.partner_approval_status = 'approved'))
+       AND NOT EXISTS (SELECT 1 FROM public.work_orders wo
+                        WHERE wo.engagement_id = NEW.engagement_id
+                          AND wo.approval_status = 'Approved'
+                          AND COALESCE(wo.risk_status, '') <> 'Rejected') THEN
+      PERFORM public.notif_engagement_assignment_release(NEW.engagement_id);
+      v_released := true;
+    END IF;
 
-  -- Y lo mismo para los dos gerentes ESPECIALISTAS (D-43). Sin esto, al Gerente ESPECIALISTA
-  -- ITA/TAX solo le llegaba `engagement.owners.changed` —"Cambiaron los responsables del
-  -- encargo"—, el mismo aviso generico que recibe cuando cambian al Socio o al SQR: tenia que
-  -- abrir el encargo para saber si el cambio era sobre el.
-  --
-  -- UN tipo y no dos, con la especialidad en `context`: el hecho es identico y lo unico que
-  -- cambia es la palabra. Mismo criterio que D-09 con `days_left`.
-  IF NEW.specialist_it_id IS NOT NULL
-     AND (TG_OP = 'INSERT' OR NEW.specialist_it_id IS DISTINCT FROM OLD.specialist_it_id)
-     AND NOT (NEW.specialist_it_id = ANY (v_owner_notified)) THEN
-    PERFORM public.notify_staff('engagement.specialist_assigned', NEW.specialist_it_id,
-              NEW.engagement_id::text, v_base || jsonb_build_object('context', 'it'));
-  END IF;
+    IF v_workable AND NOT v_released THEN
+      IF NEW.sqr_id IS NOT NULL
+         AND NEW.sqr_id IS DISTINCT FROM OLD.sqr_id
+         AND NOT (NEW.sqr_id = ANY (v_owner_notified)) THEN
+        PERFORM public.notify_staff('engagement.sqr_assigned', NEW.sqr_id,
+                                    NEW.engagement_id::text, v_base);
+      END IF;
 
-  IF NEW.specialist_tax_id IS NOT NULL
-     AND (TG_OP = 'INSERT' OR NEW.specialist_tax_id IS DISTINCT FROM OLD.specialist_tax_id)
-     AND NOT (NEW.specialist_tax_id = ANY (v_owner_notified)) THEN
-    PERFORM public.notify_staff('engagement.specialist_assigned', NEW.specialist_tax_id,
-              NEW.engagement_id::text, v_base || jsonb_build_object('context', 'tax'));
+      IF NEW.encargado_id IS NOT NULL
+         AND NEW.encargado_id IS DISTINCT FROM OLD.encargado_id
+         AND NOT (NEW.encargado_id = ANY (v_owner_notified)) THEN
+        PERFORM public.notify_staff('engagement.encargado_assigned', NEW.encargado_id,
+                                    NEW.engagement_id::text, v_base);
+      END IF;
+
+      -- Y lo mismo para los dos gerentes ESPECIALISTAS (D-43). Sin esto, al Gerente ESPECIALISTA
+      -- ITA/TAX solo le llegaba `engagement.owners.changed` —"Cambiaron los responsables del
+      -- encargo"—, el mismo aviso generico que recibe cuando cambian al Socio o al SQR: tenia que
+      -- abrir el encargo para saber si el cambio era sobre el.
+      --
+      -- UN tipo y no dos, con la especialidad en `context`: el hecho es identico y lo unico que
+      -- cambia es la palabra. Mismo criterio que D-09 con `days_left`.
+      IF NEW.specialist_it_id IS NOT NULL
+         AND NEW.specialist_it_id IS DISTINCT FROM OLD.specialist_it_id
+         AND NOT (NEW.specialist_it_id = ANY (v_owner_notified)) THEN
+        PERFORM public.notify_staff('engagement.specialist_assigned', NEW.specialist_it_id,
+                  NEW.engagement_id::text, v_base || jsonb_build_object('context', 'it'));
+      END IF;
+
+      IF NEW.specialist_tax_id IS NOT NULL
+         AND NEW.specialist_tax_id IS DISTINCT FROM OLD.specialist_tax_id
+         AND NOT (NEW.specialist_tax_id = ANY (v_owner_notified)) THEN
+        PERFORM public.notify_staff('engagement.specialist_assigned', NEW.specialist_tax_id,
+                  NEW.engagement_id::text, v_base || jsonb_build_object('context', 'tax'));
+      END IF;
+    END IF;
   END IF;
 
   -- ── Finalización ──
@@ -948,6 +1096,20 @@ BEGIN
       PERFORM public.notify_staff('wo.approved_risk', v_rec.staff_id, NEW.wo_id::text,
                 v_base || jsonb_build_object('status', NEW.risk_status));
     END LOOP;
+  END IF;
+
+  -- ── Liberación del aviso del cargo (O2/O3, 07/12/2026, R1/R2) ──
+  -- La OT pasa a 'Approved' (aprobación normal o de emergencia: la misma condición que habilita cargar horas) y
+  -- Riesgos no la rechazó: el encargo queda habilitado y SQR, encargado y especialistas reciben su "Te asignaron
+  -- como ...". La segunda OT o una reaprobación no reenvían (notif_engagement_assignment_release es idempotente).
+  -- Un fallo aquí no debe tumbar los avisos de la OT: se aísla en su propio bloque.
+  IF NEW.approval_status = 'Approved' AND OLD.approval_status IS DISTINCT FROM 'Approved'
+     AND COALESCE(NEW.risk_status, '') <> 'Rejected' THEN
+    BEGIN
+      PERFORM public.notif_engagement_assignment_release(NEW.engagement_id);
+    EXCEPTION WHEN OTHERS THEN
+      RAISE WARNING 'notif release fallo para encargo % (OT %): %', NEW.engagement_id, NEW.wo_id, SQLERRM;
+    END;
   END IF;
 
   -- El rechazo de Riesgos sube más arriba que la aprobación: la matriz se lo manda también a
@@ -2181,6 +2343,91 @@ $BODY$;
 
 COMMENT ON FUNCTION public.notif_agg_wo_risk_review_pending(uuid) IS
   'D-66: OT por revisar de la cola de Riesgos de p_staff_id (risk_supervisor: pendientes de veredicto o del paso 1; risk_partner: paso 2 de la emergencia). Alimenta el contador y la felicitación de Riesgos.';
+
+-- ---------------------------------------------------------------------
+-- 6b) Cobertura por OT (O5, punto 2 de notif, 07/12/2026, R4-R6)
+-- ---------------------------------------------------------------------
+-- "Posiciones por cubrir" deja de sumar posiciones: cuenta las OT con al menos una posición sin cubrir y cada ítem
+-- lleva cuántas le faltan a SU OT. Las asignaciones del Scheduler cuelgan de (encargo, categoría), no de la OT; si
+-- un encargo tuviera varias OT aprobadas, lo cubierto se reparte entre ellas en orden de aprobación (acumulado por
+-- encargo y categoría), así que la regla es determinista y nada se cuenta dos veces. Hoy ningún encargo tiene más de
+-- una OT aprobada.
+--
+-- Alcance: `firm` (admin, senior_partner) y `society` devuelven solo el número (items = []); `assigned` filtra por
+-- partner_id / manager_id (el cargo, no el rol) y trae los ítems [{wo_id, engagement_id, engagement_code, count}].
+-- La elegibilidad (OT aprobada, override NULL/4/5, asignaciones con vida por delante, hora de La Paz) es la del
+-- contador anterior (01_catalogo, D-40).
+CREATE OR REPLACE FUNCTION public.notif_agg_scheduler_coverage_gap(p_staff_id uuid, p_scope text)
+    RETURNS jsonb
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $BODY$
+  WITH req AS (
+    SELECT w.wo_id,
+           w.engagement_id,
+           r.category_id,
+           COALESCE(w.approved_at, w.created_at) AS orden,
+           SUM(r.staff_count) AS required
+      FROM public.wo_staffing_requirements r
+      JOIN public.work_orders w ON w.wo_id = r.wo_id
+      JOIN public.engagements e ON e.engagement_id = w.engagement_id
+     WHERE w.approval_status = 'Approved'
+       AND (e.engagement_state_override IS NULL
+            OR e.engagement_state_override IN (4, 5))
+       AND (p_scope = 'firm'
+            OR (p_scope = 'society'
+                AND e.society_id = (SELECT s.society_id FROM public.staff s
+                                     WHERE s.staff_id = p_staff_id))
+            OR (p_scope = 'assigned'
+                AND p_staff_id IN (e.partner_id, e.manager_id)))
+     GROUP BY w.wo_id, w.engagement_id, r.category_id, COALESCE(w.approved_at, w.created_at)
+  ), acum AS (
+    SELECT q.*,
+           SUM(q.required) OVER (PARTITION BY q.engagement_id, q.category_id
+                                     ORDER BY q.orden, q.wo_id) AS req_acum
+      FROM req q
+  ), asignados AS (
+    SELECT a.engagement_id,
+           a.category_id,
+           COUNT(DISTINCT a.staff_id) AS cubiertas
+      FROM public.engagement_assignments a
+     WHERE a.deleted_at IS NULL
+       AND a.status <> 'CANCELLED'
+       AND a.end_date >= (now() AT TIME ZONE 'America/La_Paz')::date
+     GROUP BY a.engagement_id, a.category_id
+  ), gap AS (
+    SELECT c.wo_id,
+           c.engagement_id,
+           GREATEST(LEAST(c.required, c.req_acum - COALESCE(a.cubiertas, 0)), 0) AS faltan
+      FROM acum c
+      LEFT JOIN asignados a
+             ON a.engagement_id = c.engagement_id
+            AND a.category_id   = c.category_id
+  ), por_ot AS (
+    SELECT g.wo_id, g.engagement_id, SUM(g.faltan)::integer AS faltan
+      FROM gap g
+     GROUP BY g.wo_id, g.engagement_id
+    HAVING SUM(g.faltan) > 0
+  )
+  SELECT jsonb_build_object(
+           'count', COUNT(*)::integer,
+           'items', CASE WHEN p_scope = 'assigned'
+                    THEN COALESCE(jsonb_agg(jsonb_build_object(
+                           'wo_id',           p.wo_id,
+                           'engagement_id',   p.engagement_id,
+                           'engagement_code', COALESCE(e.engagement_code, '—'),
+                           'count',           p.faltan)
+                         ORDER BY COALESCE(e.engagement_code, '—'), p.wo_id), '[]'::jsonb)
+                    ELSE '[]'::jsonb END)
+    FROM por_ot p
+    JOIN public.engagements e ON e.engagement_id = p.engagement_id;
+$BODY$;
+
+COMMENT ON FUNCTION public.notif_agg_scheduler_coverage_gap(uuid, text) IS
+  'O5: contador "Posiciones por cubrir". count = OT aprobadas con al menos una posición sin cubrir (no la suma de posiciones); items (solo alcance assigned = partner_id/manager_id) = [{wo_id, engagement_id, engagement_code, count = posiciones que faltan a esa OT}]. Con firm/society, solo el número. Lo cubierto por (encargo, categoría) se reparte entre las OT del encargo en orden de aprobación. Cobertura = asignación con vida por delante (end_date >= hoy en La Paz); una que arranca en el futuro SÍ cuenta. No son los 4 gaps analíticos de la edge function scheduler-gaps.';
+
+REVOKE ALL ON FUNCTION public.notif_agg_scheduler_coverage_gap(uuid, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.notif_agg_scheduler_coverage_gap(uuid, text) TO service_role;
 
 -- ---------------------------------------------------------------------
 -- 7) Aviso agrupado de gastos aprobados (D-56)

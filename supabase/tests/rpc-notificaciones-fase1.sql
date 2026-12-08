@@ -289,8 +289,8 @@ BEGIN
   -- notif (plan_v2 §6.1, paso 3): el total sale de la migración 20261209090000: -dormidos (own_submit_confirmed, weekly_submitted,
   -- payment_plan.pending_approval y los 4 resumenes viejos), -4 recortes de Riesgos/especialistas, +digest.daily (24), +contadores
   -- (lines_to_approve, approval_pending, risk.review_pending), +cuotas y avisos agrupados. Medido sobre la base efimera.
-  IF v_grants <> 809 THEN
-    RAISE EXCEPTION 'TEST FAIL — % concesiones, se esperaban 809', v_grants;
+  IF v_grants <> 807 THEN
+    RAISE EXCEPTION 'TEST FAIL — % concesiones, se esperaban 807', v_grants;
   END IF;
   -- 1110-220: los tres Gerentes de encargos administrativos reciben el envío de horas a aprobar.
   IF (SELECT count(*) FROM public.notification_role_types
@@ -322,7 +322,7 @@ BEGIN
   IF v_roles <> 24 THEN
     RAISE EXCEPTION 'TEST FAIL — % roles con notificaciones, se esperaban los 24', v_roles;
   END IF;
-  RAISE NOTICE 'PASS — seed + notif convergen a la matriz: 109 tipos, 809 concesiones, 24 roles';
+  RAISE NOTICE 'PASS — seed + notif convergen a la matriz: 109 tipos, 807 concesiones, 24 roles';
 
   -- La FK a authorization_roles ya lo garantiza, pero un seed mal generado podría
   -- referenciar un role_key que exista y no corresponda: esto lo hace explícito.
@@ -2096,7 +2096,6 @@ BEGIN
   VALUES (v_eng, 'c9f00000-0000-4000-8000-000000000001', 'NOTIF Encargo Tres', '9F03',
           c_part, c_mgr, c_sen, c_mgr, '2026-12-31',
           (SELECT society_id FROM public.society ORDER BY name LIMIT 1));
-  UPDATE public.engagements SET specialist_it_id = c_ita WHERE engagement_id = v_eng;
 
   SELECT COUNT(*) INTO v_n FROM public.notifications
    WHERE type_key = 'engagement.created' AND recipient_staff_id IN (c_part, c_mgr);
@@ -2105,8 +2104,8 @@ BEGIN
   END IF;
   RAISE NOTICE 'PASS - el alta avisa a la conduccion del encargo';
 
-  -- El Encargado NO recibe engagement.created (columna Asistente/Senior en `no`): si el alta
-  -- no disparara ademas `encargado_assigned`, no se enteraria nunca de su primer encargo.
+  -- O2/O3 (punto 2 de notif, 07/12/2026, R1): el Encargado NO recibe engagement.created, y su aviso de cargo
+  -- ya NO sale en el alta: sale cuando la OT se aprueba y el encargo queda habilitado para trabajar.
   SELECT COUNT(*) INTO v_n FROM public.notifications
    WHERE type_key = 'engagement.created' AND recipient_staff_id = c_sen;
   IF v_n <> 0 THEN
@@ -2114,10 +2113,24 @@ BEGIN
   END IF;
   SELECT COUNT(*) INTO v_n FROM public.notifications
    WHERE type_key = 'engagement.encargado_assigned' AND recipient_staff_id = c_sen;
-  IF v_n <> 1 THEN
-    RAISE EXCEPTION 'TEST FAIL - el Encargado no recibio su asignacion en el alta (hubo %)', v_n;
+  IF v_n <> 0 THEN
+    RAISE EXCEPTION 'TEST FAIL - el Encargado recibio su asignacion en el alta, antes de habilitarse el encargo (hubo %)', v_n;
   END IF;
-  RAISE NOTICE 'PASS - el alta tambien asigna: el Encargado se entera aunque no reciba el alta';
+
+  -- Se aprueba la OT del encargo: queda habilitado y el Encargado se entera (una vez).
+  INSERT INTO public.work_orders (engagement_id, currency, season_mode, approval_status)
+  VALUES (v_eng, 'BOB', 'High', 'Draft');
+  UPDATE public.work_orders SET approval_status = 'Approved' WHERE engagement_id = v_eng;
+  SELECT COUNT(*) INTO v_n FROM public.notifications
+   WHERE type_key = 'engagement.encargado_assigned' AND recipient_staff_id = c_sen;
+  IF v_n <> 1 THEN
+    RAISE EXCEPTION 'TEST FAIL - el Encargado no recibio su asignacion al habilitarse el encargo (hubo %)', v_n;
+  END IF;
+  RAISE NOTICE 'PASS - el Encargado se entera al habilitarse el encargo, no en el alta';
+
+  -- Desde aqui el encargo esta HABILITADO: los UPDATE de responsables de abajo ejercen D-62 de verdad.
+  DELETE FROM public.notifications;
+  UPDATE public.engagements SET specialist_it_id = c_ita WHERE engagement_id = v_eng;
 
   -- 10.a.2 Los GERENTES ESPECIALISTAS tambien se enteran de su propia asignacion (D-43).
   --
@@ -3553,6 +3566,17 @@ END $$;
 --     aca se ejercita la transicion a mano, que es la unica forma de probarlo hoy;
 --   * el gap de cobertura es la resta entre lo que la OT aprobada pidio y el staffing
 --     vigente, con TRES alcances distintos segun el rol (D-40).
+--
+-- O5 (punto 2 de notif, 07/12/2026, R4-R6): el contador cuenta OT con posiciones sin cubrir (no posiciones) y cada
+-- item lleva las que le faltan a SU OT; lo ven solo quienes asignan personal (el alcance lo decide el cargo,
+-- partner_id / manager_id). `pg_temp.cov(agg)` devuelve 'OT/posiciones de la primera OT' ('-' sin items).
+-- work_orders tiene UNIQUE(engagement_id): hoy no existe un encargo con dos OT aprobadas, asi que el reparto
+-- acumulado entre varias OT no se puede ejercitar aqui.
+CREATE FUNCTION pg_temp.cov(p_agg jsonb) RETURNS text LANGUAGE sql AS $$
+  SELECT COALESCE(p_agg->'scheduler.coverage_gap'->>'count', 'null') || '/' ||
+         COALESCE(p_agg->'scheduler.coverage_gap'->'items'->0->>'count', '-')
+$$;
+
 DO $$
 DECLARE
   v_eng   uuid := 'e9f00000-0000-4000-8000-000000000009';
@@ -3621,11 +3645,10 @@ BEGIN
 
   PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-000000000002');  -- S_MGR (assigned)
   v_agg := public.get_my_notification_aggregates();
-  IF (v_agg->'scheduler.coverage_gap'->>'count')::int <> 3 THEN
-    RAISE EXCEPTION 'TEST FAIL - el gerente ve % posiciones sin cubrir, se esperaban 3',
-      v_agg->'scheduler.coverage_gap'->>'count';
+  IF pg_temp.cov(v_agg) <> '1/3' THEN
+    RAISE EXCEPTION 'TEST FAIL - el gerente ve % (OT/posiciones), se esperaba 1/3', pg_temp.cov(v_agg);
   END IF;
-  RAISE NOTICE 'PASS - sin nadie asignado, el gap es todo lo que pidio la OT';
+  RAISE NOTICE 'PASS - sin nadie asignado, la OT cuenta 1 y le faltan todas las posiciones que pidio';
 
   -- Con una persona asignada a esa categoria, el gap baja a 2.
   PERFORM set_config('request.jwt.claims', '', true);
@@ -3637,12 +3660,16 @@ BEGIN
 
   PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-000000000002');
   v_agg := public.get_my_notification_aggregates();
-  IF (v_agg->'scheduler.coverage_gap'->>'count')::int <> 2 THEN
-    RAISE EXCEPTION 'TEST FAIL - con una persona asignada el gap quedo en %, se esperaba 2',
-      v_agg->'scheduler.coverage_gap'->>'count';
+  IF pg_temp.cov(v_agg) <> '1/2' THEN
+    RAISE EXCEPTION 'TEST FAIL - con una persona asignada el gap quedo en % (OT/posiciones), se esperaba 1/2',
+      pg_temp.cov(v_agg);
   END IF;
 
-  -- Y el COT viaja en `items` para pintarse como chip (alcance `assigned`).
+  -- Y el COT viaja en `items` para pintarse como chip `codigo · N` (alcance `assigned`), con la OT y el encargo.
+  IF (v_agg->'scheduler.coverage_gap'->'items'->0->>'wo_id') <> v_wo::text
+     OR (v_agg->'scheduler.coverage_gap'->'items'->0->>'engagement_id') <> v_eng::text THEN
+    RAISE EXCEPTION 'TEST FAIL - el item de cobertura no trae la OT y el encargo';
+  END IF;
   IF (v_agg->'scheduler.coverage_gap'->'items'->0->>'engagement_code') <> '9F09' THEN
     RAISE EXCEPTION 'TEST FAIL - el contador no devolvio el COT del encargo con gap';
   END IF;
@@ -3654,9 +3681,8 @@ BEGIN
 
   PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-000000000002');
   v_agg := public.get_my_notification_aggregates();
-  IF (v_agg->'scheduler.coverage_gap'->>'count')::int <> 3 THEN
-    RAISE EXCEPTION 'TEST FAIL - una asignacion borrada siguio cubriendo (gap %)',
-      v_agg->'scheduler.coverage_gap'->>'count';
+  IF pg_temp.cov(v_agg) <> '1/3' THEN
+    RAISE EXCEPTION 'TEST FAIL - una asignacion borrada siguio cubriendo (OT/posiciones %)', pg_temp.cov(v_agg);
   END IF;
   RAISE NOTICE 'PASS - el staffing borrado deja de cubrir la posicion';
 
@@ -3676,9 +3702,8 @@ BEGIN
 
   PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-000000000002');
   v_agg := public.get_my_notification_aggregates();
-  IF (v_agg->'scheduler.coverage_gap'->>'count')::int <> 3 THEN
-    RAISE EXCEPTION 'TEST FAIL - una asignacion vencida siguio cubriendo (gap %)',
-      v_agg->'scheduler.coverage_gap'->>'count';
+  IF pg_temp.cov(v_agg) <> '1/3' THEN
+    RAISE EXCEPTION 'TEST FAIL - una asignacion vencida siguio cubriendo (OT/posiciones %)', pg_temp.cov(v_agg);
   END IF;
   RAISE NOTICE 'PASS - la asignacion vencida deja de cubrir, aunque no tenga marca de estado';
 
@@ -3692,9 +3717,9 @@ BEGIN
 
   PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-000000000002');
   v_agg := public.get_my_notification_aggregates();
-  IF (v_agg->'scheduler.coverage_gap'->>'count')::int <> 2 THEN
-    RAISE EXCEPTION 'TEST FAIL - el staffing planificado a futuro no conto como cobertura (gap %)',
-      v_agg->'scheduler.coverage_gap'->>'count';
+  IF pg_temp.cov(v_agg) <> '1/2' THEN
+    RAISE EXCEPTION 'TEST FAIL - el staffing planificado a futuro no conto como cobertura (OT/posiciones %)',
+      pg_temp.cov(v_agg);
   END IF;
   RAISE NOTICE 'PASS - el staffing planificado a futuro si cubre la posicion';
 
@@ -3705,10 +3730,10 @@ BEGIN
   -- 15.c Los tres alcances. El ADM lo tiene por `firm` y ve el mismo gap sin estar asignado.
   PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-000000000006');  -- ADM
   v_agg := public.get_my_notification_aggregates();
-  IF (v_agg->'scheduler.coverage_gap'->>'count')::int < 3 THEN
-    RAISE EXCEPTION 'TEST FAIL - el ADM no ve el gap de un encargo ajeno (alcance firm)';
+  IF (v_agg->'scheduler.coverage_gap'->>'count')::int < 1 THEN
+    RAISE EXCEPTION 'TEST FAIL - el ADM no ve las OT sin cubrir de un encargo ajeno (alcance firm)';
   END IF;
-  -- En `firm` no viajan items: la lista puede ser de cientos y el numero manda a la pantalla.
+  -- En `firm` no viajan items (R5: el admin ve solo el numero): la lista puede ser de cientos.
   IF jsonb_array_length(v_agg->'scheduler.coverage_gap'->'items') <> 0 THEN
     RAISE EXCEPTION 'TEST FAIL - el alcance firm devolvio items, que pueden ser cientos';
   END IF;
@@ -3721,6 +3746,75 @@ BEGIN
     RAISE EXCEPTION 'TEST FAIL - el contador de cobertura llego a un rol fuera de la matriz';
   END IF;
   RAISE NOTICE 'PASS - el contador de cobertura esta gateado por la matriz';
+
+  -- 15.c.2 O5 (R6): lo ven quienes asignan personal, por CARGO. El SQR y el Encargado/Senior del encargo ya no.
+  PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-00000000000b');  -- S_SENIOR (SQR del encargo, rol senior)
+  v_agg := public.get_my_notification_aggregates();
+  IF v_agg ? 'scheduler.coverage_gap' THEN
+    RAISE EXCEPTION 'TEST FAIL - el SQR/senior del encargo sigue viendo la cobertura (O5)';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.notification_role_types
+              WHERE type_key = 'scheduler.coverage_gap' AND role_key IN ('sqr', 'senior')) THEN
+    RAISE EXCEPTION 'TEST FAIL - sqr/senior siguen en la matriz de cobertura (O5)';
+  END IF;
+  -- Matriz final de R6: admin y senior_partner firm; partner, director, manager, ita_manager, tax_manager assigned.
+  IF (SELECT string_agg(role_key || ':' || scope_key, ',' ORDER BY role_key) FROM public.notification_role_types
+       WHERE type_key = 'scheduler.coverage_gap')
+     IS DISTINCT FROM 'admin:firm,director:assigned,ita_manager:assigned,manager:assigned,partner:assigned,senior_partner:firm,tax_manager:assigned' THEN
+    RAISE EXCEPTION 'TEST FAIL - la matriz de cobertura no es la de R6: %',
+      (SELECT string_agg(role_key || ':' || scope_key, ',' ORDER BY role_key) FROM public.notification_role_types
+        WHERE type_key = 'scheduler.coverage_gap');
+  END IF;
+
+  -- El Socio (partner) lo ve solo por los encargos donde es partner_id (el alcance ya no es la sociedad).
+  PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-000000000004');  -- S_PARTNER (partner_id de 9F09)
+  v_agg := public.get_my_notification_aggregates();
+  IF pg_temp.cov(v_agg) <> '1/3' THEN
+    RAISE EXCEPTION 'TEST FAIL - el Socio del encargo ve % (OT/posiciones), se esperaba 1/3', pg_temp.cov(v_agg);
+  END IF;
+  -- Un manager que NO es socio ni gerente del encargo no lo ve (aunque sea del mismo staff/sociedad).
+  PERFORM set_config('request.jwt.claims', '', true);
+  UPDATE public.engagements SET partner_id = c_mgr, manager_id = c_part WHERE engagement_id = v_eng;
+  UPDATE public.engagements SET partner_id = c_part, manager_id = c_mgr WHERE engagement_id = v_eng;
+  PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-000000000001');  -- S_ASSIST: no esta en la matriz
+  v_agg := public.get_my_notification_aggregates();
+  IF v_agg ? 'scheduler.coverage_gap' THEN
+    RAISE EXCEPTION 'TEST FAIL - un rol fuera de la matriz ve la cobertura';
+  END IF;
+  RAISE NOTICE 'PASS - la cobertura la ven socio y gerente del encargo (y el admin con el numero); SQR y senior ya no';
+
+  -- 15.c.3 Un gerente especialista (tax_manager) que es manager_id de OTRO encargo ve el suyo y no el ajeno (R6).
+  PERFORM set_config('request.jwt.claims', '', true);
+  INSERT INTO public.engagements (engagement_id, client_id, engagement_name, engagement_code,
+                                  partner_id, manager_id, created_by_staff_id, fecha_cierre, society_id)
+  VALUES ('e9f00000-0000-4000-8000-0000000000f9', 'c9f00000-0000-4000-8000-000000000001', 'NOTIF Encargo Cobertura TAX', '9F99',
+          c_part, '59f00000-0000-4000-8000-0000000000c2', c_mgr, '2026-12-31',
+          (SELECT society_id FROM public.society ORDER BY name LIMIT 1));
+  INSERT INTO public.work_orders (engagement_id, currency, season_mode, approval_status)
+  VALUES ('e9f00000-0000-4000-8000-0000000000f9', 'BOB', 'High', 'Approved') RETURNING wo_id INTO v_wo;
+  INSERT INTO public.wo_staffing_requirements (wo_id, category_id, staff_count) VALUES (v_wo, v_cat, 5);
+  PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-0000000000c2');  -- tax_manager, manager_id de 9F99
+  v_agg := public.get_my_notification_aggregates();
+  IF pg_temp.cov(v_agg) <> '1/5' OR (v_agg->'scheduler.coverage_gap'->'items'->0->>'engagement_code') <> '9F99' THEN
+    RAISE EXCEPTION 'TEST FAIL - el tax_manager no ve su encargo con 5 posiciones por cubrir: %', pg_temp.cov(v_agg);
+  END IF;
+  -- Con el cupo cubierto, la OT deja de aparecer (count 0, sin items).
+  PERFORM set_config('request.jwt.claims', '', true);
+  INSERT INTO public.engagement_assignments (engagement_id, staff_id, category_id, start_date, end_date, status)
+  SELECT 'e9f00000-0000-4000-8000-0000000000f9', s.staff_id, v_cat, CURRENT_DATE, CURRENT_DATE + 30, 'CONFIRMED'
+    FROM (SELECT staff_id FROM public.staff WHERE first_name = 'NOTIF' ORDER BY staff_id LIMIT 5) s;
+  PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-0000000000c2');
+  v_agg := public.get_my_notification_aggregates();
+  IF (v_agg->'scheduler.coverage_gap'->>'count')::int <> 0
+     OR jsonb_array_length(v_agg->'scheduler.coverage_gap'->'items') <> 0 THEN
+    RAISE EXCEPTION 'TEST FAIL - una OT completamente cubierta sigue apareciendo: %', v_agg->'scheduler.coverage_gap';
+  END IF;
+  RAISE NOTICE 'PASS - el gerente especialista ve su encargo por el cargo; una OT cubierta no aparece';
+  -- Se limpia el encargo extra para no afectar al resto del grupo (el ADM y el finalizado de 15.d).
+  PERFORM set_config('request.jwt.claims', '', true);
+  DELETE FROM public.engagement_assignments WHERE engagement_id = 'e9f00000-0000-4000-8000-0000000000f9';
+  DELETE FROM public.work_orders WHERE engagement_id = 'e9f00000-0000-4000-8000-0000000000f9';
+  DELETE FROM public.engagements WHERE engagement_id = 'e9f00000-0000-4000-8000-0000000000f9';
 
   -- 15.d Un encargo finalizado deja de reclamar cobertura.
   PERFORM set_config('request.jwt.claims', '', true);

@@ -6,7 +6,9 @@
 --   * cuotas confirmada / no confirmada / facturada con copia (CC) — casos 8 a 11 y 19;
 --   * destinatarios: cambio de responsables, OT, especialistas — casos 12 a 14;
 --   * fondos: aviso agrupado n/m, plazos, aprobación por gerente — casos 15 a 17;
---   * la bandera de correo — caso 18.
+--   * la bandera de correo — caso 18;
+--   * el aviso del cargo (SQR, encargado, especialistas) al habilitarse el encargo, no en el alta — caso 20
+--     (punto 2 de notif, O2/O3, bugs/notif-ot/obs/plan_v2.md).
 --
 -- Se corre desde supabase/tests/local/run-rls-tests.sh. Transacción única, SIEMPRE ROLLBACK.
 -- Salida de éxito: una NOTICE por caso, terminando en 'NOTIF REESTRUCTURACION: ALL CHECKS PASSED'.
@@ -689,6 +691,220 @@ BEGIN
   PERFORM pg_temp.expect('caso 18: con la bandera si hay correo',
     (SELECT COUNT(*)::text FROM public.notification_emails WHERE type_key = 'wo.rejected_partner'), '1');
   RAISE NOTICE 'PASS 18 — solo los tipos con email_enabled encolan correo';
+END $$;
+
+-- ── Caso 20: O2/O3 — el aviso del cargo sale al habilitarse el encargo, no en el alta ─────────────────────
+-- plan_v2 (punto 2 de notif, 07/12/2026), R1-R3. Fixtures extra: 14 SEM semisenior (encargado) y 15 TAX tax_manager.
+-- Cargos: socio P(02, partner), gerente M(01, manager), SQR SEN(0c, senior), encargado SEM(0e), ITA(0a), TAX(0f).
+DO $$
+DECLARE
+  v_eng  uuid;
+  v_wo   uuid;
+  v_soc  uuid := (SELECT society_id FROM public.society ORDER BY name LIMIT 1);
+  v_cli  uuid := 'c0ad0000-0000-4000-8000-000000000001';
+  v_n    integer;
+  v_asg  constant text[] := ARRAY['engagement.sqr_assigned', 'engagement.encargado_assigned', 'engagement.specialist_assigned'];
+BEGIN
+  PERFORM pg_temp.nosession();
+  INSERT INTO auth.users (id) SELECT pg_temp.uid(n) FROM generate_series(14, 15) n;
+  INSERT INTO public.user_roles (user_id, role, role_key)
+  SELECT pg_temp.uid(v.n), v.legacy::public.app_role, v.rk
+    FROM (VALUES (14, 'staff', 'semisenior'), (15, 'staff', 'tax_manager')) AS v(n, legacy, rk)
+  ON CONFLICT (user_id) DO UPDATE SET role_key = EXCLUDED.role_key;
+  INSERT INTO public.staff (staff_id, auth_user_id, first_name, last_name, email, is_active, practica_id, society_id)
+  SELECT pg_temp.sid(n), pg_temp.uid(n), 'NR' || n, 'Reest', 'nr-' || n || '@ruizmier.com', true,
+         (SELECT practica_id FROM public.practicas WHERE code = 1), v_soc
+    FROM generate_series(14, 15) n;
+
+  -- 20.1 Alta con OT requerida: solo el socio y el gerente reciben algo.
+  v_eng := 'e0ad0000-0000-4000-8000-000000000020';
+  DELETE FROM public.notification_emails;
+  DELETE FROM public.notifications;
+  INSERT INTO public.engagements (engagement_id, client_id, engagement_name, engagement_code, partner_id, manager_id,
+                                  sqr_id, encargado_id, specialist_it_id, specialist_tax_id, created_by_staff_id,
+                                  fecha_cierre, society_id)
+  VALUES (v_eng, v_cli, 'NR Encargo Veinte', 'NR20', pg_temp.sid(2), pg_temp.sid(1), pg_temp.sid(12), pg_temp.sid(14),
+          pg_temp.sid(10), pg_temp.sid(15), pg_temp.sid(1), '2099-12-31', v_soc);
+  PERFORM pg_temp.expect('caso 20.1: en el alta, engagement.created solo al socio y al gerente',
+    (SELECT string_agg(right(recipient_staff_id::text, 2), ',' ORDER BY recipient_staff_id::text)
+       FROM public.notifications WHERE type_key = 'engagement.created' AND entity_id = v_eng::text), '01,02');
+  PERFORM pg_temp.expect('caso 20.1: en el alta nadie recibe un aviso de cargo (SQR, encargado, especialistas)',
+    (SELECT COUNT(*)::text FROM public.notifications WHERE type_key = ANY (v_asg)), '0');
+
+  -- 20.2 La OT se aprueba (Socio, Riesgos y cierre): reciben su aviso de cargo los 4, una vez, y sin "a tu cargo".
+  INSERT INTO public.work_orders (engagement_id, currency, season_mode, approval_status)
+  VALUES (v_eng, 'BOB', 'High', 'Draft') RETURNING wo_id INTO v_wo;
+  PERFORM pg_temp.impersonate(11);
+  UPDATE public.work_orders SET approval_status = 'Pending_Approval' WHERE wo_id = v_wo;
+  UPDATE public.work_orders SET approved_by = pg_temp.sid(2), approved_at = now() WHERE wo_id = v_wo;
+  PERFORM pg_temp.expect('caso 20.2: la firma del Socio sola no libera ningun aviso de cargo',
+    (SELECT COUNT(*)::text FROM public.notifications WHERE type_key = ANY (v_asg)), '0');
+  UPDATE public.work_orders SET risk_status = 'Approved', risk_approved_by = pg_temp.sid(8), risk_approved_at = now()
+   WHERE wo_id = v_wo;
+  PERFORM pg_temp.expect('caso 20.2: ni la de Riesgos mientras la OT no cierra',
+    (SELECT COUNT(*)::text FROM public.notifications WHERE type_key = ANY (v_asg)), '0');
+  UPDATE public.work_orders SET approval_status = 'Approved' WHERE wo_id = v_wo;
+  PERFORM pg_temp.nosession();
+  PERFORM pg_temp.expect('caso 20.2: al cerrar la OT salen los 4 avisos de cargo, uno por persona y tipo',
+    (SELECT string_agg(right(recipient_staff_id::text, 2) || ':' || type_key || ':' || COALESCE(payload->>'context', '-'), ','
+                       ORDER BY recipient_staff_id::text)
+       FROM public.notifications WHERE type_key = ANY (v_asg)),
+    '0a:engagement.specialist_assigned:it,0c:engagement.sqr_assigned:-,0e:engagement.encargado_assigned:-,0f:engagement.specialist_assigned:tax');
+  PERFORM pg_temp.expect('caso 20.2: ninguno recibe ademas "a tu cargo"',
+    (SELECT COUNT(*)::text FROM public.notifications
+      WHERE type_key = 'engagement.created' AND recipient_staff_id IN (pg_temp.sid(10), pg_temp.sid(12), pg_temp.sid(14), pg_temp.sid(15))), '0');
+  PERFORM pg_temp.expect('caso 20.2: socio y gerente no reciben avisos de cargo',
+    (SELECT COUNT(*)::text FROM public.notifications
+      WHERE type_key = ANY (v_asg) AND recipient_staff_id IN (pg_temp.sid(1), pg_temp.sid(2))), '0');
+  PERFORM pg_temp.expect('caso 20.2: sin correo por evento para estos tipos (CA-O2-06)',
+    (SELECT COUNT(*)::text FROM public.notification_emails WHERE type_key = ANY (v_asg)), '0');
+
+  -- 20.3 Revertir y reaprobar la misma OT: no reenvia.
+  UPDATE public.work_orders SET approval_status = 'Pending_Approval' WHERE wo_id = v_wo;
+  UPDATE public.work_orders SET approval_status = 'Approved' WHERE wo_id = v_wo;
+  -- (work_orders tiene UNIQUE(engagement_id): hoy un encargo no puede tener una segunda OT.)
+  PERFORM pg_temp.expect('caso 20.3: la reaprobacion no reenvia (siguen 4 avisos de cargo)',
+    (SELECT COUNT(*)::text FROM public.notifications WHERE type_key = ANY (v_asg)), '4');
+  RAISE NOTICE 'PASS 20 — alta: solo "a tu cargo" al socio y gerente; avisos de cargo al aprobarse la OT, una sola vez';
+
+  -- 20.4 Una OT rechazada por Riesgos no habilita: la aprobacion con risk_status = Rejected no libera nada.
+  v_eng := 'e0ad0000-0000-4000-8000-000000000021';
+  INSERT INTO public.engagements (engagement_id, client_id, engagement_name, engagement_code, partner_id, manager_id,
+                                  sqr_id, created_by_staff_id, fecha_cierre, society_id)
+  VALUES (v_eng, v_cli, 'NR Encargo Veintiuno', 'NR21', pg_temp.sid(2), pg_temp.sid(1), pg_temp.sid(12), pg_temp.sid(1),
+          '2099-12-31', v_soc);
+  INSERT INTO public.work_orders (engagement_id, currency, season_mode, approval_status, risk_status)
+  VALUES (v_eng, 'BOB', 'High', 'Draft', 'Rejected') RETURNING wo_id INTO v_wo;
+  UPDATE public.work_orders SET approval_status = 'Approved' WHERE wo_id = v_wo;
+  PERFORM pg_temp.expect('caso 20.4: con Riesgos en Rejected la OT no habilita ni avisa',
+    (SELECT COUNT(*)::text FROM public.notifications
+      WHERE type_key = 'engagement.sqr_assigned' AND entity_id = v_eng::text), '0');
+
+  -- 20.5 Emergencia: Riesgos (paso 1) y Socio (paso 2) ya firmaron y la OT pasa a Approved: se libera.
+  v_eng := 'e0ad0000-0000-4000-8000-000000000022';
+  INSERT INTO public.engagements (engagement_id, client_id, engagement_name, engagement_code, partner_id, manager_id,
+                                  sqr_id, encargado_id, created_by_staff_id, fecha_cierre, society_id)
+  VALUES (v_eng, v_cli, 'NR Encargo Veintidos', 'NR22', pg_temp.sid(2), pg_temp.sid(1), pg_temp.sid(12), pg_temp.sid(14),
+          pg_temp.sid(1), '2099-12-31', v_soc);
+  INSERT INTO public.work_orders (engagement_id, currency, season_mode, approval_status)
+  VALUES (v_eng, 'BOB', 'High', 'Draft') RETURNING wo_id INTO v_wo;
+  PERFORM pg_temp.impersonate(11);
+  UPDATE public.work_orders SET approval_status = 'Pending_Approval' WHERE wo_id = v_wo;
+  UPDATE public.work_orders SET emergency_review_by = pg_temp.sid(8), emergency_review_at = now() WHERE wo_id = v_wo;
+  UPDATE public.work_orders SET risk_status = 'Emergency_Approved', emergency_partner_by = pg_temp.sid(9),
+                                emergency_partner_at = now(), emergency_deadline_at = now() + interval '7 days'
+   WHERE wo_id = v_wo;
+  PERFORM pg_temp.expect('caso 20.5: la emergencia aprobada por Riesgos, sin la firma del Socio, no libera',
+    (SELECT COUNT(*)::text FROM public.notifications WHERE type_key = ANY (v_asg) AND entity_id = v_eng::text), '0');
+  UPDATE public.work_orders SET approved_by = pg_temp.sid(2), approved_at = now() WHERE wo_id = v_wo;
+  UPDATE public.work_orders SET approval_status = 'Approved' WHERE wo_id = v_wo;
+  PERFORM pg_temp.nosession();
+  PERFORM pg_temp.expect('caso 20.5: con la firma del Socio la OT pasa a Approved y se libera (SQR y encargado)',
+    (SELECT string_agg(right(recipient_staff_id::text, 2), ',' ORDER BY recipient_staff_id::text)
+       FROM public.notifications WHERE type_key = ANY (v_asg) AND entity_id = v_eng::text), '0c,0e');
+  RAISE NOTICE 'PASS 20b — una OT rechazada por Riesgos no habilita; la aprobacion por emergencia si';
+END $$;
+
+DO $$
+DECLARE
+  v_eng  uuid;
+  v_wo   uuid;
+  v_soc  uuid := (SELECT society_id FROM public.society ORDER BY name LIMIT 1);
+  v_cli  uuid := 'c0ad0000-0000-4000-8000-000000000001';
+  v_asg  constant text[] := ARRAY['engagement.sqr_assigned', 'engagement.encargado_assigned', 'engagement.specialist_assigned'];
+BEGIN
+  PERFORM pg_temp.nosession();
+  DELETE FROM public.notification_emails;
+  DELETE FROM public.notifications;
+
+  -- 20.6 Doble cargo: el socio tambien es SQR (NR23) y otro socio (rol ita_manager) tambien es el especialista ITA
+  -- (NR27); el gerente no puede ser especialista (chk_engagements_manager_not_specialist).
+  -- Sin OT y de Cliente el encargo nace habilitado: el aviso de cargo sale en el alta (caso b), sin repetir.
+  v_eng := 'e0ad0000-0000-4000-8000-000000000023';
+  INSERT INTO public.engagements (engagement_id, client_id, engagement_name, engagement_code, partner_id, manager_id,
+                                  sqr_id, encargado_id, created_by_staff_id, fecha_cierre, society_id,
+                                  work_order_required)
+  VALUES (v_eng, v_cli, 'NR Encargo Veintitres', 'NR23', pg_temp.sid(2), pg_temp.sid(1), pg_temp.sid(2), pg_temp.sid(14),
+          pg_temp.sid(1), '2099-12-31', v_soc, false);
+  PERFORM pg_temp.expect('caso 20.6: el socio (tambien SQR) recibe 1 "a tu cargo" y 0 de SQR',
+    (SELECT COUNT(*) FILTER (WHERE type_key = 'engagement.created')::text || '/' ||
+            COUNT(*) FILTER (WHERE type_key = 'engagement.sqr_assigned')::text
+       FROM public.notifications WHERE recipient_staff_id = pg_temp.sid(2)), '1/0');
+  PERFORM pg_temp.expect('caso 20.6: sin OT de Cliente, el encargado recibe su aviso en el alta',
+    (SELECT COUNT(*)::text FROM public.notifications
+      WHERE type_key = 'engagement.encargado_assigned' AND recipient_staff_id = pg_temp.sid(14)), '1');
+  DELETE FROM public.notifications;
+  INSERT INTO public.engagements (engagement_id, client_id, engagement_name, engagement_code, partner_id, manager_id,
+                                  specialist_it_id, created_by_staff_id, fecha_cierre, society_id, work_order_required)
+  VALUES ('e0ad0000-0000-4000-8000-000000000027', v_cli, 'NR Encargo Veintisiete', 'NR27', pg_temp.sid(10), pg_temp.sid(1),
+          pg_temp.sid(10), pg_temp.sid(1), '2099-12-31', v_soc, false);
+  PERFORM pg_temp.expect('caso 20.6: el socio (tambien especialista ITA) recibe 1 "a tu cargo" y 0 de especialista',
+    (SELECT COUNT(*) FILTER (WHERE type_key = 'engagement.created')::text || '/' ||
+            COUNT(*) FILTER (WHERE type_key = 'engagement.specialist_assigned')::text
+       FROM public.notifications WHERE recipient_staff_id = pg_temp.sid(10)), '1/0');
+
+  -- 20.7 Sin OT y no-Cliente: nada en el alta; el aviso sale cuando el Socio aprueba el encargo.
+  DELETE FROM public.notifications;
+  v_eng := 'e0ad0000-0000-4000-8000-000000000024';
+  INSERT INTO public.engagements (engagement_id, client_id, engagement_name, engagement_code, partner_id, manager_id,
+                                  sqr_id, encargado_id, created_by_staff_id, fecha_cierre, society_id,
+                                  funcion, work_order_required)
+  VALUES (v_eng, (SELECT client_id FROM public.clients WHERE tax_id = '1006979026'), 'NR Encargo Veinticuatro', 'NR24',
+          pg_temp.sid(2), pg_temp.sid(1), pg_temp.sid(12), pg_temp.sid(14), pg_temp.sid(1), '2099-12-31',
+          (SELECT society_id FROM public.society WHERE name = 'Ruizmier Pelaez S.R.L.'), 2, false);
+  PERFORM pg_temp.expect('caso 20.7: no-Cliente sin OT: en el alta solo "a tu cargo" (socio y gerente)',
+    (SELECT COUNT(*) FILTER (WHERE type_key = 'engagement.created')::text || '/' ||
+            COUNT(*) FILTER (WHERE type_key = ANY (v_asg))::text FROM public.notifications), '2/0');
+  PERFORM set_config('app.partner_approval', 'on', true);
+  UPDATE public.engagements
+     SET partner_approval_status = 'approved', partner_approval_decided_by = pg_temp.sid(2), partner_approval_decided_at = now()
+   WHERE engagement_id = v_eng;
+  PERFORM set_config('app.partner_approval', 'off', true);
+  PERFORM pg_temp.expect('caso 20.7: con la firma del Socio salen los avisos de cargo',
+    (SELECT string_agg(right(recipient_staff_id::text, 2), ',' ORDER BY recipient_staff_id::text)
+       FROM public.notifications WHERE type_key = ANY (v_asg)), '0c,0e');
+
+  -- 20.8 Cambiar el SQR antes de la aprobacion: el nuevo recibe solo owners.changed; con la OT aprobada, 1 sqr_assigned.
+  DELETE FROM public.notifications;
+  v_eng := 'e0ad0000-0000-4000-8000-000000000025';
+  INSERT INTO public.engagements (engagement_id, client_id, engagement_name, engagement_code, partner_id, manager_id,
+                                  created_by_staff_id, fecha_cierre, society_id)
+  VALUES (v_eng, v_cli, 'NR Encargo Veinticinco', 'NR25', pg_temp.sid(2), pg_temp.sid(1), pg_temp.sid(1),
+          '2099-12-31', v_soc);
+  DELETE FROM public.notifications;
+  UPDATE public.engagements SET sqr_id = pg_temp.sid(12) WHERE engagement_id = v_eng;
+  PERFORM pg_temp.expect('caso 20.8: antes de la aprobacion, cambiar el SQR no emite sqr_assigned',
+    (SELECT COUNT(*)::text FROM public.notifications WHERE type_key = 'engagement.sqr_assigned'), '0');
+  PERFORM pg_temp.expect('caso 20.8: el cambio de responsables sigue auditandose (owners.changed al admin)',
+    (SELECT COUNT(*)::text FROM public.notifications
+      WHERE type_key = 'engagement.owners.changed' AND recipient_staff_id = pg_temp.sid(11)), '1');
+  INSERT INTO public.work_orders (engagement_id, currency, season_mode, approval_status)
+  VALUES (v_eng, 'BOB', 'High', 'Draft') RETURNING wo_id INTO v_wo;
+  UPDATE public.work_orders SET approval_status = 'Approved' WHERE wo_id = v_wo;
+  PERFORM pg_temp.expect('caso 20.8: al aprobarse la OT, el SQR vigente recibe 1 sqr_assigned',
+    (SELECT COUNT(*)::text FROM public.notifications
+      WHERE type_key = 'engagement.sqr_assigned' AND recipient_staff_id = pg_temp.sid(12)), '1');
+
+  -- 20.9 Cargos nulos: sin SQR, encargado ni especialistas, aprobar la OT no crea filas de cargo.
+  DELETE FROM public.notifications;
+  v_eng := 'e0ad0000-0000-4000-8000-000000000026';
+  INSERT INTO public.engagements (engagement_id, client_id, engagement_name, engagement_code, partner_id, manager_id,
+                                  created_by_staff_id, fecha_cierre, society_id)
+  VALUES (v_eng, v_cli, 'NR Encargo Veintiseis', 'NR26', pg_temp.sid(2), pg_temp.sid(1), pg_temp.sid(1), '2099-12-31', v_soc);
+  INSERT INTO public.work_orders (engagement_id, currency, season_mode, approval_status)
+  VALUES (v_eng, 'BOB', 'High', 'Draft') RETURNING wo_id INTO v_wo;
+  UPDATE public.work_orders SET approval_status = 'Approved' WHERE wo_id = v_wo;
+  PERFORM pg_temp.expect('caso 20.9: con los cargos vacios no hay filas de cargo',
+    (SELECT COUNT(*)::text FROM public.notifications WHERE type_key = ANY (v_asg)), '0');
+
+  -- 20.10 Las funciones internas no son invocables por usuarios.
+  PERFORM pg_temp.expect('caso 20.10: authenticated y anon no ejecutan las funciones internas',
+    (SELECT bool_or(has_function_privilege(r, f, 'EXECUTE'))::text
+       FROM unnest(ARRAY['authenticated', 'anon']) r,
+            unnest(ARRAY['public.notif_engagement_assignment_release(uuid)',
+                         'public.notif_engagement_is_workable(uuid)',
+                         'public.notif_agg_scheduler_coverage_gap(uuid,text)']) f), 'false');
+  RAISE NOTICE 'PASS 20c — doble cargo sin repetir, encargos sin OT, reasignacion previa, cargos vacios y privilegios';
 END $$;
 
 DO $$ BEGIN RAISE NOTICE 'NOTIF REESTRUCTURACION: ALL CHECKS PASSED (rolled back)'; END $$;

@@ -19,6 +19,7 @@ import {
   isCodeMeta,
   canOpenScheduler,
   canOpenTrainingApprovals,
+  alarmEngagementChips,
   alarmEngagements,
   alarmOtItems,
   alarmHasUrgent,
@@ -283,30 +284,65 @@ describe("buildPendingSections", () => {
     expect(result[0].alarms[0].route).toBe("/timesheet/approvals");
   });
 
-  it("arma la seccion Cobertura con su contador (FASE 3.h)", () => {
+  it("arma la seccion Cobertura con su contador; con 1 item lleva a la ficha del encargo (O5, CA-O5-07)", () => {
     const result = buildPendingSections({
       "scheduler.coverage_gap": {
-        count: 3,
-        items: [{ engagement_id: "eng-9", engagement_code: "9F09" }],
+        count: 1,
+        items: [{ engagement_id: "eng-9", engagement_code: "9F09", count: 4 }],
       },
     });
     expect(result).toHaveLength(1);
     expect(result[0].section).toBe("coverage");
-    expect(result[0].alarms[0].route).toBe("/scheduler");
+    expect(result[0].alarms[0].route).toBe("/engagements/eng-9");
     // El COT llega como item para pintarse de chip.
     expect(alarmEngagements(result[0].alarms[0])).toEqual([
       { id: "eng-9", code: "9F09" },
     ]);
+    // ...y como trae count, el chip `codigo · N` ya lo cubre: no se repite (O4).
+    expect(alarmEngagementChips(result[0].alarms[0])).toEqual([]);
   });
 
-  it("con el Scheduler apagado, el contador de cobertura no navega (FASE 3.h)", () => {
-    // /scheduler no esta montada en App.tsx si VITE_SCHEDULER_ENABLED no es "true".
+  it("cobertura con 0 o 2 items lleva al listado de encargos (O5)", () => {
+    const sinItems = buildPendingSections({ "scheduler.coverage_gap": { count: 5 } });
+    expect(sinItems[0].alarms[0].route).toBe("/engagements");
+    const dos = buildPendingSections({
+      "scheduler.coverage_gap": {
+        count: 2,
+        items: [
+          { engagement_id: "e1", engagement_code: "A", count: 1 },
+          { engagement_id: "e2", engagement_code: "B", count: 2 },
+        ],
+      },
+    });
+    expect(dos[0].alarms[0].route).toBe("/engagements");
+  });
+
+  it("sin engagement.read el contador de cobertura informa pero no navega (O5)", () => {
     const result = buildPendingSections(
       { "scheduler.coverage_gap": { count: 3 } },
-      (p) => (p === "scheduler.view" ? canOpenScheduler(false, "admin") : true),
+      (p) => p !== "engagement.read",
     );
     expect(result[0].alarms[0].count).toBe(3);
     expect(result[0].alarms[0].route).toBeNull();
+  });
+
+  it("alarmEngagementChips: un item con count no duplica el chip; sin count se conserva (O4)", () => {
+    const alarm = (items: Record<string, unknown>[]) =>
+      buildPendingSections({ "approval.lines_to_approve": { count: 3, items } })[0].alarms[0];
+    expect(
+      alarmEngagementChips(alarm([{ engagement_id: "e-1", engagement_code: "COT-1", count: 3 }])),
+    ).toEqual([]);
+    expect(
+      alarmEngagementChips(alarm([{ engagement_id: "e-1", engagement_code: "COT-1" }])),
+    ).toEqual([{ id: "e-1", code: "COT-1" }]);
+    expect(
+      alarmEngagementChips(
+        alarm([
+          { engagement_id: "e-1", engagement_code: "COT-1", count: 2 },
+          { engagement_id: "e-2", engagement_code: "COT-2" },
+        ]),
+      ),
+    ).toEqual([{ id: "e-2", code: "COT-2" }]);
   });
 
   it("el contador de capacitacion solo linkea con el permiso en alcance firm (D-42)", () => {
@@ -346,7 +382,7 @@ describe("buildPendingSections", () => {
       section: "time_control", route: "/timesheet/approvals?tab=pending", permission: "timesheet_approval.read",
     });
     expect(byKey["fund.expense.approval_pending"]).toMatchObject({
-      section: "fund_request", route: "/fund-requests/approvals", permission: "fund_approval.read",
+      section: "fund_request", route: "/fund-requests/approvals?tab=expenses", permission: "fund_approval.read",
     });
     expect(byKey["wo.risk.review_pending"]).toMatchObject({
       section: "risk", route: "/risks", permission: "work_order.risk.read",

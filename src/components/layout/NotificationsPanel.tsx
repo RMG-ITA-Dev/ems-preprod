@@ -31,6 +31,7 @@ import {
 import { useAuthorization } from "@/hooks/useAuthorization";
 import { showsClientEngagementsMenu } from "@/lib/engagementRoleAccess";
 import { isSchedulerEnabled } from "@/lib/schedulerFeature";
+import { useNotificationLinkClick } from "@/hooks/useNotificationLinkClick";
 import { useStaffingAlerts } from "@/hooks/useStaffingAlerts";
 import { useMarkAlertsSeen } from "@/hooks/useMarkAlertsSeen";
 import {
@@ -41,6 +42,7 @@ import {
 } from "@/hooks/useNotifications";
 import {
   EMPTY_PAYLOAD,
+  alarmEngagementChips,
   alarmEngagements,
   alarmHasUrgent,
   alarmOtItems,
@@ -163,11 +165,12 @@ function AlarmRow({
   onNavigate: () => void;
 }) {
   const { t } = useTranslation();
+  const onLinkClick = useNotificationLinkClick(onNavigate);
   const cots =
     alarm.typeKey === "timesheet.pending_approval"
       ? pendingApprovalCots(alarm)
       : [];
-  const engagements = alarmEngagements(alarm);
+  const engagements = alarmEngagementChips(alarm);
   // D-08: los contadores por OT pintan una ficha por encargo con su cuenta; la urgente lleva la
   // marca (D-07: urgencia por antigüedad, nunca por cantidad).
   const otItems = alarmOtItems(alarm);
@@ -258,7 +261,7 @@ function AlarmRow({
   );
 
   return alarm.route ? (
-    <Link to={alarm.route} onClick={onNavigate} className={className}>
+    <Link to={alarm.route} onClick={onLinkClick(alarm.route)} className={className}>
       {body}
     </Link>
   ) : (
@@ -293,6 +296,7 @@ function EventRow({
   can: (permission: string) => boolean;
 }) {
   const { t } = useTranslation();
+  const onLinkClick = useNotificationLinkClick(onNavigate);
   const state = notificationState(event);
   const route = notificationRoute(event, can);
 
@@ -413,7 +417,7 @@ function EventRow({
       )}
     >
       {route ? (
-        <Link to={route} onClick={onNavigate} className={interior}>
+        <Link to={route} onClick={onLinkClick(route)} className={interior}>
           {body}
         </Link>
       ) : (
@@ -457,6 +461,7 @@ function LegacyAlertRow({
   onNavigate: () => void;
 }) {
   const { t } = useTranslation();
+  const onLinkClick = useNotificationLinkClick(onNavigate);
   const alertType = alert.alert_type as string | null;
   const detectedAt = alert.detected_at as string | null;
 
@@ -494,7 +499,7 @@ function LegacyAlertRow({
   );
 
   return route ? (
-    <Link to={route} onClick={onNavigate} className={className}>
+    <Link to={route} onClick={onLinkClick(route)} className={className}>
       {body}
     </Link>
   ) : (

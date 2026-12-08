@@ -1,5 +1,6 @@
 import { useBlocker } from "react-router-dom";
 import { useEffect, useRef } from "react";
+import { isNotificationRefresh } from "@/lib/notificationNavigation";
 
 interface UsePageLeaveLockOptions {
   locked: boolean;
@@ -11,9 +12,11 @@ export function usePageLeaveLock({ locked, isDirty }: UsePageLeaveLockOptions) {
 
   const blocker = useBlocker(
     ({ currentLocation, nextLocation }) =>
-      locked &&
       !bypassRef.current &&
-      currentLocation.pathname !== nextLocation.pathname
+      ((locked && currentLocation.pathname !== nextLocation.pathname) ||
+        // O6 (notif): un clic de aviso hacia ESTA pantalla la remonta y descartaria lo editado,
+        // asi que con datos sin guardar se pide confirmacion como si fuera una salida.
+        (!!isDirty && isNotificationRefresh(nextLocation.state)))
   );
 
   // beforeunload for tab close/refresh

@@ -126,6 +126,68 @@ describe("NotificationsPanel — contadores por OT (notif D-08)", () => {
     expect(screen.getAllByText("notifications.urgent")).toHaveLength(1);
   });
 
+  it("O4: un encargo con count y engagement_id sale UNA vez, como `codigo · N` (CA-O4-01)", async () => {
+    setup({
+      aggregates: {
+        "approval.lines_to_approve": {
+          count: 3,
+          items: [
+            { engagement_id: "e-26", engagement_code: "2027.111.026", count: 1 },
+            { engagement_id: "e-27", engagement_code: "2027.111.027", count: 2 },
+          ],
+        },
+      },
+    });
+    await openPanel();
+
+    const chips = screen.getByTestId("alarm-ot-items");
+    expect(chips).toHaveTextContent("2027.111.026 · 1");
+    expect(chips).toHaveTextContent("2027.111.027 · 2");
+    // Ni un chip pelado con el mismo codigo.
+    expect(screen.queryByText("2027.111.026")).not.toBeInTheDocument();
+    expect(screen.queryByText("2027.111.027")).not.toBeInTheDocument();
+  });
+
+  it("O4: 'Aprobaciones Pendientes de Timesheets' conserva su ruta y sus chips de COT (CA-O4-02/03)", async () => {
+    setup({
+      aggregates: {
+        "timesheet.pending_approval": { count: 1, items: [{ cots: ["COT-7"] }] },
+        "approval.lines_to_approve": { count: 1, items: [{ engagement_id: "e-1", engagement_code: "COT-1", count: 1 }] },
+      },
+    });
+    await openPanel();
+
+    expect(screen.getByText("COT-7")).toBeInTheDocument();
+    expect(
+      screen.getByText("notifications.alarms.timesheet.pending_approval").closest("a"),
+    ).toHaveAttribute("href", "/timesheet");
+    expect(
+      screen.getByText("notifications.alarms.approval.lines_to_approve").closest("a"),
+    ).toHaveAttribute("href", "/timesheet/approvals?tab=pending");
+  });
+
+  it("O5: cobertura cuenta OT y pinta `codigo · N` por OT; con 2 ficha lleva al listado (CA-O5-01)", async () => {
+    setup({
+      aggregates: {
+        "scheduler.coverage_gap": {
+          count: 2,
+          items: [
+            { wo_id: "w-26", engagement_id: "e-26", engagement_code: "2027.111.026", count: 15 },
+            { wo_id: "w-27", engagement_id: "e-27", engagement_code: "2027.111.027", count: 14 },
+          ],
+        },
+      },
+    });
+    await openPanel();
+
+    const chips = screen.getByTestId("alarm-ot-items");
+    expect(chips).toHaveTextContent("2027.111.026 · 15");
+    expect(chips).toHaveTextContent("2027.111.027 · 14");
+    expect(
+      screen.getByText("notifications.alarms.scheduler.coverage_gap").closest("a"),
+    ).toHaveAttribute("href", "/engagements");
+  });
+
   it("sin urgentes no aparece la marca, y sin items la fila sigue mostrando el total", async () => {
     setup({
       aggregates: {
