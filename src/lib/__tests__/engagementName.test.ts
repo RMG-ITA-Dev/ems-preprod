@@ -94,6 +94,13 @@ describe("buildEngagementName", () => {
     ["nombre viejo a mano: se devuelve entero", "ADM GRAL Vacación", "ADM GRAL Vacación"],
     ["Cliente sin descripción", "BANCO X · AUD · 31/12/2026", "BANCO X · AUD · 31/12/2026"],
     ["vacío", "", ""],
+    // Review greptile: la razón social puede traer " · "; se corta en el par función · fecha.
+    [
+      "razón social con ' · '",
+      "EMPRESA · BOLIVIA · Administrativa · 31/12/2026 · Vacación",
+      "Vacación",
+    ],
+    ["descripción con ' · '", "RUIZMIER · Capacitación · 30/09/2027 · Cursos · MGI", "Cursos · MGI"],
   ])("extractEngagementNameDescription: %s", (_label, name, expected) => {
     expect(extractEngagementNameDescription(name)).toBe(expected);
   });

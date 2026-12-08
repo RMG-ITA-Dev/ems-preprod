@@ -232,8 +232,10 @@ const formSchema = z.object({
   // compone, el error sale en ese campo (onSubmit), no en el nombre, que no es editable.
   engagement_name: z.string().max(ENGAGEMENT_NAME_MAX_LENGTH),
   // Solo no-Cliente: texto que va al final del nombre automático ("… · Vacación"). No viaja al
-  // backend por separado: forma parte de engagement_name.
-  name_description: z.string().max(ENGAGEMENT_NAME_DESCRIPTION_MAX_LENGTH).optional(),
+  // backend por separado: forma parte de engagement_name. Sin max() en Zod: un nombre viejo de más
+  // de 80 caracteres precargado aquí bloquearía el guardado aunque no se toque; el input limita lo
+  // que se teclea y buildEngagementName corta a 80 lo que entra al nombre.
+  name_description: z.string().optional(),
   anio_fiscal: z.number().int().min(2020).max(2100, "Invalid fiscal year").optional(),
   oficina:     z.number().int().min(0).max(2,   "Invalid office").optional(),
   practica:    z.number().int().min(0).max(9,   "Invalid practice").optional(),
@@ -1055,7 +1057,10 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
       const closingDateOption = storedClosing ? (closingInWindow ? storedClosing : "Otro") : undefined;
       form.reset({
         engagement_name: engagement.engagement_name,
-        name_description: extractEngagementNameDescription(engagement.engagement_name),
+        // Solo no-Cliente: en Cliente no hay descripción (el campo no se muestra).
+        name_description: engagement.funcion != null && engagement.funcion !== FUNCION_CLIENTE
+          ? extractEngagementNameDescription(engagement.engagement_name)
+          : "",
         anio_fiscal: engagement.anio_fiscal ?? undefined,
         oficina:     engagement.oficina     ?? undefined,
         practica:    engagement.practica    ?? undefined,

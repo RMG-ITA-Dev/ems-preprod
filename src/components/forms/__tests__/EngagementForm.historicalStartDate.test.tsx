@@ -216,6 +216,21 @@ describe("EngagementForm — fecha de inicio histórica fijada por un admin (BUG
     expect(screen.queryByText("engagement.startDateBeforeCreation")).not.toBeInTheDocument();
   });
 
+  // Review (codex/greptile): un Cliente con nombre de más de 80 caracteres no debe quedar bloqueado
+  // por la validación de la descripción, que en Cliente no existe ni se muestra.
+  it("Cliente con nombre de más de 80 caracteres guarda sin tocar el nombre", async () => {
+    const longName = `${"COMPAÑIA BOLIVIANA DE ENERGIA ELECTRICA S.A. BOLIVIAN POWER COMPANY LIMITED"} · AUD-RN · 31/12/2026`;
+    expect(longName.length).toBeGreaterThan(80);
+    render(<EngagementForm engagement={{ ...historicalEngagement, engagement_name: longName }} />);
+    await waitFor(() => expect(screen.getByDisplayValue(longName)).toBeInTheDocument());
+
+    fireEvent.change(endCalendar(), { target: { value: "2027-07-15" } });
+    await save();
+
+    await waitFor(() => expect(mockUpdateMutateAsync).toHaveBeenCalledTimes(1));
+    expect(lastUpdatePayload()).toMatchObject({ engagement_name: longName, end_date: "2027-07-15" });
+  });
+
   it("un editor no-admin cambia solo la fecha de fin y guarda", async () => {
     await renderHydrated();
 

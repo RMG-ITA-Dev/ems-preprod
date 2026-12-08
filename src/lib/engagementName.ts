@@ -86,7 +86,15 @@ export function isClienteFuncion(funcion: number | null | undefined): boolean {
 export function extractEngagementNameDescription(name: string | null | undefined): string {
   if (!name) return "";
   const parts = name.split(ENGAGEMENT_NAME_SEPARATOR);
-  return parts.length >= 4 ? parts.slice(3).join(ENGAGEMENT_NAME_SEPARATOR).trim() : name.trim();
+  // Se busca el par "función · fecha" en vez de descartar siempre las 3 primeras partes: la razón
+  // social puede traer " · " (ClientForm no lo impide) y correría el corte.
+  const functionNames = new Set(Object.values(FUNCION_NAME));
+  for (let i = 1; i + 2 < parts.length; i++) {
+    if (functionNames.has(parts[i]) && /^\d{2}\/\d{2}\/\d{4}$/.test(parts[i + 1])) {
+      return parts.slice(i + 2).join(ENGAGEMENT_NAME_SEPARATOR).trim();
+    }
+  }
+  return name.trim();
 }
 
 export interface EngagementNameSegments {
