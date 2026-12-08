@@ -1014,6 +1014,7 @@
     "nameDescriptionPlaceholder": "e.g., Vacation, Holiday, Partners meeting",
     "nameDescriptionRequired": "Enter a description: it is what sets this engagement apart from the others",
     "nameAutoHelper": "Automatic: CLIENT · service (or function) · closing date",
+    "nameManualMinLength": "The name must be at least {{min}} characters",
     "nameNotGenerated": "The name could not be generated: check client, practice, function and closing date",
     "client": "Client",
     "partner": "Partner/Director",

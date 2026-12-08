@@ -6,7 +6,11 @@ import { format } from "date-fns";
  * - Cliente (funcion 1):        "<RAZÓN SOCIAL EN MAYÚSCULAS> · <abreviatura del servicio> · <fecha de corte>"
  *                               → "BANCO X S.A. · AUD-NR · 31/12/2026" (servicio del mapa de abajo;
  *                               si no está en el mapa, la abreviatura de la práctica: "AUD")
- * - No-Cliente (funcion 0/2/3): "ADM <ÁREA> <Descripción>" → "ADM GRAL Vacación", la convención que
+ * - No-Cliente (funcion 0/2/3): por ahora el usuario lo escribe a mano, como siempre (decisión
+ *                               2026-12-08: se define después con otras áreas). El formato
+ *                               "ADM <ÁREA> <Descripción>" queda listo y apagado con
+ *                               STRUCTURED_ADMINISTRATIVE_NAME_ENABLED.
+ *                               Formato ADM: "ADM GRAL Vacación", la convención que
  *                               ya usaba la firma (2026-12-08). Cliente y fecha no aportan en
  *                               estos (todos son de Ruizmier y cierran el 30/09); lo que los
  *                               distingue es la descripción, que escribe el usuario.
@@ -20,7 +24,16 @@ import { format } from "date-fns";
  * siempre en español. Mismo formato que el script de corrección de encargos ya creados.
  */
 
+/**
+ * Interruptor del nombre "ADM <ÁREA> <Descripción>" en los no-Cliente. Apagado (2026-12-08): los
+ * administrativos vuelven a nombre libre hasta que lo definan las áreas. No borrar el código
+ * del formato ADM: probablemente se use. Para activarlo, poner true.
+ */
+export const STRUCTURED_ADMINISTRATIVE_NAME_ENABLED: boolean = false;
+
 export const ENGAGEMENT_NAME_MAX_LENGTH = 200;
+/** Largo mínimo del nombre escrito a mano (no-Cliente con el formato ADM apagado). */
+export const ENGAGEMENT_NAME_MANUAL_MIN_LENGTH = 5;
 export const ENGAGEMENT_NAME_SEPARATOR = " · ";
 /** Largo máximo de la descripción de un no-Cliente. */
 export const ENGAGEMENT_NAME_DESCRIPTION_MAX_LENGTH = 80;

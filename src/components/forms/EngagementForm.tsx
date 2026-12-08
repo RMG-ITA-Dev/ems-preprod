@@ -104,6 +104,8 @@ import {
   buildEngagementName,
   fixedAdministrativeArea,
   ENGAGEMENT_NAME_MAX_LENGTH,
+  ENGAGEMENT_NAME_MANUAL_MIN_LENGTH,
+  STRUCTURED_ADMINISTRATIVE_NAME_ENABLED,
   ENGAGEMENT_NAME_SEPARATOR,
   parseAdministrativeName,
 } from "@/lib/engagementName";
@@ -1208,6 +1210,14 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
   const engagementNamePreview = useMemo(() => buildEngagementNamePreview(engagementNameParts), [engagementNameParts]);
   const generatedEngagementName = useMemo(() => buildEngagementName(engagementNameParts), [engagementNameParts]);
   const fixedNameArea = fixedAdministrativeArea(selectedFuncion);
+  // No-Cliente: con el formato ADM apagado (ver STRUCTURED_ADMINISTRATIVE_NAME_ENABLED) el nombre se
+  // escribe a mano, como antes; con él encendido se arma con área + descripción.
+  // En edición la función no cambia: se toma la guardada para que el campo sea editable desde el
+  // primer render, antes de que el formulario termine de hidratarse.
+  const nameFuncion = isEdit && engagement ? engagement.funcion : selectedFuncion;
+  const nameIsAdministrative = nameFuncion != null && nameFuncion !== FUNCION_CLIENTE;
+  const structuredAdministrativeName = nameIsAdministrative && STRUCTURED_ADMINISTRATIVE_NAME_ENABLED;
+  const manualAdministrativeName = nameIsAdministrative && !STRUCTURED_ADMINISTRATIVE_NAME_ENABLED;
   // Al cambiar la función en el alta, el área elegida antes deja de valer si la nueva función la
   // fija (Capacitación → CAP, Control de Calidad → CC) o no la ofrece: se limpia y se vuelve a
   // elegir. La descripción se conserva.
@@ -1236,14 +1246,14 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
         (wNameTaxonomyId && wNameTaxonomyId !== NO_APLICA_VALUE ? wNameTaxonomyId : null) === (engagement.taxonomy_id || null) &&
         resolvedClosingDateKey === (engagement.fecha_cierre?.slice(0, 10) ?? null));
   useEffect(() => {
-    if (!engagementLoaded || readOnly) return;
+    if (!engagementLoaded || readOnly || manualAdministrativeName) return;
     const next = nameInputsMatchSaved
       ? engagement?.engagement_name ?? ""
       : generatedEngagementName ?? "";
     if (form.getValues("engagement_name") !== next) {
       form.setValue("engagement_name", next, { shouldValidate: false, shouldDirty: false });
     }
-  }, [engagementLoaded, readOnly, nameInputsMatchSaved, generatedEngagementName, engagement?.engagement_name, form]);
+  }, [engagementLoaded, readOnly, manualAdministrativeName, nameInputsMatchSaved, generatedEngagementName, engagement?.engagement_name, form]);
 
   const handleOverrideToggle = (checked: boolean) => {
     setOverrideOn(checked);
@@ -1422,14 +1432,20 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
 
     // Área y descripción se exigen solo si el nombre se va a regenerar: un administrativo viejo fuera
     // de formato ("Old Client Engagement") que se guarda sin tocar su nombre no se bloquea.
-    if (isAdministrativeFunction && !nameInputsMatchSaved && !fixedNameArea && !data.name_area) {
+    if (structuredAdministrativeName && !nameInputsMatchSaved && !fixedNameArea && !data.name_area) {
       form.setError("name_area", { message: t("engagement.nameAreaRequired") });
       focusFirstInvalidField();
       return;
     }
 
-    if (isAdministrativeFunction && !nameInputsMatchSaved && !data.name_description?.trim()) {
+    if (structuredAdministrativeName && !nameInputsMatchSaved && !data.name_description?.trim()) {
       form.setError("name_description", { message: t("engagement.nameDescriptionRequired") });
+      focusFirstInvalidField();
+      return;
+    }
+
+    if (manualAdministrativeName && data.engagement_name.trim().length < ENGAGEMENT_NAME_MANUAL_MIN_LENGTH) {
+      form.setError("engagement_name", { message: t("engagement.nameManualMinLength", { min: ENGAGEMENT_NAME_MANUAL_MIN_LENGTH }) });
       focusFirstInvalidField();
       return;
     }
@@ -2298,7 +2314,16 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
                 <FormField
                   control={form.control}
                   name="engagement_name"
-                  render={({ field }) => (
+                  render={({ field }) => manualAdministrativeName ? (
+                    // No-Cliente con el formato ADM apagado: nombre libre, como antes.
+                    <FormItem>
+                      <FormLabel>{t("engagement.name")} <span className="text-destructive">*</span></FormLabel>
+                      <FormControl>
+                        <Input maxLength={ENGAGEMENT_NAME_MAX_LENGTH} disabled={readOnly} {...field} />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  ) : (
                     <FormItem>
                       {/* Sin asterisco: no se escribe, lo arma el sistema. */}
                       <FormLabel>{t("engagement.name")}</FormLabel>
@@ -2739,7 +2764,7 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
                 {/* Solo no-Cliente: área + descripción del nombre "ADM <ÁREA> <Descripción>". La
                     descripción es lo que distingue a cada administrativo ("Vacación", "Feriado"…). Van después
                     de Función porque dependen de ella (Capacitación y Control de Calidad fijan el área). */}
-                {isAdministrativeFunction && (
+                {structuredAdministrativeName && (
                   <div className="col-span-full grid grid-cols-1 sm:grid-cols-[12rem_minmax(0,1fr)] gap-4">
                   <FormField
                     control={form.control}
