@@ -188,6 +188,83 @@ describe("NotificationsPanel — contadores por OT (notif D-08)", () => {
     ).toHaveAttribute("href", "/engagements");
   });
 
+  it("cobertura: cada chip de OT lleva a las asignaciones de SU encargo y el N va en rojo", async () => {
+    setup({
+      aggregates: {
+        "scheduler.coverage_gap": {
+          count: 2,
+          items: [
+            { wo_id: "w-26", engagement_id: "e-26", engagement_code: "2027.111.026", count: 15 },
+            { wo_id: "w-27", engagement_id: "e-27", engagement_code: "2027.111.027", count: 14 },
+          ],
+        },
+      },
+    });
+    await openPanel();
+
+    const links = screen.getAllByTestId("coverage-chip-link");
+    expect(links.map((a) => a.getAttribute("href"))).toEqual([
+      "/engagements/e-26#asignaciones",
+      "/engagements/e-27#asignaciones",
+    ]);
+    // La cabecera sigue yendo al listado, y no hay <a> dentro de <a>.
+    expect(screen.getByText("notifications.alarms.scheduler.coverage_gap").closest("a")).toHaveAttribute(
+      "href",
+      "/engagements",
+    );
+    links.forEach((a) => expect(a.parentElement?.closest("a")).toBeNull());
+    // El numero de posiciones que faltan, en rojo.
+    expect(screen.getByText("15")).toHaveClass("text-destructive");
+    expect(screen.getByText("14")).toHaveClass("text-destructive");
+  });
+
+  it("cobertura (admin): ve los chips por OT, con tope de 5 y un '+N' para el resto", async () => {
+    const items = Array.from({ length: 7 }, (_, i) => ({
+      wo_id: `w-${i}`,
+      engagement_id: `e-${i}`,
+      engagement_code: `2027.111.0${10 + i}`,
+      count: 2,
+    }));
+    setup({ aggregates: { "scheduler.coverage_gap": { count: 7, items } } });
+    await openPanel();
+
+    expect(screen.getAllByTestId("coverage-chip-link")).toHaveLength(5);
+    expect(screen.getByText("notifications.moreItems(count=2)")).toBeInTheDocument();
+  });
+
+  it("'OT enviada a tu aprobacion' y 'WO pendiente de aprobacion' de la misma OT salen UNA vez", async () => {
+    setup(
+      {
+        events: [
+          {
+            notification_id: "n-1",
+            type_key: "wo.submitted_partner",
+            module_key: "work_order",
+            label_key: "notifications.types.wo.submitted_partner",
+            entity_id: "wo-1",
+            payload: { engagement_code: "2027.111.028" },
+            created_at: "2026-12-08T12:00:00Z",
+            read_at: null,
+          },
+        ],
+      },
+      [
+        {
+          alert_id: "a-1",
+          alert_type: "work_order_pending_approval",
+          entity_id: "wo-1",
+          engagement_id: "e-28",
+          engagement_name: "AUD Creacion Notif Obs",
+          detected_at: "2026-12-08T12:00:00Z",
+        },
+      ],
+    );
+    await openPanel();
+
+    expect(screen.getByText("notifications.types.wo.submitted_partner")).toBeInTheDocument();
+    expect(screen.queryByText(/work_order_pending_approval/)).not.toBeInTheDocument();
+  });
+
   it("sin urgentes no aparece la marca, y sin items la fila sigue mostrando el total", async () => {
     setup({
       aggregates: {

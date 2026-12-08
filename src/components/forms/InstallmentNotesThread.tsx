@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { MessageSquare, Pencil, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { Textarea } from "@/components/ui/textarea";
 import {
   useAddInstallmentNote,
@@ -60,8 +61,17 @@ export function InstallmentNotesThread({
         <p className="text-sm text-muted-foreground">{t("workOrders.paymentPlan.notesEmpty")}</p>
       )}
 
-      {notes.map((n) => (
-        <div key={n.note_id} className="rounded-md border border-border/60 bg-muted/20 p-2.5 text-sm">
+      {notes.map((n, idx) => (
+        // La ultima nota (la mas reciente: el hilo viene en orden cronologico) lleva un borde amarillo tenue
+        // para que no se pierda entre las demas.
+        <div
+          key={n.note_id}
+          data-testid={idx === notes.length - 1 ? "note-latest" : undefined}
+          className={cn(
+            "rounded-md border p-2.5 text-sm",
+            idx === notes.length - 1 ? "border-warning/50 bg-warning/5" : "border-border/60 bg-muted/20",
+          )}
+        >
           <div className="flex items-start justify-between gap-2">
             <div className="text-xs text-muted-foreground">
               <span className="font-medium text-foreground">{authorName(n)}</span>{" "}

@@ -1619,7 +1619,7 @@ export function WorkOrderPaymentPlanSection({
                   Sin esto, este bloque decía "Sin notas" mientras una cuota mostraba "2 notas",
                   y quien escribía acá creía estar escribiendo en la cuota. */}
               {planNotes.length > 0 && (
-                <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-normal text-muted-foreground">
+                <span className="rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-xs font-medium text-warning">
                   {planNotes.length}
                 </span>
               )}

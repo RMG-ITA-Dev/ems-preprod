@@ -26,6 +26,9 @@ import {
   type PendingAlarm,
   type NotificationEvent,
   type NotificationModule,
+  isLegacyWoPendingDuplicated,
+  notificationLabelKey,
+  coverageChipRoute,
 } from "../notifications";
 import { canSeePlanning } from "@/lib/schedulerAccess";
 
@@ -293,7 +296,7 @@ describe("buildPendingSections", () => {
     });
     expect(result).toHaveLength(1);
     expect(result[0].section).toBe("coverage");
-    expect(result[0].alarms[0].route).toBe("/engagements/eng-9");
+    expect(result[0].alarms[0].route).toBe("/engagements/eng-9#asignaciones");
     // El COT llega como item para pintarse de chip.
     expect(alarmEngagements(result[0].alarms[0])).toEqual([
       { id: "eng-9", code: "9F09" },
@@ -414,8 +417,8 @@ describe("buildPendingSections", () => {
         { engagement_code: "COT-2", count: 5, urgent: true },
       ]);
       expect(alarmOtItems(alarm)).toEqual([
-        { code: "COT-2", woId: null, count: 5, urgent: true },
-        { code: "COT-1", woId: "wo-1", count: 2, urgent: false },
+        { code: "COT-2", woId: null, engagementId: null, count: 5, urgent: true },
+        { code: "COT-1", woId: "wo-1", engagementId: null, count: 2, urgent: false },
       ]);
       expect(alarmHasUrgent(alarm)).toBe(true);
     });
@@ -1095,5 +1098,58 @@ describe("legacyAlertRoute", () => {
 
   it("un tipo sin destino no navega", () => {
     expect(legacyAlertRoute({ alert_type: "new_user_registered", entity_id: "s-1" }, all)).toBeNull();
+  });
+});
+
+describe("isLegacyWoPendingDuplicated (OT enviada a tu aprobacion vs WO pendiente)", () => {
+  const legacy = { alert_type: "work_order_pending_approval", entity_id: "wo-1" };
+
+  it("oculta la alerta legacy mientras el aviso nuevo de la misma OT siga en la campana", () => {
+    expect(isLegacyWoPendingDuplicated(legacy, [{ type_key: "wo.submitted_partner", entity_id: "wo-1" }])).toBe(true);
+  });
+
+  it("la muestra si el aviso nuevo es de otra OT, de otro tipo, o ya no esta (descartado)", () => {
+    expect(isLegacyWoPendingDuplicated(legacy, [{ type_key: "wo.submitted_partner", entity_id: "wo-2" }])).toBe(false);
+    expect(isLegacyWoPendingDuplicated(legacy, [{ type_key: "wo.approved_partner", entity_id: "wo-1" }])).toBe(false);
+    expect(isLegacyWoPendingDuplicated(legacy, [])).toBe(false);
+  });
+
+  it("no toca otros tipos de alerta legacy", () => {
+    expect(
+      isLegacyWoPendingDuplicated({ alert_type: "timesheet_pending_approval", entity_id: "wo-1" }, [
+        { type_key: "wo.submitted_partner", entity_id: "wo-1" },
+      ]),
+    ).toBe(false);
+  });
+});
+
+describe("notificationLabelKey (nota de cuota vs nota del plan)", () => {
+  const base = { type_key: "wo.installment.note_added", label_key: "notifications.types.wo.installment.note_added" };
+
+  it("con numero de cuota usa el texto de la cuota", () => {
+    expect(notificationLabelKey({ ...base, payload: { installment_number: 3 } })).toBe(base.label_key);
+  });
+
+  it("sin numero de cuota (nota del plan entero) usa el texto del plan, sin llaves sin resolver", () => {
+    expect(notificationLabelKey({ ...base, payload: { installment_id: null } })).toBe(`${base.label_key}_plan`);
+    expect(notificationLabelKey({ ...base, payload: {} })).toBe(`${base.label_key}_plan`);
+  });
+
+  it("otros tipos conservan su label_key", () => {
+    expect(
+      notificationLabelKey({ type_key: "wo.approved_risk", label_key: "notifications.types.wo.approved_risk", payload: {} }),
+    ).toBe("notifications.types.wo.approved_risk");
+  });
+});
+
+describe("coverageChipRoute", () => {
+  it("lleva a la seccion de asignaciones de la ficha del encargo", () => {
+    expect(coverageChipRoute({ code: "X", woId: "w", engagementId: "e-1", count: 2, urgent: false })).toBe(
+      "/engagements/e-1#asignaciones",
+    );
+  });
+
+  it("sin encargo en el item no hay destino", () => {
+    expect(coverageChipRoute({ code: "X", woId: "w", engagementId: null, count: 2, urgent: false })).toBeNull();
   });
 });

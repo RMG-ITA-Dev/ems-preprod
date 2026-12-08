@@ -152,7 +152,7 @@ DELETE FROM public.notification_role_types
 
 -- O5 (punto 2 de notif, 07/12/2026, R6): "Posiciones por cubrir" lo ven solo quienes asignan personal. El alcance
 -- lo decide el CARGO (partner_id / manager_id), no el rol: salen sqr y senior (no asignan), partner pasa de
--- `society` a `assigned`; admin y senior_partner conservan `firm` (el admin ve solo el número), y director,
+-- `society` a `assigned`; admin y senior_partner conservan `firm` (el admin ve también los chips por OT), y director,
 -- manager, ita_manager y tax_manager conservan `assigned`. Idempotente.
 DELETE FROM public.notification_role_types
  WHERE type_key = 'scheduler.coverage_gap' AND role_key IN ('sqr', 'senior');
@@ -160,6 +160,16 @@ DELETE FROM public.notification_role_types
 UPDATE public.notification_role_types
    SET scope_key = 'assigned'
  WHERE type_key = 'scheduler.coverage_gap' AND role_key = 'partner' AND scope_key <> 'assigned';
+
+-- Veredictos sobre las horas PROPIAS (aprobada, rechazada, revisión solicitada): la matriz original los daba solo a los
+-- roles de staff, y un gerente (p. ej. ita_manager) al que le rechazan sus horas no recibía nada. Reciben quienes envían
+-- horas, es decir los mismos roles que tienen `timesheet.pending_approval`. Alcance `own`. Idempotente.
+INSERT INTO public.notification_role_types (role_key, type_key, scope_key)
+SELECT DISTINCT nrt.role_key, v.type_key, 'own'
+  FROM public.notification_role_types nrt
+ CROSS JOIN (VALUES ('approval.line_approved'), ('approval.line_rejected'), ('approval.revision_requested')) AS v(type_key)
+ WHERE nrt.type_key = 'timesheet.pending_approval'
+ON CONFLICT DO NOTHING;
 
 -- client.pending_activation: el admin recibe el correo cuando el creador no tiene sociedad (D-28). Con
 -- alcance `firm` notify_staff() no manda correo de eventos, así que pasa a `own`.
@@ -2411,23 +2421,90 @@ CREATE OR REPLACE FUNCTION public.notif_agg_scheduler_coverage_gap(p_staff_id uu
   )
   SELECT jsonb_build_object(
            'count', COUNT(*)::integer,
-           'items', CASE WHEN p_scope = 'assigned'
-                    THEN COALESCE(jsonb_agg(jsonb_build_object(
+           'items', COALESCE(jsonb_agg(jsonb_build_object(
                            'wo_id',           p.wo_id,
                            'engagement_id',   p.engagement_id,
                            'engagement_code', COALESCE(e.engagement_code, '—'),
                            'count',           p.faltan)
-                         ORDER BY COALESCE(e.engagement_code, '—'), p.wo_id), '[]'::jsonb)
-                    ELSE '[]'::jsonb END)
+                         ORDER BY COALESCE(e.engagement_code, '—'), p.wo_id), '[]'::jsonb))
     FROM por_ot p
     JOIN public.engagements e ON e.engagement_id = p.engagement_id;
 $BODY$;
 
 COMMENT ON FUNCTION public.notif_agg_scheduler_coverage_gap(uuid, text) IS
-  'O5: contador "Posiciones por cubrir". count = OT aprobadas con al menos una posición sin cubrir (no la suma de posiciones); items (solo alcance assigned = partner_id/manager_id) = [{wo_id, engagement_id, engagement_code, count = posiciones que faltan a esa OT}]. Con firm/society, solo el número. Lo cubierto por (encargo, categoría) se reparte entre las OT del encargo en orden de aprobación. Cobertura = asignación con vida por delante (end_date >= hoy en La Paz); una que arranca en el futuro SÍ cuenta. No son los 4 gaps analíticos de la edge function scheduler-gaps.';
+  'O5: contador "Posiciones por cubrir". count = OT aprobadas con al menos una posición sin cubrir (no la suma de posiciones); items (con cualquier alcance, el admin también los ve) = [{wo_id, engagement_id, engagement_code, count = posiciones que faltan a esa OT}]; el alcance assigned filtra por partner_id/manager_id. Lo cubierto por (encargo, categoría) se reparte entre las OT del encargo en orden de aprobación. Cobertura = asignación con vida por delante (end_date >= hoy en La Paz); una que arranca en el futuro SÍ cuenta. No son los 4 gaps analíticos de la edge function scheduler-gaps.';
 
 REVOKE ALL ON FUNCTION public.notif_agg_scheduler_coverage_gap(uuid, text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.notif_agg_scheduler_coverage_gap(uuid, text) TO service_role;
+
+-- ---------------------------------------------------------------------
+-- 6a) Nota de cuota: el aviso lleva el número de cuota
+-- ---------------------------------------------------------------------
+-- El texto "Nota nueva en la cuota {{installment_number}} de …" nunca recibía el número (el payload solo traía
+-- installment_id) y la campana mostraba la llave sin resolver. Ahora se agrega `installment_number`; una nota del
+-- plan entero (installment_id NULL) no lleva número y la pantalla usa el texto "en el plan de pagos".
+-- Misma firma y mismos destinatarios que antes.
+CREATE OR REPLACE FUNCTION public.notif_installment_note_added(p_note public.wo_installment_notes)
+    RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $BODY$
+DECLARE
+  v_autor_es_contabilidad boolean := COALESCE(p_note.author_role IN ('accounting_manager', 'collections_analyst'), false);
+  v_code  text;
+  v_curr  text;
+  v_eng   uuid;
+  v_num   integer;
+  v_rec   record;
+  v_sent  integer := 0;
+BEGIN
+  SELECT e.engagement_id, COALESCE(e.engagement_code, ''), w.currency
+    INTO v_eng, v_code, v_curr
+    FROM public.work_orders w
+    JOIN public.engagements e ON e.engagement_id = w.engagement_id
+   WHERE w.wo_id = p_note.wo_id;
+
+  IF p_note.installment_id IS NOT NULL THEN
+    SELECT i.installment_number INTO v_num
+      FROM public.wo_payment_installments i
+     WHERE i.installment_id = p_note.installment_id;
+  END IF;
+
+  FOR v_rec IN
+    SELECT staff_id FROM (
+      -- Escribió Contabilidad → se avisa al encargo (gerentes y socios).
+      -- Escribió el encargo → se avisa a Contabilidad.
+      SELECT staff_id FROM public.notif_engagement_managers(v_eng) WHERE v_autor_es_contabilidad
+      UNION
+      SELECT staff_id FROM public.notif_engagement_partners(v_eng) WHERE v_autor_es_contabilidad
+      UNION
+      SELECT staff_id FROM public.notif_staff_by_roles_in_society(ARRAY['accounting_manager', 'collections_analyst'], public.wo_society_id(p_note.wo_id))
+       WHERE NOT v_autor_es_contabilidad
+    ) q
+  LOOP
+    CONTINUE WHEN p_note.author_staff_id IS NOT NULL AND v_rec.staff_id = p_note.author_staff_id;
+
+    IF public.notify_staff('wo.installment.note_added', v_rec.staff_id,
+         p_note.wo_id::text,
+         jsonb_strip_nulls(jsonb_build_object(
+                            'engagement_code',    v_code,
+                            'engagement_id',      v_eng,
+                            'currency',           v_curr,
+                            'note_id',            p_note.note_id,
+                            'installment_id',     p_note.installment_id,
+                            'installment_number', v_num,
+                            -- Un extracto, no la nota entera: la campana no es el lugar para
+                            -- leerla, es el lugar para enterarse de que existe.
+                            'excerpt',            left(p_note.body, 140)))) IS NOT NULL THEN
+      v_sent := v_sent + 1;
+    END IF;
+  END LOOP;
+
+  RETURN v_sent;
+END;
+$BODY$;
+
+REVOKE ALL ON FUNCTION public.notif_installment_note_added(public.wo_installment_notes) FROM PUBLIC, anon, authenticated;
 
 -- ---------------------------------------------------------------------
 -- 7) Aviso agrupado de gastos aprobados (D-56)

@@ -342,7 +342,9 @@ export function buildPendingSections(
     let route = spec.route;
     if (spec.section === "engagement_status" || spec.section === "coverage") {
       const single = items.length === 1 ? (items[0] as { engagement_id?: unknown }).engagement_id : null;
-      route = typeof single === "string" && single ? `/engagements/${single}` : engagementListRoute;
+      // Cobertura: la ficha abre en la seccion de asignaciones, que es donde se cubre la posicion.
+      const hash = spec.section === "coverage" ? COVERAGE_ASSIGNMENTS_HASH : "";
+      route = typeof single === "string" && single ? `/engagements/${single}${hash}` : engagementListRoute;
     }
     const alarm: PendingAlarm = {
       ...spec,
@@ -385,12 +387,31 @@ export function pendingApprovalCots(alarm: PendingAlarm): string[] {
   return [...seen];
 }
 
+/**
+ * Ancla de la seccion de asignaciones dentro de la ficha del encargo (`EngagementForm`). Los avisos de
+ * cobertura la usan para abrir la ficha ya posicionada donde se cubren las posiciones.
+ */
+export const COVERAGE_ASSIGNMENTS_HASH = "#asignaciones";
+
+/** Cuantos chips de OT pinta "Posiciones por cubrir": el admin puede tener decenas; el resto va como "+N". */
+export const COVERAGE_CHIP_LIMIT = 5;
+
 /** Una fila de un contador por OT (D-08): el código del encargo, cuántos pendientes y si urge. */
 export interface AlarmOtItem {
   code: string;
   woId: string | null;
+  /** Solo los contadores que traen `engagement_id` en el item (cobertura, lineas por aprobar). */
+  engagementId: string | null;
   count: number;
   urgent: boolean;
+}
+
+/**
+ * Destino del chip de una OT en "Posiciones por cubrir": la seccion de asignaciones de ese encargo.
+ * `null` si el item no trae encargo (el chip queda como texto dentro de la fila).
+ */
+export function coverageChipRoute(item: AlarmOtItem): string | null {
+  return item.engagementId ? `/engagements/${item.engagementId}${COVERAGE_ASSIGNMENTS_HASH}` : null;
 }
 
 /**
@@ -404,6 +425,7 @@ export function alarmOtItems(alarm: PendingAlarm): AlarmOtItem[] {
   for (const item of alarm.items) {
     const row = item as {
       engagement_code?: unknown;
+      engagement_id?: unknown;
       wo_id?: unknown;
       count?: unknown;
       urgent?: unknown;
@@ -413,6 +435,7 @@ export function alarmOtItems(alarm: PendingAlarm): AlarmOtItem[] {
     out.push({
       code: row.engagement_code,
       woId: typeof row.wo_id === "string" && row.wo_id ? row.wo_id : null,
+      engagementId: typeof row.engagement_id === "string" && row.engagement_id ? row.engagement_id : null,
       count,
       urgent: row.urgent === true,
     });
@@ -501,6 +524,39 @@ export function visibleLegacyAlerts<T extends LegacyAlertLike>(
   return alerts.filter(
     (a) => !SUPERSEDED_LEGACY_ALERTS.includes(a.alert_type ?? ""),
   );
+}
+
+/**
+ * ¿La alerta legacy "WO pendiente de aprobacion" repite un aviso nuevo que el Socio ya tiene en pantalla?
+ *
+ * "OT enviada a tu aprobacion" (`wo.submitted_partner`, con el codigo del encargo) y la alerta legacy llevan a la misma
+ * OT: eran dos filas para un mismo hecho. Mientras el aviso nuevo siga en la campana se oculta la legacy; si el Socio
+ * descarta el aviso y la OT sigue pendiente, la legacy vuelve a aparecer (es el recordatorio persistente). El cruce es por
+ * `entity_id`, que en ambas es el `wo_id`.
+ */
+export function isLegacyWoPendingDuplicated(
+  alert: { alert_type?: unknown; entity_id?: unknown },
+  events: Array<Pick<NotificationEvent, "type_key" | "entity_id">>,
+): boolean {
+  if (alert.alert_type !== "work_order_pending_approval") return false;
+  const id = typeof alert.entity_id === "string" ? alert.entity_id : "";
+  if (!id) return false;
+  return events.some((e) => e.type_key === "wo.submitted_partner" && e.entity_id === id);
+}
+
+/**
+ * Clave i18n del texto de un evento. Casi siempre es `label_key`; la nota de un plan de pagos entero (sin cuota) usa
+ * `<label_key>_plan` porque no tiene numero de cuota que interpolar ("Nota nueva en la cuota {{installment_number}}"
+ * salia con la llave sin resolver).
+ */
+export function notificationLabelKey(
+  event: Pick<NotificationEvent, "type_key" | "label_key" | "payload">,
+): string {
+  if (event.type_key === "wo.installment.note_added") {
+    const n = event.payload?.installment_number;
+    if (n === undefined || n === null || n === "") return `${event.label_key}_plan`;
+  }
+  return event.label_key;
 }
 
 /**

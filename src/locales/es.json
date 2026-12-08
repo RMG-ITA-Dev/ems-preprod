@@ -2911,6 +2911,7 @@
           "billed_invoiced": "Se facturó la cuota {{installment_number}} de {{engagement_code}}",
           "billed_completed": "Se cobró la cuota {{installment_number}} de {{engagement_code}}",
           "note_added": "Nota nueva en la cuota {{installment_number}} de {{engagement_code}}",
+          "note_added_plan": "Nota nueva en el plan de pagos de {{engagement_code}}",
           "expense_row_created": "Se facturaron gastos ejecutados de {{engagement_code}} por {{currency}} {{amount}}",
           "expense_row_amount_changed": "Cambió el monto de los gastos facturados de {{engagement_code}} a {{currency}} {{amount}}",
           "overdue": "Cuotas vencidas",
@@ -3043,6 +3044,7 @@
       }
     },
     "missingHours": "{{hours}} h faltantes",
+    "moreItems": "+{{count}} más",
     "genericEvent": "Novedad del sistema",
     "markAllRead": "Marcar todo como leído",
     "modules": {

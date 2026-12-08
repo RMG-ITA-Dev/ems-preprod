@@ -289,8 +289,18 @@ BEGIN
   -- notif (plan_v2 §6.1, paso 3): el total sale de la migración 20261209090000: -dormidos (own_submit_confirmed, weekly_submitted,
   -- payment_plan.pending_approval y los 4 resumenes viejos), -4 recortes de Riesgos/especialistas, +digest.daily (24), +contadores
   -- (lines_to_approve, approval_pending, risk.review_pending), +cuotas y avisos agrupados. Medido sobre la base efimera.
-  IF v_grants <> 807 THEN
-    RAISE EXCEPTION 'TEST FAIL — % concesiones, se esperaban 807', v_grants;
+  -- +24 (08/12/2026): los veredictos sobre horas propias (line_approved, line_rejected, revision_requested) pasan a los 15 roles que
+  -- envian horas (antes 7): +8 roles x 3 tipos. 807 + 24 = 831.
+  IF v_grants <> 831 THEN
+    RAISE EXCEPTION 'TEST FAIL — % concesiones, se esperaban 831', v_grants;
+  END IF;
+  -- 08/12/2026: un gerente al que le rechazan las horas se entera (el ita_manager no recibia nada); los roles que no envian horas siguen sin el aviso.
+  IF (SELECT count(*) FROM public.notification_role_types
+       WHERE type_key IN ('approval.line_approved', 'approval.line_rejected', 'approval.revision_requested')
+         AND role_key IN ('ita_manager', 'tax_manager', 'manager', 'partner', 'director', 'sqr', 'senior_partner', 'risk_partner')) <> 24
+     OR EXISTS (SELECT 1 FROM public.notification_role_types
+                 WHERE type_key = 'approval.line_rejected' AND role_key IN ('admin', 'hr_manager', 'accounting_manager')) THEN
+    RAISE EXCEPTION 'TEST FAIL — los veredictos de horas propias deben llegar a los 8 roles de gerencia que envian horas y a ningun rol que no las envia';
   END IF;
   -- 1110-220: los tres Gerentes de encargos administrativos reciben el envío de horas a aprobar.
   IF (SELECT count(*) FROM public.notification_role_types
@@ -322,7 +332,7 @@ BEGIN
   IF v_roles <> 24 THEN
     RAISE EXCEPTION 'TEST FAIL — % roles con notificaciones, se esperaban los 24', v_roles;
   END IF;
-  RAISE NOTICE 'PASS — seed + notif convergen a la matriz: 109 tipos, 807 concesiones, 24 roles';
+  RAISE NOTICE 'PASS — seed + notif convergen a la matriz: 109 tipos, 831 concesiones, 24 roles';
 
   -- La FK a authorization_roles ya lo garantiza, pero un seed mal generado podría
   -- referenciar un role_key que exista y no corresponda: esto lo hace explícito.
@@ -3733,11 +3743,12 @@ BEGIN
   IF (v_agg->'scheduler.coverage_gap'->>'count')::int < 1 THEN
     RAISE EXCEPTION 'TEST FAIL - el ADM no ve las OT sin cubrir de un encargo ajeno (alcance firm)';
   END IF;
-  -- En `firm` no viajan items (R5: el admin ve solo el numero): la lista puede ser de cientos.
-  IF jsonb_array_length(v_agg->'scheduler.coverage_gap'->'items') <> 0 THEN
-    RAISE EXCEPTION 'TEST FAIL - el alcance firm devolvio items, que pueden ser cientos';
+  -- En `firm` TAMBIEN viajan los items (08/12/2026, prueba manual: el admin quiere ver cuales OT estan sin cubrir). El tope de
+  -- chips lo pone la pantalla (5 + "+N"), no el RPC.
+  IF jsonb_array_length(v_agg->'scheduler.coverage_gap'->'items') <> (v_agg->'scheduler.coverage_gap'->>'count')::int THEN
+    RAISE EXCEPTION 'TEST FAIL - el alcance firm debe traer un item por OT sin cubrir: %', v_agg->'scheduler.coverage_gap';
   END IF;
-  RAISE NOTICE 'PASS - `firm` ve toda la firma y sin lista de encargos';
+  RAISE NOTICE 'PASS - `firm` ve toda la firma, con un item por OT';
 
   -- Y el porton sigue mandando: Contabilidad no tiene el contador en la matriz.
   PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-000000000003');  -- accounting_manager
