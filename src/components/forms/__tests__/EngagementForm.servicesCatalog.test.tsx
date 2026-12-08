@@ -643,7 +643,8 @@ describe("0625-148 — role-based service restriction", () => {
     // 1110-220 plan_v3 (N18): los no-Cliente se crean solo desde Encargos Administrativos.
     render(<EngagementForm administrativeMode />);
 
-    await user.type(screen.getByLabelText(/engagement\.name/), "Test Engagement Beta");
+    // No-Cliente: el nombre es automático pero lleva una descripción escrita a mano al final.
+    await user.type(screen.getByLabelText(/engagement\.nameDescription/), "Vacación");
 
     const partnerSelect = screen.getByLabelText(/engagement\.partner/);
     await user.click(partnerSelect);
@@ -698,6 +699,9 @@ describe("0625-148 — role-based service restriction", () => {
       expect(screen.getByText("engagement.createAnother")).toBeInTheDocument();
     });
     expect(screen.queryByText("engagement.goToWorkMatrix")).not.toBeInTheDocument();
+    expect(mockCreateMutateAsync.mock.calls[0][0].engagement_name).toMatch(
+      /^RUIZMIER PELAEZ S\.R\.L\. · Administrativa · \d{2}\/\d{2}\/\d{4} · Vacación$/,
+    );
 
     // 0722-160 (review fix, Codex): el resumen resolvia el cliente contra clientOptions, que
     // nunca contiene a los clientes internos — vienen del RPC list_administrative_internal_clients.
@@ -716,12 +720,19 @@ describe("0625-148 — role-based service restriction", () => {
 
     render(<EngagementForm />);
 
-    await user.type(screen.getByLabelText(/engagement\.name/), "Vuelta a Cliente");
+    // Nombre automático, vista parcial: al abrir solo se ven las etiquetas de las partes que faltan
+    // (la práctica sembrada ya pone "AUD"/su respaldo en el servicio, así que se mira cliente y fecha).
+    const nameDisplay = () => screen.getByTestId("engagement-name-display");
+    expect(nameDisplay()).toHaveTextContent("engagement.namePartClient");
+    expect(nameDisplay()).toHaveTextContent("engagement.namePartClosingDate");
 
     const clientSelect = screen.getByLabelText(/engagement\.client/);
     await user.click(clientSelect);
     await waitFor(() => screen.getByRole("option", { name: "Acme Corp" }));
     await user.click(screen.getByRole("option", { name: "Acme Corp" }));
+
+    // Elegido el cliente, aparece en el nombre aunque falte la fecha de corte.
+    await waitFor(() => expect(nameDisplay()).toHaveTextContent(/^ACME CORP · .* · engagement\.namePartClosingDate$/));
 
     const partnerSelect = screen.getByLabelText(/engagement\.partner/);
     await user.click(partnerSelect);
@@ -775,6 +786,20 @@ describe("0625-148 — role-based service restriction", () => {
     expect(mockCreateMutateAsync).toHaveBeenCalledWith(
       expect.objectContaining({ funcion: 1, is_internal: false, client_id: "c1" }),
     );
+    // Nombre automático: RAZÓN SOCIAL · práctica · fecha de corte (sin teclear nada).
+    expect(mockCreateMutateAsync.mock.calls[0][0].engagement_name).toMatch(
+      /^ACME CORP · \S.* · \d{2}\/\d{2}\/\d{4}$/,
+    );
+    // En pantalla, la razón social va en su propio tramo (el único que se recorta con "…"):
+    // práctica y fecha quedan en otro tramo que no se encoge, con el separador en negrita.
+    const display = screen.getByTestId("engagement-name-display");
+    const clientPart = display.querySelector("span")!;
+    expect(clientPart).toHaveTextContent("ACME CORP");
+    expect(clientPart).toHaveClass("truncate");
+    const details = screen.getByTestId("engagement-name-details");
+    expect(details.textContent).toMatch(/^ · \S.* · \d{2}\/\d{2}\/\d{4}$/);
+    expect(details).toHaveClass("shrink-0");
+    expect(Array.from(details.querySelectorAll("strong")).map((el) => el.textContent)).toEqual([" · ", " · "]);
   }, 20000);
 });
 
@@ -790,6 +815,26 @@ describe("0722-160 — clientes internos filtrados por sociedad en EDICION", () 
     vi.clearAllMocks();
     vi.mocked(useUserRole).mockReturnValue({ isAdmin: false, isLoading: false } as any);
     vi.mocked(useCurrentStaff).mockReturnValue({ staffRecord: completeStaffRecord } as any);
+  });
+
+  // Nombre automático: un administrativo viejo con nombre escrito a mano no se reescribe al abrirlo;
+  // ese nombre entero queda como descripción, y cambiarla arma el nombre nuevo con ella al final.
+  it("administrativo viejo: conserva el nombre al abrir y precarga la descripción con él", async () => {
+    const user = userEvent.setup();
+    render(<EngagementForm engagement={mockEngagementAdministrative} />);
+
+    const description = await screen.findByLabelText(/engagement\.nameDescription/);
+    await waitFor(() => expect(description).toHaveValue("Administrativa Jauregui"));
+    expect(screen.getByTestId("engagement-name-display")).toHaveTextContent("Administrativa Jauregui");
+
+    await user.clear(description);
+    await user.type(description, "Feriado");
+    await waitFor(() =>
+      // El fixture no trae fecha de cierre: esa parte se ve con su etiqueta (vista parcial).
+      expect(screen.getByTestId("engagement-name-display")).toHaveTextContent(
+        /^RUIZMIER JAUREGUI S\.R\.L\. · Administrativa · .+ · Feriado$/,
+      ),
+    );
   });
 
   it("no-admin: solo ofrece el cliente interno de la sociedad DEL ENCARGO, no el de su propia ficha", async () => {

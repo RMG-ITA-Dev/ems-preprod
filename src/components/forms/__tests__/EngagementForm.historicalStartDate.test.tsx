@@ -1,7 +1,6 @@
 import React from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor, fireEvent } from "@/test/utils";
-import userEvent from "@testing-library/user-event";
 
 /**
  * BUG 0923-198 — una Fecha de Inicio histórica (anterior a `created_at`) que fijó un admin no debe
@@ -201,18 +200,17 @@ describe("EngagementForm — fecha de inicio histórica fijada por un admin (BUG
     mockRoleKey = "manager";
   });
 
-  it("un editor no-admin cambia solo el nombre y guarda, sin tocar la fecha histórica", async () => {
-    const user = userEvent.setup();
+  // El nombre ya no se escribe (nombre automático): el campo es de solo lectura y, sin cambio de
+  // cliente ni de año fiscal, el guardado conserva el nombre histórico tal cual.
+  it("un editor no-admin guarda sin cambios: conserva el nombre guardado y la fecha histórica", async () => {
     await renderHydrated();
 
-    const nameInput = screen.getByDisplayValue(historicalEngagement.engagement_name);
-    await user.clear(nameInput);
-    await user.type(nameInput, "AUDITORIA 2027");
+    expect(screen.getByDisplayValue(historicalEngagement.engagement_name)).toHaveAttribute("readonly");
     await save();
 
     await waitFor(() => expect(mockUpdateMutateAsync).toHaveBeenCalledTimes(1));
     expect(lastUpdatePayload()).toMatchObject({
-      engagement_name: "AUDITORIA 2027",
+      engagement_name: historicalEngagement.engagement_name,
       start_date: "2026-09-02",
     });
     expect(screen.queryByText("engagement.startDateBeforeCreation")).not.toBeInTheDocument();

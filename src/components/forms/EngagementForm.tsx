@@ -96,6 +96,15 @@ import {
   EngagementState,
 } from "@/lib/engagementStatus";
 import { getUpcomingClosingDates, getFiscalYearForDate } from "@/lib/fiscalCalculations";
+import {
+  buildEngagementNamePreview,
+  buildEngagementNameSegments,
+  ENGAGEMENT_NAME_DESCRIPTION_MAX_LENGTH,
+  ENGAGEMENT_NAME_MAX_LENGTH,
+  ENGAGEMENT_NAME_SEPARATOR,
+  joinEngagementNameSegments,
+  extractEngagementNameDescription,
+} from "@/lib/engagementName";
 import { clientNameWithSeq } from "@/lib/clientLabels";
 import { ClientHomonymTag } from "@/components/clients/ClientHomonymTag";
 
@@ -219,9 +228,12 @@ const FUNCION_LABEL_KEYS: Record<number, string> = {
 const FUNCION_CLIENTE = 1
 
 const formSchema = z.object({
-  engagement_name: z.string()
-    .min(5, "Engagement name must be at least 5 characters")
-    .max(200, "Engagement name cannot exceed 200 characters"),
+  // Nombre automático (src/lib/engagementName.ts): sin mínimo en Zod. Si falta un dato que lo
+  // compone, el error sale en ese campo (onSubmit), no en el nombre, que no es editable.
+  engagement_name: z.string().max(ENGAGEMENT_NAME_MAX_LENGTH),
+  // Solo no-Cliente: texto que va al final del nombre automático ("… · Vacación"). No viaja al
+  // backend por separado: forma parte de engagement_name.
+  name_description: z.string().max(ENGAGEMENT_NAME_DESCRIPTION_MAX_LENGTH).optional(),
   anio_fiscal: z.number().int().min(2020).max(2100, "Invalid fiscal year").optional(),
   oficina:     z.number().int().min(0).max(2,   "Invalid office").optional(),
   practica:    z.number().int().min(0).max(9,   "Invalid practice").optional(),
@@ -681,6 +693,7 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
     resolver: zodResolver(formSchema),
     defaultValues: {
       engagement_name: "",
+      name_description: "",
       anio_fiscal: suggestFiscalYear(),
       oficina: undefined,
       practica: undefined,
@@ -1042,6 +1055,7 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
       const closingDateOption = storedClosing ? (closingInWindow ? storedClosing : "Otro") : undefined;
       form.reset({
         engagement_name: engagement.engagement_name,
+        name_description: extractEngagementNameDescription(engagement.engagement_name),
         anio_fiscal: engagement.anio_fiscal ?? undefined,
         oficina:     engagement.oficina     ?? undefined,
         practica:    engagement.practica    ?? undefined,
@@ -1146,6 +1160,57 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
       form.setValue("anio_fiscal", derivedFiscalYear ?? undefined, { shouldValidate: false, shouldDirty: false });
     }
   }, [derivedFiscalYear, effectiveOverride, engagementLoaded, form]);
+
+  // Nombre automático del encargo (src/lib/engagementName.ts):
+  // RAZÓN SOCIAL · servicio (o función) · fecha de corte (sin año fiscal desde 2026-12-08).
+  // El servicio sale del mapa fijo por nombre o código (AUD-RN…); si no está, la práctica (AUD).
+  // El usuario ya no lo escribe. En edición se conserva el nombre guardado mientras no cambien el
+  // cliente, el servicio ni la fecha de cierre (práctica y función son inmutables tras el alta):
+  // abrir un encargo viejo no lo reescribe, pero cambiarle cualquiera de esos datos sí lo regenera.
+  const [wNamePractica, wNameTaxonomyId, wNameDescription] = form.watch(["practica", "taxonomy_id", "name_description"]);
+  const resolvedClosingDateKey = resolvedClosingDate ? format(resolvedClosingDate, "yyyy-MM-dd") : null;
+  const engagementNameParts = useMemo(() => {
+    const client =
+      clients?.find((c) => c.client_id === selectedClientId) ??
+      administrativeInternalClients?.find((c) => c.client_id === selectedClientId);
+    // `practicas.abbreviation` es nullable (una práctica nueva de Configuración puede no tenerla):
+    // en ese caso va el nombre de la práctica.
+    const practica = (allServices ?? []).find((s) => s.code === wNamePractica);
+    const servicio = (allTaxonomies ?? []).find((tx) => tx.taxonomy_id === wNameTaxonomyId);
+    return {
+      clientName: client?.client_legal_name,
+      funcion: selectedFuncion,
+      service: servicio,
+      practicaAbbreviation: practica?.abbreviation?.trim() || practica?.name,
+      closingDate: resolvedClosingDateKey ? parseDateLocal(resolvedClosingDateKey) : null,
+      description: wNameDescription,
+    };
+  }, [clients, administrativeInternalClients, allServices, allTaxonomies, selectedClientId, selectedFuncion, wNamePractica, wNameTaxonomyId, resolvedClosingDateKey, wNameDescription]);
+  const generatedNameSegments = useMemo(() => buildEngagementNameSegments(engagementNameParts), [engagementNameParts]);
+  // Vista parcial: cada parte aparece apenas se elige su dato; la que falta se muestra con su
+  // etiqueta atenuada. Solo pantalla: el valor del formulario es el nombre completo o vacío.
+  const engagementNamePreview = useMemo(() => buildEngagementNamePreview(engagementNameParts), [engagementNameParts]);
+  const generatedEngagementName = generatedNameSegments
+    ? joinEngagementNameSegments(generatedNameSegments)
+    : null;
+  const nameInputsMatchSaved =
+    isEdit &&
+    !!engagement &&
+    selectedClientId === engagement.client_id &&
+    (wNameTaxonomyId && wNameTaxonomyId !== NO_APLICA_VALUE ? wNameTaxonomyId : null) === (engagement.taxonomy_id || null) &&
+    resolvedClosingDateKey === (engagement.fecha_cierre?.slice(0, 10) ?? null) &&
+    // No-Cliente: la descripción también regenera el nombre (en Cliente no se usa).
+    (!isAdministrativeFunction ||
+      (wNameDescription ?? "").trim() === extractEngagementNameDescription(engagement.engagement_name));
+  useEffect(() => {
+    if (!engagementLoaded || readOnly) return;
+    const next = nameInputsMatchSaved
+      ? engagement?.engagement_name ?? ""
+      : generatedEngagementName ?? "";
+    if (form.getValues("engagement_name") !== next) {
+      form.setValue("engagement_name", next, { shouldValidate: false, shouldDirty: false });
+    }
+  }, [engagementLoaded, readOnly, nameInputsMatchSaved, generatedEngagementName, engagement?.engagement_name, form]);
 
   const handleOverrideToggle = (checked: boolean) => {
     setOverrideOn(checked);
@@ -1320,6 +1385,18 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
       if (!data.society_id) { form.setError("society_id", { message: t("engagement.requiredSociety")    }); missingCodeField = true; }
       if (data.closing_date_option === undefined) { form.setError("closing_date_option", { message: t("engagement.requiredClosingDate") }); missingCodeField = true; }
       if (missingCodeField) { focusFirstInvalidField(); return; }
+    }
+
+    if (isAdministrativeFunction && !data.name_description?.trim()) {
+      form.setError("name_description", { message: t("engagement.nameDescriptionRequired") });
+      focusFirstInvalidField();
+      return;
+    }
+
+    if (!data.engagement_name.trim()) {
+      form.setError("engagement_name", { message: t("engagement.nameNotGenerated") });
+      focusFirstInvalidField();
+      return;
     }
 
     // BUG #0625-151: el contrato escaneado es obligatorio solo para encargos de cliente
@@ -1766,6 +1843,7 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
     profileOverriddenRef.current.clear();
     form.reset({
       engagement_name: "",
+      name_description: "",
       anio_fiscal: suggestFiscalYear(),
       oficina: canChooseProfileScopeFreely ? undefined : derivedOficina,
       practica: canChooseProfileScopeFreely ? undefined : derivedPractica,
@@ -2174,19 +2252,103 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="min-w-0 space-y-4">
                 <FormField
                   control={form.control}
                   name="engagement_name"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>{t("engagement.name")} <span className="text-destructive">*</span></FormLabel>
+                      {/* Sin asterisco: no se escribe, lo arma el sistema. */}
+                      <FormLabel>{t("engagement.name")}</FormLabel>
+                      {/* El input real queda solo para lectores de pantalla y el formulario; lo visible
+                          es la caja de abajo, que recorta SOLO la razón social ("COMPAÑÍA BOLIVIANA DE… ·
+                          AUD · 31/12/2026") para que práctica/función y fecha se vean siempre, con el
+                          separador en negrita. Se guarda completo y en texto plano. */}
                       <FormControl>
-                        <Input placeholder="Annual Audit 2024" disabled={readOnly} {...field} />
+                        <input
+                          readOnly
+                          tabIndex={-1}
+                          className="sr-only"
+                          disabled={readOnly}
+                          {...field}
+                        />
                       </FormControl>
+                      <div
+                        aria-hidden="true"
+                        data-testid="engagement-name-display"
+                        title={field.value || undefined}
+                        className={cn(
+                          "flex h-10 w-full min-w-0 items-center overflow-hidden rounded-md border border-input bg-muted px-3 text-sm",
+                          readOnly && "cursor-not-allowed opacity-50",
+                        )}
+                      >
+                        {field.value && field.value !== generatedEngagementName ? (
+                          // Nombre guardado que no sigue el formato (encargo viejo sin cambios).
+                          <span className="truncate">{field.value}</span>
+                        ) : (
+                          <>
+                            <span
+                              className={cn("min-w-0 truncate", !engagementNamePreview.client && "italic text-muted-foreground")}
+                            >
+                              {generatedNameSegments?.client ?? engagementNamePreview.client ?? t("engagement.namePartClient")}
+                            </span>
+                            <span className="shrink-0 whitespace-pre" data-testid="engagement-name-details">
+                              {[
+                                { key: "service", value: engagementNamePreview.service, label: t("engagement.namePartService") },
+                                { key: "closing", value: engagementNamePreview.closingDate, label: t("engagement.namePartClosingDate") },
+                              ].map((part) => (
+                                <span key={part.key}>
+                                  <strong className="font-bold">{ENGAGEMENT_NAME_SEPARATOR}</strong>
+                                  <span className={cn(!part.value && "italic text-muted-foreground")}>
+                                    {part.value ?? part.label}
+                                  </span>
+                                </span>
+                              ))}
+                            </span>
+                            {/* Solo no-Cliente: la descripción también se recorta ("…") si no entra. */}
+                            {engagementNamePreview.description !== undefined && (
+                              <span className="min-w-0 truncate whitespace-pre" data-testid="engagement-name-description">
+                                <strong className="font-bold">{ENGAGEMENT_NAME_SEPARATOR}</strong>
+                                <span className={cn(!engagementNamePreview.description && "italic text-muted-foreground")}>
+                                  {engagementNamePreview.description ?? t("engagement.namePartDescription")}
+                                </span>
+                              </span>
+                            )}
+                          </>
+                        )}
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        {t(isAdministrativeFunction ? "engagement.nameAutoHelperAdministrative" : "engagement.nameAutoHelper")}
+                      </p>
                       <FormMessage />
                     </FormItem>
                   )}
                 />
+
+                {/* Solo no-Cliente: lo que distingue a cada administrativo ("Vacación", "Feriado"…),
+                    va al final del nombre automático. */}
+                {isAdministrativeFunction && (
+                  <FormField
+                    control={form.control}
+                    name="name_description"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{t("engagement.nameDescription")} <span className="text-destructive">*</span></FormLabel>
+                        <FormControl>
+                          <Input
+                            placeholder={t("engagement.nameDescriptionPlaceholder")}
+                            maxLength={ENGAGEMENT_NAME_DESCRIPTION_MAX_LENGTH}
+                            disabled={readOnly}
+                            {...field}
+                            value={field.value ?? ""}
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                )}
+                </div>
 
                 {showContractSection && (
                   <div className="space-y-2">
