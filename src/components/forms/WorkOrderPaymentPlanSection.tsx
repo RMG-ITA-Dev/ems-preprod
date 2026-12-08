@@ -25,6 +25,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
+import { percentageForAmount } from "@/lib/contractTotal";
 import { useIsMobile } from "@/hooks/useMobile";
 import { rpcUntyped } from "@/lib/rpcUntyped";
 import {
@@ -889,6 +890,19 @@ export function WorkOrderPaymentPlanSection({
     );
   };
 
+  // Honorarios con centavos: el gerente escribe el MONTO de la cuota (en la moneda de la OT) y el
+  // porcentaje se calcula (hasta 6 decimales) para que el monto salga exacto al centavo.
+  const handleAmountChange = (idx: number, val: number) => {
+    const pct = percentageForAmount(val, feeWithTax);
+    if (pct === null) { toast.error(t("workOrders.paymentPlan.validationAmountRange")); return; }
+    handlePercentageChange(idx, pct);
+    // Con totales > 1.000.000,00 un porcentaje de 6 decimales puede no reproducir el monto exacto: se aplica el más cercano y se avisa.
+    const reached = computeAmount(pct, feeWithTax);
+    if (Math.round(reached * 100) !== Math.round(val * 100)) {
+      toast.warning(t("workOrders.paymentPlan.amountInexact", { amount: formatAmount(reached) }));
+    }
+  };
+
   // MUST FIX review iteracion 6 #3: onChange (via onInstallmentsChange, que vive en el
   // padre) actualiza el estado de forma asincrona; el onBlur de mas abajo, que persiste
   // el valor con updateInstallmentExchangeRate.mutate(...), corre en el MISMO tick que
@@ -1189,8 +1203,9 @@ export function WorkOrderPaymentPlanSection({
 
   const formatAmount = (amount: number, amountCurrency: string = currency) => {
     const amountLocale = amountCurrency === "BOB" ? "es-BO" : "en-US";
+    // Honorarios con centavos: siempre 2 decimales; la cuota tiene que cuadrar con el contrato al centavo.
     return Number(amount).toLocaleString(amountLocale, {
-      minimumFractionDigits: 0,
+      minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     });
   };
@@ -1847,6 +1862,7 @@ export function WorkOrderPaymentPlanSection({
                       </td>
                       <td className="py-3 px-3 border-b border-border/50">
                         <NumericInput
+                          decimals={6}
                           locale={numericLocale}
                           value={inst.percentage}
                           onChange={(val) => handlePercentageChange(idx, val)}
@@ -1857,7 +1873,15 @@ export function WorkOrderPaymentPlanSection({
                         />
                       </td>
                       <td className="py-3 px-3 text-right font-mono border-b border-border/50">
-                        {formatAmount(instAmount, installmentCurrency(inst))}
+                        {isEditable && canEditPaymentPlan && !isLocked(inst) && installmentCurrency(inst) === currency ? (
+                          <InstallmentAmountInput
+                            value={instAmount}
+                            locale={numericLocale}
+                            onCommit={(val) => handleAmountChange(idx, val)}
+                          />
+                        ) : (
+                          formatAmount(instAmount, installmentCurrency(inst))
+                        )}
                         {inst.currency && inst.currency !== currency && (
                           <span className="ml-1 text-xs text-muted-foreground">{inst.currency}</span>
                         )}
@@ -2921,5 +2945,41 @@ export function WorkOrderPaymentPlanSection({
     </Dialog>
 
     </>
+  );
+}
+
+/**
+ * Monto de una cuota editable con borrador local: se confirma al salir del campo o con Enter, así
+ * el plan no se redistribuye (y el valor no salta) mientras el gerente todavía escribe.
+ */
+function InstallmentAmountInput({ value, locale, onCommit }: {
+  value: number;
+  locale: "es" | "en";
+  onCommit: (amount: number) => void;
+}) {
+  const [draft, setDraft] = useState<number | null>(null);
+  // NumericInput emite 0 al vaciar el campo: un campo vacío descarta la edición (un 0 escrito sí se aplica).
+  const [raw, setRaw] = useState<string | null>(null);
+  const commit = () => {
+    if (draft === null) return;
+    const next = draft;
+    const empty = raw === "";
+    setDraft(null);
+    setRaw(null);
+    if (empty) return;
+    if (Math.round(next * 100) !== Math.round(value * 100)) onCommit(next);
+  };
+  return (
+    <NumericInput
+      decimals={2}
+      locale={locale}
+      value={draft ?? value}
+      onChange={setDraft}
+      onValueChange={setRaw}
+      onBlur={commit}
+      onKeyDown={(e) => { if (e.key === "Enter") commit(); }}
+      min={0}
+      className="w-full h-8 text-right font-mono"
+    />
   );
 }

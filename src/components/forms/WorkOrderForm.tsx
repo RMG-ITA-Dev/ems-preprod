@@ -28,6 +28,7 @@ import {
   Undo2,
   Users,
   Sun,
+  Info,
 } from "lucide-react";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -58,6 +59,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { computeBillingIndicator } from "@/lib/workOrderPaymentPlan";
 import { grossCents } from "@/lib/paymentMath.mjs";
 import { normalizeTaxRate } from "@/lib/taxRate";
+import { adjustmentForContractTotal } from "@/lib/contractTotal";
 import { selectableExpenseTypes } from "@/lib/expenseTypes";
 import {
   isEmergencyTrack,
@@ -523,6 +525,12 @@ export function WorkOrderForm({
     return "budget";
   });
   const [visitedTabs, setVisitedTabs] = useState<Set<WorkOrderFormTabId>>(() => new Set([activeTab]));
+  // Honorarios con centavos: borrador del campo «Total del contrato» (null = se muestra el total calculado)
+  // y el resultado de la última aplicación, para avisar si un total con centavos no se alcanza exacto.
+  const [contractDraft, setContractDraft] = useState<number | null>(null);
+  // Texto crudo del campo: NumericInput emite 0 al vaciarlo, y un campo vacío debe DESCARTAR la edición, no aplicar 0.
+  const [contractRaw, setContractRaw] = useState<string | null>(null);
+  const [contractResult, setContractResult] = useState<{ total: number; exact: boolean } | null>(null);
   const { currentLanguage } = useLanguage();
   const { data: categories } = useCategories();
   const { data: expenseTypes } = useExpenseTypes();
@@ -609,6 +617,26 @@ export function WorkOrderForm({
       return rounded.toLocaleString("es-BO", { maximumFractionDigits: 0 });
     }
     return rounded.toLocaleString("en-US", { maximumFractionDigits: 0 });
+  };
+
+  // Totales y ajuste con 2 decimales: el gerente necesita ver los centavos para cuadrar con el contrato.
+  const formatMoney = (amount: number) =>
+    amount.toLocaleString(currency === "BOB" ? "es-BO" : "en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+  // El gerente escribe el total del contrato y el ajuste se calcula solo (a centavos).
+  const applyContractTotal = () => {
+    if (contractDraft === null) return;
+    if (contractRaw === "") { setContractDraft(null); setContractRaw(null); return; }
+    // El campo admite más de 2 decimales al escribir; al confirmar se redondea a centavos (116.667 → 116.67).
+    const roundedTotal = Number(`${Math.round(Number(`${contractDraft}e2`))}e-2`);
+    const result = adjustmentForContractTotal({
+      contractTotal: roundedTotal, standardFee: totalStandardFee, expenses: totalExpenses, taxRate,
+    });
+    setContractDraft(null);
+    setContractRaw(null);
+    if (!result) return;
+    onAdjustmentChange(result.adjustment);
+    setContractResult({ total: result.total, exact: result.exact });
   };
 
   // Format with currency code on LEFT (for summary totals - allows right-aligned numbers)
@@ -1148,7 +1176,7 @@ export function WorkOrderForm({
                     {formatNumber(avgAdjustedRate)}
                   </td>
                   <td className="py-2 px-2 text-right font-mono">
-                    {formatNumber(totalAdjustedFee)}
+                    {formatMoney(totalAdjustedFee)}
                   </td>
                 </tr>
               </tfoot>
@@ -1293,12 +1321,12 @@ export function WorkOrderForm({
                 <div className="flex items-center">
                   <span className="text-muted-foreground mr-2">{currency}</span>
                   <NumericInput
-                    decimals={0}
+                    decimals={2}
                     locale={currentLanguage as "es" | "en"}
                     value={adjustmentAmount || ""}
-                    onChange={(val) => onAdjustmentChange(val)}
+                    onChange={(val) => { setContractResult(null); onAdjustmentChange(val); }}
                     className={cn(
-                      "w-24 text-right h-8 font-mono !text-[length:inherit]",
+                      "w-32 text-right h-8 font-mono !text-[length:inherit]",
                       isEditable
                         ? "border border-input bg-background px-2 rounded-md focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-offset-0"
                         : "border-0 bg-transparent px-0",
@@ -1348,7 +1376,7 @@ export function WorkOrderForm({
                 </span>
                 <span className="font-mono">
                   <span className="text-muted-foreground mr-2">{currency}</span>
-                  {formatNumber(totalAdjustedFee)}
+                  {formatMoney(totalAdjustedFee)}
                 </span>
               </div>
               {/* Expenses */}
@@ -1365,7 +1393,7 @@ export function WorkOrderForm({
                 <span className="text-muted-foreground">{t("workOrders.totalWithoutVAT")}</span>
                 <span className="font-mono">
                   <span className="text-muted-foreground mr-2">{currency}</span>
-                  {formatNumber(totalBeforeTax)}
+                  {formatMoney(totalBeforeTax)}
                 </span>
               </div>
               {/* IVA */}
@@ -1376,7 +1404,7 @@ export function WorkOrderForm({
                   </span>
                   <span className="font-mono">
                     <span className="text-sm mr-2">{currency}</span>
-                    {formatNumber(feeWithTax - totalBeforeTax)}
+                    {formatMoney(feeWithTax - totalBeforeTax)}
                   </span>
                 </div>
               </div>
@@ -1389,9 +1417,41 @@ export function WorkOrderForm({
                   <span className="text-sm font-normal text-muted-foreground mr-2">
                     {currency}
                   </span>
-                  {formatNumber(feeWithTax)}
+                  {formatMoney(feeWithTax)}
                 </span>
               </div>
+              {/* Total del contrato: el gerente escribe la cifra exacta y el ajuste se calcula solo. */}
+              {isEditable && (
+                <div className="space-y-1 pt-2">
+                  <div className="flex justify-between items-center">
+                    <span className="text-muted-foreground">{t("workOrders.contractTotal")}</span>
+                    <div className="flex items-center">
+                      <span className="text-muted-foreground mr-2">{currency}</span>
+                      <NumericInput
+                        decimals={6}
+                        locale={currentLanguage as "es" | "en"}
+                        value={contractDraft ?? feeWithTax}
+                        onChange={(val) => setContractDraft(val)}
+                        onValueChange={setContractRaw}
+                        onBlur={applyContractTotal}
+                        onKeyDown={(e) => { if (e.key === "Enter") applyContractTotal(); }}
+                        min={0}
+                        className="w-36 text-right h-8 font-mono !text-[length:inherit] border border-input bg-background px-2 rounded-md focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-offset-0"
+                      />
+                    </div>
+                  </div>
+                  <p className="flex items-start gap-1 text-xs text-muted-foreground">
+                    <Info className="h-3 w-3 mt-0.5 shrink-0" />
+                    <span>{t("workOrders.contractTotalHint")}</span>
+                  </p>
+                  {contractResult && !contractResult.exact && Math.abs(contractResult.total - feeWithTax) < 0.005 && (
+                    <p className="flex items-start gap-1 text-xs text-destructive">
+                      <AlertTriangle className="h-3 w-3 mt-0.5 shrink-0" />
+                      <span>{t("workOrders.contractTotalInexact", { total: formatMoney(contractResult.total) })}</span>
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
           </CardContent>
         </Card>
