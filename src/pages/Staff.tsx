@@ -23,6 +23,8 @@ const Staff = () => {
   const { can } = useAuthorization();
   const canCreateStaff = can("staff.create");
   const canEditStaff = can("staff.update");
+  // Ajuste TH skills (2026-12-07): Talento Humano (competency.update) abre la ficha para ver los datos y cargar skills.
+  const canOpenStaff = canEditStaff || can("competency.update");
   const { data: staff, isLoading } = useStaffFull();
   const { data: engagements } = useEngagements();
   // B3c: useEngagements() devuelve solo los encargos que la RLS deja ver; el conteo por persona solo es real si el
@@ -171,7 +173,7 @@ const Staff = () => {
         isLoading={isLoading}
         newButtonLabel={canCreateStaff ? t("staff.newStaff") : undefined}
         onNewClick={canCreateStaff ? () => navigate("/staff/new") : undefined}
-        onRowClick={canEditStaff ? (row) => navigate(`/staff/${row.staff_id}`) : undefined}
+        onRowClick={canOpenStaff ? (row) => navigate(`/staff/${row.staff_id}`) : undefined}
         getRowId={(row) => row.staff_id}
         filters={[
           {

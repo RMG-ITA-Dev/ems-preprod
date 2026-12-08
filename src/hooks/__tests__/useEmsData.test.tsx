@@ -15,6 +15,7 @@ import {
   useGlobalSettings,
   useWorkOrderStaffingRequirements,
   useSocieties,
+  useAssignedSocietyName,
 } from "../useEmsData";
 
 // Controllable auth identity for the viewer-keyed cache isolation tests below
@@ -196,6 +197,37 @@ describe("useEmsData hooks", () => {
       expect(mockEq).toHaveBeenCalledWith("is_active", true);
       expect(mockOrder).toHaveBeenCalledWith("name");
       expect(result.current.data).toEqual(mockSocieties);
+    });
+  });
+
+  // Ajuste TH skills (2026-12-07): la ficha de TH muestra la sociedad aunque esté inactiva.
+  describe("useAssignedSocietyName", () => {
+    const activeSocieties = [
+      { society_id: "soc-active", name: "Ruizmier Pelaez S.R.L.", is_active: true, created_at: "2026-01-01" },
+    ];
+    const mockSocietyQueries = (inactiveRow: { society_id: string; name: string; is_active: boolean } | null) => {
+      const maybeSingle = vi.fn().mockResolvedValue({ data: inactiveRow, error: null });
+      const order = vi.fn().mockResolvedValue({ data: activeSocieties, error: null });
+      const eq = vi.fn().mockReturnValue({ order, maybeSingle });
+      vi.mocked(supabase.from).mockReturnValue({ select: vi.fn().mockReturnValue({ eq }) } as any);
+      return { maybeSingle, eq };
+    };
+
+    it("sociedad activa: sale del catálogo, sin pedir la fila suelta", async () => {
+      const { maybeSingle } = mockSocietyQueries(null);
+      const { result } = renderHook(() => useAssignedSocietyName("soc-active"), { wrapper: createWrapper() });
+
+      await waitFor(() => expect(result.current).toBe("Ruizmier Pelaez S.R.L."));
+      expect(maybeSingle).not.toHaveBeenCalled();
+    });
+
+    it("sociedad inactiva: pide solo esa fila y devuelve su nombre", async () => {
+      const { maybeSingle, eq } = mockSocietyQueries({ society_id: "soc-old", name: "Sociedad Antigua", is_active: false });
+      const { result } = renderHook(() => useAssignedSocietyName("soc-old"), { wrapper: createWrapper() });
+
+      await waitFor(() => expect(result.current).toBe("Sociedad Antigua"));
+      expect(eq).toHaveBeenCalledWith("society_id", "soc-old");
+      expect(maybeSingle).toHaveBeenCalledTimes(1);
     });
   });
 

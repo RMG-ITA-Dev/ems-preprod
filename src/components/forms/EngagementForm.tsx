@@ -303,6 +303,9 @@ export function shouldSeedAdministrativePolicyDefaults(
  * `approvalRequired: true` es también solo el valor inicial: desde plan_v5 (reemplaza N15) admin y Talento
  * Humano pueden apagarlo al crear, y entonces el envío autoaprueba las líneas.
  */
+/** NIT de Ruizmier Pelaez S.R.L.: único cliente interno que ofrece el alta no-Cliente. */
+export const ADMINISTRATIVE_CREATE_CLIENT_NIT = "1006979026";
+
 export const ADMINISTRATIVE_POLICY_DEFAULTS = {
   workOrderRequired: true,
   approvalRequired: true,
@@ -749,10 +752,18 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
       //
       // 1116-238: en el ALTA, Talento Humano elige también el cliente interno de la otra sociedad
       // (`profileScopeEditable`); en edición `hrProfileOverride` es false y el filtro sigue igual.
+      //
+      // Ajuste administrativas (2026-12-07): en el ALTA se ofrece solo Ruizmier Pelaez, para
+      // todos los roles, para no confundir. Es una restricción solo de front: la base sigue
+      // aceptando Jauregui. Alcanza porque solo admin y Talento Humano crean no-Cliente y ambos
+      // eligen sociedad en el alta (enforce_engagement_profile_scope / 1116-238). En edición no
+      // cambia: TH no puede mover la sociedad y el trigger rechazaría el cambio de cliente.
       const scopedSocietyId = isEdit ? selectedSocietyId : derivedSocietyId;
-      const controlledClients = (!profileScopeEditable && scopedSocietyId)
-        ? allInternalClients.filter((client) => administrativeSocietyIdByNit[client.unique_tax_id] === scopedSocietyId)
-        : allInternalClients;
+      const controlledClients = !isEdit
+        ? allInternalClients.filter((client) => client.unique_tax_id === ADMINISTRATIVE_CREATE_CLIENT_NIT)
+        : (!profileScopeEditable && scopedSocietyId)
+          ? allInternalClients.filter((client) => administrativeSocietyIdByNit[client.unique_tax_id] === scopedSocietyId)
+          : allInternalClients;
       // Historical administrative engagements remain editable. Their existing client
       // stays visible, but the selector offers only the controlled internal clients
       // for any new choice; the database trigger enforces that transition.
@@ -830,9 +841,9 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
     !!engagement && isNonClientFuncion(engagement.funcion) && !!engagement.approval_required,
   );
   const approvalSwitchLockedByPending = !!hasPendingLineApprovals && approvalRequired;
-  // 1110-220 plan_v3 (N16) y plan_v5 (Q3): en un no-Cliente, Talento Humano elige si lleva OT y si sus horas
-  // requieren aprobación; el resto de los switches sigue siendo de admin. Espejo del trigger
-  // enforce_engagement_profile_scope, que fuerza ambos a los demás roles.
+  // 1110-220 plan_v5 (Q3): en un no-Cliente, Talento Humano elige si sus horas requieren aprobación; el resto
+  // de los switches sigue siendo de admin. "Requiere OT" dejó de ser de TH (ajuste administrativas
+  // 2026-12-07): solo admin lo ve. Esta bandera decide si se muestra la tarjeta de política.
   const canSetWorkOrderPolicy =
     isAdmin || ((roleKey === "hr_manager" || roleKey === "hr_analyst") && isAdministrativeFunction && !readOnly);
   // BUG #0604-143: admin-only manual override of the derived Año Fiscal.
@@ -965,6 +976,17 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
       form.setValue("society_id", derived, { shouldDirty: false, shouldValidate: true });
     }
   }, [isEdit, isAdministrativeFunction, selectedClientId, internalClientIds, administrativeSocietyIdByClientId, form]);
+
+  // Ajuste administrativas (2026-12-07): en el alta no-Cliente la única opción es Ruizmier Pelaez,
+  // así que se preselecciona (y el selector queda bloqueado). El efecto de arriba deriva la sociedad.
+  const singleAdministrativeClientId =
+    !isEdit && isAdministrativeFunction && administrativeClientOptions.length === 1
+      ? administrativeClientOptions[0].client_id
+      : undefined;
+  useEffect(() => {
+    if (!singleAdministrativeClientId || selectedClientId) return;
+    form.setValue("client_id", singleAdministrativeClientId, { shouldDirty: false, shouldValidate: false });
+  }, [singleAdministrativeClientId, selectedClientId, form]);
 
   // BUG 0922-195 (Defecto 2): ClientEngagementsTable.tsx navega a "Nuevo Encargo" con
   // ?client_id=... en la URL, pero EngagementNew.tsx lo descartaba — Cliente quedaba vacío pese
@@ -1144,6 +1166,26 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
     ? !!engagement?.contract_file_path && canViewContract
     : true;
 
+  // Ajuste administrativas (2026-12-07): en no-Cliente el archivo no es un contrato sino un
+  // "Adjunto". Solo cambian los textos; bucket y columna (contract_file_path) son los mismos.
+  const attachmentKeys = isAdministrativeFunction
+    ? {
+        label: "engagement.attachment",
+        upload: "engagement.uploadAttachment",
+        download: "engagement.downloadAttachment",
+        uploaded: "engagement.attachmentUploaded",
+        uploadFailed: "engagement.attachmentUploadFailed",
+        downloadFailed: "engagement.attachmentDownloadFailed",
+      }
+    : {
+        label: "engagement.contractScanned",
+        upload: "engagement.uploadContract",
+        download: "engagement.downloadContract",
+        uploaded: "engagement.contractUploaded",
+        uploadFailed: "engagement.contractUploadFailed",
+        downloadFailed: "engagement.contractDownloadFailed",
+      };
+
   const handleContractFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -1180,10 +1222,10 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
       setContractFilePath(data.path);
       setContractFileName(file.name);
       setContractError(null);
-      toast.success(t("engagement.contractUploaded"));
+      toast.success(t(attachmentKeys.uploaded));
     } catch (err) {
       console.error("Contract upload error:", err);
-      toast.error(t("engagement.contractUploadFailed"));
+      toast.error(t(attachmentKeys.uploadFailed));
     } finally {
       setContractUploading(false);
       if (contractFileInputRef.current) contractFileInputRef.current.value = "";
@@ -1211,7 +1253,7 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
       window.open(data.signedUrl, "_blank", "noopener,noreferrer");
     } catch (err) {
       console.error("Contract download error:", err);
-      toast.error(t("engagement.contractDownloadFailed"));
+      toast.error(t(attachmentKeys.downloadFailed));
     } finally {
       setDownloadingContract(false);
     }
@@ -1315,7 +1357,7 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
       focusFirstInvalidField();
       return;
     }
-    const taxonomyIdPayload = data.taxonomy_id && data.taxonomy_id !== NO_APLICA_VALUE
+    const taxonomyIdPayload = !isAdministrativeFunction && data.taxonomy_id && data.taxonomy_id !== NO_APLICA_VALUE
       ? data.taxonomy_id
       : null;
 
@@ -1416,7 +1458,9 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
       anio_fiscal:         data.anio_fiscal as number,
       fecha_cierre:        format(closingDateResolved, "yyyy-MM-dd"),
       anio_fiscal_override: effectiveOverride,
-      work_order_required: workOrderRequired,
+      // Ajuste administrativas (2026-12-07): solo admin elige; el resto crea siempre con OT
+      // (para Talento Humano el switch está oculto; a los demás roles el trigger ya lo fuerza).
+      work_order_required: isAdmin ? workOrderRequired : true,
       activity_required:   data.funcion === FUNCION_CLIENTE,
       is_internal:         effectiveIsInternal,
       approval_required:   effectiveApprovalRequired,
@@ -1464,7 +1508,7 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
         isCliente: data.funcion === FUNCION_CLIENTE,
         workOrderAction: resolveCreatedWorkOrderAction({
           funcion: data.funcion,
-          workOrderRequired,
+          workOrderRequired: isAdmin ? workOrderRequired : true,
           status: data.status,
           canCreateWorkOrder: can("work_order.create"),
           roleKey,
@@ -2000,7 +2044,8 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {/* Ajuste administrativas (2026-12-07): sin Servicio (oculto en no-Cliente) la fila pasa a dos columnas. */}
+              <div className={cn("grid grid-cols-1 gap-4", isAdministrativeFunction ? "md:grid-cols-2" : "md:grid-cols-3")}>
                 <FormField
                   control={form.control}
                   name="client_id"
@@ -2008,7 +2053,7 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
                     <FormItem>
                       <FormLabel>{t("engagement.client")} <span className="text-destructive">*</span></FormLabel>
                       <Select
-                        disabled={readOnly}
+                        disabled={readOnly || !!singleAdministrativeClientId}
                         // La sociedad la deriva el efecto de arriba, no este handler: derivar acá
                         // era de un solo disparo y no reintentaba si el catálogo de sociedades
                         // llegaba después (review fix, Greptile).
@@ -2099,29 +2144,33 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
                   </FormItem>
                 )} />
 
-                <FormField
-                  control={form.control}
-                  name="taxonomy_id"
-                  render={({ field, fieldState }) => (
-                    <FormItem>
-                      <FormLabel>
-                        {t("engagement.taxonomy")}
-                        {form.watch("funcion") === FUNCION_CLIENTE && (
-                          <span className="text-destructive"> *</span>
-                        )}
-                      </FormLabel>
-                      <TaxonomyCombobox
-                        taxonomies={activeTaxonomyOptions}
-                        value={field.value}
-                        onValueChange={field.onChange}
-                        showNoAplica={form.watch("funcion") !== FUNCION_CLIENTE}
-                        aria-invalid={!!fieldState.error}
-                        disabled={readOnly}
-                      />
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
+                {/* Ajuste administrativas (2026-12-07): en no-Cliente el Servicio no aplica: se oculta (alta y
+                    edición) y el payload envía taxonomy_id NULL. */}
+                {!isAdministrativeFunction && (
+                  <FormField
+                    control={form.control}
+                    name="taxonomy_id"
+                    render={({ field, fieldState }) => (
+                      <FormItem>
+                        <FormLabel>
+                          {t("engagement.taxonomy")}
+                          {form.watch("funcion") === FUNCION_CLIENTE && (
+                            <span className="text-destructive"> *</span>
+                          )}
+                        </FormLabel>
+                        <TaxonomyCombobox
+                          taxonomies={activeTaxonomyOptions}
+                          value={field.value}
+                          onValueChange={field.onChange}
+                          showNoAplica={form.watch("funcion") !== FUNCION_CLIENTE}
+                          aria-invalid={!!fieldState.error}
+                          disabled={readOnly}
+                        />
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                )}
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -2142,7 +2191,7 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
                 {showContractSection && (
                   <div className="space-y-2">
                     <Label className={cn(contractError && "text-destructive")}>
-                      {t("engagement.contractScanned")}
+                      {t(attachmentKeys.label)}
                       {!isEdit && selectedFuncion === FUNCION_CLIENTE && !effectiveIsInternal && <span className="text-destructive"> *</span>}
                     </Label>
 
@@ -2185,7 +2234,7 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
                               className="h-10 w-full justify-start font-normal"
                             >
                               <Upload className="h-4 w-4 mr-2 text-info" />
-                              {t("engagement.uploadContract")}
+                              {t(attachmentKeys.upload)}
                             </Button>
                             {contractUploading && <Progress value={contractProgress} className="h-2 mt-2" />}
                           </div>
@@ -2203,7 +2252,7 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
                         className="w-full justify-start font-normal"
                       >
                         <FileText className="h-4 w-4 mr-2" />
-                        {t("engagement.downloadContract")}
+                        {t(attachmentKeys.download)}
                       </Button>
                     )}
                   </div>
@@ -2733,6 +2782,10 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
                 <div className="space-y-4">
                 <h3 className="text-sm font-semibold text-foreground">{t("engagement.timesheetPolicy")}</h3>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {/* Ajuste administrativas (2026-12-07): el switch de OT es solo de admin. Talento Humano
+                    no lo ve y sus encargos nacen siempre con OT (ver el payload de creación); sigue
+                    eligiendo la aprobación de horas (plan_v5). Restricción solo de front. */}
+                {isAdmin && (
                 <div className="flex items-center justify-between gap-4">
                   <div>
                     <p className="text-sm font-medium">{t("engagement.workOrderRequired")}</p>
@@ -2749,10 +2802,11 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
                   <Switch
                     checked={workOrderRequired}
                     onCheckedChange={setWorkOrderRequired}
-                    disabled={!canSetWorkOrderPolicy || (isEdit && !engagementLoaded) || workOrderSwitchLockedByOt}
+                    disabled={!isAdmin || (isEdit && !engagementLoaded) || workOrderSwitchLockedByOt}
                   />
                 </div>
-                {/* 1110-220 plan_v3 (N16): Talento Humano ve el switch de OT y (plan_v5) el de aprobación de
+                )}
+                {/* 1110-220 plan_v5: Talento Humano ve solo el switch de aprobación de
                     horas; el resto (fijo para ellos) es solo de admin. */}
                 {isAdmin && (<>
                 <div className="flex items-center justify-between gap-4">
