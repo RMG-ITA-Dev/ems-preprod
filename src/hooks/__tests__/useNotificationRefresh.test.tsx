@@ -1,20 +1,38 @@
 import React from "react";
 import { describe, it, expect, vi } from "vitest";
 import { act, render, screen } from "@testing-library/react";
-import { RouterProvider, createMemoryRouter } from "react-router-dom";
+import { RouterProvider, createMemoryRouter, type Blocker } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useNotificationRefreshKey } from "../useNotificationRefresh";
 import { notificationRefreshState } from "@/lib/notificationNavigation";
+import { usePageLeaveLock } from "../usePageLeaveLock";
 
-function Probe() {
-  const key = useNotificationRefreshKey();
-  return <div data-testid="key">{key}</div>;
+let setDirtyExterno: (v: boolean) => void = () => undefined;
+let blockerExterno: Blocker | null = null;
+
+// Pantalla que declara cambios sin guardar como lo hacen los formularios (usePageLeaveLock).
+function PantallaConLock({ inicial }: { inicial: boolean }) {
+  const [dirty, setDirty] = React.useState(inicial);
+  setDirtyExterno = setDirty;
+  const { blocker } = usePageLeaveLock({ locked: dirty, isDirty: dirty });
+  blockerExterno = blocker;
+  return null;
 }
 
-const setup = (initialState?: unknown) => {
+function Probe({ conLock = false, sucia = false }: { conLock?: boolean; sucia?: boolean }) {
+  const key = useNotificationRefreshKey();
+  return (
+    <div>
+      <div data-testid="key">{key}</div>
+      {conLock && <PantallaConLock key={key} inicial={sucia} />}
+    </div>
+  );
+}
+
+const setup = (initialState?: unknown, opts: { conLock?: boolean; sucia?: boolean } = {}) => {
   const client = new QueryClient();
   const spy = vi.spyOn(client, "invalidateQueries");
-  const router = createMemoryRouter([{ path: "/p", element: <Probe /> }], {
+  const router = createMemoryRouter([{ path: "/p", element: <Probe {...opts} /> }, { path: "/q", element: <Probe /> }], {
     initialEntries: [{ pathname: "/p", state: initialState }],
   });
   render(
@@ -82,6 +100,69 @@ describe("useNotificationRefreshKey (O6)", () => {
     await act(async () => {
       resolvers[0]();
     });
+    expect(screen.getByTestId("key").textContent).toBe("1");
+  });
+
+  it("si el usuario navego a otra ubicacion durante la espera, no remonta la pantalla nueva", async () => {
+    const { router, spy } = setup();
+    let resolve!: () => void;
+    spy.mockImplementation(() => new Promise<void>((r) => { resolve = r; }));
+    await act(async () => {
+      await router.navigate("/p", { state: notificationRefreshState(), replace: true });
+    });
+    await act(async () => {
+      await router.navigate("/q");
+    });
+    await act(async () => {
+      resolve();
+    });
+    expect(screen.getByTestId("key").textContent).toBe("0");
+  });
+
+  it("si la pantalla quedo con cambios sin guardar durante la espera, no remonta (y conserva la edicion)", async () => {
+    const { router, spy } = setup(undefined, { conLock: true, sucia: false });
+    let resolve!: () => void;
+    spy.mockImplementation(() => new Promise<void>((r) => { resolve = r; }));
+    await act(async () => {
+      await router.navigate("/p", { state: notificationRefreshState(), replace: true });
+    });
+    await act(async () => {
+      setDirtyExterno(true);
+    });
+    await act(async () => {
+      resolve();
+    });
+    expect(screen.getByTestId("key").textContent).toBe("0");
+  });
+
+  it("si seguia limpia al terminar la espera, remonta", async () => {
+    const { router, spy } = setup(undefined, { conLock: true, sucia: false });
+    let resolve!: () => void;
+    spy.mockImplementation(() => new Promise<void>((r) => { resolve = r; }));
+    await act(async () => {
+      await router.navigate("/p", { state: notificationRefreshState(), replace: true });
+    });
+    await act(async () => {
+      setDirtyExterno(true);
+      setDirtyExterno(false);
+    });
+    await act(async () => {
+      resolve();
+    });
+    expect(screen.getByTestId("key").textContent).toBe("1");
+  });
+
+  it("si ya estaba sucia al iniciar (el usuario confirmo descartar en el dialogo), remonta", async () => {
+    const { router, spy } = setup(undefined, { conLock: true, sucia: true });
+    await act(async () => {
+      await router.navigate("/p", { state: notificationRefreshState(), replace: true });
+    });
+    expect(blockerExterno?.state).toBe("blocked");
+    expect(spy).not.toHaveBeenCalled();
+    await act(async () => {
+      (blockerExterno as Extract<Blocker, { state: "blocked" }>).proceed();
+    });
+    expect(spy).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId("key").textContent).toBe("1");
   });
 

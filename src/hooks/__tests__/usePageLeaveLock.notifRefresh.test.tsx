@@ -2,7 +2,7 @@ import React from "react";
 import { describe, it, expect } from "vitest";
 import { act, render, screen } from "@testing-library/react";
 import { RouterProvider, createMemoryRouter, type Blocker } from "react-router-dom";
-import { usePageLeaveLock } from "../usePageLeaveLock";
+import { usePageLeaveLock, hasDirtyPageLock } from "../usePageLeaveLock";
 import { notificationRefreshState } from "@/lib/notificationNavigation";
 
 // O6 (notif): un clic de aviso hacia la pantalla actual se trata como salida SOLO con datos sin guardar.
@@ -92,5 +92,23 @@ describe("usePageLeaveLock — refresco por aviso (O6)", () => {
       await router.navigate("/other");
     });
     expect(router.state.location.pathname).toBe("/other");
+  });
+
+  it("registra las pantallas con cambios sin guardar y las libera al desmontar (R9)", async () => {
+    expect(hasDirtyPageLock()).toBe(false);
+    const router = setup(true, true);
+    expect(hasDirtyPageLock()).toBe(true);
+    await act(async () => {
+      await router.navigate("/other");
+    });
+    await act(async () => {
+      (lastBlocker as Extract<Blocker, { state: "blocked" }>).proceed();
+    });
+    expect(hasDirtyPageLock()).toBe(false);
+  });
+
+  it("una pantalla limpia no cuenta como sucia", () => {
+    setup(true, false);
+    expect(hasDirtyPageLock()).toBe(false);
   });
 });

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { notificationRefreshNonce } from "@/lib/notificationNavigation";
+import { hasDirtyPageLock } from "@/hooks/usePageLeaveLock";
 
 /**
  * O6 (notif): clave de remontaje para la pantalla actual.
@@ -11,6 +12,11 @@ import { notificationRefreshNonce } from "@/lib/notificationNavigation";
  * Solo el refresco mas reciente remonta. `RootLayout` la usa
  * como `key` del `<Outlet>`: el remontaje descarta lo editado y vuelve a ejecutar los
  * inicializadores de la pantalla (filtro de Riesgos, pestana de Fondos...).
+ *
+ * El remontaje solo se aplica si sigue vigente al terminar el refetch: se omite si el usuario ya navego a
+ * otra ubicacion, o si la pantalla paso a tener cambios sin guardar durante la espera (los datos ya se
+ * refrescaron por la invalidacion; solo se evita reiniciar el estado local). Si ya estaba sucia al iniciar,
+ * el usuario confirmo descartar en el dialogo de salida y se remonta como siempre.
  *
  * El nonce que ya venia en la entrada de historial al montar (p. ej. tras recargar con F5, que
  * conserva `history.state`) no cuenta: solo reaccionan los nonces nuevos.
@@ -24,6 +30,9 @@ export function useNotificationRefreshKey(): number {
   // Refresco vigente (el ultimo clic) y pantalla montada: un refresco obsoleto o tardio no remonta.
   const latest = useRef(0);
   const mounted = useRef(true);
+  // Ubicacion actual (se actualiza en cada render) para detectar que el usuario se fue durante la espera.
+  const currentLocationKey = useRef(location.key);
+  currentLocationKey.current = location.key;
 
   useEffect(() => {
     mounted.current = true;
@@ -36,6 +45,8 @@ export function useNotificationRefreshKey(): number {
     if (!nonce || nonce === lastNonce.current) return;
     lastNonce.current = nonce;
     const mine = ++latest.current;
+    const originKey = location.key;
+    const dirtyAtStart = hasDirtyPageLock();
     // El remontaje espera a que termine el refetch: si arrancara con la cache vieja, los inicializadores de
     // una sola vez (filtro de Riesgos) fijarian su valor con datos anteriores al aviso. Si el refetch falla,
     // igual se remonta (la pantalla muestra su propio estado de error).
@@ -44,8 +55,11 @@ export function useNotificationRefreshKey(): number {
       .catch(() => undefined)
       .finally(() => {
         if (!mounted.current || latest.current !== mine) return;
+        if (currentLocationKey.current !== originKey) return;
+        if (!dirtyAtStart && hasDirtyPageLock()) return;
         setKey((k) => k + 1);
       });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- location.key solo se lee al iniciar el refresco
   }, [nonce, queryClient]);
 
   return key;
