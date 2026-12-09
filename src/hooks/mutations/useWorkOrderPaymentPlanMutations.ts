@@ -36,6 +36,11 @@ const INSTALLMENT_FORBIDDEN_TOKEN = "INSTALLMENT_FORBIDDEN";
 // La UI ya las exige, pero el servidor es el que manda y su mensaje merece traduccion propia.
 const INSTALLMENT_REASON_REQUIRED_TOKEN = "INSTALLMENT_REASON_REQUIRED";
 const INSTALLMENT_DATE_REQUIRED_TOKEN = "INSTALLMENT_DATE_REQUIRED";
+// conta/fecha_pasada: la fecha de factura o de pago la elige la persona. Si el navegador está
+// adelantado respecto de La Paz o la fecha de pago queda antes de la de factura, la RPC la
+// rechaza con estos tokens y el mensaje debe decir qué pasó (no el genérico).
+const INSTALLMENT_DATE_FUTURE_TOKEN = "INSTALLMENT_DATE_FUTURE";
+const INSTALLMENT_DATE_BEFORE_INVOICE_TOKEN = "INSTALLMENT_DATE_BEFORE_INVOICE";
 // Fase 4: autoria de la nota y nota vacia.
 const NOTE_FORBIDDEN_TOKEN = "NOTE_FORBIDDEN";
 const NOTE_BODY_REQUIRED_TOKEN = "NOTE_BODY_REQUIRED";
@@ -97,6 +102,14 @@ function isInstallmentReasonRequiredError(error: unknown): boolean {
 
 function isInstallmentDateRequiredError(error: unknown): boolean {
   return errorMessageOf(error).includes(INSTALLMENT_DATE_REQUIRED_TOKEN);
+}
+
+function isInstallmentDateFutureError(error: unknown): boolean {
+  return errorMessageOf(error).includes(INSTALLMENT_DATE_FUTURE_TOKEN);
+}
+
+function isInstallmentDateBeforeInvoiceError(error: unknown): boolean {
+  return errorMessageOf(error).includes(INSTALLMENT_DATE_BEFORE_INVOICE_TOKEN);
 }
 
 function isNoteForbiddenError(error: unknown): boolean {
@@ -166,6 +179,14 @@ function handlePaymentPlanError(error: unknown, operation: string): void {
   }
   if (isInstallmentDateRequiredError(error)) {
     toast.error(i18n.t("workOrders.paymentPlan.errorNewDateRequired"));
+    return;
+  }
+  if (isInstallmentDateFutureError(error)) {
+    toast.error(i18n.t("workOrders.paymentPlan.errorInstallmentDateFuture"));
+    return;
+  }
+  if (isInstallmentDateBeforeInvoiceError(error)) {
+    toast.error(i18n.t("workOrders.paymentPlan.errorInstallmentDateBeforeInvoice"));
     return;
   }
   if (isNoteForbiddenError(error)) {
@@ -368,7 +389,8 @@ export function useBatchUpsertInstallments() {
 //     persona ya aplicó la transición, la segunda llamada falla con INSTALLMENT_STALE en
 //     vez de pisarla en silencio (el UPDATE anterior no encadenaba .select(), así que un
 //     cambio de 0 filas se veía como éxito);
-//   * las fechas las decide la base (fund_today()), no el reloj del navegador;
+//   * la fecha real de facturación o de pago la elige la persona (hoy de La Paz por defecto) y la
+//     base la valida (no futura, pago no anterior a la factura), no el reloj del navegador;
 //   * el cambio queda registrado en wo_installment_events.
 // El snapshot de TC sigue viajando en la misma llamada porque el guard de freeze evalúa
 // OLD.status: una vez facturada/cobrada la cuota, su TC ya no se puede escribir.
@@ -385,6 +407,8 @@ export function useUpdateInstallmentStatus() {
       newStatus,
       prevStatus,
       paymentDays,
+      invoiceDate,
+      paymentDate,
       invoiceExchangeRate,
       invoiceExchangeRateDate,
       paymentExchangeRate,
@@ -395,6 +419,10 @@ export function useUpdateInstallmentStatus() {
       prevStatus: PaymentInstallmentStatus;
       woId: string;
       paymentDays?: number;
+      /** conta/fecha_pasada: fecha real de facturación (yyyy-MM-dd). Sin ella, hoy de La Paz. */
+      invoiceDate?: string;
+      /** conta/fecha_pasada: fecha real de pago (yyyy-MM-dd). Sin ella, hoy de La Paz. */
+      paymentDate?: string;
       invoiceExchangeRate?: number | null;
       /** Cobranzas Fase 6: de qué cotización salió el TC; null = a mano o TC del plan (Q49). */
       invoiceExchangeRateDate?: string | null;
@@ -403,13 +431,15 @@ export function useUpdateInstallmentStatus() {
       paymentExchangeRateDate?: string | null;
     }) => {
       if (newStatus === "Invoiced" && prevStatus === "Pending") {
-        const today = todayInLaPaz();
-        const dueDate = computePaymentDate(today, paymentDays ?? 30);
+        // El vencimiento se calcula desde la fecha elegida, no desde hoy: la RPC rechaza un
+        // vencimiento fuera de rango respecto de la fecha de factura.
+        const invoicedOn = invoiceDate ?? todayInLaPaz();
+        const dueDate = computePaymentDate(invoicedOn, paymentDays ?? 30);
         const { error } = await rpcUntyped("invoice_installment", {
           p_installment_id: installmentId,
           p_expected_status: prevStatus,
           p_payment_due_date: dueDate,
-          p_invoice_date: today,
+          p_invoice_date: invoicedOn,
           p_invoice_exchange_rate: invoiceExchangeRate ?? null,
           p_invoice_exchange_rate_date: invoiceExchangeRateDate ?? null,
         });
@@ -421,7 +451,7 @@ export function useUpdateInstallmentStatus() {
         const { error } = await rpcUntyped("collect_installment", {
           p_installment_id: installmentId,
           p_expected_status: prevStatus,
-          p_payment_date: todayInLaPaz(),
+          p_payment_date: paymentDate ?? todayInLaPaz(),
           p_payment_exchange_rate: paymentExchangeRate ?? null,
           p_payment_exchange_rate_date: paymentExchangeRateDate ?? null,
         });
