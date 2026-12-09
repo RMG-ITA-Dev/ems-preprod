@@ -13,10 +13,12 @@ import { hasDirtyPageLock } from "@/hooks/usePageLeaveLock";
  * como `key` del `<Outlet>`: el remontaje descarta lo editado y vuelve a ejecutar los
  * inicializadores de la pantalla (filtro de Riesgos, pestana de Fondos...).
  *
- * El remontaje solo se aplica si sigue vigente al terminar el refetch: se omite si el usuario ya navego a
- * otra ubicacion, o si la pantalla paso a tener cambios sin guardar durante la espera (los datos ya se
- * refrescaron por la invalidacion; solo se evita reiniciar el estado local). Si ya estaba sucia al iniciar,
- * el usuario confirmo descartar en el dialogo de salida y se remonta como siempre.
+ * El remontaje final solo se aplica si sigue vigente al terminar el refetch: se omite si el usuario ya navego
+ * a otra ubicacion, o si la pantalla tiene cambios sin guardar en ese momento (los datos ya se refrescaron
+ * por la invalidacion; solo se evita reiniciar el estado local). Si la pantalla ya estaba sucia al iniciar,
+ * el usuario confirmo descartar en el dialogo de salida: ese descarte se aplica AL CONFIRMAR (remontaje
+ * inmediato) y no queda pendiente, porque autorizaba lo que habia entonces y no lo que se escriba durante
+ * la espera. El remontaje posterior al refetch solo ocurre con la pantalla limpia.
  *
  * El nonce que ya venia en la entrada de historial al montar (p. ej. tras recargar con F5, que
  * conserva `history.state`) no cuenta: solo reaccionan los nonces nuevos.
@@ -46,7 +48,8 @@ export function useNotificationRefreshKey(): number {
     lastNonce.current = nonce;
     const mine = ++latest.current;
     const originKey = location.key;
-    const dirtyAtStart = hasDirtyPageLock();
+    // Descarte confirmado en el dialogo de salida: se aplica ya, no al terminar el refetch (R11).
+    if (hasDirtyPageLock()) setKey((k) => k + 1);
     // El remontaje espera a que termine el refetch: si arrancara con la cache vieja, los inicializadores de
     // una sola vez (filtro de Riesgos) fijarian su valor con datos anteriores al aviso. Si el refetch falla,
     // igual se remonta (la pantalla muestra su propio estado de error).
@@ -56,7 +59,7 @@ export function useNotificationRefreshKey(): number {
       .finally(() => {
         if (!mounted.current || latest.current !== mine) return;
         if (currentLocationKey.current !== originKey) return;
-        if (!dirtyAtStart && hasDirtyPageLock()) return;
+        if (hasDirtyPageLock()) return;
         setKey((k) => k + 1);
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- location.key solo se lee al iniciar el refresco

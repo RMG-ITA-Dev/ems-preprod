@@ -24,7 +24,8 @@ function Probe({ conLock = false, sucia = false }: { conLock?: boolean; sucia?: 
   return (
     <div>
       <div data-testid="key">{key}</div>
-      {conLock && <PantallaConLock key={key} inicial={sucia} />}
+      {/* Un formulario real vuelve limpio tras remontarse: solo el primer montaje nace sucio. */}
+      {conLock && <PantallaConLock key={key} inicial={sucia && key === 0} />}
     </div>
   );
 }
@@ -152,8 +153,10 @@ describe("useNotificationRefreshKey (O6)", () => {
     expect(screen.getByTestId("key").textContent).toBe("1");
   });
 
-  it("si ya estaba sucia al iniciar (el usuario confirmo descartar en el dialogo), remonta", async () => {
-    const { router, spy } = setup(undefined, { conLock: true, sucia: true });
+  // R11: el descarte confirmado se aplica al confirmar; lo escrito despues no se pierde al terminar el refetch.
+  const confirmarDescarte = async (spy: ReturnType<typeof setup>["spy"], router: ReturnType<typeof setup>["router"]) => {
+    let resolve!: () => void;
+    spy.mockImplementation(() => new Promise<void>((r) => { resolve = r; }));
     await act(async () => {
       await router.navigate("/p", { state: notificationRefreshState(), replace: true });
     });
@@ -163,7 +166,34 @@ describe("useNotificationRefreshKey (O6)", () => {
       (blockerExterno as Extract<Blocker, { state: "blocked" }>).proceed();
     });
     expect(spy).toHaveBeenCalledTimes(1);
+    return resolve;
+  };
+
+  it("sucia al iniciar y descarte confirmado: remonta de inmediato, sin esperar el refetch", async () => {
+    const { router, spy } = setup(undefined, { conLock: true, sucia: true });
+    await confirmarDescarte(spy, router);
     expect(screen.getByTestId("key").textContent).toBe("1");
+  });
+
+  it("tras confirmar el descarte, lo escrito durante la espera no se pierde al terminar el refetch", async () => {
+    const { router, spy } = setup(undefined, { conLock: true, sucia: true });
+    const resolve = await confirmarDescarte(spy, router);
+    await act(async () => {
+      setDirtyExterno(true);
+    });
+    await act(async () => {
+      resolve();
+    });
+    expect(screen.getByTestId("key").textContent).toBe("1");
+  });
+
+  it("tras confirmar el descarte, si la pantalla queda limpia, remonta otra vez al terminar el refetch", async () => {
+    const { router, spy } = setup(undefined, { conLock: true, sucia: true });
+    const resolve = await confirmarDescarte(spy, router);
+    await act(async () => {
+      resolve();
+    });
+    expect(screen.getByTestId("key").textContent).toBe("2");
   });
 
   it("un refetch que falla igual remonta", async () => {
