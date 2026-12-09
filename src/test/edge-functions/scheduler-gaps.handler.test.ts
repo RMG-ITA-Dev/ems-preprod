@@ -195,9 +195,9 @@ describe("role gate (I-P6-2): the firmwide-only slice of the D5 matrix", () => {
     // 1110-220: Jefe de Secretaría (legacy "manager"), sin acceso igual que Talento Humano.
     "secretariat_head",
   ];
-  const ALLOWED = new Set(["admin", "senior_partner", "partner", "director"]);
+  const ALLOWED = new Set(["admin", "senior_partner", "partner", "risk_partner", "director"]);
 
-  it("gapsVisibility grants exactly admin/senior_partner/partner/director", () => {
+  it("gapsVisibility grants exactly admin/senior_partner/partner/risk_partner/director", () => {
     for (const role of ALL_ROLES) {
       expect(gapsVisibility(role)).toBe(ALLOWED.has(role) ? "all" : "denied");
     }

@@ -18,6 +18,13 @@
     "title": "Oops! Page not found",
     "returnHome": "Return to Home"
   },
+  "routeError": {
+    "brand": "RuizmierGroup · EMS 2.0",
+    "title": "Could not load the page",
+    "description": "Reload the page to try again.",
+    "reload": "Reload page",
+    "reloading": "Reloading…"
+  },
   "common": {
     "user": "User",
     "backToTop": "Back to top",

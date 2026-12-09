@@ -173,8 +173,8 @@ describe("resolveIdentity", () => {
 // ── Pure helpers ────────────────────────────────────────────────────────
 
 describe("visibilityRuleFor (pure, per role_key)", () => {
-  it("admin / senior_partner / partner / director → all", () => {
-    for (const role of ["admin", "senior_partner", "partner", "director"]) {
+  it("admin / senior_partner / partner / risk_partner / director → all", () => {
+    for (const role of ["admin", "senior_partner", "partner", "risk_partner", "director"]) {
       expect(visibilityRuleFor(role, SEN)).toEqual({ kind: "all" });
       // firmwide roles do not require a staff row
       expect(visibilityRuleFor(role, null)).toEqual({ kind: "all" });
@@ -196,9 +196,8 @@ describe("visibilityRuleFor (pure, per role_key)", () => {
   // Merge con feat/roles-permisos (H3): estos 12 role_key heredarían acceso
   // bajo el enum legacy espejado (mapean a "partner"/"manager"/"senior")
   // pero deben quedar denegados bajo el catálogo de 23 roles.
-  it("los 12 role_key filtrados por el enum legacy → denied (H3)", () => {
+  it("los role_key filtrados por el enum legacy → denied (H3; risk_partner quedó fuera el 2026-12-09)", () => {
     const filtered = [
-      "risk_partner",
       "it_security_manager",
       "risk_supervisor",
       "accounting_manager",
