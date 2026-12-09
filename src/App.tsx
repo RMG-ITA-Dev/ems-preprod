@@ -9,6 +9,7 @@ import { PermissionRoute } from "@/components/authz/PermissionRoute";
 import { HoursApproverDetailRoute } from "@/components/authz/HoursApproverDetailRoute";
 import { BootstrapRoute } from "@/components/BootstrapRoute";
 import { LanguageSync } from "@/components/LanguageSync";
+import RouteError from "@/components/RouteError";
 import { SessionCacheGuard } from "@/components/SessionCacheGuard";
 import ErrorBoundary from "@/components/ErrorBoundary";
 import { ThemeProvider } from "@/components/theme/ThemeProvider";
@@ -104,7 +105,6 @@ const PageLoader = () => {
 function RootLayout() {
   return (
     <>
-      <LanguageSync />
       <Suspense fallback={<PageLoader />}>
         <Outlet />
       </Suspense>
@@ -115,6 +115,9 @@ function RootLayout() {
 const router = createBrowserRouter([
   {
     element: <RootLayout />,
+    // Import estático: la pantalla de recuperación debe existir desde la carga inicial, aunque
+    // falle el chunk diferido de la página pedida (p. ej. pestaña abierta antes de un despliegue).
+    errorElement: <RouteError />,
     children: [
       { path: "/auth", element: <Auth /> },
       // Ingreso con contraseña aunque AUTH_MODE sea `entra` (admin de bootstrap, TI, salida si
@@ -195,6 +198,8 @@ const App = () => (
           <AuthProvider>
             <SessionCacheGuard />
             <Toaster />
+            {/* Fuera del router a propósito: sigue montado cuando RouteError reemplaza RootLayout. */}
+            <LanguageSync />
             <RouterProvider router={router} />
           </AuthProvider>
         </TooltipProvider>
