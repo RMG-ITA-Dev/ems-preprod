@@ -2695,6 +2695,8 @@
     "sessionWarningInactivity": "Su sesión expirará en 2 minutos por inactividad.",
     "sessionExpiredRevoked": "Su sesión ha expirado. Por favor, inicie sesión nuevamente.",
     "brandTagline": "Engagement Management System",
+    "holidayGreeting": "¡Felices fiestas!",
+    "holidayMessage": "El equipo de Ruizmier Group les desea una feliz Navidad y un próspero año nuevo.",
     "firstNamePlaceholder": "Juan",
     "lastNamePlaceholder": "Pérez",
     "emailPlaceholderWithDomain": "tu.nombre@{{domain}}",
