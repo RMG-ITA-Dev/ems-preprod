@@ -18,6 +18,13 @@
     "title": "¡Página no encontrada!",
     "returnHome": "Volver al Inicio"
   },
+  "routeError": {
+    "brand": "RuizmierGroup · EMS 2.0",
+    "title": "No se pudo cargar la página",
+    "description": "Recárgala para volver a intentarlo.",
+    "reload": "Recargar página",
+    "reloading": "Recargando…"
+  },
   "common": {
     "user": "Usuario",
     "backToTop": "Volver arriba",
