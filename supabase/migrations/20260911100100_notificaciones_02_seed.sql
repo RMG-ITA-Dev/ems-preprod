@@ -1,4 +1,8 @@
 -- Seed del catalogo de notificaciones: 84 tipos, 597 concesiones rol x tipo.
+-- 2026-12-09 (reversión por fila, docs/plan-reversion-por-fila-consolidado.md §4.5): approval.line_rejected llega a
+-- los 15 roles con timesheet.create (+8 concesiones 'own': senior_partner, partner, sqr, director, manager,
+-- ita_manager, tax_manager, risk_partner). Ejecutar una reversión de fila deja la línea en rejected y el dueño
+-- puede ser gerente o socio.
 -- 1110-220 (D9, 2026-11-11): +69 concesiones de gerente para accounting_manager (21), risk_supervisor (23) y
 -- secretariat_head (25, incluidos sus 2 avisos de cuenta). Las reversiones van en 0923-209 (+6).
 -- 1110-220 (review de Codex, 2026-11-12): +55 avisos de fondos para los Aprobadores de horas posibles que no los tenían.
@@ -628,6 +632,14 @@ insert into public.notification_role_types (role_key, type_key, scope_key) value
   ('ita_assistant', 'approval.line_rejected', 'own'),
   ('tax_senior', 'approval.line_rejected', 'own'),
   ('tax_assistant', 'approval.line_rejected', 'own'),
+  ('senior_partner', 'approval.line_rejected', 'own'),
+  ('partner', 'approval.line_rejected', 'own'),
+  ('sqr', 'approval.line_rejected', 'own'),
+  ('director', 'approval.line_rejected', 'own'),
+  ('manager', 'approval.line_rejected', 'own'),
+  ('ita_manager', 'approval.line_rejected', 'own'),
+  ('tax_manager', 'approval.line_rejected', 'own'),
+  ('risk_partner', 'approval.line_rejected', 'own'),
   ('senior', 'approval.revision_requested', 'own'),
   ('semisenior', 'approval.revision_requested', 'own'),
   ('assistant', 'approval.revision_requested', 'own'),
@@ -1415,6 +1427,14 @@ delete from public.notification_role_types
    ('ita_assistant', 'approval.line_rejected'),
    ('tax_senior', 'approval.line_rejected'),
    ('tax_assistant', 'approval.line_rejected'),
+   ('senior_partner', 'approval.line_rejected'),
+   ('partner', 'approval.line_rejected'),
+   ('sqr', 'approval.line_rejected'),
+   ('director', 'approval.line_rejected'),
+   ('manager', 'approval.line_rejected'),
+   ('ita_manager', 'approval.line_rejected'),
+   ('tax_manager', 'approval.line_rejected'),
+   ('risk_partner', 'approval.line_rejected'),
    ('senior', 'approval.revision_requested'),
    ('semisenior', 'approval.revision_requested'),
    ('assistant', 'approval.revision_requested'),

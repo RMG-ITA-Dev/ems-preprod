@@ -336,6 +336,10 @@ const Settings = () => {
   const [holidayEngagementId, setHolidayEngagementId] = useState<string>("");
   const [maxFailedAttempts, setMaxFailedAttempts] = useState<string>("");
   const [lockoutMinutes, setLockoutMinutes] = useState<string>("");
+  // Ventana de edición de semanas pasadas (TS_EMPLOYEE_RETRO_DAYS). Se hidrata igual que
+  // alertWindowWeeks: el campo se puede vaciar y un refetch no pisa un borrador.
+  const [retroDays, setRetroDays] = useState<string>("");
+  const hydratedRetroDaysRef = useRef<string | null>(null);
   // Notificaciones: ventana de las alarmas de timesheet. Independiente de
   // TS_EMPLOYEE_RETRO_DAYS, que gobierna la EDICION de semanas pasadas.
   const [alertWindowWeeks, setAlertWindowWeeks] = useState<string>("");
@@ -394,6 +398,13 @@ const Settings = () => {
         lastHydrated === null || current === lastHydrated ? persistedAlertWindow : current
       );
       hydratedAlertWindowRef.current = persistedAlertWindow;
+      const persistedRetroDays =
+        settings.find((s) => s.setting_key === "TS_EMPLOYEE_RETRO_DAYS")?.setting_value || "30";
+      const lastHydratedRetro = hydratedRetroDaysRef.current;
+      setRetroDays((current) =>
+        lastHydratedRetro === null || current === lastHydratedRetro ? persistedRetroDays : current
+      );
+      hydratedRetroDaysRef.current = persistedRetroDays;
       const emailDomainSetting = settings.find((s) => s.setting_key === "ALLOWED_EMAIL_DOMAIN");
       if (emailDomainSetting) {
         setAllowedEmailDomain(emailDomainSetting.setting_value);
@@ -434,6 +445,7 @@ const Settings = () => {
     const persistedHolidayEngagement = getSetting("HOLIDAY_ENGAGEMENT_ID") || "";
     const persistedMaxAttempts = getSetting("AUTH_MAX_FAILED_ATTEMPTS") || "5";
     const persistedLockoutMinutes = getSetting("AUTH_LOCKOUT_MINUTES") || "15";
+    const persistedRetroDays = getSetting("TS_EMPLOYEE_RETRO_DAYS") || "30";
     const persistedExchangeRateApiUrl = getSetting("EXCHANGE_RATE_API_URL") || "";
     const persistedAlertWindow = getSetting("TS_ALERT_WINDOW_WEEKS") || "4";
     const persistedTrackingStart = getSetting("TS_TRACKING_START_DATE") || "";
@@ -454,6 +466,7 @@ const Settings = () => {
       (weeklyMax !== "" && weeklyMax !== persistedWeeklyMax) ||
       (maxFailedAttempts !== "" && maxFailedAttempts !== persistedMaxAttempts) ||
       (lockoutMinutes !== "" && lockoutMinutes !== persistedLockoutMinutes) ||
+      retroDays !== persistedRetroDays ||
       // Los dos campos de notificaciones se hidratan desde lo persistido (1112-227), asi que la
       // comparacion es directa en ambos:
       //   * alertWindowWeeks vacio es un cambio (invalido): el guardado lo rechaza con el error
@@ -464,7 +477,7 @@ const Settings = () => {
     );
   }, [settings, getSetting, language, allowWeekendTracking, compactFont, allowedEmailDomain, authMode,
       holidayEngagementId, taxRate, realizationLimit, dailyMin, dailyMax, weeklyMin, weeklyMax,
-      maxFailedAttempts, lockoutMinutes, exchangeRateApiUrl, alertWindowWeeks, trackingStartDate]);
+      maxFailedAttempts, lockoutMinutes, retroDays, exchangeRateApiUrl, alertWindowWeeks, trackingStartDate]);
 
   // Navigation lock - only when global tab is active
   const { blocker } = usePageLeaveLock({
@@ -492,6 +505,7 @@ const Settings = () => {
     setWeeklyMax("");
     setMaxFailedAttempts("");
     setLockoutMinutes("");
+    setRetroDays(getSetting("TS_EMPLOYEE_RETRO_DAYS") || "30");
     setExchangeRateApiUrl(getSetting("EXCHANGE_RATE_API_URL") || "");
     // Los dos vuelven a lo persistido. Desde que cuentan para el estado sucio, dejarlos afuera
     // de Cancelar haria que el LeavePageDialog saltara igual despues de cancelar.
@@ -826,6 +840,7 @@ const Settings = () => {
       // never persist a policy the DB will silently ignore.
       const MAX_FAILED_ATTEMPTS_LIMIT = 1000;
       const LOCKOUT_MINUTES_LIMIT = 525600; // 1 year
+      const RETRO_DAYS_LIMIT = 120;
       let maxFailedAttemptsValue: string | null = null;
       if (maxFailedAttempts) {
         const val = parseInt(maxFailedAttempts, 10);
@@ -843,6 +858,21 @@ const Settings = () => {
           return;
         }
         lockoutMinutesValue = val.toString();
+      }
+
+      // Ventana de edición de semanas pasadas: entero de 1 a 120 días. La leen la Hoja de tiempo
+      // (editar, enviar, retirar, copiar), las reversiones y los tableros Cartera y Personal.
+      // Solo se escribe si cambió.
+      let retroDaysValue: string | null = null;
+      {
+        const val = /^\d+$/.test(retroDays) ? parseInt(retroDays, 10) : NaN;
+        if (isNaN(val) || val < 1 || val > RETRO_DAYS_LIMIT) {
+          toast.error(t("settings.retroDaysRangeError", { max: RETRO_DAYS_LIMIT }));
+          return;
+        }
+        if (val.toString() !== (getSetting("TS_EMPLOYEE_RETRO_DAYS") || "30")) {
+          retroDaysValue = val.toString();
+        }
       }
 
       // Ventana de alarmas: el backend recorta a 1-52 y cae al default ante basura, pero se
@@ -960,6 +990,11 @@ const Settings = () => {
       }
       if (alertWindowValue !== null) {
         await updateSettingMutation.mutateAsync({ key: "TS_ALERT_WINDOW_WEEKS", value: alertWindowValue });
+      }
+      if (retroDaysValue !== null) {
+        await updateSettingMutation.mutateAsync({ key: "TS_EMPLOYEE_RETRO_DAYS", value: retroDaysValue });
+        // La Hoja lee la ventana desde su propia consulta (useTimesheetPolicies).
+        queryClient.invalidateQueries({ queryKey: ["timesheet-policies"] });
       }
       // Se compara contra lo persistido para poder GUARDAR EL VACIO: dejar el campo en blanco
       // es la forma de desactivar el recorte por fecha de arranque.
@@ -1764,6 +1799,22 @@ const Settings = () => {
                           <p className="text-sm text-muted-foreground">{t("settings.weeklyMaxHelp")}</p>
                         </div>
                       </div>
+                    </div>
+
+                    {/* Ventana de edición de semanas pasadas (TS_EMPLOYEE_RETRO_DAYS) */}
+                    <div className="space-y-2 pb-4">
+                      <Label htmlFor="retroDays">{t("settings.retroDays")}</Label>
+                      <div className="flex items-center gap-2 max-w-[200px]">
+                        <NumericInput
+                          id="retroDays"
+                          value={retroDays}
+                          onValueChange={setRetroDays}
+                          placeholder="30"
+                          decimals={0}
+                        />
+                        <span className="text-muted-foreground">{t("settings.retroDaysUnit")}</span>
+                      </div>
+                      <p className="text-sm text-muted-foreground">{t("settings.retroDaysHelp")}</p>
                     </div>
 
                     <div className="flex gap-3">

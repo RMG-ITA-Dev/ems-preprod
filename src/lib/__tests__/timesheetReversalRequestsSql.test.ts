@@ -20,7 +20,7 @@ const sql = readFileSync(
 describe("0923-209 timesheet_reversal_requests migration", () => {
   it("creates the table with its 5 CHECK constraints", () => {
     expect(sql).toMatch(/CREATE TABLE public\.timesheet_reversal_requests/);
-    expect(sql).toMatch(/CONSTRAINT trr_scope_check\s+CHECK \(scope\s+IN \('engagement','week'\)\)/);
+    expect(sql).toMatch(/CONSTRAINT trr_scope_check\s+CHECK \(scope\s+IN \('engagement','week','line'\)\)/);
     expect(sql).toMatch(/CONSTRAINT trr_status_check CHECK \(status IN \('pending','executed','rejected'\)\)/);
     expect(sql).toMatch(/CONSTRAINT trr_scope_engagement_coherence CHECK \(/);
     expect(sql).toMatch(/CONSTRAINT trr_reason_not_empty CHECK \(btrim\(reason\) <> ''\)/);
@@ -28,12 +28,15 @@ describe("0923-209 timesheet_reversal_requests migration", () => {
     expect(sql).toMatch(/CONSTRAINT trr_direct_is_executed CHECK \(NOT is_direct OR status = 'executed'\)/);
   });
 
-  it("has both partial unique indexes scoped to status = 'pending'", () => {
+  it("has the three partial unique indexes scoped to status = 'pending'", () => {
     expect(sql).toMatch(
       /CREATE UNIQUE INDEX uq_trr_open_week ON public\.timesheet_reversal_requests \(period_id\)\s+WHERE status = 'pending' AND scope = 'week';/,
     );
     expect(sql).toMatch(
       /CREATE UNIQUE INDEX uq_trr_open_engagement\s+ON public\.timesheet_reversal_requests \(period_id, engagement_id\)\s+WHERE status = 'pending' AND scope = 'engagement';/,
+    );
+    expect(sql).toMatch(
+      /CREATE UNIQUE INDEX uq_trr_open_line\s+ON public\.timesheet_reversal_requests \(period_id, engagement_id, activity_id\)\s+WHERE status = 'pending' AND scope = 'line';/,
     );
   });
 
@@ -91,8 +94,8 @@ describe("0923-209 timesheet_reversal_requests migration", () => {
 
   it("revokes the 3 RPCs from PUBLIC/anon and grants them only to authenticated/service_role", () => {
     for (const fn of [
-      "request_timesheet_reversal(uuid, text, uuid, text)",
-      "execute_timesheet_reversal(uuid, text, uuid, text, uuid)",
+      "request_timesheet_reversal(uuid, text, uuid, text, uuid)",
+      "execute_timesheet_reversal(uuid, text, uuid, text, uuid, uuid)",
       "reject_timesheet_reversal(uuid, text)",
     ]) {
       const escaped = fn.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -116,6 +119,13 @@ describe("0923-209 timesheet_reversal_requests migration", () => {
       expect(sql).toMatch(typeRow);
       const roleGrant = new RegExp(`'[a-z_]+',\\s+'${escaped}',\\s+'(firm|assigned|own)'`);
       expect(sql).toMatch(roleGrant);
+    }
+  });
+
+  // Reversión por fila (D13): un código de error por cada proceso pendiente que bloquea.
+  it("raises one error code per blocking pending process", () => {
+    for (const token of ["REVERSAL_WEEK_PENDING", "REVERSAL_ENGAGEMENT_PENDING", "REVERSAL_LINE_PENDING"]) {
+      expect(sql).toMatch(new RegExp(`RAISE EXCEPTION '${token}'`));
     }
   });
 });

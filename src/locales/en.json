@@ -363,6 +363,10 @@
     "weeklyMinHelp": "Minimum hours per week required to submit timesheet",
     "weeklyMax": "Weekly Maximum Hours",
     "weeklyMaxHelp": "Maximum hours per week allowed to submit timesheet",
+    "retroDays": "Days to edit past weeks",
+    "retroDaysUnit": "days",
+    "retroDaysHelp": "Days after the end of a week during which users can still edit, submit or withdraw their timesheet and request reversals. Also sets the deadline in the Portfolio and Personal dashboards.",
+    "retroDaysRangeError": "Days to edit past weeks must be between 1 and {{max}}.",
     "dailyMinMaxError": "Daily minimum cannot exceed daily maximum.",
     "weeklyMinMaxError": "Weekly minimum cannot exceed weekly maximum.",
     "weeklyMinExceedsDailyMax": "Weekly minimum is not achievable: it exceeds daily maximum multiplied by workdays.",
@@ -2112,6 +2116,28 @@
     "reversalReasonRequired": "A reason is required",
     "reversalDialogTitle": "Request Reversal",
     "reversalDialogDescription": "Provide a reason. An administrator will review your request.",
+    "lineReversal": {
+      "badge": "Reversal requested",
+      "badgeTooltip": "You requested a reversal of this row. The hours stay approved until an administrator resolves it.",
+      "rowActions": "Row actions",
+      "request": "Request row reversal",
+      "dialogTitle": "Request a row reversal",
+      "dialogDescription": "Row: {{row}}. Provide a reason. An administrator will review your request; the hours stay approved in the meantime.",
+      "periodLocked": "The period is closed and does not accept changes.",
+      "outOfWindow": "This week can no longer be corrected: more than {{days}} days have passed. If you need a change, contact the administrator.",
+      "alreadyRequested": "You already requested a reversal of this row. The administrator is reviewing it; you will be notified when it is resolved.",
+      "notSubmitted": "To request a reversal of an approved row, submit the week first.",
+      "checking": "Checking pending requests…",
+      "checkFailed": "Pending requests could not be checked. Use Retry in the notice above the timesheet.",
+      "checkFailedBanner": "Pending reversal requests for this week could not be checked.",
+      "weekPending": "You have a pending reversal request for the whole week. Once the administrator resolves it, you can request a row reversal.",
+      "engagementPending": "Your approver requested a reversal of this whole engagement for this week. Once the administrator resolves it, you can request a reversal of this row.",
+      "pendingBanner_one": "1 row under review by the administrator. Meanwhile you cannot request a reversal of the whole week.",
+      "pendingBanner_other": "{{count}} rows under review by the administrator. Meanwhile you cannot request a reversal of the whole week.",
+      "weekBlocked_one": "You have 1 pending row reversal request. Once the administrator resolves it, you can request a reversal of the whole week.",
+      "weekBlocked_other": "You have {{count}} pending row reversal requests. Once the administrator resolves them, you can request a reversal of the whole week.",
+      "rejectedSteps": "To correct a rejected or reverted row: 1) recall the submission, 2) change the row's hours, 3) submit the week again. A rejected row that is not changed stays rejected when resubmitted."
+    },
     "assignmentAdvisory": {
       "banner_one": "1 entry has hours logged outside the assignment period. This is informational only and does not block saving or submitting.",
       "banner_other": "{{count}} entries have hours logged outside the assignment period. This is informational only and does not block saving or submitting.",
@@ -2612,9 +2638,21 @@
     "rejectDialogTitle": "Reject Reversal Request",
     "rejectDialogDescription": "Provide a reason. The requester will be notified that their request was rejected.",
     "reversalCascadeNote": "Automatically closed: an engagement reversal for this week means the timesheet is no longer fully approved.",
+    "lineReversalBlock": {
+      "chip_one": "1 row under review",
+      "chip_other": "{{count}} rows under review",
+      "manager_one": "{{name}} requested a reversal of one row of this engagement. Once the administrator resolves it, you can request the engagement reversal.",
+      "manager_other": "{{name}} requested a reversal of {{count}} rows of this engagement. Once the administrator resolves them, you can request the engagement reversal.",
+      "admin_one": "There is 1 pending row reversal request in this engagement. Resolve it first in Reversal requests.",
+      "admin_other": "There are {{count}} pending row reversal requests in this engagement. Resolve them first in Reversal requests.",
+      "goToQueue": "Go to Reversal requests"
+    },
     "reversalScope": {
       "engagement": "Engagement",
-      "week": "Full week"
+      "week": "Full week",
+      "line": "Row",
+      "lineLabel": "Row: {{engagement}} · {{activity}}",
+      "activityFallback": "Activity"
     },
     "reversalStatus": {
       "pending": "Pending",
@@ -2623,7 +2661,7 @@
     },
     "reversalErrors": {
       "notFullyApproved": "This week is not fully approved.",
-      "nothingApproved": "There are no approved lines for this engagement.",
+      "nothingApproved": "There are no approved hours to revert (someone reverted or corrected them). If this is a request, reject it with a reason.",
       "badScope": "Invalid reversal scope.",
       "reasonRequired": "A reason is required.",
       "notSubmitted": "This week was not submitted.",
@@ -2631,8 +2669,11 @@
       "notAuthorized": "You are not authorized to request this reversal.",
       "alreadyRequested": "There is already an open request for this destination.",
       "notAdmin": "Only administrators can execute a reversal.",
-      "notPending": "This request is no longer pending.",
-      "rejectNotesRequired": "A reason is required to reject the request."
+      "notPending": "This request was already resolved. The list was refreshed.",
+      "rejectNotesRequired": "A reason is required to reject the request.",
+      "weekPending": "There is a pending reversal request for the whole week. Wait for the administrator to resolve it.",
+      "engagementPending": "There is a pending reversal request for this engagement. Wait for the administrator to resolve it.",
+      "linePending": "There is a pending row reversal request on these hours. It must be resolved first."
     }
   },
   "auth": {
@@ -2702,6 +2743,8 @@
     "sessionWarningInactivity": "Your session will expire in 2 minutes due to inactivity.",
     "sessionExpiredRevoked": "Your session has expired. Please sign in again.",
     "brandTagline": "Engagement Management System",
+    "holidayGreeting": "Happy holidays!",
+    "holidayMessage": "The Ruizmier Group team wishes you a merry Christmas and a happy new year.",
     "firstNamePlaceholder": "John",
     "lastNamePlaceholder": "Doe",
     "emailPlaceholderWithDomain": "your.name@{{domain}}",

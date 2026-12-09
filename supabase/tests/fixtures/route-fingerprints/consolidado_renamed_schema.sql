@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict KXUBb4HNmFryJwPiPRNsRcs30ipefMq3DHPLYeJJqbciMn0dculY7I1rbwtMR3z
+\restrict f8nTaa0o6kTbS0aJROGtZVq4Nr5Fp7iCxub2x7B7ebhQ1fsUHV5mm1FJSSTBJ5e
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.12 (Ubuntu 17.12-1.pgdg26.04+1)
@@ -6424,10 +6424,10 @@ $$;
 
 
 --
--- Name: execute_timesheet_reversal(uuid, text, uuid, text, uuid); Type: FUNCTION; Schema: public; Owner: -
+-- Name: execute_timesheet_reversal(uuid, text, uuid, text, uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
 --
 
-CREATE FUNCTION public.execute_timesheet_reversal(p_period_id uuid, p_scope text, p_engagement_id uuid DEFAULT NULL::uuid, p_reason text DEFAULT NULL::text, p_request_id uuid DEFAULT NULL::uuid) RETURNS uuid
+CREATE FUNCTION public.execute_timesheet_reversal(p_period_id uuid, p_scope text, p_engagement_id uuid DEFAULT NULL::uuid, p_reason text DEFAULT NULL::text, p_request_id uuid DEFAULT NULL::uuid, p_activity_id uuid DEFAULT NULL::uuid) RETURNS uuid
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'public'
     AS $$
@@ -6440,6 +6440,7 @@ DECLARE
   v_scope              text;
   v_period_id          uuid;
   v_engagement_id      uuid;
+  v_activity_id        uuid;
   v_request_id         uuid;
   v_recipients         uuid[];
   v_recipient          uuid;
@@ -6472,7 +6473,8 @@ BEGIN
     -- si acá bloqueáramos la solicitud antes que el período, dos transacciones concurrentes
     -- sobre el mismo destino podrían esperarse en un ciclo (deadlock) en vez de serializar
     -- limpio. Bloquear el período PRIMERO, en las dos RPC, evita el ciclo.
-    SELECT period_id, scope, engagement_id INTO v_period_id, v_scope, v_engagement_id
+    SELECT period_id, scope, engagement_id, activity_id
+      INTO v_period_id, v_scope, v_engagement_id, v_activity_id
       FROM public.timesheet_reversal_requests
      WHERE request_id = p_request_id;
 
@@ -6480,20 +6482,25 @@ BEGIN
       RAISE EXCEPTION 'REVERSAL_NOT_PENDING';
     END IF;
   ELSE
-    -- Reversión directa (botón "Revertir" en "Aprobadas", sin solicitud previa).
-    IF p_scope NOT IN ('engagement', 'week') THEN
+    -- Reversión directa (botón "Revertir" en "Aprobadas", sin solicitud previa). El alcance
+    -- `line` directo lo admite la RPC por coherencia, pero ninguna pantalla lo ofrece.
+    IF p_scope IS NULL OR p_scope NOT IN ('engagement', 'week', 'line') THEN
       RAISE EXCEPTION 'REVERSAL_BAD_SCOPE';
     END IF;
-    IF p_scope = 'engagement' AND p_engagement_id IS NULL THEN
+    IF p_scope = 'engagement' AND (p_engagement_id IS NULL OR p_activity_id IS NOT NULL) THEN
       RAISE EXCEPTION 'REVERSAL_BAD_SCOPE';
     END IF;
-    IF p_scope = 'week' AND p_engagement_id IS NOT NULL THEN
+    IF p_scope = 'week' AND (p_engagement_id IS NOT NULL OR p_activity_id IS NOT NULL) THEN
+      RAISE EXCEPTION 'REVERSAL_BAD_SCOPE';
+    END IF;
+    IF p_scope = 'line' AND (p_engagement_id IS NULL OR p_activity_id IS NULL) THEN
       RAISE EXCEPTION 'REVERSAL_BAD_SCOPE';
     END IF;
 
     v_scope         := p_scope;
     v_period_id     := p_period_id;
     v_engagement_id := p_engagement_id;
+    v_activity_id   := p_activity_id;
   END IF;
 
   SELECT tp.* INTO v_period
@@ -6525,9 +6532,75 @@ BEGIN
     v_scope         := v_request.scope;
     v_period_id     := v_request.period_id;
     v_engagement_id := v_request.engagement_id;
+    v_activity_id   := v_request.activity_id;
   END IF;
 
-  IF v_scope = 'engagement' THEN
+  IF v_scope = 'line' THEN
+    -- D11: NO exige submitted_at. Tras ejecutar otra fila del período y un "Retirar envío"
+    -- parcial (que conserva las aprobaciones), esta fila sigue aprobada y su solicitud debe
+    -- poder resolverse: pasa a rejected y el dueño la corrige en el mismo borrador.
+    --
+    -- D6: rejected (no pending), con el motivo del admin, para reutilizar el flujo de líneas
+    -- rechazadas. El disparador notify_timesheet_line_approval_events avisa al dueño
+    -- (approval.line_rejected) con review_notes. approved_by/approved_at = el admin decisor y
+    -- la fecha, igual que un rechazo normal (useTimesheetApprovals): el disparador toma de
+    -- approved_by el nombre de quien rechazó; con NULL el aviso quedaría sin firma.
+    UPDATE public.timesheet_line_approvals
+       SET status = 'rejected', approved_by = v_admin_staff, approved_at = now(), review_notes = v_reason
+     WHERE period_id = v_period_id AND engagement_id = v_engagement_id
+       AND activity_id = v_activity_id AND status = 'approved';
+
+    GET DIAGNOSTICS v_affected = ROW_COUNT;
+    IF v_affected = 0 THEN
+      RAISE EXCEPTION 'REVERSAL_NOTHING_APPROVED';
+    END IF;
+
+    -- Defensa (D3 lo impide al solicitar, pero una ejecución directa de fila no pasa por ahí):
+    -- una solicitud SEMANA pendiente ya no puede ejecutarse (el período dejó de estar
+    -- totalmente aprobado) -- mismo cierre `rejected` con token de sistema que la rama ENCARGO.
+    FOR v_stale_week_request IN
+      SELECT request_id, requested_by
+        FROM public.timesheet_reversal_requests
+       WHERE period_id = v_period_id AND scope = 'week' AND status = 'pending'
+         FOR UPDATE
+    LOOP
+      UPDATE public.timesheet_reversal_requests
+         SET status = 'rejected', resolved_by = v_admin_staff, resolved_at = now(),
+             resolution_notes = v_cascade_note
+       WHERE request_id = v_stale_week_request.request_id;
+
+      PERFORM public.notify_staff('approval.reversal_rejected', v_stale_week_request.requested_by,
+        v_stale_week_request.request_id::text,
+        jsonb_build_object('notes', v_cascade_note, 'scope', 'week',
+                           'week_start_date', v_period.week_start_date));
+    END LOOP;
+
+    -- Reversión directa de fila: una solicitud pendiente de ESA MISMA fila ya se cumplió
+    -- (uq_trr_open_line garantiza a lo sumo una). Ejecutar la fila A no toca la de B.
+    UPDATE public.timesheet_reversal_requests
+       SET status = 'executed', resolved_by = v_admin_staff, resolved_at = now(),
+           resolution_notes = v_reason
+     WHERE period_id = v_period_id AND engagement_id = v_engagement_id
+       AND activity_id = v_activity_id AND scope = 'line' AND status = 'pending'
+       AND (p_request_id IS NULL OR request_id <> p_request_id);
+
+    SELECT ARRAY(
+      SELECT DISTINCT sid FROM (
+        SELECT manager_id AS sid FROM public.engagements WHERE engagement_id = v_engagement_id
+        UNION
+        SELECT partner_id AS sid FROM public.engagements WHERE engagement_id = v_engagement_id
+      ) x WHERE sid IS NOT NULL AND sid IS DISTINCT FROM v_admin_staff
+    ) INTO v_recipients;
+  ELSIF v_scope = 'engagement' THEN
+    -- D12: una solicitud de FILA pendiente en este (período, encargo) bloquea la reversión del
+    -- encargo -- directa (botón "Revertir" del admin) o por solicitud (defensa: D3 ya impide
+    -- pedir el encargo con una fila pendiente). El admin resuelve primero la fila.
+    IF EXISTS (SELECT 1 FROM public.timesheet_reversal_requests
+                WHERE period_id = v_period_id AND engagement_id = v_engagement_id
+                  AND scope = 'line' AND status = 'pending') THEN
+      RAISE EXCEPTION 'REVERSAL_LINE_PENDING';
+    END IF;
+
     -- El período NO se toca: sigue enviado. Sólo las líneas del encargo objetivo vuelven a
     -- pending -- el resto de encargos de esa semana sigue aprobado.
     --
@@ -6572,7 +6645,8 @@ BEGIN
 
       PERFORM public.notify_staff('approval.reversal_rejected', v_stale_week_request.requested_by,
         v_stale_week_request.request_id::text,
-        jsonb_build_object('notes', v_cascade_note, 'scope', 'week'));
+        jsonb_build_object('notes', v_cascade_note, 'scope', 'week',
+                           'week_start_date', v_period.week_start_date));
     END LOOP;
 
     -- Cierre en cascada del MISMO destino (review iteración 5, hallazgo #2): si además de esta
@@ -6661,16 +6735,17 @@ BEGIN
   -- excluyendo al admin ejecutor.
   FOREACH v_recipient IN ARRAY v_recipients LOOP
     PERFORM public.notify_staff('approval.reversal_executed', v_recipient, v_period_id::text,
-      jsonb_build_object('reason', v_reason, 'scope', v_scope, 'engagement_id', v_engagement_id));
+      jsonb_build_object('reason', v_reason, 'scope', v_scope, 'engagement_id', v_engagement_id,
+                         'activity_id', v_activity_id, 'week_start_date', v_period.week_start_date));
   END LOOP;
 
   IF p_request_id IS NULL THEN
     -- Bitácora de la reversión directa: nace ya ejecutada (is_direct = true).
     INSERT INTO public.timesheet_reversal_requests
-      (period_id, scope, engagement_id, requested_by, reason, status, is_direct,
+      (period_id, scope, engagement_id, activity_id, requested_by, reason, status, is_direct,
        resolved_by, resolved_at, resolution_notes)
     VALUES
-      (v_period_id, v_scope, v_engagement_id, v_admin_staff, v_reason, 'executed', true,
+      (v_period_id, v_scope, v_engagement_id, v_activity_id, v_admin_staff, v_reason, 'executed', true,
        v_admin_staff, now(), v_reason)
     RETURNING request_id INTO v_request_id;
   ELSE
@@ -19644,7 +19719,12 @@ BEGIN
     -- `scope` decide a dónde lleva el aviso (review iteración 12, hallazgo #2): SEMANA es la
     -- boleta propia del dueño (/timesheet); ENCARGO lo piden gerentes/socios sobre la boleta de
     -- OTRA persona, así que el destino es su "Mis solicitudes".
-    p_request_id::text, jsonb_build_object('notes', v_notes, 'scope', v_request.scope));
+    -- Semana, encargo y actividad van en el payload para que el aviso muestre qué fila/semana
+    -- se rechazó (la Hoja no navega por ?week=, así que el texto lo dice).
+    p_request_id::text, jsonb_build_object('notes', v_notes, 'scope', v_request.scope,
+      'engagement_id', v_request.engagement_id, 'activity_id', v_request.activity_id,
+      'week_start_date', (SELECT tp.week_start_date FROM public.timesheet_periods tp
+                           WHERE tp.period_id = v_request.period_id)));
 END;
 $$;
 
@@ -19882,10 +19962,10 @@ $_$;
 
 
 --
--- Name: request_timesheet_reversal(uuid, text, uuid, text); Type: FUNCTION; Schema: public; Owner: -
+-- Name: request_timesheet_reversal(uuid, text, uuid, text, uuid); Type: FUNCTION; Schema: public; Owner: -
 --
 
-CREATE FUNCTION public.request_timesheet_reversal(p_period_id uuid, p_scope text, p_engagement_id uuid, p_reason text) RETURNS uuid
+CREATE FUNCTION public.request_timesheet_reversal(p_period_id uuid, p_scope text, p_engagement_id uuid, p_reason text, p_activity_id uuid DEFAULT NULL::uuid) RETURNS uuid
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'public'
     AS $$
@@ -19903,13 +19983,17 @@ BEGIN
     RAISE EXCEPTION 'REVERSAL_NOT_AUTHORIZED';
   END IF;
 
-  IF p_scope NOT IN ('engagement', 'week') THEN
+  -- Coherencia completa de IDs por alcance: un activity_id sobrante no se ignora.
+  IF p_scope IS NULL OR p_scope NOT IN ('engagement', 'week', 'line') THEN
     RAISE EXCEPTION 'REVERSAL_BAD_SCOPE';
   END IF;
-  IF p_scope = 'engagement' AND p_engagement_id IS NULL THEN
+  IF p_scope = 'engagement' AND (p_engagement_id IS NULL OR p_activity_id IS NOT NULL) THEN
     RAISE EXCEPTION 'REVERSAL_BAD_SCOPE';
   END IF;
-  IF p_scope = 'week' AND p_engagement_id IS NOT NULL THEN
+  IF p_scope = 'week' AND (p_engagement_id IS NOT NULL OR p_activity_id IS NOT NULL) THEN
+    RAISE EXCEPTION 'REVERSAL_BAD_SCOPE';
+  END IF;
+  IF p_scope = 'line' AND (p_engagement_id IS NULL OR p_activity_id IS NULL) THEN
     RAISE EXCEPTION 'REVERSAL_BAD_SCOPE';
   END IF;
 
@@ -19947,7 +20031,13 @@ BEGIN
     IF NOT v_all_approved THEN
       RAISE EXCEPTION 'REVERSAL_NOT_FULLY_APPROVED';
     END IF;
-  ELSE
+
+    -- D3: una fila pendiente del período bloquea la semana hasta que el admin la resuelva.
+    IF EXISTS (SELECT 1 FROM public.timesheet_reversal_requests
+                WHERE period_id = p_period_id AND scope = 'line' AND status = 'pending') THEN
+      RAISE EXCEPTION 'REVERSAL_LINE_PENDING';
+    END IF;
+  ELSIF p_scope = 'engagement' THEN
     -- Alcance ENCARGO: sólo quien puede aprobar esas líneas puede solicitar su reversión.
     IF NOT public.can_approve_timesheet_line(auth.uid(), p_period_id, p_engagement_id) THEN
       RAISE EXCEPTION 'REVERSAL_NOT_AUTHORIZED';
@@ -19961,12 +20051,42 @@ BEGIN
     IF NOT v_has_approved THEN
       RAISE EXCEPTION 'REVERSAL_NOTHING_APPROVED';
     END IF;
+
+    -- D3: una fila pendiente de este encargo en este período bloquea el encargo.
+    IF EXISTS (SELECT 1 FROM public.timesheet_reversal_requests
+                WHERE period_id = p_period_id AND engagement_id = p_engagement_id
+                  AND scope = 'line' AND status = 'pending') THEN
+      RAISE EXCEPTION 'REVERSAL_LINE_PENDING';
+    END IF;
+  ELSE
+    -- Alcance FILA: sólo el dueño del período (D8); ser aprobador o miembro del encargo no basta.
+    IF v_period.staff_id IS DISTINCT FROM v_staff_id THEN
+      RAISE EXCEPTION 'REVERSAL_NOT_AUTHORIZED';
+    END IF;
+
+    PERFORM 1 FROM public.timesheet_line_approvals
+     WHERE period_id = p_period_id AND engagement_id = p_engagement_id
+       AND activity_id = p_activity_id AND status = 'approved';
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'REVERSAL_NOTHING_APPROVED';
+    END IF;
+
+    -- D3: cada bloqueo con su código, para que el mensaje diga qué proceso falta terminar.
+    IF EXISTS (SELECT 1 FROM public.timesheet_reversal_requests
+                WHERE period_id = p_period_id AND scope = 'week' AND status = 'pending') THEN
+      RAISE EXCEPTION 'REVERSAL_WEEK_PENDING';
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.timesheet_reversal_requests
+                WHERE period_id = p_period_id AND engagement_id = p_engagement_id
+                  AND scope = 'engagement' AND status = 'pending') THEN
+      RAISE EXCEPTION 'REVERSAL_ENGAGEMENT_PENDING';
+    END IF;
   END IF;
 
   BEGIN
     INSERT INTO public.timesheet_reversal_requests
-      (period_id, scope, engagement_id, requested_by, reason)
-    VALUES (p_period_id, p_scope, p_engagement_id, v_staff_id, v_reason)
+      (period_id, scope, engagement_id, activity_id, requested_by, reason)
+    VALUES (p_period_id, p_scope, p_engagement_id, p_activity_id, v_staff_id, v_reason)
     RETURNING request_id INTO v_request_id;
   EXCEPTION WHEN unique_violation THEN
     RAISE EXCEPTION 'REVERSAL_ALREADY_REQUESTED';
@@ -19975,7 +20095,9 @@ BEGIN
   FOR v_admin IN SELECT staff_id FROM public.notif_staff_by_roles(ARRAY['admin'])
   LOOP
     PERFORM public.notify_staff('approval.reversal_requested', v_admin, v_request_id::text,
-      jsonb_build_object('reason', v_reason, 'scope', p_scope, 'period_id', p_period_id));
+      jsonb_build_object('reason', v_reason, 'scope', p_scope, 'period_id', p_period_id,
+                         'week_start_date', v_period.week_start_date,
+                         'engagement_id', p_engagement_id, 'activity_id', p_activity_id));
   END LOOP;
 
   RETURN v_request_id;
@@ -27307,6 +27429,7 @@ CREATE TABLE public.timesheet_reversal_requests (
     period_id uuid NOT NULL,
     scope text NOT NULL,
     engagement_id uuid,
+    activity_id uuid,
     requested_by uuid NOT NULL,
     requested_at timestamp with time zone DEFAULT now() NOT NULL,
     reason text NOT NULL,
@@ -27320,8 +27443,8 @@ CREATE TABLE public.timesheet_reversal_requests (
     CONSTRAINT trr_direct_is_executed CHECK (((NOT is_direct) OR (status = 'executed'::text))),
     CONSTRAINT trr_reason_not_empty CHECK ((btrim(reason) <> ''::text)),
     CONSTRAINT trr_reject_needs_notes CHECK (((status <> 'rejected'::text) OR (btrim(COALESCE(resolution_notes, ''::text)) <> ''::text))),
-    CONSTRAINT trr_scope_check CHECK ((scope = ANY (ARRAY['engagement'::text, 'week'::text]))),
-    CONSTRAINT trr_scope_engagement_coherence CHECK ((((scope = 'engagement'::text) AND (engagement_id IS NOT NULL)) OR ((scope = 'week'::text) AND (engagement_id IS NULL)))),
+    CONSTRAINT trr_scope_check CHECK ((scope = ANY (ARRAY['engagement'::text, 'week'::text, 'line'::text]))),
+    CONSTRAINT trr_scope_engagement_coherence CHECK ((((scope = 'engagement'::text) AND (engagement_id IS NOT NULL) AND (activity_id IS NULL)) OR ((scope = 'week'::text) AND (engagement_id IS NULL) AND (activity_id IS NULL)) OR ((scope = 'line'::text) AND (engagement_id IS NOT NULL) AND (activity_id IS NOT NULL)))),
     CONSTRAINT trr_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'executed'::text, 'rejected'::text])))
 );
 
@@ -27838,38 +27961,6 @@ PARTITION BY RANGE (inserted_at);
 
 
 --
--- Name: messages_2026_12_06; Type: TABLE; Schema: realtime; Owner: -
---
-
-CREATE TABLE realtime.messages_2026_12_06 (
-    topic text NOT NULL,
-    extension text NOT NULL,
-    payload jsonb,
-    event text,
-    private boolean DEFAULT false,
-    updated_at timestamp without time zone DEFAULT now() NOT NULL,
-    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
-    id uuid DEFAULT gen_random_uuid() NOT NULL
-);
-
-
---
--- Name: messages_2026_12_07; Type: TABLE; Schema: realtime; Owner: -
---
-
-CREATE TABLE realtime.messages_2026_12_07 (
-    topic text NOT NULL,
-    extension text NOT NULL,
-    payload jsonb,
-    event text,
-    private boolean DEFAULT false,
-    updated_at timestamp without time zone DEFAULT now() NOT NULL,
-    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
-    id uuid DEFAULT gen_random_uuid() NOT NULL
-);
-
-
---
 -- Name: messages_2026_12_08; Type: TABLE; Schema: realtime; Owner: -
 --
 
@@ -27906,6 +27997,38 @@ CREATE TABLE realtime.messages_2026_12_09 (
 --
 
 CREATE TABLE realtime.messages_2026_12_10 (
+    topic text NOT NULL,
+    extension text NOT NULL,
+    payload jsonb,
+    event text,
+    private boolean DEFAULT false,
+    updated_at timestamp without time zone DEFAULT now() NOT NULL,
+    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL
+);
+
+
+--
+-- Name: messages_2026_12_11; Type: TABLE; Schema: realtime; Owner: -
+--
+
+CREATE TABLE realtime.messages_2026_12_11 (
+    topic text NOT NULL,
+    extension text NOT NULL,
+    payload jsonb,
+    event text,
+    private boolean DEFAULT false,
+    updated_at timestamp without time zone DEFAULT now() NOT NULL,
+    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL
+);
+
+
+--
+-- Name: messages_2026_12_12; Type: TABLE; Schema: realtime; Owner: -
+--
+
+CREATE TABLE realtime.messages_2026_12_12 (
     topic text NOT NULL,
     extension text NOT NULL,
     payload jsonb,
@@ -28198,20 +28321,6 @@ CREATE TABLE supabase_migrations.schema_migrations (
 
 
 --
--- Name: messages_2026_12_06; Type: TABLE ATTACH; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_06 FOR VALUES FROM ('2026-12-06 00:00:00') TO ('2026-12-07 00:00:00');
-
-
---
--- Name: messages_2026_12_07; Type: TABLE ATTACH; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_07 FOR VALUES FROM ('2026-12-07 00:00:00') TO ('2026-12-08 00:00:00');
-
-
---
 -- Name: messages_2026_12_08; Type: TABLE ATTACH; Schema: realtime; Owner: -
 --
 
@@ -28230,6 +28339,20 @@ ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_09
 --
 
 ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_10 FOR VALUES FROM ('2026-12-10 00:00:00') TO ('2026-12-11 00:00:00');
+
+
+--
+-- Name: messages_2026_12_11; Type: TABLE ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_11 FOR VALUES FROM ('2026-12-11 00:00:00') TO ('2026-12-12 00:00:00');
+
+
+--
+-- Name: messages_2026_12_12; Type: TABLE ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_12 FOR VALUES FROM ('2026-12-12 00:00:00') TO ('2026-12-13 00:00:00');
 
 
 --
@@ -29215,22 +29338,6 @@ ALTER TABLE ONLY realtime.messages
 
 
 --
--- Name: messages_2026_12_06 messages_2026_12_06_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages_2026_12_06
-    ADD CONSTRAINT messages_2026_12_06_pkey PRIMARY KEY (id, inserted_at);
-
-
---
--- Name: messages_2026_12_07 messages_2026_12_07_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages_2026_12_07
-    ADD CONSTRAINT messages_2026_12_07_pkey PRIMARY KEY (id, inserted_at);
-
-
---
 -- Name: messages_2026_12_08 messages_2026_12_08_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
 --
 
@@ -29252,6 +29359,22 @@ ALTER TABLE ONLY realtime.messages_2026_12_09
 
 ALTER TABLE ONLY realtime.messages_2026_12_10
     ADD CONSTRAINT messages_2026_12_10_pkey PRIMARY KEY (id, inserted_at);
+
+
+--
+-- Name: messages_2026_12_11 messages_2026_12_11_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages_2026_12_11
+    ADD CONSTRAINT messages_2026_12_11_pkey PRIMARY KEY (id, inserted_at);
+
+
+--
+-- Name: messages_2026_12_12 messages_2026_12_12_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages_2026_12_12
+    ADD CONSTRAINT messages_2026_12_12_pkey PRIMARY KEY (id, inserted_at);
 
 
 --
@@ -30363,6 +30486,13 @@ CREATE UNIQUE INDEX uq_trr_open_engagement ON public.timesheet_reversal_requests
 
 
 --
+-- Name: uq_trr_open_line; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX uq_trr_open_line ON public.timesheet_reversal_requests USING btree (period_id, engagement_id, activity_id) WHERE ((status = 'pending'::text) AND (scope = 'line'::text));
+
+
+--
 -- Name: uq_trr_open_week; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -30384,20 +30514,6 @@ CREATE INDEX messages_inserted_at_topic_index ON ONLY realtime.messages USING bt
 
 
 --
--- Name: messages_2026_12_06_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
---
-
-CREATE INDEX messages_2026_12_06_inserted_at_topic_idx ON realtime.messages_2026_12_06 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
-
-
---
--- Name: messages_2026_12_07_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
---
-
-CREATE INDEX messages_2026_12_07_inserted_at_topic_idx ON realtime.messages_2026_12_07 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
-
-
---
 -- Name: messages_2026_12_08_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
 --
 
@@ -30416,6 +30532,20 @@ CREATE INDEX messages_2026_12_09_inserted_at_topic_idx ON realtime.messages_2026
 --
 
 CREATE INDEX messages_2026_12_10_inserted_at_topic_idx ON realtime.messages_2026_12_10 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
+
+
+--
+-- Name: messages_2026_12_11_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
+--
+
+CREATE INDEX messages_2026_12_11_inserted_at_topic_idx ON realtime.messages_2026_12_11 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
+
+
+--
+-- Name: messages_2026_12_12_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
+--
+
+CREATE INDEX messages_2026_12_12_inserted_at_topic_idx ON realtime.messages_2026_12_12 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
 
 
 --
@@ -30517,34 +30647,6 @@ CREATE INDEX supabase_functions_hooks_request_id_idx ON supabase_functions.hooks
 
 
 --
--- Name: messages_2026_12_06_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_06_inserted_at_topic_idx;
-
-
---
--- Name: messages_2026_12_06_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_06_pkey;
-
-
---
--- Name: messages_2026_12_07_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_07_inserted_at_topic_idx;
-
-
---
--- Name: messages_2026_12_07_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_07_pkey;
-
-
---
 -- Name: messages_2026_12_08_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
 --
 
@@ -30584,6 +30686,34 @@ ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.
 --
 
 ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_10_pkey;
+
+
+--
+-- Name: messages_2026_12_11_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_11_inserted_at_topic_idx;
+
+
+--
+-- Name: messages_2026_12_11_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_11_pkey;
+
+
+--
+-- Name: messages_2026_12_12_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_12_inserted_at_topic_idx;
+
+
+--
+-- Name: messages_2026_12_12_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_12_pkey;
 
 
 --
@@ -32329,6 +32459,14 @@ ALTER TABLE ONLY public.timesheet_line_approvals
 
 ALTER TABLE ONLY public.timesheet_periods
     ADD CONSTRAINT timesheet_periods_staff_id_fkey FOREIGN KEY (staff_id) REFERENCES public.staff(staff_id) ON DELETE CASCADE;
+
+
+--
+-- Name: timesheet_reversal_requests timesheet_reversal_requests_activity_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.timesheet_reversal_requests
+    ADD CONSTRAINT timesheet_reversal_requests_activity_id_fkey FOREIGN KEY (activity_id) REFERENCES public.activity_codes(activity_id);
 
 
 --
@@ -34563,7 +34701,7 @@ ALTER TABLE public.timesheet_reversal_requests ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY trr_select_visible ON public.timesheet_reversal_requests FOR SELECT TO authenticated USING ((public.is_admin() OR (requested_by = public.get_my_staff_id()) OR (EXISTS ( SELECT 1
    FROM public.timesheet_periods tp
-  WHERE ((tp.period_id = timesheet_reversal_requests.period_id) AND (tp.staff_id = public.get_my_staff_id())))) OR ((scope = 'engagement'::text) AND public.can_approve_timesheet_line(auth.uid(), period_id, engagement_id))));
+  WHERE ((tp.period_id = timesheet_reversal_requests.period_id) AND (tp.staff_id = public.get_my_staff_id())))) OR ((scope = ANY (ARRAY['engagement'::text, 'line'::text])) AND public.can_approve_timesheet_line(auth.uid(), period_id, engagement_id))));
 
 
 --
@@ -35061,5 +35199,5 @@ CREATE EVENT TRIGGER pgrst_drop_watch ON sql_drop
 -- PostgreSQL database dump complete
 --
 
-\unrestrict KXUBb4HNmFryJwPiPRNsRcs30ipefMq3DHPLYeJJqbciMn0dculY7I1rbwtMR3z
+\unrestrict f8nTaa0o6kTbS0aJROGtZVq4Nr5Fp7iCxub2x7B7ebhQ1fsUHV5mm1FJSSTBJ5e
 

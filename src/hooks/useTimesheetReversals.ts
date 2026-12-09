@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
@@ -57,7 +58,9 @@ async function fillMissingEngagementLabels(rows: ReversalRequest[]): Promise<Rev
   return rows.map((r) => (r.engagement || !r.engagement_id ? r : { ...r, engagement: byId.get(r.engagement_id) }));
 }
 
-export type ReversalScope = "engagement" | "week";
+// "line" = UNA aprobación (period, engagement, activity): la pide sólo el dueño de las horas
+// (docs/plan-reversion-por-fila-consolidado.md).
+export type ReversalScope = "engagement" | "week" | "line";
 export type ReversalStatus = "pending" | "executed" | "rejected";
 
 export interface ReversalRequest {
@@ -65,6 +68,8 @@ export interface ReversalRequest {
   period_id: string;
   scope: ReversalScope;
   engagement_id: string | null;
+  /** Sólo alcance `line`. */
+  activity_id?: string | null;
   requested_by: string;
   requested_at: string;
   reason: string;
@@ -91,7 +96,57 @@ export interface ReversalRequest {
     engagement_code: string | null;
     engagement_name: string;
   };
+  activity?: {
+    activity_id: string;
+    activity_code: string | null;
+    description: string | null;
+  } | null;
 }
+
+// Embed común de las dos listas de solicitudes. `activity` sólo viene en alcance `line`.
+const REVERSAL_REQUEST_SELECT = `
+            *,
+            period:timesheet_periods!inner(
+              period_id,
+              week_start_date,
+              week_number,
+              year,
+              staff_id,
+              staff:staff!timesheet_periods_staff_id_fkey(
+                staff_id,
+                first_name,
+                last_name,
+                short_name
+              )
+            ),
+            engagement:engagements(
+              engagement_id,
+              engagement_code,
+              engagement_name
+            ),
+            activity:activity_codes(
+              activity_id,
+              activity_code,
+              description
+            )
+          `;
+
+/** Una solicitud pendiente, reducida a lo que hace falta para decidir bloqueos (D3/D12). */
+export interface PendingReversal {
+  request_id: string;
+  scope: ReversalScope;
+  period_id: string;
+  engagement_id: string | null;
+  activity_id: string | null;
+}
+
+/** Clave de una fila de la hoja: (period, engagement, activity). */
+export const lineReversalKey = (periodId: string, engagementId: string, activityId: string) =>
+  `${periodId}:${engagementId}:${activityId}`;
+
+// Mientras haya solicitudes pendientes, el admin las puede resolver desde otra sesión: se
+// revalida al volver el foco y con un sondeo moderado (la RPC sigue resolviendo las carreras).
+const PENDING_POLL_MS = 60_000;
 
 export interface ApprovedApprovalGroup {
   period_id: string;
@@ -153,17 +208,33 @@ const REVERSAL_ERROR_KEYS: Record<string, string> = {
   REVERSAL_PERIOD_LOCKED: "approval.reversalErrors.periodLocked",
   REVERSAL_NOT_AUTHORIZED: "approval.reversalErrors.notAuthorized",
   REVERSAL_ALREADY_REQUESTED: "approval.reversalErrors.alreadyRequested",
+  // Reversión por fila (D13): un código por proceso pendiente.
+  REVERSAL_WEEK_PENDING: "approval.reversalErrors.weekPending",
+  REVERSAL_ENGAGEMENT_PENDING: "approval.reversalErrors.engagementPending",
+  REVERSAL_LINE_PENDING: "approval.reversalErrors.linePending",
   REVERSAL_NOT_ADMIN: "approval.reversalErrors.notAdmin",
   REVERSAL_NOT_PENDING: "approval.reversalErrors.notPending",
   REVERSAL_REJECT_NOTES_REQUIRED: "approval.reversalErrors.rejectNotesRequired",
 };
 
-function handleReversalError(context: string) {
+// Tokens que significan "la pantalla tenía un dato viejo": después del toast se vuelve a
+// consultar, para que el botón pase a deshabilitado con su causa (D13).
+const STALE_STATE_TOKENS = [
+  "REVERSAL_ALREADY_REQUESTED",
+  "REVERSAL_WEEK_PENDING",
+  "REVERSAL_ENGAGEMENT_PENDING",
+  "REVERSAL_LINE_PENDING",
+  "REVERSAL_NOT_PENDING",
+  "REVERSAL_NOTHING_APPROVED",
+];
+
+function handleReversalError(context: string, queryClient?: ReturnType<typeof useQueryClient>) {
   return (error: Error) => {
     const msg = error.message || "";
     const matchedToken = Object.keys(REVERSAL_ERROR_KEYS).find((token) => msg.includes(token));
     if (matchedToken) {
       toast.error(i18n.t(REVERSAL_ERROR_KEYS[matchedToken]));
+      if (queryClient && STALE_STATE_TOKENS.includes(matchedToken)) invalidateReversalQueries(queryClient);
       return;
     }
     createMutationErrorHandler(context)(error);
@@ -312,27 +383,7 @@ export function useReversalRequests(
       const rows = await fetchAllPages<ReversalRequest>((cursor) => {
         let query = supabase
           .from("timesheet_reversal_requests" as never)
-          .select(`
-            *,
-            period:timesheet_periods!inner(
-              period_id,
-              week_start_date,
-              week_number,
-              year,
-              staff_id,
-              staff:staff!timesheet_periods_staff_id_fkey(
-                staff_id,
-                first_name,
-                last_name,
-                short_name
-              )
-            ),
-            engagement:engagements(
-              engagement_id,
-              engagement_code,
-              engagement_name
-            )
-          `)
+          .select(REVERSAL_REQUEST_SELECT)
           .eq("status", filters.status ?? "pending")
           .order("requested_at", { ascending: false })
           .order("request_id", { ascending: true })
@@ -369,27 +420,7 @@ export function useMyReversalRequests() {
       const rows = await fetchAllPages<ReversalRequest>((cursor) => {
         let query = supabase
           .from("timesheet_reversal_requests" as never)
-          .select(`
-            *,
-            period:timesheet_periods!inner(
-              period_id,
-              week_start_date,
-              week_number,
-              year,
-              staff_id,
-              staff:staff!timesheet_periods_staff_id_fkey(
-                staff_id,
-                first_name,
-                last_name,
-                short_name
-              )
-            ),
-            engagement:engagements(
-              engagement_id,
-              engagement_code,
-              engagement_name
-            )
-          `)
+          .select(REVERSAL_REQUEST_SELECT)
           .eq("requested_by", staffId as string)
           .order("requested_at", { ascending: false })
           .order("request_id", { ascending: true })
@@ -404,50 +435,91 @@ export function useMyReversalRequests() {
   });
 }
 
-// ¿Ya hay una solicitud SEMANA abierta sobre este período? (review iteración 12, hallazgo #1).
-// El dueño la puede leer por RLS (trr_select_visible, rama "dueño del período"). Se usa para
-// reemplazar "Solicitar reversión" por "Solicitud pendiente" en /timesheet: el período sigue
-// enviado y 100% aprobado hasta que el admin resuelva, así que sin esto el botón se reactiva
-// y todo nuevo intento sólo falla con REVERSAL_ALREADY_REQUESTED. Cuelga de la llave
-// ["reversal-requests"], que las 3 mutaciones ya invalidan por prefijo.
-export function usePendingWeekReversal(periodId: string | null | undefined) {
-  return useQuery({
-    queryKey: ["reversal-requests", "pending-week", periodId],
+// Solicitudes PENDIENTES de un período, de los tres alcances (docs/plan-reversion-por-fila-
+// consolidado.md §5.1). Reemplaza a `usePendingWeekReversal`: la Hoja deriva de esta lista el
+// bloqueo del botón de semana (fila pendiente), los encargos bloqueados (encargo pendiente) y las
+// filas bloqueadas (fila o semana pendiente). El dueño las lee por RLS (trr_select_visible, rama
+// "dueño del período"). Cuelga de ["reversal-requests"], que las mutaciones invalidan por prefijo.
+export function usePendingPeriodReversals(periodId: string | null | undefined) {
+  const queryClient = useQueryClient();
+  const query = useQuery({
+    queryKey: ["reversal-requests", "pending-period", periodId],
     enabled: !!periodId,
-    queryFn: async (): Promise<boolean> => {
+    refetchOnWindowFocus: true,
+    refetchInterval: (query) =>
+      ((query.state.data as PendingReversal[] | undefined)?.length ?? 0) > 0 ? PENDING_POLL_MS : false,
+    queryFn: async (): Promise<PendingReversal[]> => {
       const { data, error } = await supabase
         .from("timesheet_reversal_requests" as never)
-        .select("request_id")
+        .select("request_id, scope, period_id, engagement_id, activity_id")
         .eq("period_id", periodId as string)
-        .eq("scope", "week")
-        .eq("status", "pending")
-        .limit(1);
+        .eq("status", "pending");
       if (error) throw error;
-      return ((data as unknown[] | null) ?? []).length > 0;
+      return ((data as PendingReversal[] | null) ?? []).map((r) => ({ ...r, activity_id: r.activity_id ?? null }));
     },
   });
+
+  // Cuando una solicitud desaparece de la lista, el admin la resolvió en otra sesión (la ejecutó o
+  // la rechazó). Si la ejecutó, cambiaron las aprobaciones de la fila (pasa a rejected) o, en
+  // alcance semana, el envío del período. Esas consultas no se sondean y la app tiene
+  // refetchOnWindowFocus apagado: sin esto la grilla seguiría mostrando la fila aprobada y el
+  // dueño no podría retirar el envío para corregirla sin recargar. Se compara por request_id
+  // dentro del mismo período (cambiar de semana no cuenta como "resuelta").
+  const previousRef = useRef<{ periodId: string | null | undefined; ids: Set<string> } | null>(null);
+  useEffect(() => {
+    if (!query.data) return;
+    const ids = new Set(query.data.map((r) => r.request_id));
+    const previous = previousRef.current;
+    previousRef.current = { periodId, ids };
+    if (!previous || previous.periodId !== periodId) return;
+    const resolved = [...previous.ids].some((id) => !ids.has(id));
+    if (!resolved) return;
+    queryClient.invalidateQueries({ queryKey: ["period-line-approvals"] });
+    queryClient.invalidateQueries({ queryKey: ["timesheet-period"] });
+    queryClient.invalidateQueries({ queryKey: ["timesheet-week"] });
+  }, [query.data, periodId, queryClient]);
+
+  return query;
 }
 
-// Solicitudes ENCARGO abiertas visibles para el usuario, como claves `period_id:engagement_id`
-// (review iteración 14, hallazgo #1). Caso hermano de `usePendingWeekReversal`: en "Aprobadas"
-// el botón de un aprobador seguía activo tras solicitar, y `uq_trr_open_engagement` es único por
-// (período, encargo) sin importar QUIÉN pidió -- por eso se traen todas las pendientes que la RLS
-// le deja ver (incluidas las de otro aprobador del mismo encargo), no sólo las propias. Sólo hay
-// tantas filas como solicitudes abiertas, así que no necesita paginar. `enabled` evita la
-// consulta para perfiles que no solicitan (sólo lectura / admin).
+/** Pendientes que la RLS le deja ver al aprobador o al admin en "Aprobadas", por grupo (período, encargo). */
+export interface PendingGroupReversals {
+  /** `period_id:engagement_id` con una solicitud de ENCARGO pendiente. */
+  engagement: Set<string>;
+  /** `period_id:engagement_id` -> cuántas solicitudes de FILA pendientes tiene ese grupo (D3/D12). */
+  lines: Map<string, number>;
+}
+
+// Solicitudes ENCARGO y FILA abiertas visibles para el usuario, agrupadas por
+// `period_id:engagement_id` (review iteración 14, hallazgo #1). `uq_trr_open_engagement` es único
+// por (período, encargo) sin importar QUIÉN pidió -- por eso se traen todas las pendientes que la
+// RLS deja ver, no sólo las propias. Las de FILA (pedidas por el dueño de las horas) bloquean el
+// "Solicitar reversión" del gerente y el "Revertir" directo del admin (D12). Paginado: con filas
+// puede haber varias solicitudes por encargo.
 export function usePendingEngagementReversals(enabled: boolean) {
   return useQuery({
     queryKey: ["reversal-requests", "pending-engagement"],
     enabled,
-    queryFn: async (): Promise<Set<string>> => {
-      const { data, error } = await supabase
-        .from("timesheet_reversal_requests" as never)
-        .select("period_id, engagement_id")
-        .eq("scope", "engagement")
-        .eq("status", "pending");
-      if (error) throw error;
-      const rows = (data as Array<{ period_id: string; engagement_id: string | null }> | null) ?? [];
-      return new Set(rows.map((r) => `${r.period_id}:${r.engagement_id}`));
+    refetchOnWindowFocus: true,
+    queryFn: async (): Promise<PendingGroupReversals> => {
+      const rows = await fetchAllPages<PendingReversal>((cursor) => {
+        let query = supabase
+          .from("timesheet_reversal_requests" as never)
+          .select("request_id, scope, period_id, engagement_id, activity_id")
+          .in("scope", ["engagement", "line"])
+          .eq("status", "pending")
+          .order("request_id", { ascending: true })
+          .limit(REVERSAL_LIST_PAGE_SIZE);
+        if (cursor) query = query.gt("request_id", cursor.request_id);
+        return query as unknown as PromiseLike<{ data: PendingReversal[] | null; error: unknown }>;
+      });
+      const result: PendingGroupReversals = { engagement: new Set(), lines: new Map() };
+      for (const r of rows) {
+        const key = `${r.period_id}:${r.engagement_id}`;
+        if (r.scope === "engagement") result.engagement.add(key);
+        else if (r.scope === "line") result.lines.set(key, (result.lines.get(key) ?? 0) + 1);
+      }
+      return result;
     },
   });
 }
@@ -461,12 +533,15 @@ export function useRequestTimesheetReversal() {
       scope: ReversalScope;
       engagementId: string | null;
       reason: string;
+      /** Sólo alcance `line`. */
+      activityId?: string | null;
     }) => {
       const { data, error } = await supabase.rpc("request_timesheet_reversal" as never, {
         p_period_id: params.periodId,
         p_scope: params.scope,
         p_engagement_id: params.engagementId,
         p_reason: params.reason,
+        p_activity_id: params.activityId ?? null,
       } as never);
       if (error) throw error;
       return data;
@@ -475,7 +550,7 @@ export function useRequestTimesheetReversal() {
       invalidateReversalQueries(queryClient);
       toast.success(i18n.t("timesheet.reversalRequested"));
     },
-    onError: handleReversalError("requesting timesheet reversal"),
+    onError: handleReversalError("requesting timesheet reversal", queryClient),
   });
 }
 
@@ -489,6 +564,8 @@ export function useExecuteTimesheetReversal() {
       engagementId?: string | null;
       reason: string;
       requestId?: string | null;
+      /** Sólo alcance `line`; con `requestId` la RPC lo toma de la solicitud. */
+      activityId?: string | null;
     }) => {
       const { data, error } = await supabase.rpc("execute_timesheet_reversal" as never, {
         p_period_id: params.periodId,
@@ -496,6 +573,7 @@ export function useExecuteTimesheetReversal() {
         p_engagement_id: params.engagementId ?? null,
         p_reason: params.reason,
         p_request_id: params.requestId ?? null,
+        p_activity_id: params.activityId ?? null,
       } as never);
       if (error) throw error;
       return data;
@@ -504,7 +582,7 @@ export function useExecuteTimesheetReversal() {
       invalidateReversalQueries(queryClient);
       toast.success(i18n.t("approval.reversalExecuted"));
     },
-    onError: handleReversalError("executing timesheet reversal"),
+    onError: handleReversalError("executing timesheet reversal", queryClient),
   });
 }
 
@@ -524,6 +602,6 @@ export function useRejectTimesheetReversal() {
       invalidateReversalQueries(queryClient);
       toast.success(i18n.t("approval.reversalRejected"));
     },
-    onError: handleReversalError("rejecting timesheet reversal"),
+    onError: handleReversalError("rejecting timesheet reversal", queryClient),
   });
 }

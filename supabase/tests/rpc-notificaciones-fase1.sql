@@ -285,8 +285,10 @@ BEGIN
   --   aprueba el Aprobador del encargo administrativo (1110-220); Talento Humano veía un número sin acción posible.
   -- - 4 de 2026-12-01 (seguimiento de horas): it_security_manager no carga horas; sale de timesheet.overdue,
   --   timesheet.reverted, timesheet.pending_approval y timesheet.reminder.daily, igual que admin.
-  IF v_grants <> 802 THEN
-    RAISE EXCEPTION 'TEST FAIL — % concesiones, se esperaban 802', v_grants;
+  -- + 8 de la reversión por fila (2026-12-09): approval.line_rejected llega a los 15 roles con timesheet.create
+  --   (senior_partner, partner, sqr, director, manager, ita_manager, tax_manager, risk_partner).
+  IF v_grants <> 810 THEN
+    RAISE EXCEPTION 'TEST FAIL — % concesiones, se esperaban 810', v_grants;
   END IF;
   -- 1110-220: los tres Gerentes de encargos administrativos reciben el envío de horas a aprobar.
   IF (SELECT count(*) FROM public.notification_role_types
