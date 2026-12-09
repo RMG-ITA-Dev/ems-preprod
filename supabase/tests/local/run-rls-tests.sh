@@ -480,10 +480,6 @@ run supabase/migrations/20261020000000_rls_d1_lecturas_por_conjunto.sql
 run supabase/migrations/20261125121050_1125-242_dash_hours_tracking_overview.sql
 run supabase/migrations/20261125121050_1125-242_dash_hours_tracking_overview.sql
 
-# PR #468 (Scheduler para risk_partner): has_firmwide_assignment_visibility() suma risk_partner. CREATE OR REPLACE, dos veces por idempotencia; D5 afirma que ve las 6 filas.
-run supabase/migrations/20261209100000_scheduler_risk_partner_assignment_visibility.sql
-run supabase/migrations/20261209100000_scheduler_risk_partner_assignment_visibility.sql
-
 # B5 dejo el privilegio POR DEFECTO de funciones del dueño sin EXECUTE para PUBLIC (lo que cree `postgres` nace cerrado). Se verifica AQUI, con el
 # estado de produccion, y despues se restaura SOLO para lo que creen las suites: ellas definen auxiliares en pg_temp (impersonate, try_as...) como
 # `postgres` y los llaman estando en el rol authenticated o anon; sin EXECUTE para PUBLIC darian "permission denied for function impersonate" (fallo
