@@ -847,11 +847,16 @@ BEGIN
    WHERE approval_id = '1a923209-0000-4000-8000-000000000031';
   PERFORM set_config('session_replication_role', 'origin', true);
 
-  -- "Retirar envío" del dueño (semana parcial: conserva las aprobaciones).
-  UPDATE public.timesheet_periods SET submitted_at = NULL WHERE period_id = c_pr;
+  -- "Retirar envío" del dueño con la función real (semana parcial: sin ventana y conserva las
+  -- aprobaciones de las demás filas).
+  PERFORM pg_temp.impersonate('a0923209-0000-4000-8000-000000000004');
+  PERFORM public.unsubmit_timesheet_safe(c_pr);
+  SELECT status INTO v_st FROM public.timesheet_line_approvals WHERE approval_id = '1a923209-0000-4000-8000-000000000032';
+  IF v_st IS DISTINCT FROM 'approved' THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 32: retirar el envío borró la aprobación de la otra fila (%)', v_st;
+  END IF;
 
   -- Reenviar SIN modificar: la fila sigue rechazada.
-  PERFORM pg_temp.impersonate('a0923209-0000-4000-8000-000000000004');
   PERFORM public.submit_timesheet_safe(c_pr, c_own, c_e, c_a, false);
   SELECT status INTO v_st FROM public.timesheet_line_approvals WHERE approval_id = '1a923209-0000-4000-8000-000000000031';
   IF v_st <> 'rejected' THEN
@@ -859,7 +864,7 @@ BEGIN
   END IF;
 
   -- Modificar las horas de la fila y reenviar: vuelve a pending; la otra sigue aprobada.
-  UPDATE public.timesheet_periods SET submitted_at = NULL WHERE period_id = c_pr;
+  PERFORM public.unsubmit_timesheet_safe(c_pr);
   UPDATE public.time_entries SET date_worked = '2021-03-03'
    WHERE time_id = '7e923209-0000-4000-8000-000000000001';
   PERFORM public.submit_timesheet_safe(c_pr, c_own, c_e, c_a, false);

@@ -312,6 +312,44 @@ describe("useTimesheetReversals (BUG 0923-209)", () => {
       ]);
     });
 
+    // Review del PR: el admin resuelve en otra sesión; al desaparecer la solicitud hay que refrescar
+    // las aprobaciones (la fila pasa a rejected) porque esas consultas no se sondean.
+    it("usePendingPeriodReversals refreshes approvals and period when a pending request disappears", async () => {
+      mockSupabaseFromPages([
+        { data: [{ request_id: "r1", scope: "line", period_id: "p1", engagement_id: "e1", activity_id: "a1" }], error: null },
+        { data: [], error: null },
+      ]);
+      const { Wrapper, queryClient } = createWrapper();
+      const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+      const { result } = renderHook(() => usePendingPeriodReversals("p1"), { wrapper: Wrapper });
+
+      await waitFor(() => expect(result.current.data).toHaveLength(1));
+      expect(invalidateSpy).not.toHaveBeenCalled();
+
+      await result.current.refetch();
+      await waitFor(() => expect(result.current.data).toEqual([]));
+      const keys = invalidateSpy.mock.calls.map(([arg]: any) => arg.queryKey[0]);
+      expect(keys).toEqual(expect.arrayContaining(["period-line-approvals", "timesheet-period", "timesheet-week"]));
+    });
+
+    it("usePendingPeriodReversals does not refresh approvals when the period changes", async () => {
+      mockSupabaseFromPages([
+        { data: [{ request_id: "r1", scope: "line", period_id: "p1", engagement_id: "e1", activity_id: "a1" }], error: null },
+        { data: [], error: null },
+      ]);
+      const { Wrapper, queryClient } = createWrapper();
+      const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+      const { result, rerender } = renderHook(({ id }) => usePendingPeriodReversals(id), {
+        wrapper: Wrapper,
+        initialProps: { id: "p1" },
+      });
+
+      await waitFor(() => expect(result.current.data).toHaveLength(1));
+      rerender({ id: "p2" });
+      await waitFor(() => expect(result.current.data).toEqual([]));
+      expect(invalidateSpy).not.toHaveBeenCalled();
+    });
+
     it("usePendingEngagementReversals groups engagement and line requests by (period, engagement)", async () => {
       const [builder] = mockSupabaseFromPages([
         {

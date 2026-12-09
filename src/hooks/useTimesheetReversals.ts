@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
@@ -440,7 +441,8 @@ export function useMyReversalRequests() {
 // filas bloqueadas (fila o semana pendiente). El dueño las lee por RLS (trr_select_visible, rama
 // "dueño del período"). Cuelga de ["reversal-requests"], que las mutaciones invalidan por prefijo.
 export function usePendingPeriodReversals(periodId: string | null | undefined) {
-  return useQuery({
+  const queryClient = useQueryClient();
+  const query = useQuery({
     queryKey: ["reversal-requests", "pending-period", periodId],
     enabled: !!periodId,
     refetchOnWindowFocus: true,
@@ -456,6 +458,28 @@ export function usePendingPeriodReversals(periodId: string | null | undefined) {
       return ((data as PendingReversal[] | null) ?? []).map((r) => ({ ...r, activity_id: r.activity_id ?? null }));
     },
   });
+
+  // Cuando una solicitud desaparece de la lista, el admin la resolvió en otra sesión (la ejecutó o
+  // la rechazó). Si la ejecutó, cambiaron las aprobaciones de la fila (pasa a rejected) o, en
+  // alcance semana, el envío del período. Esas consultas no se sondean y la app tiene
+  // refetchOnWindowFocus apagado: sin esto la grilla seguiría mostrando la fila aprobada y el
+  // dueño no podría retirar el envío para corregirla sin recargar. Se compara por request_id
+  // dentro del mismo período (cambiar de semana no cuenta como "resuelta").
+  const previousRef = useRef<{ periodId: string | null | undefined; ids: Set<string> } | null>(null);
+  useEffect(() => {
+    if (!query.data) return;
+    const ids = new Set(query.data.map((r) => r.request_id));
+    const previous = previousRef.current;
+    previousRef.current = { periodId, ids };
+    if (!previous || previous.periodId !== periodId) return;
+    const resolved = [...previous.ids].some((id) => !ids.has(id));
+    if (!resolved) return;
+    queryClient.invalidateQueries({ queryKey: ["period-line-approvals"] });
+    queryClient.invalidateQueries({ queryKey: ["timesheet-period"] });
+    queryClient.invalidateQueries({ queryKey: ["timesheet-week"] });
+  }, [query.data, periodId, queryClient]);
+
+  return query;
 }
 
 /** Pendientes que la RLS le deja ver al aprobador o al admin en "Aprobadas", por grupo (período, encargo). */
