@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
@@ -60,11 +61,19 @@ function useFilteredRequests(requests: ReversalRequest[] | undefined, filters: R
 
 // B3c-2: se decide por `scope`, no por `engagement` nulo: quien no lee encargos recibe null en una solicitud de alcance
 // ENCARGO (y el hook intenta rellenarlo por RPC); mostrar «Semana completa» ahí sería falso.
-function engagementLabel(r: ReversalRequest, weekScopeLabel: string, engagementScopeLabel: string) {
-  if (r.engagement) {
-    return `${r.engagement.engagement_code ? r.engagement.engagement_code + " - " : ""}${r.engagement.engagement_name}`;
+// Reversión por fila: una solicitud `line` se muestra como «Fila: ENCARGO · ACTIVIDAD», nunca como semana.
+function engagementLabel(r: ReversalRequest, t: TFunction) {
+  const engagementText = r.engagement
+    ? `${r.engagement.engagement_code ? r.engagement.engagement_code + " - " : ""}${r.engagement.engagement_name}`
+    : null;
+  if (r.scope === "line") {
+    return t("approval.reversalScope.lineLabel", {
+      engagement: engagementText ?? t("approval.reversalScope.engagement"),
+      activity: r.activity?.activity_code ?? t("approval.reversalScope.activityFallback"),
+    });
   }
-  return r.scope === "engagement" ? engagementScopeLabel : weekScopeLabel;
+  if (engagementText) return engagementText;
+  return r.scope === "engagement" ? t("approval.reversalScope.engagement") : t("approval.reversalScope.week");
 }
 
 // "Mis solicitudes" (review iteración 3, hallazgo #6 + iteración 4, hallazgo #4): mientras
@@ -156,7 +165,7 @@ function MyRequestsView() {
                       {r.period ? formatReversalWeekRange(r.period.week_start_date) : "—"}
                     </TableCell>
                     <TableCell className="text-left border-r border-border">
-                      {engagementLabel(r, t("approval.reversalScope.week"), t("approval.reversalScope.engagement"))}
+                      {engagementLabel(r, t)}
                     </TableCell>
                     <TableCell className="text-left border-r border-border">
                       <RequestNote request={r} />
@@ -182,7 +191,7 @@ function MyRequestsView() {
                       {r.period ? formatReversalWeekRange(r.period.week_start_date) : "—"}
                     </p>
                     <p className="truncate text-xs text-muted-foreground">
-                      {engagementLabel(r, t("approval.reversalScope.week"), t("approval.reversalScope.engagement"))}
+                      {engagementLabel(r, t)}
                     </p>
                   </div>
                   <Badge variant={statusBadgeVariant(r.status)} className="shrink-0">
@@ -235,6 +244,7 @@ function QueueView() {
           engagementId: activeRequest.engagement_id,
           reason,
           requestId: activeRequest.request_id,
+          activityId: activeRequest.activity_id ?? null,
         },
         { onSuccess: closeDialog }
       );
@@ -343,7 +353,7 @@ function QueueView() {
                       {r.period ? formatReversalWeekRange(r.period.week_start_date) : "—"}
                     </TableCell>
                     <TableCell className="text-left border-r border-border">
-                      {engagementLabel(r, t("approval.reversalScope.week"), t("approval.reversalScope.engagement"))}
+                      {engagementLabel(r, t)}
                     </TableCell>
                     <TableCell className="text-left border-r border-border">{r.reason}</TableCell>
                     <TableCell className="text-center">{actions(r, "row")}</TableCell>
@@ -365,7 +375,7 @@ function QueueView() {
                 <p className="truncate text-xs text-muted-foreground">
                   {r.period ? formatReversalWeekRange(r.period.week_start_date) : "—"}
                   {" · "}
-                  {engagementLabel(r, t("approval.reversalScope.week"), t("approval.reversalScope.engagement"))}
+                  {engagementLabel(r, t)}
                 </p>
                 {/* Sin truncar (review iteración 4, hallazgo #1): el admin decide ejecutar o
                     rechazar leyendo este motivo, y en 768px un `truncate` podía esconder la

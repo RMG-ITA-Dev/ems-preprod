@@ -20,6 +20,8 @@ import {
   useRejectTimesheetReversal,
   useMyReversalRequests,
   useReversalRequests,
+  usePendingPeriodReversals,
+  usePendingEngagementReversals,
 } from "../useTimesheetReversals";
 
 // Las 3 mutaciones invalidan el mismo set de queryKeys (invalidateReversalQueries en el hook);
@@ -63,7 +65,7 @@ function createWrapper() {
 // `.gt()`/`.or()` se agregan condicionalmente DESPUÉS de `.limit()` sobre el mismo builder.
 function makeQueryBuilder(result: { data: unknown[] | null; error: unknown }) {
   const builder: Record<string, ReturnType<typeof vi.fn>> = {};
-  for (const method of ["select", "eq", "gte", "gt", "or", "not", "order", "limit"]) {
+  for (const method of ["select", "eq", "gte", "gt", "or", "not", "order", "limit", "in"]) {
     builder[method] = vi.fn(() => builder);
   }
   return Object.assign(builder, {
@@ -222,6 +224,7 @@ describe("useTimesheetReversals (BUG 0923-209)", () => {
         p_scope: "week",
         p_engagement_id: null,
         p_reason: "necesito corregir horas",
+        p_activity_id: null,
       });
       expect(toast.success).toHaveBeenCalledWith("timesheet.reversalRequested");
       expectAllReversalQueriesInvalidated(invalidateSpy);
@@ -241,6 +244,93 @@ describe("useTimesheetReversals (BUG 0923-209)", () => {
 
       await waitFor(() => expect(result.current.isError).toBe(true));
       expect(toast.error).toHaveBeenCalledWith("approval.reversalErrors.notFullyApproved");
+    });
+  });
+
+  describe("reversión por fila", () => {
+    it("sends p_activity_id for a line request", async () => {
+      vi.mocked(supabase.rpc).mockResolvedValue({ data: "req-L", error: null } as any);
+      const { result } = renderHook(() => useRequestTimesheetReversal(), {
+        wrapper: createWrapper().Wrapper,
+      });
+
+      result.current.mutate({
+        periodId: "p1",
+        scope: "line",
+        engagementId: "eng-1",
+        activityId: "act-1",
+        reason: "fila mal cargada",
+      });
+
+      await waitFor(() => expect(result.current.isSuccess).toBe(true));
+      expect(supabase.rpc).toHaveBeenCalledWith("request_timesheet_reversal", {
+        p_period_id: "p1",
+        p_scope: "line",
+        p_engagement_id: "eng-1",
+        p_reason: "fila mal cargada",
+        p_activity_id: "act-1",
+      });
+    });
+
+    it.each([
+      ["REVERSAL_WEEK_PENDING", "approval.reversalErrors.weekPending"],
+      ["REVERSAL_ENGAGEMENT_PENDING", "approval.reversalErrors.engagementPending"],
+      ["REVERSAL_LINE_PENDING", "approval.reversalErrors.linePending"],
+    ])("maps %s to its own message and refetches the pending requests", async (token, key) => {
+      vi.mocked(supabase.rpc).mockResolvedValue({ data: null, error: { message: token } } as any);
+      const { Wrapper, queryClient } = createWrapper();
+      const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+      const { result } = renderHook(() => useRequestTimesheetReversal(), { wrapper: Wrapper });
+
+      result.current.mutate({ periodId: "p1", scope: "line", engagementId: "e", activityId: "a", reason: "x" });
+
+      await waitFor(() => expect(result.current.isError).toBe(true));
+      expect(toast.error).toHaveBeenCalledWith(key);
+      expect(invalidateSpy.mock.calls.map(([arg]: any) => arg.queryKey[0])).toContain("reversal-requests");
+    });
+
+    it("usePendingPeriodReversals reads the period's pending requests of all scopes", async () => {
+      const [builder] = mockSupabaseFromPages([
+        {
+          data: [
+            { request_id: "r1", scope: "line", period_id: "p1", engagement_id: "e1", activity_id: "a1" },
+            { request_id: "r2", scope: "week", period_id: "p1", engagement_id: null },
+          ],
+          error: null,
+        },
+      ]);
+      const { result } = renderHook(() => usePendingPeriodReversals("p1"), {
+        wrapper: createWrapper().Wrapper,
+      });
+
+      await waitFor(() => expect(result.current.isSuccess).toBe(true));
+      expect(builder.eq).toHaveBeenCalledWith("period_id", "p1");
+      expect(builder.eq).toHaveBeenCalledWith("status", "pending");
+      expect(result.current.data).toEqual([
+        { request_id: "r1", scope: "line", period_id: "p1", engagement_id: "e1", activity_id: "a1" },
+        { request_id: "r2", scope: "week", period_id: "p1", engagement_id: null, activity_id: null },
+      ]);
+    });
+
+    it("usePendingEngagementReversals groups engagement and line requests by (period, engagement)", async () => {
+      const [builder] = mockSupabaseFromPages([
+        {
+          data: [
+            { request_id: "r1", scope: "engagement", period_id: "p1", engagement_id: "e1", activity_id: null },
+            { request_id: "r2", scope: "line", period_id: "p1", engagement_id: "e2", activity_id: "a1" },
+            { request_id: "r3", scope: "line", period_id: "p1", engagement_id: "e2", activity_id: "a2" },
+          ],
+          error: null,
+        },
+      ]);
+      const { result } = renderHook(() => usePendingEngagementReversals(true), {
+        wrapper: createWrapper().Wrapper,
+      });
+
+      await waitFor(() => expect(result.current.isSuccess).toBe(true));
+      expect(builder.in).toHaveBeenCalledWith("scope", ["engagement", "line"]);
+      expect([...result.current.data!.engagement]).toEqual(["p1:e1"]);
+      expect(result.current.data!.lines.get("p1:e2")).toBe(2);
     });
   });
 
@@ -269,6 +359,7 @@ describe("useTimesheetReversals (BUG 0923-209)", () => {
         p_engagement_id: "eng-1",
         p_reason: "reversion directa",
         p_request_id: null,
+        p_activity_id: null,
       });
       expectAllReversalQueriesInvalidated(invalidateSpy);
     });

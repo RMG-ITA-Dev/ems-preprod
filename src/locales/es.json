@@ -2105,6 +2105,28 @@
     "reversalReasonRequired": "Se requiere una razón",
     "reversalDialogTitle": "Solicitar reversión",
     "reversalDialogDescription": "Indique una razón. Un administrador revisará su solicitud.",
+    "lineReversal": {
+      "badge": "Reversión solicitada",
+      "badgeTooltip": "Solicitó la reversión de esta fila. Las horas siguen aprobadas hasta que el administrador la resuelva.",
+      "rowActions": "Acciones de la fila",
+      "request": "Solicitar reversión de la fila",
+      "dialogTitle": "Solicitar reversión de una fila",
+      "dialogDescription": "Fila: {{row}}. Indique una razón. Un administrador revisará su solicitud; mientras tanto las horas siguen aprobadas.",
+      "periodLocked": "El período está cerrado y no admite cambios.",
+      "outOfWindow": "Esta semana ya no se puede corregir: pasaron más de {{days}} días. Si necesita un cambio, comuníquese con el administrador.",
+      "alreadyRequested": "Ya solicitó la reversión de esta fila. El administrador la está revisando; recibirá un aviso cuando la resuelva.",
+      "notSubmitted": "Para solicitar la reversión de una fila aprobada, primero envíe la semana.",
+      "checking": "Verificando solicitudes pendientes…",
+      "checkFailed": "No se pudo verificar si hay solicitudes pendientes. Use Reintentar en el aviso sobre la hoja.",
+      "checkFailedBanner": "No se pudo verificar si hay solicitudes de reversión pendientes en esta semana.",
+      "weekPending": "Tiene pendiente una solicitud de reversión de toda la semana. Cuando el administrador la resuelva, podrá solicitar la reversión de una fila.",
+      "engagementPending": "Su aprobador solicitó revertir todo este encargo en esta semana. Cuando el administrador lo resuelva, podrá solicitar la reversión de esta fila.",
+      "pendingBanner_one": "1 fila en revisión por el administrador. Mientras tanto no puede solicitar la reversión de toda la semana.",
+      "pendingBanner_other": "{{count}} filas en revisión por el administrador. Mientras tanto no puede solicitar la reversión de toda la semana.",
+      "weekBlocked_one": "Tiene 1 solicitud de reversión de fila pendiente. Cuando el administrador la resuelva, podrá solicitar la reversión de toda la semana.",
+      "weekBlocked_other": "Tiene {{count}} solicitudes de reversión de fila pendientes. Cuando el administrador las resuelva, podrá solicitar la reversión de toda la semana.",
+      "rejectedSteps": "Para corregir una fila rechazada o revertida: 1) retire el envío, 2) modifique las horas de la fila, 3) vuelva a enviar la semana. Una fila rechazada que no se modifica sigue rechazada al reenviar."
+    },
     "assignmentAdvisory": {
       "banner_one": "1 registro tiene horas registradas fuera del período de asignación. Es solo informativo y no impide guardar ni enviar.",
       "banner_other": "{{count}} registros tienen horas registradas fuera del período de asignación. Es solo informativo y no impide guardar ni enviar.",
@@ -2605,9 +2627,21 @@
     "rejectDialogTitle": "Rechazar solicitud de reversión",
     "rejectDialogDescription": "Escriba un motivo. Se notificará al solicitante que su solicitud fue rechazada.",
     "reversalCascadeNote": "Cerrada automáticamente: se revirtió un encargo de esta semana y la boleta ya no está completamente aprobada.",
+    "lineReversalBlock": {
+      "chip_one": "1 fila en revisión",
+      "chip_other": "{{count}} filas en revisión",
+      "manager_one": "{{name}} solicitó revertir una fila de este encargo. Cuando el administrador la resuelva, podrá solicitar la reversión del encargo.",
+      "manager_other": "{{name}} solicitó revertir {{count}} filas de este encargo. Cuando el administrador las resuelva, podrá solicitar la reversión del encargo.",
+      "admin_one": "Hay 1 solicitud de reversión de fila pendiente en este encargo. Resuélvala primero en Solicitudes de reversión.",
+      "admin_other": "Hay {{count}} solicitudes de reversión de fila pendientes en este encargo. Resuélvalas primero en Solicitudes de reversión.",
+      "goToQueue": "Ir a Solicitudes de reversión"
+    },
     "reversalScope": {
       "engagement": "Encargo",
-      "week": "Semana completa"
+      "week": "Semana completa",
+      "line": "Fila",
+      "lineLabel": "Fila: {{engagement}} · {{activity}}",
+      "activityFallback": "Actividad"
     },
     "reversalStatus": {
       "pending": "Pendiente",
@@ -2616,7 +2650,7 @@
     },
     "reversalErrors": {
       "notFullyApproved": "Esta semana no está completamente aprobada.",
-      "nothingApproved": "No hay líneas aprobadas para este encargo.",
+      "nothingApproved": "No hay horas aprobadas para revertir (alguien las revirtió o se corrigieron). Si es una solicitud, recházela indicando el motivo.",
       "badScope": "Alcance de reversión inválido.",
       "reasonRequired": "Se requiere una razón.",
       "notSubmitted": "Esta semana no fue enviada.",
@@ -2624,8 +2658,11 @@
       "notAuthorized": "No está autorizado para solicitar esta reversión.",
       "alreadyRequested": "Ya existe una solicitud abierta para este destino.",
       "notAdmin": "Solo un administrador puede ejecutar una reversión.",
-      "notPending": "Esta solicitud ya no está pendiente.",
-      "rejectNotesRequired": "Se requiere una razón para rechazar la solicitud."
+      "notPending": "Esta solicitud ya fue resuelta. Se actualizó la lista.",
+      "rejectNotesRequired": "Se requiere una razón para rechazar la solicitud.",
+      "weekPending": "Hay una solicitud de reversión de toda la semana pendiente. Espere a que el administrador la resuelva.",
+      "engagementPending": "Hay una solicitud de reversión de este encargo pendiente. Espere a que el administrador la resuelva.",
+      "linePending": "Hay una solicitud de reversión de fila pendiente sobre estas horas. Debe resolverse primero."
     }
   },
   "auth": {

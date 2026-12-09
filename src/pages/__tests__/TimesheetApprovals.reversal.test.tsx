@@ -51,6 +51,8 @@ const refs = vi.hoisted(() => {
     // 1110-220 plan_v5: función del encargo de la fila (1 Cliente; 0/2/3 no-Cliente).
     engagementFuncion: 1 as number | null,
     pendingEngagementKeys: new Set<string>(),
+    // Reversión por fila (D12): `period_id:engagement_id` -> solicitudes de fila pendientes.
+    pendingLineCounts: new Map<string, number>(),
     pendingEngagementLoading: false,
     // Ventana de edición (días): enorme por defecto para que la semana fija de los fixtures
     // (2026-04-06) siga "dentro"; TA1i la reduce para ejercitar el corte.
@@ -127,7 +129,7 @@ vi.mock("@/hooks/useTimesheetReversals", () => ({
     isLoading: false,
   }),
   usePendingEngagementReversals: () => ({
-    data: refs.pendingEngagementKeys,
+    data: { engagement: refs.pendingEngagementKeys, lines: refs.pendingLineCounts },
     isLoading: refs.pendingEngagementLoading,
   }),
   useReversalRequests: () => ({ data: refs.pendingReversals, isLoading: false }),
@@ -153,6 +155,7 @@ describe("TimesheetApprovals reversal tabs (BUG 0923-209)", () => {
     refs.engagementPartnerId = null;
     refs.engagementFuncion = 1;
     refs.pendingEngagementKeys = new Set<string>();
+    refs.pendingLineCounts = new Map<string, number>();
     refs.pendingEngagementLoading = false;
     refs.retroDays = 100000;
     refs.policiesLoading = false;
@@ -524,5 +527,79 @@ describe("TimesheetApprovals reversal tabs (BUG 0923-209)", () => {
     await user.click(screen.getByText("go-to-approved"));
 
     expect(screen.getAllByText("Beto", { exact: false })[0]).toBeInTheDocument();
+  });
+  // ---------------------------------------------------------------------------------------------
+  // Reversión por fila (docs/plan-reversion-por-fila-consolidado.md)
+  // ---------------------------------------------------------------------------------------------
+
+  // D3: con una solicitud de FILA pendiente en el grupo, el gerente no puede pedir la del encargo;
+  // en lugar del botón sale la etiqueta "N filas en revisión" con su causa (distinta de "ya pidió
+  // este encargo").
+  it("TL1: a pending line request replaces the manager's requestReversal with a 'rows under review' tag", async () => {
+    refs.pendingLineCounts = new Map([["per-2:eng-2", 1]]);
+    const user = userEvent.setup();
+    renderWithRouter(<TimesheetApprovals />);
+    await goToApprovedTab(user);
+
+    expect(screen.queryByText("approval.requestReversal")).not.toBeInTheDocument();
+    const chips = screen.getAllByTestId("line-block-chip");
+    expect(chips.length).toBeGreaterThan(0);
+    for (const chip of chips) {
+      expect(chip).toHaveTextContent("approval.lineReversalBlock.chip");
+      const reason = document.getElementById(chip.getAttribute("aria-describedby")!);
+      expect(reason).toHaveTextContent("approval.lineReversalBlock.manager");
+    }
+    expect(screen.queryByText("timesheet.reversalPending")).not.toBeInTheDocument();
+  });
+
+  // D12: el "Revertir" directo del admin también se bloquea; la etiqueta lo lleva a la cola.
+  it("TL2: a pending line request replaces the admin's revert with a tag linking to the queue", async () => {
+    refs.roleKey = "admin";
+    refs.pendingLineCounts = new Map([["per-2:eng-2", 2]]);
+    const user = userEvent.setup();
+    renderWithRouter(<TimesheetApprovals />);
+    await goToApprovedTab(user);
+
+    expect(screen.queryByText("approval.revert")).not.toBeInTheDocument();
+    const chips = screen.getAllByTestId("line-block-chip");
+    expect(chips.length).toBeGreaterThan(0);
+    for (const chip of chips) {
+      expect(chip.tagName).toBe("A");
+      expect(chip).toHaveAttribute("href", "/timesheet/approvals?tab=reversals");
+      const reason = document.getElementById(chip.getAttribute("aria-describedby")!);
+      expect(reason).toHaveTextContent("approval.lineReversalBlock.admin");
+    }
+  });
+
+  // La cola etiqueta una solicitud de fila como fila (nunca como semana) y ejecutar pasa la actividad.
+  it("TL3: the queue labels a line request as a row and executes it with its activityId", async () => {
+    refs.roleKey = "admin";
+    refs.pendingReversals = [
+      {
+        ...refs.onePendingReversal[0],
+        request_id: "req-line",
+        scope: "line",
+        engagement_id: "eng-2",
+        activity_id: "act-9",
+        engagement: { engagement_id: "eng-2", engagement_code: "E-2", engagement_name: "Eng Two" },
+        activity: { activity_id: "act-9", activity_code: "A1-01", description: "Planeación" },
+      },
+    ];
+    const user = userEvent.setup();
+    renderWithRouter(<TimesheetApprovals />);
+    await user.click(screen.getByText("approval.tabs.reversalQueue (1)"));
+
+    expect(screen.getAllByText("approval.reversalScope.lineLabel", { exact: false }).length).toBeGreaterThan(0);
+    expect(screen.queryByText("approval.reversalScope.week", { exact: false })).not.toBeInTheDocument();
+
+    await user.click(screen.getAllByText("approval.executeRequest")[0]);
+    const dialog = screen.getByRole("dialog");
+    await user.type(within(dialog).getByPlaceholderText("approval.notesPlaceholder"), "procede");
+    await user.click(within(dialog).getByRole("button", { name: "approval.executeRequest" }));
+
+    expect(refs.executeReversalMutate).toHaveBeenCalledWith(
+      expect.objectContaining({ periodId: "per-3", scope: "line", requestId: "req-line", activityId: "act-9" }),
+      expect.anything(),
+    );
   });
 });

@@ -10,7 +10,10 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { Loader2, RotateCcw } from "lucide-react";
+import { ArrowRight, Clock, Loader2, RotateCcw } from "lucide-react";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
+import { Link } from "react-router-dom";
 import { getWeekDisplayInfo } from "@/lib/timesheetWeekDisplay";
 import { isWeekWithinEditableWindow, parseDateLocal } from "@/lib/timesheetUtils";
 import { useTimesheetPolicies } from "@/hooks/useTimesheetPolicies";
@@ -72,14 +75,18 @@ export function ApprovedLinesTab({ canRequestReversal, canApproveClient, isAdmin
 
   // Con una solicitud ENCARGO abierta sobre el mismo (período, encargo) el botón se reemplaza por
   // un aviso deshabilitado (review iteración 14, hallazgo #1): la RPC respondería
-  // REVERSAL_ALREADY_REQUESTED. Mientras la consulta carga, el botón queda deshabilitado; si
-  // FALLA no se bloquea (el servidor sigue siendo la barrera). El admin no depende de esto.
-  const { data: pendingEngagementKeys, isLoading: isCheckingPending } =
-    usePendingEngagementReversals(canRequestReversal && !isAdmin);
+  // REVERSAL_ALREADY_REQUESTED. Con solicitudes de FILA pendientes en el grupo (D3/D12) el botón
+  // del gerente y el "Revertir" del admin se deshabilitan con su causa. Mientras la consulta carga,
+  // el botón queda deshabilitado; si FALLA no se bloquea (el servidor sigue siendo la barrera).
+  const { data: pendingGroups, isLoading: isCheckingPending } =
+    usePendingEngagementReversals(canRequestReversal || isAdmin);
+  const groupKey = (group: ApprovedApprovalGroup) => `${group.period_id}:${group.engagement_id}`;
   const hasPendingRequest = (group: ApprovedApprovalGroup) =>
-    !isAdmin && !!pendingEngagementKeys?.has(`${group.period_id}:${group.engagement_id}`);
+    !isAdmin && !!pendingGroups?.engagement.has(groupKey(group));
+  const pendingLinesIn = (group: ApprovedApprovalGroup) => pendingGroups?.lines.get(groupKey(group)) ?? 0;
 
-  const renderRowAction = (group: ApprovedApprovalGroup, className?: string) => {
+  const renderRowAction = (group: ApprovedApprovalGroup, layout: "desktop" | "mobile") => {
+    const className = layout === "mobile" ? "mt-2 w-full" : undefined;
     if (hasPendingRequest(group)) {
       return (
         <Button size="sm" variant="outline" className={className} disabled>
@@ -88,16 +95,79 @@ export function ApprovedLinesTab({ canRequestReversal, canApproveClient, isAdmin
         </Button>
       );
     }
+    const actionLabel = isAdmin ? t("approval.revert") : t("approval.requestReversal");
+    const lineCount = pendingLinesIn(group);
+    if (lineCount > 0) {
+      const reasonId = `line-block-${layout}-${groupKey(group)}`;
+      const reason = isAdmin
+        ? t("approval.lineReversalBlock.admin", { count: lineCount })
+        : t("approval.lineReversalBlock.manager", {
+            count: lineCount,
+            name: group.staff.short_name || `${group.staff.first_name} ${group.staff.last_name}`,
+          });
+      // En lugar de un botón deshabilitado con un párrafo largo: una etiqueta compacta
+      // "N filas en revisión". El motivo completo va en el tooltip (escritorio), visible en
+      // móvil (sin hover) y siempre enlazado por aria-describedby. Al admin la etiqueta lo lleva
+      // a la cola de Solicitudes de reversión.
+      const chipClass = cn(
+        "inline-flex items-center justify-center gap-1.5 rounded-md border border-info/40 bg-info/10",
+        "px-2.5 py-1 text-xs font-medium text-info whitespace-nowrap",
+        layout === "mobile" && "mt-2 w-full",
+        isAdmin && "hover:bg-info/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+      );
+      const chipContent = (
+        <>
+          <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+          {t("approval.lineReversalBlock.chip", { count: lineCount })}
+          {isAdmin && <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />}
+        </>
+      );
+      const chip = isAdmin ? (
+        <Link
+          to="/timesheet/approvals?tab=reversals"
+          className={chipClass}
+          aria-describedby={reasonId}
+          data-testid="line-block-chip"
+        >
+          {chipContent}
+        </Link>
+      ) : (
+        <span tabIndex={0} className={chipClass} aria-describedby={reasonId} data-testid="line-block-chip">
+          {chipContent}
+        </span>
+      );
+      if (layout === "mobile") {
+        return (
+          <>
+            {chip}
+            <p id={reasonId} className="mt-1 text-xs text-muted-foreground">{reason}</p>
+          </>
+        );
+      }
+      return (
+        <>
+          <TooltipProvider>
+            <Tooltip>
+              <TooltipTrigger asChild>{chip}</TooltipTrigger>
+              <TooltipContent>
+                <p className="max-w-xs">{reason}</p>
+              </TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
+          <span id={reasonId} className="sr-only">{reason}</span>
+        </>
+      );
+    }
     return (
       <Button
         size="sm"
         variant="outline"
         className={className}
         onClick={() => openDialog(group)}
-        disabled={!isAdmin && isCheckingPending}
+        disabled={isCheckingPending}
       >
         <RotateCcw className="h-4 w-4 mr-1" />
-        {isAdmin ? t("approval.revert") : t("approval.requestReversal")}
+        {actionLabel}
       </Button>
     );
   };
@@ -232,7 +302,7 @@ export function ApprovedLinesTab({ canRequestReversal, canApproveClient, isAdmin
                       </TableCell>
                       {showActions && (
                         <TableCell className="text-center">
-                          {canActOnGroup(group) && renderRowAction(group)}
+                          {canActOnGroup(group) && renderRowAction(group, "desktop")}
                         </TableCell>
                       )}
                     </TableRow>
@@ -267,7 +337,7 @@ export function ApprovedLinesTab({ canRequestReversal, canApproveClient, isAdmin
                       {group.approvedLineCount} {t("approval.lines")}
                     </span>
                   </div>
-                  {showActions && canActOnGroup(group) && renderRowAction(group, "mt-2 w-full")}
+                  {showActions && canActOnGroup(group) && renderRowAction(group, "mobile")}
                 </Card>
               );
             })}

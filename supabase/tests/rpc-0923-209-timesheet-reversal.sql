@@ -112,6 +112,30 @@ INSERT INTO public.timesheet_periods (period_id, staff_id, week_start_date, week
 INSERT INTO public.timesheet_line_approvals (approval_id, period_id, engagement_id, activity_id, status, approved_by, approved_at) VALUES
   ('1a923209-0000-4000-8000-000000000012', 'b0923209-0000-4000-8000-000000000010', 'e0923209-0000-4000-8000-000000000001', 'ac923209-0000-4000-8000-000000000001', 'approved', '50923209-0000-4000-8000-000000000002', now()); -- PJ/E1
 
+-- ── Reversión por fila (docs/plan-reversion-por-fila-consolidado.md), checks 21-31 ──
+--   A2  segunda actividad, para dos filas del mismo encargo.
+--   PK  dueño S_OWNER: E1/A1, E1/A2, E2/A1 aprobadas — exclusión, aislamiento, ejecución.
+--   PL  dueño S_OWNER: E1/A1 aprobada — semana pendiente bloquea fila; semana directa cierra fila.
+--   PM  dueño S_MGR (rol manager): E2/A1 aprobada — el aviso line_rejected llega a un gerente.
+--   PN  dueño S_OWNER: E1/A1, E1/A2 aprobadas — D11 (ejecutar fila con la semana en borrador).
+INSERT INTO public.activity_codes (activity_id, activity_code, description, practica_id)
+VALUES ('ac923209-0000-4000-8000-000000000002', 'REV-A2', '0923-209 Test Activity 2', '5e923209-0000-4000-8000-000000000001');
+
+INSERT INTO public.timesheet_periods (period_id, staff_id, week_start_date, week_number, year, submitted_at, is_period_locked) VALUES
+  ('b0923209-0000-4000-8000-000000000011', '50923209-0000-4000-8000-000000000004', '2020-10-05', 41, 2020, now(), false), -- PK
+  ('b0923209-0000-4000-8000-000000000012', '50923209-0000-4000-8000-000000000004', '2020-11-02', 45, 2020, now(), false), -- PL
+  ('b0923209-0000-4000-8000-000000000013', '50923209-0000-4000-8000-000000000002', '2020-12-07', 50, 2020, now(), false), -- PM
+  ('b0923209-0000-4000-8000-000000000014', '50923209-0000-4000-8000-000000000004', '2021-02-01', 5, 2021, now(), false);  -- PN
+
+INSERT INTO public.timesheet_line_approvals (approval_id, period_id, engagement_id, activity_id, status, approved_by, approved_at) VALUES
+  ('1a923209-0000-4000-8000-000000000021', 'b0923209-0000-4000-8000-000000000011', 'e0923209-0000-4000-8000-000000000001', 'ac923209-0000-4000-8000-000000000001', 'approved', '50923209-0000-4000-8000-000000000002', now()), -- PK/E1/A1
+  ('1a923209-0000-4000-8000-000000000022', 'b0923209-0000-4000-8000-000000000011', 'e0923209-0000-4000-8000-000000000001', 'ac923209-0000-4000-8000-000000000002', 'approved', '50923209-0000-4000-8000-000000000002', now()), -- PK/E1/A2
+  ('1a923209-0000-4000-8000-000000000023', 'b0923209-0000-4000-8000-000000000011', 'e0923209-0000-4000-8000-000000000002', 'ac923209-0000-4000-8000-000000000001', 'approved', '50923209-0000-4000-8000-000000000002', now()), -- PK/E2/A1
+  ('1a923209-0000-4000-8000-000000000024', 'b0923209-0000-4000-8000-000000000012', 'e0923209-0000-4000-8000-000000000001', 'ac923209-0000-4000-8000-000000000001', 'approved', '50923209-0000-4000-8000-000000000002', now()), -- PL/E1/A1
+  ('1a923209-0000-4000-8000-000000000025', 'b0923209-0000-4000-8000-000000000013', 'e0923209-0000-4000-8000-000000000002', 'ac923209-0000-4000-8000-000000000001', 'approved', '50923209-0000-4000-8000-000000000003', now()), -- PM/E2/A1
+  ('1a923209-0000-4000-8000-000000000026', 'b0923209-0000-4000-8000-000000000014', 'e0923209-0000-4000-8000-000000000001', 'ac923209-0000-4000-8000-000000000001', 'approved', '50923209-0000-4000-8000-000000000002', now()), -- PN/E1/A1
+  ('1a923209-0000-4000-8000-000000000027', 'b0923209-0000-4000-8000-000000000014', 'e0923209-0000-4000-8000-000000000001', 'ac923209-0000-4000-8000-000000000002', 'approved', '50923209-0000-4000-8000-000000000002', now()); -- PN/E1/A2
+
 -- ── Impersonation helper (temp; se va con la sesión) ──────────────────
 CREATE FUNCTION pg_temp.impersonate(p_sub text) RETURNS void
 LANGUAGE sql AS $$
@@ -560,6 +584,296 @@ BEGIN
   RAISE NOTICE 'PASS — check 20: revertir la semana directo cierra en cascada (executed) una solicitud SEMANA pendiente del mismo período';
 END $$;
 
+-- ── Reversión por fila: checks 21-31 ──────────────────────────────────
+-- Ejecuta p_sql (como el usuario impersonado) y exige que falle con exactamente p_expected.
+CREATE FUNCTION pg_temp.expect_err(p_check text, p_sql text, p_expected text) RETURNS void
+LANGUAGE plpgsql AS $$
+DECLARE
+  v_err text;
+BEGIN
+  BEGIN
+    EXECUTE p_sql;
+  EXCEPTION WHEN raise_exception THEN
+    v_err := SQLERRM;
+  END;
+  IF v_err IS DISTINCT FROM p_expected THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — %: se esperaba %, salió %', p_check, p_expected, COALESCE(v_err, 'sin error');
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  c_owner  constant text := 'a0923209-0000-4000-8000-000000000004';
+  c_mgr    constant text := 'a0923209-0000-4000-8000-000000000002';
+  c_admin  constant text := 'a0923209-0000-4000-8000-000000000001';
+  c_pk     constant text := 'b0923209-0000-4000-8000-000000000011';
+  c_e1     constant text := 'e0923209-0000-4000-8000-000000000001';
+  c_e2     constant text := 'e0923209-0000-4000-8000-000000000002';
+  c_a1     constant text := 'ac923209-0000-4000-8000-000000000001';
+  c_a2     constant text := 'ac923209-0000-4000-8000-000000000002';
+  v_l1     uuid; -- fila PK/E1/A1
+  v_l2     uuid; -- fila PK/E1/A2
+  v_e2req  uuid; -- encargo PK/E2 (gerente)
+  v_wk     uuid;
+  v_ln     uuid;
+  v_n1     uuid;
+  v_n2     uuid;
+  v_m      uuid;
+  v_status text;
+  v_rec    record;
+BEGIN
+  -- ── Check 21: coherencia de IDs por alcance ──
+  PERFORM pg_temp.impersonate(c_owner);
+  PERFORM pg_temp.expect_err('check 21a (fila sin actividad)',
+    format('SELECT public.request_timesheet_reversal(%L, ''line'', %L, ''m'', NULL)', c_pk, c_e1), 'REVERSAL_BAD_SCOPE');
+  PERFORM pg_temp.expect_err('check 21b (semana con actividad)',
+    format('SELECT public.request_timesheet_reversal(%L, ''week'', NULL, ''m'', %L)', c_pk, c_a1), 'REVERSAL_BAD_SCOPE');
+  PERFORM pg_temp.expect_err('check 21c (alcance nulo)',
+    format('SELECT public.request_timesheet_reversal(%L, NULL, %L, ''m'', %L)', c_pk, c_e1, c_a1), 'REVERSAL_BAD_SCOPE');
+  PERFORM pg_temp.impersonate(c_mgr);
+  PERFORM pg_temp.expect_err('check 21d (encargo con actividad)',
+    format('SELECT public.request_timesheet_reversal(%L, ''engagement'', %L, ''m'', %L)', c_pk, c_e1, c_a1), 'REVERSAL_BAD_SCOPE');
+  RAISE NOTICE 'PASS — check 21: IDs incoherentes con el alcance dan REVERSAL_BAD_SCOPE (activity_id sobrante no se ignora)';
+
+  -- ── Check 22: sólo el dueño pide una fila; el aprobador del encargo no (D8) ──
+  PERFORM pg_temp.expect_err('check 22',
+    format('SELECT public.request_timesheet_reversal(%L, ''line'', %L, ''m'', %L)', c_pk, c_e1, c_a1), 'REVERSAL_NOT_AUTHORIZED');
+  RAISE NOTICE 'PASS — check 22: el aprobador del encargo no puede pedir la reversión de una fila ajena';
+
+  -- ── Check 23: el dueño pide su fila; duplicado y fila no aprobada ──
+  PERFORM pg_temp.impersonate(c_owner);
+  SELECT public.request_timesheet_reversal(c_pk::uuid, 'line', c_e1::uuid, 'corrijo A1', c_a1::uuid) INTO v_l1;
+  SELECT scope, status INTO v_rec FROM public.timesheet_reversal_requests WHERE request_id = v_l1 AND activity_id = c_a1::uuid;
+  IF v_rec.scope IS DISTINCT FROM 'line' OR v_rec.status IS DISTINCT FROM 'pending' THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 23: la solicitud de fila no quedó line/pending con su actividad';
+  END IF;
+  PERFORM pg_temp.expect_err('check 23 (duplicado)',
+    format('SELECT public.request_timesheet_reversal(%L, ''line'', %L, ''otra vez'', %L)', c_pk, c_e1, c_a1), 'REVERSAL_ALREADY_REQUESTED');
+  PERFORM pg_temp.expect_err('check 23 (fila inexistente)',
+    format('SELECT public.request_timesheet_reversal(%L, ''line'', %L, ''m'', %L)', c_pk, c_e2, c_a2), 'REVERSAL_NOTHING_APPROVED');
+  PERFORM 1 FROM public.timesheet_line_approvals
+   WHERE approval_id = '1a923209-0000-4000-8000-000000000021' AND status = 'approved';
+  IF NOT FOUND THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 23: solicitar alteró la aprobación de la fila';
+  END IF;
+  PERFORM 1 FROM public.notifications
+   WHERE recipient_staff_id = '50923209-0000-4000-8000-000000000001' AND type_key = 'approval.reversal_requested'
+     AND entity_id = v_l1::text AND payload->>'scope' = 'line' AND payload->>'activity_id' = c_a1
+     AND payload->>'week_start_date' = '2020-10-05';
+  IF NOT FOUND THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 23: el admin no recibió reversal_requested de la fila con actividad y semana';
+  END IF;
+  RAISE NOTICE 'PASS — check 23: el dueño pide su fila (sin tocar la aprobación); duplicado y fila no aprobada se rechazan';
+
+  -- ── Check 24: exclusión entre alcances (D3) ──
+  -- Dos actividades del mismo encargo pueden coexistir.
+  SELECT public.request_timesheet_reversal(c_pk::uuid, 'line', c_e1::uuid, 'corrijo A2', c_a2::uuid) INTO v_l2;
+  -- Fila pendiente bloquea semana (dueño) y encargo E1 (gerente).
+  PERFORM pg_temp.expect_err('check 24a (semana con fila pendiente)',
+    format('SELECT public.request_timesheet_reversal(%L, ''week'', NULL, ''m'')', c_pk), 'REVERSAL_LINE_PENDING');
+  PERFORM pg_temp.impersonate(c_mgr);
+  PERFORM pg_temp.expect_err('check 24b (encargo con fila pendiente)',
+    format('SELECT public.request_timesheet_reversal(%L, ''engagement'', %L, ''m'')', c_pk, c_e1), 'REVERSAL_LINE_PENDING');
+  -- Otro encargo (E2) no está bloqueado; y su solicitud bloquea la fila de E2.
+  SELECT public.request_timesheet_reversal(c_pk::uuid, 'engagement', c_e2::uuid, 'gerente pide E2') INTO v_e2req;
+  PERFORM pg_temp.impersonate(c_owner);
+  PERFORM pg_temp.expect_err('check 24c (fila con encargo pendiente)',
+    format('SELECT public.request_timesheet_reversal(%L, ''line'', %L, ''m'', %L)', c_pk, c_e2, c_a1), 'REVERSAL_ENGAGEMENT_PENDING');
+  RAISE NOTICE 'PASS — check 24: fila bloquea semana y encargo (LINE_PENDING); encargo bloquea fila (ENGAGEMENT_PENDING); filas y encargos distintos conviven';
+
+  -- ── Check 25: reversión DIRECTA de encargo con una fila pendiente → bloqueada (D12) ──
+  PERFORM pg_temp.impersonate(c_admin);
+  PERFORM pg_temp.expect_err('check 25',
+    format('SELECT public.execute_timesheet_reversal(%L, ''engagement'', %L, ''directo'', NULL)', c_pk, c_e1), 'REVERSAL_LINE_PENDING');
+  PERFORM 1 FROM public.timesheet_line_approvals
+   WHERE period_id = c_pk::uuid AND engagement_id = c_e1::uuid AND status = 'approved'
+  HAVING count(*) = 2;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 25: la reversión directa bloqueada igual tocó las líneas de E1';
+  END IF;
+  RAISE NOTICE 'PASS — check 25: el admin no puede revertir directo un encargo con una fila pendiente (REVERSAL_LINE_PENDING)';
+
+  -- ── Check 26: ejecutar la fila A1 — sólo esa aprobación pasa a rejected ──
+  PERFORM public.execute_timesheet_reversal(NULL, NULL, NULL, 'revertida por el admin', v_l1);
+  SELECT status, review_notes, approved_by INTO v_rec FROM public.timesheet_line_approvals
+   WHERE approval_id = '1a923209-0000-4000-8000-000000000021';
+  IF v_rec.status <> 'rejected' OR v_rec.review_notes <> 'revertida por el admin'
+     OR v_rec.approved_by IS DISTINCT FROM '50923209-0000-4000-8000-000000000001'::uuid THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 26: la fila no quedó rejected con el motivo y el admin decisor (%, %, %)', v_rec.status, v_rec.review_notes, v_rec.approved_by;
+  END IF;
+  PERFORM 1 FROM public.timesheet_line_approvals
+   WHERE approval_id IN ('1a923209-0000-4000-8000-000000000022', '1a923209-0000-4000-8000-000000000023') AND status = 'approved'
+  HAVING count(*) = 2;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 26: ejecutar la fila tocó otra actividad del encargo u otro encargo';
+  END IF;
+  PERFORM 1 FROM public.timesheet_periods WHERE period_id = c_pk::uuid AND submitted_at IS NOT NULL;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 26: ejecutar la fila tocó submitted_at';
+  END IF;
+  SELECT status INTO v_status FROM public.timesheet_reversal_requests WHERE request_id = v_l1;
+  IF v_status <> 'executed' THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 26: la solicitud de A1 no quedó executed (%)', v_status;
+  END IF;
+  SELECT status INTO v_status FROM public.timesheet_reversal_requests WHERE request_id = v_l2;
+  IF v_status <> 'pending' THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 26: ejecutar A1 cerró la solicitud de A2 (%)', v_status;
+  END IF;
+  PERFORM 1 FROM public.notifications
+   WHERE recipient_staff_id = '50923209-0000-4000-8000-000000000004' AND type_key = 'approval.line_rejected'
+     AND entity_id = '1a923209-0000-4000-8000-000000000021' AND payload->>'notes' = 'revertida por el admin'
+     AND payload->>'reviewer' = 'Admin Rev';
+  IF NOT FOUND THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 26: el dueño no recibió approval.line_rejected con el motivo y el nombre del admin';
+  END IF;
+  PERFORM 1 FROM public.notifications
+   WHERE recipient_staff_id = '50923209-0000-4000-8000-000000000002' AND type_key = 'approval.reversal_executed'
+     AND entity_id = c_pk AND payload->>'scope' = 'line' AND payload->>'activity_id' = c_a1;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 26: el gerente del encargo no recibió reversal_executed de la fila';
+  END IF;
+  -- Reintentar la misma solicitud ya resuelta.
+  PERFORM pg_temp.expect_err('check 26 (segunda ejecución)',
+    format('SELECT public.execute_timesheet_reversal(NULL, NULL, NULL, ''otra'', %L)', v_l1), 'REVERSAL_NOT_PENDING');
+  RAISE NOTICE 'PASS — check 26: ejecutar una fila la deja rejected (motivo + admin), conserva las demás, el envío y la otra solicitud; avisos al dueño y al gerente';
+
+  -- ── Check 27: D11 — ejecutar una fila con la semana ya en borrador ──
+  PERFORM pg_temp.impersonate(c_owner);
+  SELECT public.request_timesheet_reversal('b0923209-0000-4000-8000-000000000014', 'line', c_e1::uuid, 'n1', c_a1::uuid) INTO v_n1;
+  SELECT public.request_timesheet_reversal('b0923209-0000-4000-8000-000000000014', 'line', c_e1::uuid, 'n2', c_a2::uuid) INTO v_n2;
+  PERFORM pg_temp.impersonate(c_admin);
+  PERFORM public.execute_timesheet_reversal(NULL, NULL, NULL, 'ejecuto n1', v_n1);
+  -- Simula el "Retirar envío" parcial del dueño (conserva las aprobaciones).
+  UPDATE public.timesheet_periods SET submitted_at = NULL WHERE period_id = 'b0923209-0000-4000-8000-000000000014';
+  PERFORM public.execute_timesheet_reversal(NULL, NULL, NULL, 'ejecuto n2 en borrador', v_n2);
+  PERFORM 1 FROM public.timesheet_line_approvals
+   WHERE approval_id = '1a923209-0000-4000-8000-000000000027' AND status = 'rejected';
+  IF NOT FOUND THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 27: la fila B no quedó rejected al ejecutarla con la semana en borrador';
+  END IF;
+  -- Pedir una fila sí exige la semana enviada.
+  UPDATE public.timesheet_line_approvals SET status = 'approved' WHERE approval_id = '1a923209-0000-4000-8000-000000000027';
+  PERFORM pg_temp.impersonate(c_owner);
+  PERFORM pg_temp.expect_err('check 27 (pedir en borrador)',
+    format('SELECT public.request_timesheet_reversal(%L, ''line'', %L, ''m'', %L)', 'b0923209-0000-4000-8000-000000000014', c_e1, c_a2), 'REVERSAL_NOT_SUBMITTED');
+  RAISE NOTICE 'PASS — check 27: D11 — el admin ejecuta una fila con la semana en borrador; pedirla sí exige la semana enviada';
+
+  -- ── Check 28: semana pendiente bloquea la fila; semana directa cierra las filas ──
+  SELECT public.request_timesheet_reversal('b0923209-0000-4000-8000-000000000012', 'week', NULL, 'semana PL') INTO v_wk;
+  PERFORM pg_temp.expect_err('check 28a (fila con semana pendiente)',
+    format('SELECT public.request_timesheet_reversal(%L, ''line'', %L, ''m'', %L)', 'b0923209-0000-4000-8000-000000000012', c_e1, c_a1), 'REVERSAL_WEEK_PENDING');
+  PERFORM pg_temp.impersonate(c_admin);
+  PERFORM public.reject_timesheet_reversal(v_wk, 'no corresponde');
+  PERFORM pg_temp.impersonate(c_owner);
+  SELECT public.request_timesheet_reversal('b0923209-0000-4000-8000-000000000012', 'line', c_e1::uuid, 'fila PL', c_a1::uuid) INTO v_ln;
+  PERFORM pg_temp.impersonate(c_admin);
+  PERFORM public.execute_timesheet_reversal('b0923209-0000-4000-8000-000000000012', 'week', NULL, 'semana PL directa', NULL);
+  SELECT status INTO v_status FROM public.timesheet_reversal_requests WHERE request_id = v_ln;
+  IF v_status <> 'executed' THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 28: la reversión directa de semana no cerró la fila pendiente como executed (%)', v_status;
+  END IF;
+  PERFORM 1 FROM public.notifications
+   WHERE recipient_staff_id = '50923209-0000-4000-8000-000000000004' AND type_key = 'approval.reversal_rejected'
+     AND entity_id = v_wk::text AND payload->>'week_start_date' = '2020-11-02';
+  IF NOT FOUND THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 28: el rechazo no llevó la semana en el payload';
+  END IF;
+  RAISE NOTICE 'PASS — check 28: semana pendiente bloquea la fila (WEEK_PENDING); la semana directa cierra la fila como executed; el rechazo lleva la semana';
+
+  -- ── Check 29: un dueño con rol de gerente recibe approval.line_rejected (concesión nueva) ──
+  PERFORM pg_temp.impersonate(c_mgr);
+  SELECT public.request_timesheet_reversal('b0923209-0000-4000-8000-000000000013', 'line', c_e2::uuid, 'mi fila', c_a1::uuid) INTO v_m;
+  PERFORM pg_temp.impersonate(c_admin);
+  PERFORM public.execute_timesheet_reversal(NULL, NULL, NULL, 'revierto la del gerente', v_m);
+  PERFORM 1 FROM public.notifications
+   WHERE recipient_staff_id = '50923209-0000-4000-8000-000000000002' AND type_key = 'approval.line_rejected'
+     AND entity_id = '1a923209-0000-4000-8000-000000000025';
+  IF NOT FOUND THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 29: un dueño con rol manager no recibió approval.line_rejected (¿falta la concesión?)';
+  END IF;
+  RAISE NOTICE 'PASS — check 29: approval.line_rejected llega a un dueño con rol manager';
+
+  -- ── Check 30: firmas — las nuevas existen, las viejas no, anon no ejecuta ──
+  IF to_regprocedure('public.request_timesheet_reversal(uuid,text,uuid,text)') IS NOT NULL
+     OR to_regprocedure('public.execute_timesheet_reversal(uuid,text,uuid,text,uuid)') IS NOT NULL THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 30: sobrevive una firma vieja (sobrecarga ambigua)';
+  END IF;
+  IF has_function_privilege('anon', 'public.request_timesheet_reversal(uuid,text,uuid,text,uuid)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.execute_timesheet_reversal(uuid,text,uuid,text,uuid,uuid)', 'EXECUTE')
+     OR NOT has_function_privilege('authenticated', 'public.request_timesheet_reversal(uuid,text,uuid,text,uuid)', 'EXECUTE') THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 30: permisos de ejecución incorrectos en las firmas nuevas';
+  END IF;
+  RAISE NOTICE 'PASS — check 30: sólo existen las firmas nuevas; anon no las ejecuta y authenticated sí';
+END $$;
+
+-- ── Check 32: flujo completo de corrección con submit_timesheet_safe real ──
+--   PR  dueño S_OWNER, 16 h: lunes E1/A1 (8 h) y martes E2/A1 (8 h), ambas aprobadas.
+--   Ejecutar la fila E1/A1 → retirar → reenviar SIN modificar (sigue rejected) → modificar →
+--   reenviar (vuelve a pending) → aprobar. E2/A1 conserva su aprobación todo el tiempo.
+INSERT INTO public.global_settings (setting_key, setting_value) VALUES ('WEEKLY_MIN', '16'), ('WEEKLY_MAX', '16')
+ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value;
+
+INSERT INTO public.timesheet_periods (period_id, staff_id, week_start_date, week_number, year, submitted_at, is_period_locked) VALUES
+  ('b0923209-0000-4000-8000-000000000015', '50923209-0000-4000-8000-000000000004', '2021-03-01', 9, 2021, now(), false); -- PR
+
+INSERT INTO public.time_entries (time_id, staff_id, engagement_id, activity_id, date_worked, hours_logged, period_id, is_forecast) VALUES
+  ('7e923209-0000-4000-8000-000000000001', '50923209-0000-4000-8000-000000000004', 'e0923209-0000-4000-8000-000000000001', 'ac923209-0000-4000-8000-000000000001', '2021-03-01', 8, 'b0923209-0000-4000-8000-000000000015', false),
+  ('7e923209-0000-4000-8000-000000000002', '50923209-0000-4000-8000-000000000004', 'e0923209-0000-4000-8000-000000000002', 'ac923209-0000-4000-8000-000000000001', '2021-03-02', 8, 'b0923209-0000-4000-8000-000000000015', false);
+
+INSERT INTO public.timesheet_line_approvals (approval_id, period_id, engagement_id, activity_id, status, approved_by, approved_at) VALUES
+  ('1a923209-0000-4000-8000-000000000031', 'b0923209-0000-4000-8000-000000000015', 'e0923209-0000-4000-8000-000000000001', 'ac923209-0000-4000-8000-000000000001', 'approved', '50923209-0000-4000-8000-000000000002', now()),
+  ('1a923209-0000-4000-8000-000000000032', 'b0923209-0000-4000-8000-000000000015', 'e0923209-0000-4000-8000-000000000002', 'ac923209-0000-4000-8000-000000000001', 'approved', '50923209-0000-4000-8000-000000000002', now());
+
+DO $$
+DECLARE
+  c_pr  constant uuid := 'b0923209-0000-4000-8000-000000000015';
+  c_own constant uuid := '50923209-0000-4000-8000-000000000004';
+  c_e   constant uuid[] := ARRAY['e0923209-0000-4000-8000-000000000001', 'e0923209-0000-4000-8000-000000000002']::uuid[];
+  c_a   constant uuid[] := ARRAY['ac923209-0000-4000-8000-000000000001', 'ac923209-0000-4000-8000-000000000001']::uuid[];
+  v_req uuid;
+  v_st  text;
+BEGIN
+  PERFORM pg_temp.impersonate('a0923209-0000-4000-8000-000000000004');
+  SELECT public.request_timesheet_reversal(c_pr, 'line', c_e[1], 'me equivoqué de día', c_a[1]) INTO v_req;
+  PERFORM pg_temp.impersonate('a0923209-0000-4000-8000-000000000001');
+  PERFORM public.execute_timesheet_reversal(NULL, NULL, NULL, 'corrige el día', v_req);
+
+  -- now() es constante en la transacción: el rechazo y la edición posterior quedarían con el mismo
+  -- updated_at y submit_timesheet_safe exige que la edición sea POSTERIOR. Se fija la cronología
+  -- sin disparar los triggers de updated_at: horas cargadas hace 2 h, rechazo hace 1 h.
+  PERFORM set_config('session_replication_role', 'replica', true);
+  UPDATE public.time_entries SET updated_at = now() - interval '2 hours' WHERE period_id = c_pr;
+  UPDATE public.timesheet_line_approvals SET updated_at = now() - interval '1 hour'
+   WHERE approval_id = '1a923209-0000-4000-8000-000000000031';
+  PERFORM set_config('session_replication_role', 'origin', true);
+
+  -- "Retirar envío" del dueño (semana parcial: conserva las aprobaciones).
+  UPDATE public.timesheet_periods SET submitted_at = NULL WHERE period_id = c_pr;
+
+  -- Reenviar SIN modificar: la fila sigue rechazada.
+  PERFORM pg_temp.impersonate('a0923209-0000-4000-8000-000000000004');
+  PERFORM public.submit_timesheet_safe(c_pr, c_own, c_e, c_a, false);
+  SELECT status INTO v_st FROM public.timesheet_line_approvals WHERE approval_id = '1a923209-0000-4000-8000-000000000031';
+  IF v_st <> 'rejected' THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 32: reenviar sin modificar no conservó el rechazo (%)', v_st;
+  END IF;
+
+  -- Modificar las horas de la fila y reenviar: vuelve a pending; la otra sigue aprobada.
+  UPDATE public.timesheet_periods SET submitted_at = NULL WHERE period_id = c_pr;
+  UPDATE public.time_entries SET date_worked = '2021-03-03'
+   WHERE time_id = '7e923209-0000-4000-8000-000000000001';
+  PERFORM public.submit_timesheet_safe(c_pr, c_own, c_e, c_a, false);
+  SELECT status INTO v_st FROM public.timesheet_line_approvals WHERE approval_id = '1a923209-0000-4000-8000-000000000031';
+  IF v_st <> 'pending' THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 32: reenviar con la fila modificada no la devolvió a pending (%)', v_st;
+  END IF;
+  SELECT status INTO v_st FROM public.timesheet_line_approvals WHERE approval_id = '1a923209-0000-4000-8000-000000000032';
+  IF v_st <> 'approved' THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 32: la otra fila perdió su aprobación en el flujo (%)', v_st;
+  END IF;
+  RAISE NOTICE 'PASS — check 32: flujo completo -- ejecutar, reenviar sin cambios (sigue rejected), modificar y reenviar (pending); la otra fila conserva su aprobación';
+END $$;
+
 -- ── Check 10: RLS -- el solicitante ve su fila, el admin ve todas, un tercero ninguna ──
 -- Único paso que necesita el rol `authenticated` de verdad: RLS se salta para el owner.
 SET LOCAL ROLE authenticated;
@@ -596,6 +910,16 @@ BEGIN
     RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 10: un tercero sin relación ve % filas (fuga de RLS)', n;
   END IF;
   RAISE NOTICE 'PASS — check 10: RLS -- el solicitante ve su fila, el admin ve todas, un tercero no ve ninguna';
+
+  -- Check 31: el aprobador del encargo ve las solicitudes de FILA de otra persona en su encargo
+  -- (para deshabilitar su "Solicitar reversión" con la causa, D3).
+  PERFORM pg_temp.impersonate('a0923209-0000-4000-8000-000000000002');
+  SELECT count(*) INTO n FROM public.timesheet_reversal_requests
+   WHERE scope = 'line' AND requested_by = '50923209-0000-4000-8000-000000000004';
+  IF n < 1 THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 31: el aprobador del encargo no ve las solicitudes de fila de su encargo (n=%)', n;
+  END IF;
+  RAISE NOTICE 'PASS — check 31: RLS -- el aprobador del encargo ve las solicitudes de fila de su encargo';
   RAISE NOTICE '0923-209 REVERSAL: ALL CHECKS PASSED (rolled back)';
 END $$;
 

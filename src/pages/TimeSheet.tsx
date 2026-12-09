@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback, useRef } from "react";
+import { useState, useMemo, useCallback, useRef, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -8,7 +8,8 @@ import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Loader2, AlertCircle, Lock, Save, RotateCcw, Check, AlertTriangle, Copy, ArrowLeft, Trash2, Info } from "lucide-react";
 import { WeekNavigator } from "@/components/timesheet/WeekNavigator";
-import { TimesheetGrid, type TimesheetSaveStatus } from "@/components/timesheet/TimesheetGrid";
+import { TimesheetGrid, type TimesheetSaveStatus, type LineReversalState } from "@/components/timesheet/TimesheetGrid";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { usePageLeaveLock } from "@/hooks/usePageLeaveLock";
 import { LeavePageDialog } from "@/components/ui/leave-page-dialog";
 import { useHolidaysForWeek, useHolidayEngagementId } from "@/hooks/useHolidays";
@@ -20,7 +21,7 @@ import { useAuthorization } from "@/hooks/useAuthorization";
 import { useAuth } from "@/hooks/useAuth";
 import { usePeriodLineApprovals } from "@/hooks/useTimesheetApprovals";
 import { useSubmitTimesheet, useUnsubmitTimesheet, useCopyPreviousWeek, useCopyToCurrentWeek } from "@/hooks/useTimesheetMutations";
-import { useRequestTimesheetReversal, usePendingWeekReversal } from "@/hooks/useTimesheetReversals";
+import { useRequestTimesheetReversal, usePendingPeriodReversals } from "@/hooks/useTimesheetReversals";
 import { TimesheetReversalDialog } from "@/components/timesheet/TimesheetReversalDialog";
 import { isTimesheetError } from "@/lib/timesheetErrors";
 import { useStaffAssignmentSegments } from "@/hooks/scheduler/useStaffAssignmentSegments";
@@ -157,6 +158,13 @@ const TimeSheet = () => {
   const [showCopyBlockedDialog, setShowCopyBlockedDialog] = useState(false);
   const [showDeleteAllDialog, setShowDeleteAllDialog] = useState(false);
   const [showReversalDialog, setShowReversalDialog] = useState(false);
+  // Reversión por fila: el destino se captura al abrir el diálogo (plan §5.2), así un refetch o un
+  // cambio de semana no lo cambian por debajo.
+  const [lineReversalTarget, setLineReversalTarget] = useState<{
+    periodId: string;
+    engagementId: string;
+    activityId: string;
+  } | null>(null);
   const [isDeletingAll, setIsDeletingAll] = useState(false);
   const [lastSavedAt, setLastSavedAt] = useState<Date | null>(null);
   
@@ -304,12 +312,37 @@ const TimeSheet = () => {
   const submitTimesheet = useSubmitTimesheet();
   const unsubmitTimesheet = useUnsubmitTimesheet();
   const requestReversal = useRequestTimesheetReversal();
-  // `isLoading` (no `isError`): mientras se averigua si ya hay una solicitud abierta el botón queda
-  // deshabilitado (review iteración 13, hallazgo #1); si la consulta falla NO se bloquea -- el
-  // servidor sigue siendo la barrera (REVERSAL_ALREADY_REQUESTED) y un error del hook no debe
-  // impedir solicitar.
-  const { data: hasPendingWeekReversal = false, isLoading: isCheckingPendingReversal } =
-    usePendingWeekReversal(period?.period_id);
+  // Solicitudes pendientes del período, de los tres alcances (plan reversión por fila §5.1).
+  // `isLoading`: mientras se averigua, el botón de semana y la opción de fila quedan deshabilitados
+  // (review iteración 13, hallazgo #1). Si la consulta falla, el botón de semana NO se bloquea -- el
+  // servidor sigue siendo la barrera (REVERSAL_ALREADY_REQUESTED) --; la opción de fila sí, con un
+  // aviso para reintentar (un error no se interpreta como "sin pendientes").
+  const {
+    data: pendingReversals,
+    isLoading: isCheckingPendingReversal,
+    isError: isPendingReversalsError,
+    refetch: refetchPendingReversals,
+  } = usePendingPeriodReversals(period?.period_id);
+  const pendingByScope = useMemo(() => {
+    const list = pendingReversals ?? [];
+    const lines = list.filter((r) => r.scope === "line");
+    return {
+      week: list.some((r) => r.scope === "week"),
+      engagements: new Set(
+        list.filter((r) => r.scope === "engagement").map((r) => r.engagement_id as string),
+      ),
+      lines,
+      lineKeys: new Set(lines.map((r) => `${r.engagement_id}:${r.activity_id}`)),
+    };
+  }, [pendingReversals]);
+  const hasPendingWeekReversal = pendingByScope.week;
+  const pendingLineCount = pendingByScope.lines.length;
+
+  // Al cambiar de semana con el diálogo de fila abierto, se cierra (plan §5.2).
+  const currentPeriodId = period?.period_id;
+  useEffect(() => {
+    setLineReversalTarget((target) => (target && target.periodId !== currentPeriodId ? null : target));
+  }, [currentPeriodId]);
   const copyPreviousWeek = useCopyPreviousWeek();
   const copyToCurrentWeek = useCopyToCurrentWeek();
   const queryClient = useQueryClient();
@@ -471,8 +504,60 @@ const TimeSheet = () => {
     && !canUnsubmit;
   // Con una solicitud SEMANA abierta el botón se reemplaza por un aviso (review iteración 12,
   // hallazgo #1): la RPC respondería REVERSAL_ALREADY_REQUESTED.
-  const canRequestReversal = canOfferReversal && !hasPendingWeekReversal;
+  // Con una solicitud de FILA pendiente (D3) el botón se sigue viendo, deshabilitado y con la causa:
+  // "se ofrece" (`canOfferReversal`) no es lo mismo que "se puede usar" (`canRequestReversal`).
   const showReversalPending = canOfferReversal && hasPendingWeekReversal;
+  const isWeekReversalBlockedByLines = canOfferReversal && !hasPendingWeekReversal && pendingLineCount > 0;
+  const canRequestReversal = canOfferReversal && !hasPendingWeekReversal && pendingLineCount === 0;
+
+  // Reversión por fila (D8: sólo el dueño; esta pantalla es siempre la hoja propia). La opción no
+  // depende de que toda la semana esté aprobada. Orden de las causas: docs/plan-reversion-por-fila-
+  // consolidado.md §5.7.
+  const getLineReversalState = useCallback(
+    (engagementId: string, activityId: string): LineReversalState => {
+      if (period?.is_period_locked) {
+        return { status: "unavailable", reason: t("timesheet.lineReversal.periodLocked") };
+      }
+      if (!isWithinEditableWindow) {
+        return {
+          status: "unavailable",
+          reason: t("timesheet.lineReversal.outOfWindow", { days: policies?.employeeRetroDays ?? 30 }),
+        };
+      }
+      if (pendingByScope.lineKeys.has(`${engagementId}:${activityId}`)) {
+        return { status: "requested", reason: t("timesheet.lineReversal.alreadyRequested") };
+      }
+      if (!isSubmitted) return { status: "blocked", reason: t("timesheet.lineReversal.notSubmitted") };
+      if (isCheckingPendingReversal) return { status: "blocked", reason: t("timesheet.lineReversal.checking") };
+      if (isPendingReversalsError) return { status: "blocked", reason: t("timesheet.lineReversal.checkFailed") };
+      if (pendingByScope.week) return { status: "blocked", reason: t("timesheet.lineReversal.weekPending") };
+      if (pendingByScope.engagements.has(engagementId)) {
+        return { status: "blocked", reason: t("timesheet.lineReversal.engagementPending") };
+      }
+      return { status: "available" };
+    },
+    [
+      period?.is_period_locked,
+      isWithinEditableWindow,
+      policies?.employeeRetroDays,
+      pendingByScope,
+      isSubmitted,
+      isCheckingPendingReversal,
+      isPendingReversalsError,
+      t,
+    ],
+  );
+
+  // "ENCARGO · ACTIVIDAD" para el diálogo y el aviso de pendientes.
+  const lineLabel = useCallback(
+    (engagementId: string | null, activityId: string | null) => {
+      const eng = engagements.find((e) => e.engagement_id === engagementId);
+      const act = activities.find((a) => a.activity_id === activityId);
+      const engText = eng ? eng.engagement_code || eng.engagement_name : t("approval.reversalScope.engagement");
+      return act ? `${engText} · ${act.activity_code}` : engText;
+    },
+    [engagements, activities, t],
+  );
 
   const canSaveDraft = !isBeforeHireDate
     && !isAfterTerminationDate
@@ -561,6 +646,28 @@ const TimeSheet = () => {
     requestReversal.mutate(
       { periodId: period.period_id, scope: "week", engagementId: null, reason },
       { onSuccess: () => setShowReversalDialog(false) }
+    );
+  };
+
+  // Reversión de UNA fila aprobada (docs/plan-reversion-por-fila-consolidado.md).
+  const handleOpenLineReversal = (engagementId: string, activityId: string) => {
+    if (!period?.period_id) return;
+    if (getLineReversalState(engagementId, activityId).status !== "available") return;
+    setLineReversalTarget({ periodId: period.period_id, engagementId, activityId });
+  };
+
+  const handleRequestLineReversal = (reason: string) => {
+    const target = lineReversalTarget;
+    if (!target) return;
+    requestReversal.mutate(
+      {
+        periodId: target.periodId,
+        scope: "line",
+        engagementId: target.engagementId,
+        activityId: target.activityId,
+        reason,
+      },
+      { onSuccess: () => setLineReversalTarget(null) }
     );
   };
 
@@ -734,6 +841,33 @@ const TimeSheet = () => {
                   : hasRejectedLines
                     ? t("timesheet.hasRejections")
                     : t("timesheet.pendingApproval")}
+              {/* Reversión por fila (D13): los pasos para corregir una fila rechazada o revertida. */}
+              {!period?.import_batch && !period?.is_period_locked && !isFullyApproved && hasRejectedLines && (
+                <span className="block mt-1">{t("timesheet.lineReversal.rejectedSteps")}</span>
+              )}
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {/* Reversión por fila (D13): solicitudes de fila pendientes de esta semana. También explica
+            por qué el botón de semana está deshabilitado. */}
+        {pendingLineCount > 0 && (
+          <Alert className="border-info/50 bg-info/10 [&>svg]:text-info" data-testid="line-reversal-pending-banner">
+            <Info className="h-4 w-4" />
+            <AlertDescription>
+              {/* Solo el número: las filas ya llevan su badge en la grilla y la lista crecería. */}
+              {t("timesheet.lineReversal.pendingBanner", { count: pendingLineCount })}
+            </AlertDescription>
+          </Alert>
+        )}
+        {isPendingReversalsError && hasAnyApprovedLine && (
+          <Alert className="border-warning/50 bg-warning/10 [&>svg]:text-warning">
+            <AlertTriangle className="h-4 w-4" />
+            <AlertDescription className="flex flex-wrap items-center gap-2">
+              <span>{t("timesheet.lineReversal.checkFailedBanner")}</span>
+              <Button variant="outline" size="sm" onClick={() => refetchPendingReversals()}>
+                {t("common.retry")}
+              </Button>
             </AlertDescription>
           </Alert>
         )}
@@ -840,8 +974,8 @@ const TimeSheet = () => {
         {/* Fase 6: assignment advisory banner — informational only, never gates Submit.
             Sin gate isEditable a propósito: visible también en semanas submitted/locked. */}
         {unauthorizedCount > 0 && (
-          <Alert>
-            <AlertTriangle className="h-4 w-4 text-warning" />
+          <Alert className="border-warning/50 bg-warning/10 [&>svg]:text-warning">
+            <AlertTriangle className="h-4 w-4" />
             <AlertDescription>
               {t("timesheet.assignmentAdvisory.banner", { count: unauthorizedCount })}
             </AlertDescription>
@@ -888,6 +1022,8 @@ const TimeSheet = () => {
           isFullyApproved={isFullyApproved}
           assignmentWindows={assignmentSegments.data ?? undefined}
           assignedEngagementIds={assignedEngagementIds}
+          getLineReversalState={getLineReversalState}
+          onRequestLineReversal={handleOpenLineReversal}
         />
 
         {/* Actions */}
@@ -991,6 +1127,29 @@ const TimeSheet = () => {
                 <RotateCcw className="h-4 w-4 mr-2" />
                 {t("timesheet.reversalPending")}
               </Button>
+            )}
+            {/* D3: con una fila pendiente el botón de semana se ve deshabilitado, con la causa en un
+                tooltip (span para que el hover funcione) y aria-describedby. En móvil la causa ya está
+                en el aviso de solicitudes de fila pendientes sobre la grilla. */}
+            {isWeekReversalBlockedByLines && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span tabIndex={0} className="inline-flex" data-testid="week-reversal-blocked">
+                    <Button variant="outline" disabled aria-describedby="week-reversal-blocked-reason">
+                      <RotateCcw className="h-4 w-4 mr-2" />
+                      {t("timesheet.requestReversal")}
+                    </Button>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent>
+                  <p className="max-w-xs">{t("timesheet.lineReversal.weekBlocked", { count: pendingLineCount })}</p>
+                </TooltipContent>
+              </Tooltip>
+            )}
+            {isWeekReversalBlockedByLines && (
+              <span id="week-reversal-blocked-reason" className="sr-only">
+                {t("timesheet.lineReversal.weekBlocked", { count: pendingLineCount })}
+              </span>
             )}
             {canRequestReversal && (
               <Button
@@ -1097,6 +1256,23 @@ const TimeSheet = () => {
         onOpenChange={setShowReversalDialog}
         onConfirm={handleRequestReversal}
         isPending={requestReversal.isPending}
+      />
+
+      <TimesheetReversalDialog
+        open={!!lineReversalTarget && lineReversalTarget.periodId === period?.period_id}
+        onOpenChange={(open) => {
+          if (!open) setLineReversalTarget(null);
+        }}
+        onConfirm={handleRequestLineReversal}
+        isPending={requestReversal.isPending}
+        title={t("timesheet.lineReversal.dialogTitle")}
+        description={
+          lineReversalTarget
+            ? t("timesheet.lineReversal.dialogDescription", {
+                row: lineLabel(lineReversalTarget.engagementId, lineReversalTarget.activityId),
+              })
+            : undefined
+        }
       />
     </AppLayout>
   );
