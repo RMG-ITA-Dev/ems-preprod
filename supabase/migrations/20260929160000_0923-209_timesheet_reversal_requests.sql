@@ -16,6 +16,17 @@
 -- para el alcance SEMANA (UPDATE submitted_at + DELETE de las líneas approved), sin la
 -- ventana ni el chequeo de dueño.
 --
+-- FEAT reversión por fila (docs/plan-reversion-por-fila-consolidado.md, 2026-12-09): tercer
+-- alcance `line` = UNA aprobación (period, engagement, activity). Sólo el DUEÑO del período lo
+-- solicita; sólo el admin lo ejecuta, y al ejecutarlo la aprobación pasa a `rejected` (no a
+-- pending) para reutilizar el flujo de corrección de líneas rechazadas (Retirar envío → corregir
+-- → reenviar). Exclusión temporal entre alcances (D3/D12), cada una con su código:
+--   fila   ← semana pendiente (REVERSAL_WEEK_PENDING) / encargo pendiente (REVERSAL_ENGAGEMENT_PENDING)
+--   semana ← fila pendiente (REVERSAL_LINE_PENDING)
+--   encargo (pedido o directo) ← fila pendiente del mismo encargo (REVERSAL_LINE_PENDING)
+-- La convivencia semana–encargo previa NO cambia. Ejecutar una fila NO exige `submitted_at`
+-- (D11): tras un "Retirar envío" parcial, otra fila pendiente sigue siendo ejecutable.
+--
 -- Los 3 `type_key` de notificación viven en `approval.*` (no `timesheet.*`): el módulo
 -- `timesheet_approval` del catálogo usa ese prefijo (approval.line_approved,
 -- approval.revision_requested). El seed generado (02) termina con `delete ... not in (...)`
@@ -31,6 +42,8 @@ CREATE TABLE public.timesheet_reversal_requests (
   period_id        uuid NOT NULL REFERENCES public.timesheet_periods(period_id) ON DELETE CASCADE,
   scope            text NOT NULL,
   engagement_id    uuid REFERENCES public.engagements(engagement_id),
+  -- Sólo alcance `line`: la actividad de la aprobación (period, engagement, activity) objetivo.
+  activity_id      uuid REFERENCES public.activity_codes(activity_id),
   requested_by     uuid NOT NULL REFERENCES public.staff(staff_id),
   requested_at     timestamptz NOT NULL DEFAULT now(),
   reason           text NOT NULL,
@@ -45,12 +58,13 @@ CREATE TABLE public.timesheet_reversal_requests (
   created_at       timestamptz NOT NULL DEFAULT now(),
   updated_at       timestamptz NOT NULL DEFAULT now(),
 
-  CONSTRAINT trr_scope_check  CHECK (scope  IN ('engagement','week')),
+  CONSTRAINT trr_scope_check  CHECK (scope  IN ('engagement','week','line')),
   CONSTRAINT trr_status_check CHECK (status IN ('pending','executed','rejected')),
-  -- El encargo es obligatorio en alcance ENCARGO y prohibido en SEMANA.
+  -- SEMANA: sin encargo ni actividad. ENCARGO: encargo sin actividad. FILA: ambos.
   CONSTRAINT trr_scope_engagement_coherence CHECK (
-    (scope = 'engagement' AND engagement_id IS NOT NULL)
-    OR (scope = 'week' AND engagement_id IS NULL)),
+    (scope = 'engagement' AND engagement_id IS NOT NULL AND activity_id IS NULL)
+    OR (scope = 'week' AND engagement_id IS NULL AND activity_id IS NULL)
+    OR (scope = 'line' AND engagement_id IS NOT NULL AND activity_id IS NOT NULL)),
   CONSTRAINT trr_reason_not_empty CHECK (btrim(reason) <> ''),
   -- rechazo_de_solicitud: razón obligatoria también al rechazar.
   CONSTRAINT trr_reject_needs_notes CHECK (
@@ -65,6 +79,9 @@ CREATE UNIQUE INDEX uq_trr_open_week ON public.timesheet_reversal_requests (peri
 CREATE UNIQUE INDEX uq_trr_open_engagement
   ON public.timesheet_reversal_requests (period_id, engagement_id)
   WHERE status = 'pending' AND scope = 'engagement';
+CREATE UNIQUE INDEX uq_trr_open_line
+  ON public.timesheet_reversal_requests (period_id, engagement_id, activity_id)
+  WHERE status = 'pending' AND scope = 'line';
 
 CREATE INDEX idx_trr_queue     ON public.timesheet_reversal_requests (status, requested_at DESC);
 CREATE INDEX idx_trr_requester ON public.timesheet_reversal_requests (requested_by, requested_at DESC);
@@ -92,7 +109,9 @@ CREATE POLICY trr_select_visible ON public.timesheet_reversal_requests
     OR EXISTS (SELECT 1 FROM public.timesheet_periods tp
                 WHERE tp.period_id = timesheet_reversal_requests.period_id
                   AND tp.staff_id = public.get_my_staff_id())
-    OR (scope = 'engagement'
+    -- `line` también: el aprobador necesita ver las filas pendientes de su encargo para que
+    -- "Solicitar reversión" del encargo se muestre bloqueado con su causa (D3).
+    OR (scope IN ('engagement', 'line')
         AND public.can_approve_timesheet_line(auth.uid(), period_id, engagement_id)));
 
 -- El bootstrap de la plataforma fija `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON
@@ -127,7 +146,8 @@ CREATE FUNCTION public.request_timesheet_reversal(
   p_period_id     uuid,
   p_scope         text,
   p_engagement_id uuid,
-  p_reason        text
+  p_reason        text,
+  p_activity_id   uuid DEFAULT NULL
 ) RETURNS uuid
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'public'
@@ -146,13 +166,17 @@ BEGIN
     RAISE EXCEPTION 'REVERSAL_NOT_AUTHORIZED';
   END IF;
 
-  IF p_scope NOT IN ('engagement', 'week') THEN
+  -- Coherencia completa de IDs por alcance: un activity_id sobrante no se ignora.
+  IF p_scope IS NULL OR p_scope NOT IN ('engagement', 'week', 'line') THEN
     RAISE EXCEPTION 'REVERSAL_BAD_SCOPE';
   END IF;
-  IF p_scope = 'engagement' AND p_engagement_id IS NULL THEN
+  IF p_scope = 'engagement' AND (p_engagement_id IS NULL OR p_activity_id IS NOT NULL) THEN
     RAISE EXCEPTION 'REVERSAL_BAD_SCOPE';
   END IF;
-  IF p_scope = 'week' AND p_engagement_id IS NOT NULL THEN
+  IF p_scope = 'week' AND (p_engagement_id IS NOT NULL OR p_activity_id IS NOT NULL) THEN
+    RAISE EXCEPTION 'REVERSAL_BAD_SCOPE';
+  END IF;
+  IF p_scope = 'line' AND (p_engagement_id IS NULL OR p_activity_id IS NULL) THEN
     RAISE EXCEPTION 'REVERSAL_BAD_SCOPE';
   END IF;
 
@@ -190,7 +214,13 @@ BEGIN
     IF NOT v_all_approved THEN
       RAISE EXCEPTION 'REVERSAL_NOT_FULLY_APPROVED';
     END IF;
-  ELSE
+
+    -- D3: una fila pendiente del período bloquea la semana hasta que el admin la resuelva.
+    IF EXISTS (SELECT 1 FROM public.timesheet_reversal_requests
+                WHERE period_id = p_period_id AND scope = 'line' AND status = 'pending') THEN
+      RAISE EXCEPTION 'REVERSAL_LINE_PENDING';
+    END IF;
+  ELSIF p_scope = 'engagement' THEN
     -- Alcance ENCARGO: sólo quien puede aprobar esas líneas puede solicitar su reversión.
     IF NOT public.can_approve_timesheet_line(auth.uid(), p_period_id, p_engagement_id) THEN
       RAISE EXCEPTION 'REVERSAL_NOT_AUTHORIZED';
@@ -204,12 +234,42 @@ BEGIN
     IF NOT v_has_approved THEN
       RAISE EXCEPTION 'REVERSAL_NOTHING_APPROVED';
     END IF;
+
+    -- D3: una fila pendiente de este encargo en este período bloquea el encargo.
+    IF EXISTS (SELECT 1 FROM public.timesheet_reversal_requests
+                WHERE period_id = p_period_id AND engagement_id = p_engagement_id
+                  AND scope = 'line' AND status = 'pending') THEN
+      RAISE EXCEPTION 'REVERSAL_LINE_PENDING';
+    END IF;
+  ELSE
+    -- Alcance FILA: sólo el dueño del período (D8); ser aprobador o miembro del encargo no basta.
+    IF v_period.staff_id IS DISTINCT FROM v_staff_id THEN
+      RAISE EXCEPTION 'REVERSAL_NOT_AUTHORIZED';
+    END IF;
+
+    PERFORM 1 FROM public.timesheet_line_approvals
+     WHERE period_id = p_period_id AND engagement_id = p_engagement_id
+       AND activity_id = p_activity_id AND status = 'approved';
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'REVERSAL_NOTHING_APPROVED';
+    END IF;
+
+    -- D3: cada bloqueo con su código, para que el mensaje diga qué proceso falta terminar.
+    IF EXISTS (SELECT 1 FROM public.timesheet_reversal_requests
+                WHERE period_id = p_period_id AND scope = 'week' AND status = 'pending') THEN
+      RAISE EXCEPTION 'REVERSAL_WEEK_PENDING';
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.timesheet_reversal_requests
+                WHERE period_id = p_period_id AND engagement_id = p_engagement_id
+                  AND scope = 'engagement' AND status = 'pending') THEN
+      RAISE EXCEPTION 'REVERSAL_ENGAGEMENT_PENDING';
+    END IF;
   END IF;
 
   BEGIN
     INSERT INTO public.timesheet_reversal_requests
-      (period_id, scope, engagement_id, requested_by, reason)
-    VALUES (p_period_id, p_scope, p_engagement_id, v_staff_id, v_reason)
+      (period_id, scope, engagement_id, activity_id, requested_by, reason)
+    VALUES (p_period_id, p_scope, p_engagement_id, p_activity_id, v_staff_id, v_reason)
     RETURNING request_id INTO v_request_id;
   EXCEPTION WHEN unique_violation THEN
     RAISE EXCEPTION 'REVERSAL_ALREADY_REQUESTED';
@@ -218,7 +278,9 @@ BEGIN
   FOR v_admin IN SELECT staff_id FROM public.notif_staff_by_roles(ARRAY['admin'])
   LOOP
     PERFORM public.notify_staff('approval.reversal_requested', v_admin, v_request_id::text,
-      jsonb_build_object('reason', v_reason, 'scope', p_scope, 'period_id', p_period_id));
+      jsonb_build_object('reason', v_reason, 'scope', p_scope, 'period_id', p_period_id,
+                         'week_start_date', v_period.week_start_date,
+                         'engagement_id', p_engagement_id, 'activity_id', p_activity_id));
   END LOOP;
 
   RETURN v_request_id;
@@ -230,7 +292,8 @@ CREATE FUNCTION public.execute_timesheet_reversal(
   p_scope         text,
   p_engagement_id uuid DEFAULT NULL,
   p_reason        text DEFAULT NULL,
-  p_request_id    uuid DEFAULT NULL
+  p_request_id    uuid DEFAULT NULL,
+  p_activity_id   uuid DEFAULT NULL
 ) RETURNS uuid
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'public'
@@ -244,6 +307,7 @@ DECLARE
   v_scope              text;
   v_period_id          uuid;
   v_engagement_id      uuid;
+  v_activity_id        uuid;
   v_request_id         uuid;
   v_recipients         uuid[];
   v_recipient          uuid;
@@ -276,7 +340,8 @@ BEGIN
     -- si acá bloqueáramos la solicitud antes que el período, dos transacciones concurrentes
     -- sobre el mismo destino podrían esperarse en un ciclo (deadlock) en vez de serializar
     -- limpio. Bloquear el período PRIMERO, en las dos RPC, evita el ciclo.
-    SELECT period_id, scope, engagement_id INTO v_period_id, v_scope, v_engagement_id
+    SELECT period_id, scope, engagement_id, activity_id
+      INTO v_period_id, v_scope, v_engagement_id, v_activity_id
       FROM public.timesheet_reversal_requests
      WHERE request_id = p_request_id;
 
@@ -284,20 +349,25 @@ BEGIN
       RAISE EXCEPTION 'REVERSAL_NOT_PENDING';
     END IF;
   ELSE
-    -- Reversión directa (botón "Revertir" en "Aprobadas", sin solicitud previa).
-    IF p_scope NOT IN ('engagement', 'week') THEN
+    -- Reversión directa (botón "Revertir" en "Aprobadas", sin solicitud previa). El alcance
+    -- `line` directo lo admite la RPC por coherencia, pero ninguna pantalla lo ofrece.
+    IF p_scope IS NULL OR p_scope NOT IN ('engagement', 'week', 'line') THEN
       RAISE EXCEPTION 'REVERSAL_BAD_SCOPE';
     END IF;
-    IF p_scope = 'engagement' AND p_engagement_id IS NULL THEN
+    IF p_scope = 'engagement' AND (p_engagement_id IS NULL OR p_activity_id IS NOT NULL) THEN
       RAISE EXCEPTION 'REVERSAL_BAD_SCOPE';
     END IF;
-    IF p_scope = 'week' AND p_engagement_id IS NOT NULL THEN
+    IF p_scope = 'week' AND (p_engagement_id IS NOT NULL OR p_activity_id IS NOT NULL) THEN
+      RAISE EXCEPTION 'REVERSAL_BAD_SCOPE';
+    END IF;
+    IF p_scope = 'line' AND (p_engagement_id IS NULL OR p_activity_id IS NULL) THEN
       RAISE EXCEPTION 'REVERSAL_BAD_SCOPE';
     END IF;
 
     v_scope         := p_scope;
     v_period_id     := p_period_id;
     v_engagement_id := p_engagement_id;
+    v_activity_id   := p_activity_id;
   END IF;
 
   SELECT tp.* INTO v_period
@@ -329,9 +399,75 @@ BEGIN
     v_scope         := v_request.scope;
     v_period_id     := v_request.period_id;
     v_engagement_id := v_request.engagement_id;
+    v_activity_id   := v_request.activity_id;
   END IF;
 
-  IF v_scope = 'engagement' THEN
+  IF v_scope = 'line' THEN
+    -- D11: NO exige submitted_at. Tras ejecutar otra fila del período y un "Retirar envío"
+    -- parcial (que conserva las aprobaciones), esta fila sigue aprobada y su solicitud debe
+    -- poder resolverse: pasa a rejected y el dueño la corrige en el mismo borrador.
+    --
+    -- D6: rejected (no pending), con el motivo del admin, para reutilizar el flujo de líneas
+    -- rechazadas. El disparador notify_timesheet_line_approval_events avisa al dueño
+    -- (approval.line_rejected) con review_notes. approved_by/approved_at = el admin decisor y
+    -- la fecha, igual que un rechazo normal (useTimesheetApprovals): el disparador toma de
+    -- approved_by el nombre de quien rechazó; con NULL el aviso quedaría sin firma.
+    UPDATE public.timesheet_line_approvals
+       SET status = 'rejected', approved_by = v_admin_staff, approved_at = now(), review_notes = v_reason
+     WHERE period_id = v_period_id AND engagement_id = v_engagement_id
+       AND activity_id = v_activity_id AND status = 'approved';
+
+    GET DIAGNOSTICS v_affected = ROW_COUNT;
+    IF v_affected = 0 THEN
+      RAISE EXCEPTION 'REVERSAL_NOTHING_APPROVED';
+    END IF;
+
+    -- Defensa (D3 lo impide al solicitar, pero una ejecución directa de fila no pasa por ahí):
+    -- una solicitud SEMANA pendiente ya no puede ejecutarse (el período dejó de estar
+    -- totalmente aprobado) -- mismo cierre `rejected` con token de sistema que la rama ENCARGO.
+    FOR v_stale_week_request IN
+      SELECT request_id, requested_by
+        FROM public.timesheet_reversal_requests
+       WHERE period_id = v_period_id AND scope = 'week' AND status = 'pending'
+         FOR UPDATE
+    LOOP
+      UPDATE public.timesheet_reversal_requests
+         SET status = 'rejected', resolved_by = v_admin_staff, resolved_at = now(),
+             resolution_notes = v_cascade_note
+       WHERE request_id = v_stale_week_request.request_id;
+
+      PERFORM public.notify_staff('approval.reversal_rejected', v_stale_week_request.requested_by,
+        v_stale_week_request.request_id::text,
+        jsonb_build_object('notes', v_cascade_note, 'scope', 'week',
+                           'week_start_date', v_period.week_start_date));
+    END LOOP;
+
+    -- Reversión directa de fila: una solicitud pendiente de ESA MISMA fila ya se cumplió
+    -- (uq_trr_open_line garantiza a lo sumo una). Ejecutar la fila A no toca la de B.
+    UPDATE public.timesheet_reversal_requests
+       SET status = 'executed', resolved_by = v_admin_staff, resolved_at = now(),
+           resolution_notes = v_reason
+     WHERE period_id = v_period_id AND engagement_id = v_engagement_id
+       AND activity_id = v_activity_id AND scope = 'line' AND status = 'pending'
+       AND (p_request_id IS NULL OR request_id <> p_request_id);
+
+    SELECT ARRAY(
+      SELECT DISTINCT sid FROM (
+        SELECT manager_id AS sid FROM public.engagements WHERE engagement_id = v_engagement_id
+        UNION
+        SELECT partner_id AS sid FROM public.engagements WHERE engagement_id = v_engagement_id
+      ) x WHERE sid IS NOT NULL AND sid IS DISTINCT FROM v_admin_staff
+    ) INTO v_recipients;
+  ELSIF v_scope = 'engagement' THEN
+    -- D12: una solicitud de FILA pendiente en este (período, encargo) bloquea la reversión del
+    -- encargo -- directa (botón "Revertir" del admin) o por solicitud (defensa: D3 ya impide
+    -- pedir el encargo con una fila pendiente). El admin resuelve primero la fila.
+    IF EXISTS (SELECT 1 FROM public.timesheet_reversal_requests
+                WHERE period_id = v_period_id AND engagement_id = v_engagement_id
+                  AND scope = 'line' AND status = 'pending') THEN
+      RAISE EXCEPTION 'REVERSAL_LINE_PENDING';
+    END IF;
+
     -- El período NO se toca: sigue enviado. Sólo las líneas del encargo objetivo vuelven a
     -- pending -- el resto de encargos de esa semana sigue aprobado.
     --
@@ -376,7 +512,8 @@ BEGIN
 
       PERFORM public.notify_staff('approval.reversal_rejected', v_stale_week_request.requested_by,
         v_stale_week_request.request_id::text,
-        jsonb_build_object('notes', v_cascade_note, 'scope', 'week'));
+        jsonb_build_object('notes', v_cascade_note, 'scope', 'week',
+                           'week_start_date', v_period.week_start_date));
     END LOOP;
 
     -- Cierre en cascada del MISMO destino (review iteración 5, hallazgo #2): si además de esta
@@ -465,16 +602,17 @@ BEGIN
   -- excluyendo al admin ejecutor.
   FOREACH v_recipient IN ARRAY v_recipients LOOP
     PERFORM public.notify_staff('approval.reversal_executed', v_recipient, v_period_id::text,
-      jsonb_build_object('reason', v_reason, 'scope', v_scope, 'engagement_id', v_engagement_id));
+      jsonb_build_object('reason', v_reason, 'scope', v_scope, 'engagement_id', v_engagement_id,
+                         'activity_id', v_activity_id, 'week_start_date', v_period.week_start_date));
   END LOOP;
 
   IF p_request_id IS NULL THEN
     -- Bitácora de la reversión directa: nace ya ejecutada (is_direct = true).
     INSERT INTO public.timesheet_reversal_requests
-      (period_id, scope, engagement_id, requested_by, reason, status, is_direct,
+      (period_id, scope, engagement_id, activity_id, requested_by, reason, status, is_direct,
        resolved_by, resolved_at, resolution_notes)
     VALUES
-      (v_period_id, v_scope, v_engagement_id, v_admin_staff, v_reason, 'executed', true,
+      (v_period_id, v_scope, v_engagement_id, v_activity_id, v_admin_staff, v_reason, 'executed', true,
        v_admin_staff, now(), v_reason)
     RETURNING request_id INTO v_request_id;
   ELSE
@@ -530,15 +668,20 @@ BEGIN
     -- `scope` decide a dónde lleva el aviso (review iteración 12, hallazgo #2): SEMANA es la
     -- boleta propia del dueño (/timesheet); ENCARGO lo piden gerentes/socios sobre la boleta de
     -- OTRA persona, así que el destino es su "Mis solicitudes".
-    p_request_id::text, jsonb_build_object('notes', v_notes, 'scope', v_request.scope));
+    -- Semana, encargo y actividad van en el payload para que el aviso muestre qué fila/semana
+    -- se rechazó (la Hoja no navega por ?week=, así que el texto lo dice).
+    p_request_id::text, jsonb_build_object('notes', v_notes, 'scope', v_request.scope,
+      'engagement_id', v_request.engagement_id, 'activity_id', v_request.activity_id,
+      'week_start_date', (SELECT tp.week_start_date FROM public.timesheet_periods tp
+                           WHERE tp.period_id = v_request.period_id)));
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.request_timesheet_reversal(uuid, text, uuid, text) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.request_timesheet_reversal(uuid, text, uuid, text) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.request_timesheet_reversal(uuid, text, uuid, text, uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.request_timesheet_reversal(uuid, text, uuid, text, uuid) TO authenticated, service_role;
 
-REVOKE ALL ON FUNCTION public.execute_timesheet_reversal(uuid, text, uuid, text, uuid) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.execute_timesheet_reversal(uuid, text, uuid, text, uuid) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.execute_timesheet_reversal(uuid, text, uuid, text, uuid, uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.execute_timesheet_reversal(uuid, text, uuid, text, uuid, uuid) TO authenticated, service_role;
 
 REVOKE ALL ON FUNCTION public.reject_timesheet_reversal(uuid, text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.reject_timesheet_reversal(uuid, text) TO authenticated, service_role;

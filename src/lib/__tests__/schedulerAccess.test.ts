@@ -39,7 +39,7 @@ const ALL_ROLE_KEYS = [
 ] as const;
 
 describe("canSeePlanning — L1/L2/Staff timeline: firmwide + manager + senior", () => {
-  it.each(["admin", "senior_partner", "partner", "director", "manager", "senior"])(
+  it.each(["admin", "senior_partner", "partner", "risk_partner", "director", "manager", "senior"])(
     "%s → true",
     (roleKey) => {
       expect(canSeePlanning(roleKey)).toBe(true);
@@ -47,7 +47,7 @@ describe("canSeePlanning — L1/L2/Staff timeline: firmwide + manager + senior",
   );
 
   const excluded = ALL_ROLE_KEYS.filter(
-    (r) => !["admin", "senior_partner", "partner", "director", "manager", "senior"].includes(r)
+    (r) => !["admin", "senior_partner", "partner", "risk_partner", "director", "manager", "senior"].includes(r)
   );
   it.each(excluded)("%s → false (filtrado por el enum legacy antes del merge)", (roleKey) => {
     expect(canSeePlanning(roleKey)).toBe(false);
@@ -66,8 +66,8 @@ describe("canSeePlanning — L1/L2/Staff timeline: firmwide + manager + senior",
   });
 });
 
-describe("canSeeGaps — Gap Reporting: firmwide únicamente (admin/senior_partner/partner/director)", () => {
-  it.each(["admin", "senior_partner", "partner", "director"])("%s → true", (roleKey) => {
+describe("canSeeGaps — Gap Reporting: firmwide únicamente (admin/senior_partner/partner/risk_partner/director)", () => {
+  it.each(["admin", "senior_partner", "partner", "risk_partner", "director"])("%s → true", (roleKey) => {
     expect(canSeeGaps(roleKey)).toBe(true);
   });
 
@@ -80,7 +80,7 @@ describe("canSeeGaps — Gap Reporting: firmwide únicamente (admin/senior_partn
   });
 
   const excluded = ALL_ROLE_KEYS.filter(
-    (r) => !["admin", "senior_partner", "partner", "director"].includes(r)
+    (r) => !["admin", "senior_partner", "partner", "risk_partner", "director"].includes(r)
   );
   it.each(excluded)("%s → false", (roleKey) => {
     expect(canSeeGaps(roleKey)).toBe(false);

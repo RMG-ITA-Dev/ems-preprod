@@ -33,12 +33,20 @@ const refs = vi.hoisted(() => ({
   roleKey: "partner" as string | null,
   // UA1-style default: both lines approved. RR6 overrides to a partial approval.
   lineApprovals: [
-    { approval_id: "a1", status: "approved", engagement_id: "eng-1", period_id: "p1" },
-    { approval_id: "a2", status: "approved", engagement_id: "eng-2", period_id: "p1" },
-  ] as Array<{ approval_id: string; status: string; engagement_id: string; period_id: string }>,
+    { approval_id: "a1", status: "approved", engagement_id: "eng-1", activity_id: "act-1", period_id: "p1" },
+    { approval_id: "a2", status: "approved", engagement_id: "eng-2", activity_id: "act-2", period_id: "p1" },
+  ] as Array<{ approval_id: string; status: string; engagement_id: string; activity_id?: string; period_id: string }>,
   isPeriodLocked: false,
-  pendingWeekReversal: false,
+  // Solicitudes pendientes del período (usePendingPeriodReversals), de los tres alcances.
+  pendingReversals: [] as Array<{
+    request_id: string;
+    scope: "week" | "engagement" | "line";
+    period_id: string;
+    engagement_id: string | null;
+    activity_id: string | null;
+  }>,
   pendingWeekLoading: false,
+  pendingError: false,
   retroDays: undefined as number | undefined,
 }));
 
@@ -177,7 +185,12 @@ vi.mock("@/hooks/useTimesheetMutations", async (importOriginal) => {
 
 vi.mock("@/hooks/useTimesheetReversals", () => ({
   useRequestTimesheetReversal: () => ({ mutate: refs.requestReversalMutate, isPending: false }),
-  usePendingWeekReversal: () => ({ data: refs.pendingWeekReversal, isLoading: refs.pendingWeekLoading }),
+  usePendingPeriodReversals: () => ({
+    data: refs.pendingWeekLoading || refs.pendingError ? undefined : refs.pendingReversals,
+    isLoading: refs.pendingWeekLoading,
+    isError: refs.pendingError,
+    refetch: vi.fn(),
+  }),
 }));
 
 // Lazy import after all mocks are hoisted
@@ -205,12 +218,13 @@ describe("TimeSheet request-reversal (BUG 0923-209)", () => {
     refs.unsubmitMutate = vi.fn();
     refs.roleKey = "partner";
     refs.isPeriodLocked = false;
-    refs.pendingWeekReversal = false;
+    refs.pendingReversals = [];
     refs.pendingWeekLoading = false;
+    refs.pendingError = false;
     refs.retroDays = undefined;
     refs.lineApprovals = [
-      { approval_id: "a1", status: "approved", engagement_id: "eng-1", period_id: "p1" },
-      { approval_id: "a2", status: "approved", engagement_id: "eng-2", period_id: "p1" },
+      { approval_id: "a1", status: "approved", engagement_id: "eng-1", activity_id: "act-1", period_id: "p1" },
+      { approval_id: "a2", status: "approved", engagement_id: "eng-2", activity_id: "act-2", period_id: "p1" },
     ];
     vi.clearAllMocks();
     vi.mocked(getWeekMonday).mockImplementation(
@@ -280,7 +294,9 @@ describe("TimeSheet request-reversal (BUG 0923-209)", () => {
   // RR8 (review iteración 12, hallazgo #1): con una solicitud SEMANA abierta el botón se sustituye
   // por un aviso deshabilitado; la RPC sólo respondería REVERSAL_ALREADY_REQUESTED.
   it("RR8: replaces requestReversal with a disabled pending notice while a week request is open", () => {
-    refs.pendingWeekReversal = true;
+    refs.pendingReversals = [
+      { request_id: "r1", scope: "week", period_id: "p1", engagement_id: null, activity_id: null },
+    ];
     setPastWeek();
     renderWithRouter(<TimeSheet />);
     expect(screen.queryByText("timesheet.requestReversal")).not.toBeInTheDocument();
@@ -324,5 +340,80 @@ describe("TimeSheet request-reversal (BUG 0923-209)", () => {
     renderWithRouter(<TimeSheet />);
     expect(screen.queryByText("timesheet.unsubmit")).not.toBeInTheDocument();
     expect(screen.queryByText("timesheet.requestReversal")).not.toBeInTheDocument();
+  });
+  // ---------------------------------------------------------------------------------------------
+  // Reversión por fila (docs/plan-reversion-por-fila-consolidado.md)
+  // ---------------------------------------------------------------------------------------------
+
+  // RL1 (D3): con una solicitud de FILA pendiente el botón de semana se sigue viendo, deshabilitado,
+  // con la causa accesible; el aviso sobre la grilla lista la fila.
+  it("RL1: keeps the week button visible but disabled while a line request is pending", () => {
+    refs.pendingReversals = [
+      { request_id: "r1", scope: "line", period_id: "p1", engagement_id: "eng-1", activity_id: "act-1" },
+    ];
+    setPastWeek();
+    renderWithRouter(<TimeSheet />);
+    const weekButton = screen.getByText("timesheet.requestReversal").closest("button");
+    expect(weekButton).toBeDisabled();
+    expect(weekButton).toHaveAttribute("aria-describedby", "week-reversal-blocked-reason");
+    expect(document.getElementById("week-reversal-blocked-reason")).toHaveTextContent(
+      "timesheet.lineReversal.weekBlocked",
+    );
+    expect(screen.getByText("timesheet.lineReversal.pendingBanner")).toBeInTheDocument();
+  });
+
+  // RL2: el menú ⋮ de una fila aprobada abre el diálogo y pide la reversión con alcance `line` y el
+  // destino capturado al abrir.
+  it("RL2: requests a line reversal from the row menu with scope line and the row's activity", async () => {
+    setPastWeek();
+    renderWithRouter(<TimeSheet />);
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+    const [menu] = screen.getAllByTestId("line-reversal-menu");
+    await user.click(menu);
+    await user.click(await screen.findByRole("menuitem", { name: /timesheet\.lineReversal\.request/ }));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("timesheet.lineReversal.dialogTitle")).toBeInTheDocument();
+    await user.type(within(dialog).getByPlaceholderText("approval.notesPlaceholder"), "horas mal cargadas");
+    await user.click(within(dialog).getByRole("button", { name: "timesheet.requestReversal" }));
+
+    expect(refs.requestReversalMutate).toHaveBeenCalledWith(
+      { periodId: "p1", scope: "line", engagementId: "eng-1", activityId: "act-1", reason: "horas mal cargadas" },
+      expect.anything(),
+    );
+  });
+
+  // RL3 (D13): con una solicitud de SEMANA pendiente la opción de fila queda deshabilitada y la
+  // causa se lee dentro del menú.
+  it("RL3: disables the row option with its reason while a week request is pending", async () => {
+    refs.pendingReversals = [
+      { request_id: "r1", scope: "week", period_id: "p1", engagement_id: null, activity_id: null },
+    ];
+    setPastWeek();
+    renderWithRouter(<TimeSheet />);
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+    const [menu] = screen.getAllByTestId("line-reversal-menu");
+    await user.click(menu);
+    const item = await screen.findByRole("menuitem", { name: /timesheet\.lineReversal\.request/ });
+    expect(item).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByText("timesheet.lineReversal.weekPending")).toBeInTheDocument();
+  });
+
+  // RL4: una fila con su propia solicitud pendiente muestra el badge "Reversión solicitada".
+  it("RL4: shows the requested badge on a row with a pending line request", () => {
+    refs.pendingReversals = [
+      { request_id: "r1", scope: "line", period_id: "p1", engagement_id: "eng-1", activity_id: "act-1" },
+    ];
+    setPastWeek();
+    renderWithRouter(<TimeSheet />);
+    expect(screen.getByText("timesheet.lineReversal.badge")).toBeInTheDocument();
+  });
+
+  // RL5: fuera de la ventana de edición no hay menú ⋮, sólo el candado.
+  it("RL5: shows only the lock (no row menu) outside the editable window", () => {
+    refs.retroDays = 3;
+    setPastWeek();
+    renderWithRouter(<TimeSheet />);
+    expect(screen.queryByTestId("line-reversal-menu")).not.toBeInTheDocument();
   });
 });

@@ -14,6 +14,7 @@ import { readOAuthReturnError, resolveAuthMode } from "@/lib/authMode";
 import { AuthCard, DecorationErrorBoundary } from "@/components/auth/AuthBrandVisuals";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { useIdleReady } from "@/hooks/useIdleReady";
+import { isHolidaySeason } from "@/lib/holidaySeason";
 
 // Chunk aparte: tsParticles solo se descarga en escritorio y con animaciones permitidas.
 const AuthParticlesBackdrop = lazy(() => import("@/components/auth/AuthParticlesBackdrop"));
@@ -63,6 +64,8 @@ const Auth = ({ forcePasswordLogin = false }: AuthProps) => {
   // Las partículas (chunk + motor + canvas) arrancan cuando el navegador queda libre, no al montar:
   // así no coinciden con el cierre de sesión, que también termina en esta página.
   const showParticles = useIdleReady(particlesAllowed);
+  // Navidad (1/12–6/1): tarjeta de saludo encima del ingreso; la nieve la decide el fondo.
+  const holidaySeason = isHolidaySeason(new Date());
   const navigate = useNavigate();
   const location = useLocation();
   // BUG 0723-170: ProtectedRoute flags this entry when it redirects a rejected
@@ -381,6 +384,41 @@ const Auth = ({ forcePasswordLogin = false }: AuthProps) => {
               />
             </div>
           </div>
+          {holidaySeason && (
+            // Encima de la tarjeta de ingreso y no en el panel izquierdo: ahí no cabe sin empujar el
+            // pie fuera de pantalla, y en móvil ese panel no existe. La nieve cae por detrás.
+            // Misma familia que la tarjeta de ingreso (barra arriba, ícono con halo), en rojo, verde
+            // y dorado de temporada.
+            <div className="relative mb-4 overflow-hidden rounded-2xl border bg-card/90 shadow-lg backdrop-blur-sm motion-safe:animate-fade-in">
+              <div aria-hidden="true" className="absolute inset-x-0 top-0 flex h-1">
+                {["bg-destructive", "bg-success", "bg-brand-gold", "bg-destructive", "bg-success", "bg-brand-gold"].map(
+                  (color, i) => <span key={i} className={cn("flex-1", color)} />,
+                )}
+              </div>
+              {/* Copo grande de marca de agua en la esquina; FE0E lo fuerza a texto para que tome el color. */}
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute -right-3 -bottom-6 select-none text-7xl leading-none text-primary/10"
+              >
+                {"❄︎"}
+              </span>
+              <div className="relative flex items-center gap-4 px-5 pt-5 pb-4">
+                <div aria-hidden="true" className="relative h-14 w-14 flex-shrink-0">
+                  <span className="absolute inset-0 rounded-full bg-success/20 motion-safe:animate-soft-ping" />
+                  <div className="relative flex h-14 w-14 items-center justify-center rounded-full bg-success/10 ring-1 ring-success/30">
+                    <span className="text-3xl leading-none">🎄</span>
+                  </div>
+                </div>
+                <div className="min-w-0">
+                  <p className="flex items-center gap-1.5 text-lg font-bold text-foreground">
+                    {t("auth.holidayGreeting")}
+                    <span aria-hidden="true" className="text-base">✨</span>
+                  </p>
+                  <p className="text-muted-foreground text-sm leading-snug">{t("auth.holidayMessage")}</p>
+                </div>
+              </div>
+            </div>
+          )}
           {authMode === "entra" ? (
             // El personal conoce "su correo de Ruizmier", no "Microsoft": el botón habla del correo
             // corporativo y Microsoft se nombra solo en la nota de abajo, para que la página de

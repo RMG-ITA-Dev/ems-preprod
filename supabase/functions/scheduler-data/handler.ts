@@ -151,6 +151,7 @@ export function visibilityRuleFor(
     case "admin":
     case "senior_partner":
     case "partner":
+    case "risk_partner": // 2026-12-09: mismo alcance firmwide que el Socio
     case "director":
       return { kind: "all" };
     case "manager":

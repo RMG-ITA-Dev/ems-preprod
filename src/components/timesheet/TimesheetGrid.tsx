@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { NumericInput } from "@/components/ui/numeric-input";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Plus, Trash2, Loader2, Check, Clock, X, AlertTriangle, Calendar as CalendarIcon, Lock, RotateCcw, CircleDot } from "lucide-react";
+import { Plus, Trash2, Loader2, Check, Clock, X, AlertTriangle, Calendar as CalendarIcon, Lock, RotateCcw, CircleDot, MoreVertical } from "lucide-react";
 import {
   Select,
   SelectContent,
@@ -16,6 +16,14 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { getDayName, formatDayMonth, toISODateString } from "@/lib/timesheetUtils";
 import { sortEngagements } from "@/lib/timesheetEngagementOptions";
 import { isDateInAnyWindow, type SegmentsByEngagement } from "@/lib/timesheetAssignmentAdvisory";
@@ -33,6 +41,21 @@ import { filterActivitiesForEngagement, type ActivityRoleContext } from "@/lib/a
 import { toast } from "sonner";
 import { logger } from "@/lib/logger";
 import { buildGridRows, cellKeyOf, mergeGridRows, type GridRow } from "@/lib/timesheetGridRows";
+
+/**
+ * Reversión por fila (docs/plan-reversion-por-fila-consolidado.md §5.2): qué ofrece el menú de una
+ * fila APROBADA. La página lo calcula (dueño, envío, bloqueo, ventana y solicitudes pendientes) y
+ * la grilla sólo lo pinta; la grilla nunca llama a la RPC.
+ *   available   — "Solicitar reversión" habilitada.
+ *   requested   — ya hay una solicitud de esta fila: badge "Reversión solicitada" y opción deshabilitada.
+ *   blocked     — opción deshabilitada; `reason` dice qué proceso falta terminar (D13).
+ *   unavailable — sin menú: el candado de siempre, con `reason` (fuera de ventana, período cerrado).
+ */
+export type LineReversalState =
+  | { status: "available" }
+  | { status: "requested"; reason: string }
+  | { status: "blocked"; reason: string }
+  | { status: "unavailable"; reason?: string };
 
 interface LineApproval {
   approval_id: string;
@@ -106,6 +129,9 @@ interface TimesheetGridProps {
   // BUG 1113-235: rol del usuario para filtrar actividades de Auditoría (selector y arrastre al cambiar de
   // encargo). Requerida a propósito: un render que la omita no debe ofrecer todas las actividades.
   activityRoleContext: ActivityRoleContext;
+  // Reversión por fila. Sin estas props, una fila aprobada muestra sólo el candado (comportamiento previo).
+  getLineReversalState?: (engagementId: string, activityId: string) => LineReversalState;
+  onRequestLineReversal?: (engagementId: string, activityId: string) => void;
 }
 
 export function TimesheetGrid({
@@ -135,6 +161,8 @@ export function TimesheetGrid({
   isFullyApproved = false,
   assignmentWindows,
   assignedEngagementIds,
+  getLineReversalState,
+  onRequestLineReversal,
 }: TimesheetGridProps) {
   const { t } = useTranslation();
   const upsertEntry = useUpsertTimeEntry();
@@ -1041,6 +1069,26 @@ export function TimesheetGrid({
       rejected: { icon: X, className: "bg-destructive/20 text-destructive border-destructive/30", label: t("approval.status.rejected") },
     };
 
+    // Con una solicitud de reversión abierta la fila sigue aprobada y bloqueada; el badge lo
+    // avisa sin cambiar el estado real (el tooltip lo aclara).
+    const isReversalRequested =
+      approval.status === "approved" && getLineReversalState?.(engagementId, activityId)?.status === "requested";
+    if (isReversalRequested) {
+      return (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Badge variant="outline" className="ml-2 text-xs py-0 bg-warning/20 text-warning-foreground border-warning/30">
+              <Clock className="h-3 w-3 mr-1" />
+              {t("timesheet.lineReversal.badge")}
+            </Badge>
+          </TooltipTrigger>
+          <TooltipContent>
+            <p className="max-w-xs">{t("timesheet.lineReversal.badgeTooltip")}</p>
+          </TooltipContent>
+        </Tooltip>
+      );
+    }
+
     const config = statusConfig[approval.status];
     const Icon = config.icon;
 
@@ -1065,6 +1113,64 @@ export function TimesheetGrid({
           </p>
         )}
       </>
+    );
+  };
+
+  // Celda de acciones de una fila aprobada: el candado de siempre o, si la página ofrece la
+  // reversión por fila, el menú ⋮ (D5). La causa de una opción deshabilitada va como texto dentro
+  // del menú, no como tooltip: un elemento deshabilitado no dispara hover y en móvil no hay hover.
+  const renderApprovedRowAction = (engagementId: string, activityId: string) => {
+    const state = getLineReversalState?.(engagementId, activityId);
+    if (!state || state.status === "unavailable" || !onRequestLineReversal) {
+      return (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span tabIndex={0} className="inline-flex rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+              <Lock aria-label={t("timesheet.lineApproved")} className="h-4 w-4 text-muted-foreground mx-auto" />
+            </span>
+          </TooltipTrigger>
+          <TooltipContent>
+            <p className="max-w-xs">{state?.status === "unavailable" && state.reason ? state.reason : t("timesheet.lineApproved")}</p>
+          </TooltipContent>
+        </Tooltip>
+      );
+    }
+    const reasonId = `line-reversal-reason-${engagementId}-${activityId}`;
+    const reason = state.status === "available" ? null : state.reason;
+    return (
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-8 w-8 text-muted-foreground"
+            aria-label={t("timesheet.lineReversal.rowActions")}
+            data-testid="line-reversal-menu"
+          >
+            <MoreVertical className="h-4 w-4" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-72">
+          <DropdownMenuLabel className="flex items-center gap-2 font-normal text-muted-foreground">
+            <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+            {t("timesheet.lineApproved")}
+          </DropdownMenuLabel>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            disabled={state.status !== "available"}
+            aria-describedby={reason ? reasonId : undefined}
+            onSelect={() => onRequestLineReversal(engagementId, activityId)}
+          >
+            <RotateCcw className="h-4 w-4 mr-2" aria-hidden="true" />
+            {t("timesheet.lineReversal.request")}
+          </DropdownMenuItem>
+          {reason && (
+            <p id={reasonId} className="px-2 pb-2 pt-1 text-xs text-muted-foreground leading-snug">
+              {reason}
+            </p>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
     );
   };
 
@@ -1378,14 +1484,7 @@ export function TimesheetGrid({
                 </td>
                 <td className="p-2 text-center">
                   {isRowApproved ? (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Lock className="h-4 w-4 text-muted-foreground mx-auto" />
-                      </TooltipTrigger>
-                      <TooltipContent>
-                        <p>{t("timesheet.lineApproved")}</p>
-                      </TooltipContent>
-                    </Tooltip>
+                    renderApprovedRowAction(row.engagementId, row.activityId)
                   ) : !isLocked ? (
                     <Button
                       variant="ghost"

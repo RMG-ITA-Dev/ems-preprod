@@ -291,6 +291,8 @@ BEGIN
   -- (lines_to_approve, approval_pending, risk.review_pending), +cuotas y avisos agrupados. Medido sobre la base efimera.
   -- +24 (08/12/2026): los veredictos sobre horas propias (line_approved, line_rejected, revision_requested) pasan a los 15 roles que
   -- envian horas (antes 7): +8 roles x 3 tipos. 807 + 24 = 831.
+  -- La reversión por fila (2026-12-09) siembra las mismas 8 concesiones approval.line_rejected en notificaciones_02_seed; la migración
+  -- usa ON CONFLICT DO NOTHING, así que el total no cambia: sigue siendo 831 (la unión de ambos cambios es el mismo conjunto).
   IF v_grants <> 831 THEN
     RAISE EXCEPTION 'TEST FAIL — % concesiones, se esperaban 831', v_grants;
   END IF;
