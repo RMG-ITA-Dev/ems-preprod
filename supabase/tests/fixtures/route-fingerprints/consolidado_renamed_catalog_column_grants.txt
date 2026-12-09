@@ -6003,6 +6003,15 @@
  service_role  | public       | timesheet_periods                              | year                             | REFERENCES
  service_role  | public       | timesheet_periods                              | year                             | SELECT
  service_role  | public       | timesheet_periods                              | year                             | UPDATE
+ authenticated | public       | timesheet_reversal_requests                    | activity_id                      | SELECT
+ postgres      | public       | timesheet_reversal_requests                    | activity_id                      | INSERT
+ postgres      | public       | timesheet_reversal_requests                    | activity_id                      | REFERENCES
+ postgres      | public       | timesheet_reversal_requests                    | activity_id                      | SELECT
+ postgres      | public       | timesheet_reversal_requests                    | activity_id                      | UPDATE
+ service_role  | public       | timesheet_reversal_requests                    | activity_id                      | INSERT
+ service_role  | public       | timesheet_reversal_requests                    | activity_id                      | REFERENCES
+ service_role  | public       | timesheet_reversal_requests                    | activity_id                      | SELECT
+ service_role  | public       | timesheet_reversal_requests                    | activity_id                      | UPDATE
  authenticated | public       | timesheet_reversal_requests                    | created_at                       | SELECT
  postgres      | public       | timesheet_reversal_requests                    | created_at                       | INSERT
  postgres      | public       | timesheet_reversal_requests                    | created_at                       | REFERENCES
@@ -9155,5 +9164,5 @@
  anon          | storage      | vector_indexes                                 | updated_at                       | SELECT
  authenticated | storage      | vector_indexes                                 | updated_at                       | SELECT
  service_role  | storage      | vector_indexes                                 | updated_at                       | SELECT
-(9155 rows)
+(9164 rows)
 
