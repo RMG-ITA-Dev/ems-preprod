@@ -1122,6 +1122,69 @@ BEGIN
   PERFORM pg_temp.expect('caso 21.10: la felicitación nunca lleva sin_ruta (no tiene pantalla)',
     COALESCE(pg_temp.blocks(13, pg_temp.fri() + 3) -> 'congrats' ->> 'sin_ruta', 'no'), 'no');
   RAISE NOTICE 'PASS 21.10 — los enlaces del resumen se deciden por bloque y por rol';
+
+  -- 21.11 R10: «Encargos por finalizar» calcula los días contra HOY y con la fecha vigente del encargo, no con el
+  --       payload del aviso. Lunes = fri()+3; el aviso de 7 días del martes anterior (fri()-3) vence el martes (fri()+4).
+  PERFORM set_config('session_replication_role', 'replica', true);
+  UPDATE public.engagements SET end_date = pg_temp.fri() + 4 WHERE engagement_id = 'e0ad0000-0000-4000-8000-000000000001';
+  PERFORM set_config('session_replication_role', 'origin', true);
+  DELETE FROM public.notifications WHERE type_key = 'engagement.ending_soon';
+  INSERT INTO public.notifications (recipient_staff_id, type_key, entity_id, payload, created_at)
+  VALUES (pg_temp.sid(1), 'engagement.ending_soon', 'e0ad0000-0000-4000-8000-000000000001',
+          jsonb_build_object('engagement_id', 'e0ad0000-0000-4000-8000-000000000001', 'engagement_code', 'NR01',
+                             'engagement_name', 'NR Encargo Uno', 'end_date', pg_temp.fri() + 4, 'days_left', 7),
+          ((pg_temp.fri() - 3)::timestamp + time '08:00') AT TIME ZONE 'America/La_Paz');
+  v_b := pg_temp.blocks(1, pg_temp.fri() + 3) -> 'ending_soon';
+  PERFORM pg_temp.expect('caso 21.11: el aviso de 7 días del martes sale el lunes con 1 día (no con 7)',
+    COALESCE(v_b -> 'items' -> 0 ->> 'days_left', 'sin bloque'), '1');
+  PERFORM pg_temp.expect('caso 21.11: queda a 1 día, así que el bloque es urgente',
+    COALESCE(v_b ->> 'urgent', 'no'), 'true');
+  PERFORM pg_temp.expect('caso 21.11: la fecha de fin es la del encargo vivo',
+    COALESCE(v_b -> 'items' -> 0 ->> 'end_date', 'sin bloque'), (pg_temp.fri() + 4)::text);
+  -- Más el aviso de 1 día del lunes para el mismo encargo: sale una sola vez.
+  INSERT INTO public.notifications (recipient_staff_id, type_key, entity_id, payload, created_at)
+  VALUES (pg_temp.sid(1), 'engagement.ending_soon', 'e0ad0000-0000-4000-8000-000000000001',
+          jsonb_build_object('engagement_id', 'e0ad0000-0000-4000-8000-000000000001', 'engagement_code', 'NR01',
+                             'engagement_name', 'NR Encargo Uno', 'end_date', pg_temp.fri() + 4, 'days_left', 1),
+          ((pg_temp.fri() + 3)::timestamp + time '08:00') AT TIME ZONE 'America/La_Paz');
+  v_b := pg_temp.blocks(1, pg_temp.fri() + 3) -> 'ending_soon';
+  PERFORM pg_temp.expect('caso 21.11: dos avisos del mismo encargo (7 d y 1 d) salen una sola vez',
+    (SELECT COUNT(*)::text FROM jsonb_array_elements(COALESCE(v_b -> 'items', '[]'::jsonb)) i WHERE i ->> 'engagement_code' = 'NR01'), '1');
+  -- Un aviso de 1 día emitido el domingo para un encargo que termina HOY (lunes): días = 0, urgente.
+  PERFORM set_config('session_replication_role', 'replica', true);
+  UPDATE public.engagements SET end_date = pg_temp.fri() + 3 WHERE engagement_id = 'e0ad0000-0000-4000-8000-000000000002';
+  PERFORM set_config('session_replication_role', 'origin', true);
+  INSERT INTO public.notifications (recipient_staff_id, type_key, entity_id, payload, created_at)
+  VALUES (pg_temp.sid(1), 'engagement.ending_soon', 'e0ad0000-0000-4000-8000-000000000002',
+          jsonb_build_object('engagement_id', 'e0ad0000-0000-4000-8000-000000000002', 'engagement_code', 'NR02',
+                             'engagement_name', 'NR Encargo Dos', 'end_date', pg_temp.fri() + 3, 'days_left', 1),
+          ((pg_temp.fri() + 2)::timestamp + time '08:00') AT TIME ZONE 'America/La_Paz');
+  v_b := pg_temp.blocks(1, pg_temp.fri() + 3) -> 'ending_soon';
+  PERFORM pg_temp.expect('caso 21.11: el aviso del domingo para un encargo que termina hoy sale con 0 días',
+    (SELECT i ->> 'days_left' FROM jsonb_array_elements(COALESCE(v_b -> 'items', '[]'::jsonb)) i WHERE i ->> 'engagement_code' = 'NR02'), '0');
+  -- El mismo aviso, pero el encargo ya terminó (ayer): no sale.
+  PERFORM set_config('session_replication_role', 'replica', true);
+  UPDATE public.engagements SET end_date = pg_temp.fri() + 2 WHERE engagement_id = 'e0ad0000-0000-4000-8000-000000000002';
+  PERFORM set_config('session_replication_role', 'origin', true);
+  v_b := pg_temp.blocks(1, pg_temp.fri() + 3) -> 'ending_soon';
+  PERFORM pg_temp.expect('caso 21.11: un encargo que ya terminó no sale aunque el aviso exista',
+    (SELECT COUNT(*)::text FROM jsonb_array_elements(COALESCE(v_b -> 'items', '[]'::jsonb)) i WHERE i ->> 'engagement_code' = 'NR02'), '0');
+  -- Finalizado/cancelado (override 6): no sale.
+  PERFORM set_config('session_replication_role', 'replica', true);
+  UPDATE public.engagements SET end_date = pg_temp.fri() + 3, engagement_state_override = 6
+   WHERE engagement_id = 'e0ad0000-0000-4000-8000-000000000002';
+  PERFORM set_config('session_replication_role', 'origin', true);
+  v_b := pg_temp.blocks(1, pg_temp.fri() + 3) -> 'ending_soon';
+  PERFORM pg_temp.expect('caso 21.11: un encargo finalizado (override 6) no sale',
+    (SELECT COUNT(*)::text FROM jsonb_array_elements(COALESCE(v_b -> 'items', '[]'::jsonb)) i WHERE i ->> 'engagement_code' = 'NR02'), '0');
+  -- Prórroga: el aviso de 7 días queda obsoleto (faltan 20 días): no sale.
+  PERFORM set_config('session_replication_role', 'replica', true);
+  UPDATE public.engagements SET end_date = pg_temp.fri() + 23 WHERE engagement_id = 'e0ad0000-0000-4000-8000-000000000001';
+  PERFORM set_config('session_replication_role', 'origin', true);
+  v_b := pg_temp.blocks(1, pg_temp.fri() + 3) -> 'ending_soon';
+  PERFORM pg_temp.expect('caso 21.11: un encargo prorrogado fuera de los 7 días no sale',
+    (SELECT COUNT(*)::text FROM jsonb_array_elements(COALESCE(v_b -> 'items', '[]'::jsonb)) i WHERE i ->> 'engagement_code' = 'NR01'), '0');
+  RAISE NOTICE 'PASS 21.11 — los días del bloque «por finalizar» se calculan contra hoy con la fecha vigente';
 END $$;
 
 DO $$ BEGIN RAISE NOTICE 'NOTIF REESTRUCTURACION: ALL CHECKS PASSED (rolled back)'; END $$;

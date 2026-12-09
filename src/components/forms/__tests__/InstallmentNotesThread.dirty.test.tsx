@@ -96,7 +96,7 @@ describe("borrador de nota + proteccion de salida (CA-O6-04)", () => {
   function Page() {
     const [notesDirty, setNotesDirty] = useState(false);
     // El formulario principal esta limpio: solo el borrador de la nota protege la pantalla.
-    const { blocker } = usePageLeaveLock({ locked: true, isDirty: false || notesDirty });
+    const { blocker } = usePageLeaveLock({ locked: true, isDirty: notesDirty });
     lastBlocker = blocker;
     return (
       <>

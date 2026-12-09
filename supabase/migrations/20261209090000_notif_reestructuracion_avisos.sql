@@ -2660,6 +2660,7 @@ CREATE TRIGGER trg_fund_expense_batch_notify
 CREATE OR REPLACE FUNCTION public.notif_hito_habil(p_fecha date)
     RETURNS date
     LANGUAGE sql IMMUTABLE
+    SET search_path TO 'public'
     AS $BODY$
   SELECT p_fecha - CASE extract(isodow FROM p_fecha)::integer WHEN 6 THEN 1 WHEN 7 THEN 2 ELSE 0 END;
 $BODY$;
@@ -3002,24 +3003,39 @@ BEGIN
     END IF;
 
     -- ── Encargos por finalizar (D-55): a 1 día (urgente, a diario); a 7 días, el lunes. Gerente general y Socio ──
+    -- El aviso solo decide QUÉ encargos entran (ventana por `created_at` y el `days_left` con que se emitió). Los días que
+    -- faltan, la fecha de fin y el nombre se toman del encargo VIVO (review R10): un aviso de 7 días emitido el martes
+    -- sale el lunes con 1 día, el de 1 día emitido el fin de semana sale con 0 o ya no sale si el encargo terminó, y una
+    -- prórroga o una finalización posterior se respetan. Un encargo con dos avisos en la ventana (7 d y 1 d) sale una vez.
     SELECT COALESCE(jsonb_agg(jsonb_build_object(
-             'engagement_code', n.payload->>'engagement_code',
-             'engagement_name', n.payload->>'engagement_name',
-             'end_date',        n.payload->>'end_date',
-             'days_left',       (n.payload->>'days_left')::integer) ORDER BY n.payload->>'engagement_code'), '[]'::jsonb)
+             'engagement_code', q.code,
+             'engagement_name', q.name,
+             'end_date',        q.end_date,
+             'days_left',       q.days_left) ORDER BY q.days_left, q.code), '[]'::jsonb)
       INTO v_items
-      FROM public.notifications n
-     WHERE n.recipient_staff_id = v_r.sid
-       AND n.type_key = 'engagement.ending_soon'
-       AND EXISTS (SELECT 1 FROM public.engagements e
-                    WHERE e.engagement_id = (n.payload->>'engagement_id')::uuid
-                      AND v_r.sid IN (e.manager_id, e.partner_id))
-       AND (
-            ((n.payload->>'days_left')::integer = 1 AND n.created_at >= v_since_day AND n.created_at < v_until)
-         OR ((n.payload->>'days_left')::integer <> 1 AND v_monday AND n.created_at >= v_since_week AND n.created_at < v_until)
-       );
+      FROM (
+        SELECT DISTINCT ON (e.engagement_id)
+               e.engagement_id,
+               COALESCE(e.engagement_code, '') AS code,
+               COALESCE(e.engagement_name, '') AS name,
+               e.end_date,
+               (e.end_date - v_today) AS days_left
+          FROM public.notifications n
+          JOIN public.engagements e ON e.engagement_id = (n.payload->>'engagement_id')::uuid
+         WHERE n.recipient_staff_id = v_r.sid
+           AND n.type_key = 'engagement.ending_soon'
+           AND v_r.sid IN (e.manager_id, e.partner_id)
+           AND e.end_date IS NOT NULL
+           AND (e.end_date - v_today) BETWEEN 0 AND 7
+           AND (e.engagement_state_override IS NULL OR e.engagement_state_override NOT IN (6, 7, 8))
+           AND (
+                ((n.payload->>'days_left')::integer = 1 AND n.created_at >= v_since_day AND n.created_at < v_until)
+             OR ((n.payload->>'days_left')::integer <> 1 AND v_monday AND n.created_at >= v_since_week AND n.created_at < v_until)
+           )
+         ORDER BY e.engagement_id
+      ) q;
     IF jsonb_array_length(v_items) > 0 THEN
-      v_u := EXISTS (SELECT 1 FROM jsonb_array_elements(v_items) i WHERE (i->>'days_left')::integer = 1);
+      v_u := EXISTS (SELECT 1 FROM jsonb_array_elements(v_items) i WHERE (i->>'days_left')::integer <= 1);
       v_blocks := v_blocks || jsonb_build_object('ending_soon', jsonb_build_object('urgent', v_u, 'items', v_items));
       v_urgent := v_urgent OR v_u;
     END IF;

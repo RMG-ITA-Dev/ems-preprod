@@ -408,6 +408,23 @@ describe("renderizarResumenDiario — contenido de los bloques", () => {
     expect(cuerpoTexto).not.toContain("(en 7 días) (URGENTE)");
   });
 
+  it("encargos por finalizar: los días ya vienen contra el día del resumen; hoy es urgente (R10)", () => {
+    const { cuerpoTexto } = resumen({
+      blocks: {
+        ending_soon: {
+          urgent: true,
+          items: [
+            { engagement_code: "15-03", engagement_name: "Termina hoy", end_date: "2026-12-08", days_left: 0 },
+            { engagement_code: "15-04", engagement_name: "En tres", end_date: "2026-12-11", days_left: 3 },
+          ],
+        },
+      },
+    });
+    expect(cuerpoTexto).toContain("15-03 — Termina hoy: finaliza el 08/12/2026 (hoy) (URGENTE)");
+    expect(cuerpoTexto).toContain("15-04 — En tres: finaliza el 11/12/2026 (en 3 días)");
+    expect(cuerpoTexto).not.toContain("(en 3 días) (URGENTE)");
+  });
+
   it("OT aprobadas: quién, cuándo y qué falta", () => {
     const { cuerpoTexto } = resumen(payloadCompleto());
     expect(cuerpoTexto).toContain("Orden de trabajo del encargo 12-06");

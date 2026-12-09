@@ -404,7 +404,8 @@ function seccionAsignaciones(bloque: Obj): ItemSeccion[] {
 function seccionPorFinalizar(bloque: Obj): ItemSeccion[] {
   return lista(bloque.items).map((item) => {
     const dias = entero(item.days_left);
-    const cuando = dias === 1 ? "mañana" : dias !== null && dias > 1 ? `en ${cantidad(dias, "día", "días")}` : "";
+    // Los días vienen calculados contra el día del resumen (R10): 0 = termina hoy, 1 = mañana.
+    const cuando = dias === 0 ? "hoy" : dias === 1 ? "mañana" : dias !== null && dias > 1 ? `en ${cantidad(dias, "día", "días")}` : "";
     return {
       texto: unir(
         [
@@ -416,7 +417,7 @@ function seccionPorFinalizar(bloque: Obj): ItemSeccion[] {
         ],
         ": ",
       ),
-      urgente: dias === 1,
+      urgente: dias !== null && dias >= 0 && dias <= 1,
     };
   });
 }
