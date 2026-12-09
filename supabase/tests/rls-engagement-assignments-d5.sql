@@ -26,7 +26,7 @@
 --     E3 → Olga (active)
 --
 -- Expected visibility over the SIX fixture rows (incl. soft-deleted):
---   admin / partner / director → 6 (firmwide)
+--   admin / partner / risk_partner / director → 6 (firmwide)
 --   manager Mel (lead of E1)   → 3 (E1 only)
 --   manager Max (staffed, not lead) → 0
 --   senior Sam                 → 3 (E1 only; deleted E2 row grants nothing)
@@ -58,7 +58,8 @@ INSERT INTO auth.users (id) VALUES
   ('a0000000-0000-4000-8000-00000000000d'),
   ('a0000000-0000-4000-8000-00000000000e'),
   ('a0000000-0000-4000-8000-00000000000f'),
-  ('a0000000-0000-4000-8000-000000000011');
+  ('a0000000-0000-4000-8000-000000000011'),
+  ('a0000000-0000-4000-8000-000000000012');
 
 INSERT INTO public.categories (category_id, category_name, practica_id)
 VALUES ('c0000000-0000-4000-8000-000000000001', 'D5 Test Category', '5e000000-0000-4000-8000-000000000001');
@@ -87,6 +88,7 @@ INSERT INTO public.staff (staff_id, auth_user_id, first_name, last_name, categor
 INSERT INTO public.authorization_roles (role_key, label_key) VALUES
   ('admin', 'authz.role.admin'),
   ('partner', 'authz.role.partner'),
+  ('risk_partner', 'authz.role.risk_partner'),
   ('director', 'authz.role.director'),
   ('manager', 'authz.role.manager'),
   ('senior', 'authz.role.senior'),
@@ -101,7 +103,8 @@ INSERT INTO public.user_roles (user_id, role, role_key) VALUES
   ('a0000000-0000-4000-8000-00000000000d', 'manager', 'manager'),
   ('a0000000-0000-4000-8000-00000000000e', 'senior', 'senior'),
   ('a0000000-0000-4000-8000-00000000000f', 'semisenior', 'semisenior'),
-  ('a0000000-0000-4000-8000-000000000011', 'senior', 'senior');
+  ('a0000000-0000-4000-8000-000000000011', 'senior', 'senior'),
+  ('a0000000-0000-4000-8000-000000000012', 'partner', 'risk_partner');
 -- 'a0000000-...-0000000000ff' (no-role user) gets no user_roles row.
 
 INSERT INTO public.engagements (engagement_id, client_id, engagement_name, manager_id, fecha_cierre, society_id) VALUES
@@ -152,6 +155,14 @@ BEGIN
    WHERE engagement_id IN ('e0000000-0000-4000-8000-000000000001','e0000000-0000-4000-8000-000000000002','e0000000-0000-4000-8000-000000000003');
   IF n <> 6 THEN RAISE EXCEPTION 'D5 RLS FAIL — partner: expected 6 fixture rows, got %', n; END IF;
   RAISE NOTICE 'PASS — partner sees all fixture rows (6)';
+
+  -- risk_partner (PR #468): el Scheduler L2 lee estas filas con el cliente del navegador, así que
+  -- la RLS —no la Edge Function— decide si el Gantt sale vacío. Mismo alcance firmwide que partner.
+  PERFORM pg_temp.impersonate('a0000000-0000-4000-8000-000000000012');
+  SELECT count(*) INTO n FROM public.engagement_assignments
+   WHERE engagement_id IN ('e0000000-0000-4000-8000-000000000001','e0000000-0000-4000-8000-000000000002','e0000000-0000-4000-8000-000000000003');
+  IF n <> 6 THEN RAISE EXCEPTION 'D5 RLS FAIL — risk_partner: expected 6 fixture rows, got %', n; END IF;
+  RAISE NOTICE 'PASS — risk_partner sees all fixture rows (6)';
 
   PERFORM pg_temp.impersonate('a0000000-0000-4000-8000-00000000000b');
   SELECT count(*) INTO n FROM public.engagement_assignments

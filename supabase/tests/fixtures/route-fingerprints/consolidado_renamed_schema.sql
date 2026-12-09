@@ -9874,7 +9874,7 @@ CREATE FUNCTION public.has_firmwide_assignment_visibility() RETURNS boolean
   SELECT EXISTS (
     SELECT 1 FROM user_roles
     WHERE user_id = auth.uid()
-      AND role_key IN ('admin', 'senior_partner', 'partner', 'director')
+      AND role_key IN ('admin', 'senior_partner', 'partner', 'risk_partner', 'director')
   )
 $$;
 
