@@ -108,7 +108,11 @@ export const SCHEMA_NOT_READY_CODES = new Set(["42P01", "42703", "PGRST200"]);
 // (23-role catalog), not the legacy enum — see the matching comment in
 // scheduler-data/handler.ts and src/lib/schedulerAccess.ts.
 export function gapsVisibility(role: string): "all" | "denied" {
-  return role === "admin" || role === "senior_partner" || role === "partner" || role === "director"
+  return role === "admin" ||
+    role === "senior_partner" ||
+    role === "partner" ||
+    role === "risk_partner" || // 2026-12-09: mismo alcance firmwide que el Socio
+    role === "director"
     ? "all"
     : "denied";
 }

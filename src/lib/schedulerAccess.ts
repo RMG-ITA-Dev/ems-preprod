@@ -18,6 +18,10 @@
 // ita_manager, tax_manager, accounting_analyst, collections_analyst,
 // hr_analyst, ita_senior, tax_senior).
 //
+// Excepción (2026-12-09, pedido del operador): `risk_partner` SÍ ve el Scheduler, con el
+// mismo alcance firmwide que el Socio (ya tiene engagement.read firm-wide). Mantener
+// sincronizado con scheduler-data/handler.ts y scheduler-gaps/handler.ts.
+//
 // Por eso estos predicados leen `role_key` directamente, no el enum. Es un
 // sinónimo exacto de la matriz previa (mismo resultado para
 // admin/partner/director/manager/senior), sin necesitar ninguna migración
@@ -30,16 +34,18 @@ export const SCHEDULER_PLANNING_ROLES: ReadonlySet<string> = new Set([
   "admin",
   "senior_partner",
   "partner",
+  "risk_partner",
   "director",
   "manager",
   "senior",
 ]);
 
-/** Gap Reporting: firmwide únicamente (admin/partner/director). */
+/** Gap Reporting: firmwide únicamente (admin/partner/risk_partner/director). */
 export const SCHEDULER_GAPS_ROLES: ReadonlySet<string> = new Set([
   "admin",
   "senior_partner",
   "partner",
+  "risk_partner",
   "director",
 ]);
 
