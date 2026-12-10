@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict f8nTaa0o6kTbS0aJROGtZVq4Nr5Fp7iCxub2x7B7ebhQ1fsUHV5mm1FJSSTBJ5e
+\restrict 1t4RGfN4gsz5JVhkVwnNuVS6xibyaY7lHlLd5LpjX4lU2hVIS2U8LiRMcUrTrsT
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.12 (Ubuntu 17.12-1.pgdg26.04+1)
@@ -20603,7 +20603,7 @@ BEGIN
 
   IF p_is_new THEN
     INSERT INTO public.clients (client_id, client_legal_name, tax_id, industry_id, address, is_active,
-                                parent_client_id, parent_relationship)
+                                parent_client_id, parent_relationship, short_name)
     VALUES (
       p_client_id,
       p_client->>'client_legal_name',
@@ -20612,7 +20612,8 @@ BEGIN
       NULLIF(p_client->>'address', ''),
       COALESCE((p_client->>'is_active')::boolean, true),
       NULLIF(p_client->>'parent_client_id', '')::uuid,
-      NULLIF(p_client->>'parent_relationship', '')
+      NULLIF(p_client->>'parent_relationship', ''),
+      NULLIF(btrim(p_client->>'short_name'), '')
     );
   ELSE
     UPDATE public.clients c
@@ -20624,7 +20625,8 @@ BEGIN
            is_active         = CASE WHEN p_client ? 'is_active' AND NOT v_resubmit THEN (p_client->>'is_active')::boolean ELSE c.is_active END,
            -- 1116-237: el par viaja junto; cada clave ausente conserva su valor (los datos de ETL no se pisan).
            parent_client_id    = CASE WHEN p_client ? 'parent_client_id' THEN NULLIF(p_client->>'parent_client_id', '')::uuid ELSE c.parent_client_id END,
-           parent_relationship = CASE WHEN p_client ? 'parent_relationship' THEN NULLIF(p_client->>'parent_relationship', '') ELSE c.parent_relationship END
+           parent_relationship = CASE WHEN p_client ? 'parent_relationship' THEN NULLIF(p_client->>'parent_relationship', '') ELSE c.parent_relationship END,
+           short_name          = CASE WHEN p_client ? 'short_name' THEN NULLIF(btrim(p_client->>'short_name'), '') ELSE c.short_name END
      WHERE c.client_id = p_client_id;
     GET DIAGNOSTICS v_count = ROW_COUNT;
     IF v_count = 0 THEN
@@ -26501,6 +26503,7 @@ CREATE TABLE public.clients (
     rejected_at timestamp with time zone,
     rejected_by_staff_id uuid,
     rejection_reason text,
+    short_name character varying(150),
     CONSTRAINT clients_billing_tax_treatment_check CHECK ((billing_tax_treatment = ANY (ARRAY['nit_propio'::text, 'nit_generico_99001'::text, 'pendiente'::text]))),
     CONSTRAINT clients_client_origin_check CHECK ((client_origin = ANY (ARRAY['nacional'::text, 'extranjero'::text, 'diplomatico'::text]))),
     CONSTRAINT clients_client_type_check CHECK ((client_type = ANY (ARRAY['entidad'::text, 'sucursal'::text, 'proyecto'::text, 'fideicomiso'::text]))),
@@ -26576,6 +26579,13 @@ COMMENT ON COLUMN public.clients.rejection_reason IS 'Motivo del rechazo vigente
 
 
 --
+-- Name: COLUMN clients.short_name; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.clients.short_name IS 'Nombre corto del cliente (opcional, hasta 150). Arma el nombre automático del encargo; si es NULL se usa la razón social. Distinto de operating_name (ETL).';
+
+
+--
 -- Name: clients_directory; Type: VIEW; Schema: public; Owner: -
 --
 
@@ -26583,10 +26593,12 @@ CREATE VIEW public.clients_directory WITH (security_invoker='false') AS
  SELECT client_id,
     client_legal_name,
     is_active,
-    homonym_seq
+    homonym_seq,
+    short_name
    FROM ( SELECT cl.client_id,
             cl.client_legal_name,
             cl.is_active,
+            cl.short_name,
                 CASE
                     WHEN (count(*) OVER same_name > 1) THEN row_number() OVER (same_name ORDER BY cl.created_at, cl.client_id)
                     ELSE NULL::bigint
@@ -26600,7 +26612,7 @@ CREATE VIEW public.clients_directory WITH (security_invoker='false') AS
 -- Name: VIEW clients_directory; Type: COMMENT; Schema: public; Owner: -
 --
 
-COMMENT ON VIEW public.clients_directory IS 'B3c: directorio de nombres de cliente para quien no tiene client.read. SECURITY DEFINER a proposito (lee por encima de la RLS de clients): NUNCA agregar contacto, NIT ni industria. Solo SELECT para authenticated. homonym_seq (1028-211): número del cliente entre los de igual razón social, por fecha de alta; NULL si el nombre es único.';
+COMMENT ON VIEW public.clients_directory IS 'B3c: directorio de nombres de cliente para quien no tiene client.read. SECURITY DEFINER a proposito (lee por encima de la RLS de clients): NUNCA agregar contacto, NIT ni industria. Solo SELECT para authenticated. homonym_seq (1028-211): número del cliente entre los de igual razón social, por fecha de alta; NULL si el nombre es único. short_name: nombre corto para el nombre del encargo (no es dato sensible).';
 
 
 --
@@ -27961,22 +27973,6 @@ PARTITION BY RANGE (inserted_at);
 
 
 --
--- Name: messages_2026_12_08; Type: TABLE; Schema: realtime; Owner: -
---
-
-CREATE TABLE realtime.messages_2026_12_08 (
-    topic text NOT NULL,
-    extension text NOT NULL,
-    payload jsonb,
-    event text,
-    private boolean DEFAULT false,
-    updated_at timestamp without time zone DEFAULT now() NOT NULL,
-    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
-    id uuid DEFAULT gen_random_uuid() NOT NULL
-);
-
-
---
 -- Name: messages_2026_12_09; Type: TABLE; Schema: realtime; Owner: -
 --
 
@@ -28029,6 +28025,22 @@ CREATE TABLE realtime.messages_2026_12_11 (
 --
 
 CREATE TABLE realtime.messages_2026_12_12 (
+    topic text NOT NULL,
+    extension text NOT NULL,
+    payload jsonb,
+    event text,
+    private boolean DEFAULT false,
+    updated_at timestamp without time zone DEFAULT now() NOT NULL,
+    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL
+);
+
+
+--
+-- Name: messages_2026_12_13; Type: TABLE; Schema: realtime; Owner: -
+--
+
+CREATE TABLE realtime.messages_2026_12_13 (
     topic text NOT NULL,
     extension text NOT NULL,
     payload jsonb,
@@ -28321,13 +28333,6 @@ CREATE TABLE supabase_migrations.schema_migrations (
 
 
 --
--- Name: messages_2026_12_08; Type: TABLE ATTACH; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_08 FOR VALUES FROM ('2026-12-08 00:00:00') TO ('2026-12-09 00:00:00');
-
-
---
 -- Name: messages_2026_12_09; Type: TABLE ATTACH; Schema: realtime; Owner: -
 --
 
@@ -28353,6 +28358,13 @@ ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_11
 --
 
 ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_12 FOR VALUES FROM ('2026-12-12 00:00:00') TO ('2026-12-13 00:00:00');
+
+
+--
+-- Name: messages_2026_12_13; Type: TABLE ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_13 FOR VALUES FROM ('2026-12-13 00:00:00') TO ('2026-12-14 00:00:00');
 
 
 --
@@ -29338,14 +29350,6 @@ ALTER TABLE ONLY realtime.messages
 
 
 --
--- Name: messages_2026_12_08 messages_2026_12_08_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages_2026_12_08
-    ADD CONSTRAINT messages_2026_12_08_pkey PRIMARY KEY (id, inserted_at);
-
-
---
 -- Name: messages_2026_12_09 messages_2026_12_09_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
 --
 
@@ -29375,6 +29379,14 @@ ALTER TABLE ONLY realtime.messages_2026_12_11
 
 ALTER TABLE ONLY realtime.messages_2026_12_12
     ADD CONSTRAINT messages_2026_12_12_pkey PRIMARY KEY (id, inserted_at);
+
+
+--
+-- Name: messages_2026_12_13 messages_2026_12_13_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages_2026_12_13
+    ADD CONSTRAINT messages_2026_12_13_pkey PRIMARY KEY (id, inserted_at);
 
 
 --
@@ -30514,13 +30526,6 @@ CREATE INDEX messages_inserted_at_topic_index ON ONLY realtime.messages USING bt
 
 
 --
--- Name: messages_2026_12_08_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
---
-
-CREATE INDEX messages_2026_12_08_inserted_at_topic_idx ON realtime.messages_2026_12_08 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
-
-
---
 -- Name: messages_2026_12_09_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
 --
 
@@ -30546,6 +30551,13 @@ CREATE INDEX messages_2026_12_11_inserted_at_topic_idx ON realtime.messages_2026
 --
 
 CREATE INDEX messages_2026_12_12_inserted_at_topic_idx ON realtime.messages_2026_12_12 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
+
+
+--
+-- Name: messages_2026_12_13_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
+--
+
+CREATE INDEX messages_2026_12_13_inserted_at_topic_idx ON realtime.messages_2026_12_13 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
 
 
 --
@@ -30647,20 +30659,6 @@ CREATE INDEX supabase_functions_hooks_request_id_idx ON supabase_functions.hooks
 
 
 --
--- Name: messages_2026_12_08_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_08_inserted_at_topic_idx;
-
-
---
--- Name: messages_2026_12_08_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_08_pkey;
-
-
---
 -- Name: messages_2026_12_09_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
 --
 
@@ -30714,6 +30712,20 @@ ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.
 --
 
 ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_12_pkey;
+
+
+--
+-- Name: messages_2026_12_13_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_13_inserted_at_topic_idx;
+
+
+--
+-- Name: messages_2026_12_13_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_13_pkey;
 
 
 --
@@ -35199,5 +35211,5 @@ CREATE EVENT TRIGGER pgrst_drop_watch ON sql_drop
 -- PostgreSQL database dump complete
 --
 
-\unrestrict f8nTaa0o6kTbS0aJROGtZVq4Nr5Fp7iCxub2x7B7ebhQ1fsUHV5mm1FJSSTBJ5e
+\unrestrict 1t4RGfN4gsz5JVhkVwnNuVS6xibyaY7lHlLd5LpjX4lU2hVIS2U8LiRMcUrTrsT
 
