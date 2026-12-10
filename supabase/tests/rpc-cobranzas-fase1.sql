@@ -928,11 +928,12 @@ BEGIN
   END IF;
   RAISE NOTICE 'PASS - el historial de una nota borrada se sigue leyendo';
 
-  -- 10.h El aviso es solo de campana y va a la otra parte (Q35).
+  -- 10.h El aviso va a la otra parte (Q35). Desde el 10/12/2026 (a pedido del operador: una nota de Cobranzas puede
+  -- ser una urgencia en los datos) manda ademas correo inmediato; antes era solo campana.
   SELECT COUNT(*) INTO v_n FROM public.notification_types
-   WHERE type_key = 'wo.installment.note_added' AND NOT email_enabled;
+   WHERE type_key = 'wo.installment.note_added' AND email_enabled;
   IF v_n <> 1 THEN
-    RAISE EXCEPTION 'TEST FAIL - el aviso de nota deberia existir y ser solo de campana';
+    RAISE EXCEPTION 'TEST FAIL - el aviso de nota deberia existir y mandar correo inmediato';
   END IF;
   SELECT COUNT(*) INTO v_n FROM public.notification_role_types
    WHERE type_key = 'wo.installment.note_added'

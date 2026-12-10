@@ -1459,7 +1459,8 @@ BEGIN
   END IF;
   RAISE NOTICE 'PASS - el consolidado sale UNA vez, al gerente, cuando cae el ultimo gasto';
 
-  -- 7.g Desembolso / liquidacion / cierre tambien al gerente (no solo al solicitante).
+  -- 7.g Liquidacion y cierre. D-36b (10/12/2026): la liquidacion registrada va al solicitante con copia de constancia
+  -- al gerente (sin campana); el cierre sigue llegando por campana al solicitante y al gerente.
   UPDATE public.fund_requests SET settled_at = now(), status = 'en_liquidacion'
    WHERE fund_request_id = v_fr;
   UPDATE public.fund_requests SET closed_at = now(), status = 'cerrado'
@@ -1467,11 +1468,17 @@ BEGIN
 
   SELECT COUNT(*) INTO v_n FROM public.notifications
    WHERE recipient_staff_id = '59f00000-0000-4000-8000-000000000002'
-     AND type_key IN ('fund.settlement.recorded', 'fund.request.closed');
-  IF v_n <> 2 THEN
-    RAISE EXCEPTION 'TEST FAIL - el gerente recibio % de los 2 hitos de cierre', v_n;
+     AND type_key = 'fund.request.closed';
+  IF v_n <> 1 THEN
+    RAISE EXCEPTION 'TEST FAIL - el gerente recibio % avisos de cierre, se esperaba 1', v_n;
   END IF;
-  RAISE NOTICE 'PASS - liquidacion y cierre tambien llegan al gerente';
+  SELECT COUNT(*) INTO v_n FROM public.notifications
+   WHERE recipient_staff_id = '59f00000-0000-4000-8000-000000000002'
+     AND type_key = 'fund.settlement.recorded';
+  IF v_n <> 0 THEN
+    RAISE EXCEPTION 'TEST FAIL - la liquidacion registrada le llego al gerente por campana (% avisos); va solo en copia', v_n;
+  END IF;
+  RAISE NOTICE 'PASS - el cierre llega al gerente por campana; la liquidacion registrada va en copia, sin campana';
 END $$;
 
 -- -- Grupo 8 -- FASE 3.b: work_orders, las dos pistas y sus tres trampas ------

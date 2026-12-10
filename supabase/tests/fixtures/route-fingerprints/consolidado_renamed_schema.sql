@@ -13591,7 +13591,14 @@ BEGIN
         FROM public.notifications n
        WHERE n.recipient_staff_id = v_r.sid
          AND (n.type_key IN ('engagement.sqr_assigned', 'engagement.encargado_assigned', 'engagement.specialist_assigned')
-              OR (n.type_key = 'engagement.staffing.changed' AND n.payload->>'context' = 'assigned'))
+              -- Una linea por encargo (10/12/2026): si la persona ya tiene su designacion de cargo (SQR, encargado o
+              -- especialista) en este encargo dentro de la ventana, no se repite como "al equipo de trabajo".
+              OR (n.type_key = 'engagement.staffing.changed' AND n.payload->>'context' = 'assigned'
+                  AND NOT EXISTS (SELECT 1 FROM public.notifications d
+                                   WHERE d.recipient_staff_id = n.recipient_staff_id
+                                     AND d.type_key IN ('engagement.sqr_assigned', 'engagement.encargado_assigned', 'engagement.specialist_assigned')
+                                     AND d.payload->>'engagement_id' IS NOT DISTINCT FROM n.payload->>'engagement_id'
+                                     AND d.created_at >= v_since AND d.created_at < v_until)))
          AND n.created_at >= v_since AND n.created_at < v_until;
       IF jsonb_array_length(v_items) > 0 THEN
         v_blocks := v_blocks || jsonb_build_object('assignments', jsonb_build_object('urgent', false, 'items', v_items));
@@ -14540,6 +14547,31 @@ BEGIN
     END IF;
   END LOOP;
 
+  -- D-56b: gastos que ENTRAN a aprobacion (envio inicial y reenvios) -> UN aviso por solicitud y gerente de la OT, con
+  -- n = enviados en esta sentencia. El envio en lote del solicitante es una sola sentencia (.in(ids)); un gasto suelto
+  -- es el caso n = 1. Solo campana: el correo no cambia (el tipo no lo manda).
+  FOR v_rec IN
+    SELECT fr.fund_request_id,
+           COALESCE(fr.request_number, '') AS request_number,
+           frw.manager_staff_id            AS manager_staff_id,
+           COUNT(*)                        AS n
+      FROM new_rows nw
+      JOIN old_rows od ON od.fre_id = nw.fre_id
+      JOIN public.fund_requests fr ON fr.fund_request_id = nw.fund_request_id
+      JOIN public.fund_request_work_orders frw
+        ON frw.fund_request_id = nw.fund_request_id AND frw.wo_id = nw.wo_id
+     WHERE nw.status = 'pendiente_aprobacion'
+       AND od.status IS DISTINCT FROM 'pendiente_aprobacion'
+       AND frw.manager_staff_id IS NOT NULL
+     GROUP BY fr.fund_request_id, fr.request_number, frw.manager_staff_id
+  LOOP
+    PERFORM public.notify_staff('fund.expense.submitted_for_approval', v_rec.manager_staff_id,
+              v_rec.fund_request_id::text,
+              jsonb_build_object('fund_request_id', v_rec.fund_request_id,
+                                 'request_number',  v_rec.request_number,
+                                 'n',               v_rec.n));
+  END LOOP;
+
   RETURN NULL;
 EXCEPTION WHEN OTHERS THEN
   RAISE WARNING 'notif_fund_expense_batch_notify fallo: %', SQLERRM;
@@ -14552,7 +14584,7 @@ $$;
 -- Name: FUNCTION notif_fund_expense_batch_notify(); Type: COMMENT; Schema: public; Owner: -
 --
 
-COMMENT ON FUNCTION public.notif_fund_expense_batch_notify() IS 'D-56: aviso agrupado de gastos aprobados (por el gerente o por Contabilidad) por solicitud y encargo: "del encargo CODIGO se aprobaron n/m gastos". Solo campana. Degrada a WARNING.';
+COMMENT ON FUNCTION public.notif_fund_expense_batch_notify() IS 'D-56: aviso agrupado de gastos aprobados (por el gerente o por Contabilidad) por solicitud y encargo: "del encargo CODIGO se aprobaron n/m gastos". D-56b: tambien los gastos enviados a aprobacion, un aviso por solicitud y gerente con n. Solo campana. Degrada a WARNING.';
 
 
 --
@@ -16140,13 +16172,8 @@ BEGIN
     'currency',        NEW.currency,
     'description',     COALESCE(NEW.description, ''));
 
-  -- Entro a aprobacion: al gerente de su OT (envio inicial y reenvios).
-  IF NEW.status = 'pendiente_aprobacion'
-     AND OLD.status IS DISTINCT FROM 'pendiente_aprobacion'
-     AND v_manager IS NOT NULL THEN
-    PERFORM public.notify_staff('fund.expense.submitted_for_approval',
-                                v_manager, NEW.fre_id::text, v_payload);
-  END IF;
+  -- D-56b (10/12/2026, a pedido del operador): los gastos enviados a aprobacion salen agrupados por solicitud y gerente
+  -- de la OT (trg_fund_expense_batch_notify), no gasto por gasto.
 
   -- Decision del gerente sobre el gasto: al solicitante.
   IF OLD.status = 'pendiente_aprobacion'
@@ -16288,28 +16315,40 @@ BEGIN
   -- notify_staff() no deduplica --inserta una fila por llamada, y el dedupe_key del correo es
   -- el notification_id, distinto en cada INSERT-- recibia dos campanas y dos correos por hito.
   -- Es el mismo patron que ya usaba la cancelacion, mas abajo.
+  -- D-36b (10/12/2026, a pedido del operador): el desembolso sale en UN solo correo al solicitante, con copia de
+  -- constancia a los gerentes de las OT, a quien registro el desembolso en Contabilidad y al Gerente de Contabilidad
+  -- de la sociedad. Las copias no tienen campana (D-46). Si el solicitante es tambien gerente de la OT, la copia lo
+  -- excluye (notif_attach_cc descarta al propio principal), asi que recibe un solo aviso.
   IF OLD.disbursed_at IS NULL AND NEW.disbursed_at IS NOT NULL THEN
-    FOR v_rec IN
-      SELECT NEW.requester_staff_id AS staff_id
-      UNION
-      SELECT staff_id FROM public.notif_fund_request_managers(NEW.fund_request_id)
-    LOOP
-      PERFORM public.notify_staff('fund.disbursement.done',
-                v_rec.staff_id, NEW.fund_request_id::text,
-                v_payload || jsonb_build_object('disbursed', NEW.total_disbursed_amount));
-    END LOOP;
+    PERFORM public.notif_notify_with_cc(
+      'fund.disbursement.done',
+      ARRAY[NEW.requester_staff_id],
+      NEW.fund_request_id::text,
+      v_payload || jsonb_build_object('disbursed', NEW.total_disbursed_amount),
+      ARRAY(
+        SELECT m.staff_id FROM public.notif_fund_request_managers(NEW.fund_request_id) m
+        UNION
+        SELECT NEW.disbursed_by_staff_id WHERE NEW.disbursed_by_staff_id IS NOT NULL
+        UNION
+        SELECT a.staff_id FROM public.notif_staff_by_roles_in_society(
+                 ARRAY['accounting_manager'], public.fund_request_society_id(NEW.fund_request_id)) a));
   END IF;
 
+  -- D-36b: igual que el desembolso, la liquidacion registrada sale en UN correo al solicitante, con copia de constancia
+  -- a los gerentes de las OT, a quien la registro y al Gerente de Contabilidad de la sociedad (sin campana).
   IF OLD.settled_at IS NULL AND NEW.settled_at IS NOT NULL THEN
-    FOR v_rec IN
-      SELECT NEW.requester_staff_id AS staff_id
-      UNION
-      SELECT staff_id FROM public.notif_fund_request_managers(NEW.fund_request_id)
-    LOOP
-      PERFORM public.notify_staff('fund.settlement.recorded',
-                v_rec.staff_id, NEW.fund_request_id::text,
-                v_payload || jsonb_build_object('balance', NEW.settlement_balance));
-    END LOOP;
+    PERFORM public.notif_notify_with_cc(
+      'fund.settlement.recorded',
+      ARRAY[NEW.requester_staff_id],
+      NEW.fund_request_id::text,
+      v_payload || jsonb_build_object('balance', NEW.settlement_balance),
+      ARRAY(
+        SELECT m.staff_id FROM public.notif_fund_request_managers(NEW.fund_request_id) m
+        UNION
+        SELECT NEW.settled_by_staff_id WHERE NEW.settled_by_staff_id IS NOT NULL
+        UNION
+        SELECT a.staff_id FROM public.notif_staff_by_roles_in_society(
+                 ARRAY['accounting_manager'], public.fund_request_society_id(NEW.fund_request_id)) a));
   END IF;
 
   -- Fase 4 (plan-contabilidad-gastos): si el cierre es la confirmación del movimiento de dinero,
@@ -17212,8 +17251,12 @@ BEGIN
   -- de la pista de Riesgos llevan `v_is_client`, no solo este.
   v_to_risk := v_is_client
            AND NEW.risk_status = 'Pending'
-           AND (v_submitted OR v_rev_risk)
+           AND ((v_submitted AND OLD.approval_status = 'Draft') OR v_rev_risk)
            AND NOT COALESCE(v_resubmit, false);
+  -- 10/12/2026 (a pedido del operador): el reenvio tras un rechazo del SOCIO (Rejected -> Pending_Approval) no vuelve a
+  -- avisar a Riesgos. Riesgos no habia dictaminado (risk_status sigue en Pending) y ya tenia la OT en su cola desde el
+  -- envio inicial; un segundo "pendiente de revision" por la misma OT es ruido. El reenvio tras un rechazo de RIESGOS
+  -- sigue por v_resubmit (wo.risk.resubmitted).
 
   -- Emergencia = el gerente envió SIN datos de riesgo, justificando. Es la misma condición
   -- que habilita el flujo de dos firmas en el frontend.
