@@ -646,6 +646,22 @@ describe("notificationRoute", () => {
     expect(notificationRoute(e([{ role: "partner", direction: "in" }]), () => true)).toBe("/engagements/eng-1");
   });
 
+  it("R17: owners.changed de SOLO salida (context out) no rutea; el cambio mixto y la entrada si", () => {
+    const e = (payload: Record<string, unknown>) => ({ ...event("n1", "engagement"), type_key: "engagement.owners.changed",
+                                                       entity_id: "eng-1", payload });
+    // Quien deja el cargo de gerente puede haber perdido el acceso al encargo: la campana lo pinta como texto, igual que el correo.
+    expect(notificationRoute(e({ context: "out", changes: [{ role: "manager", direction: "out" }] }), () => true)).toBeNull();
+    expect(notificationRoute(e({ context: "out", changes: [{ role: "partner", direction: "out" }] }), () => true)).toBeNull();
+    // Entra a otro cargo en el mismo guardado (sin context out): conserva el enlace.
+    expect(notificationRoute(e({ changes: [{ role: "manager", direction: "out" }, { role: "partner", direction: "in" }] }), () => true))
+      .toBe("/engagements/eng-1");
+    // Quien entra, y el admin (changes = []), siguen enlazando.
+    expect(notificationRoute(e({ changes: [{ role: "manager", direction: "in" }] }), () => true)).toBe("/engagements/eng-1");
+    expect(notificationRoute(e({ changes: [] }), () => true)).toBe("/engagements/eng-1");
+    // Otros tipos de encargo con un payload parecido no se ven afectados.
+    expect(notificationRoute({ ...e({ context: "out" }), type_key: "engagement.finalized" }, () => true)).toBe("/engagements/eng-1");
+  });
+
   it("R14: isSpecialistOnlyOwnersChange exige cambios y que todos sean de especialista", () => {
     expect(isSpecialistOnlyOwnersChange(null)).toBe(false);
     expect(isSpecialistOnlyOwnersChange({})).toBe(false);

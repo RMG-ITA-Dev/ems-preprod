@@ -896,6 +896,12 @@ export function notificationRoute(
       // cambia otro cargo se conserva el enlace. Misma salvedad del creador que arriba.
       if (event.type_key === "engagement.owners.changed" && isSpecialistOnlyOwnersChange(event.payload)) return null;
 
+      // R17 (notif, 10/12/2026): el aviso de SOLO salida (`context: "out"`) tampoco enlaza. Quien deja el cargo de gerente
+      // sale de su bucket `own_management` en `list_portfolio_engagements()` y, salvo que lo haya creado o su rol lo cubra por
+      // otra via, `/engagements/<id>` le muestra `engagement.unavailable`. El correo ya lo omite (la plantilla
+      // `engagement.owners.changed:out` no tiene boton): la campana se alinea. Un cambio mixto (entra a otro cargo) conserva el enlace.
+      if (event.type_key === "engagement.owners.changed" && event.payload?.context === "out") return null;
+
       // El resto lleva engagement_id en entity_id, incluidos los team_assigned/team_unassigned
       // de staffing: la asignacion no tiene pantalla propia, se edita en el equipo del encargo.
       // (La version PROPIA, context assigned/unassigned, ya se resolvio arriba, antes del gate
