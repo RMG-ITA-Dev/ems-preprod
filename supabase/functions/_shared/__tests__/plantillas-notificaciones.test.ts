@@ -38,7 +38,6 @@ const TIPOS_CON_CORREO = [
   "wo.emergency.deadline_passed",
   "wo.emergency.step1_done",
   "fund.request.submitted_for_approval",
-  "fund.request.decided",
   "fund.disbursement.done",
   "fund.settlement.recorded",
   "fund.settlement.confirmed",
@@ -46,6 +45,7 @@ const TIPOS_CON_CORREO = [
   "wo.installment.confirmed",
   "wo.installment.not_confirmed",
   "wo.installment.billed",
+  "wo.installment.note_added",
   "digest.daily",
 ];
 
@@ -383,6 +383,29 @@ describe("renderizarCorreoNotificacion — eventos", () => {
         "Se registró el cobro",
       );
     });
+
+    it("nota de cuota: correo inmediato con el extracto, la cuota y el enlace a la OT", () => {
+      const correo = cuota("wo.installment.note_added", {
+        amount: null,
+        excerpt: "El cliente pidió facturar a otra razón social antes del viernes",
+      });
+      expect(correo.asunto).toBe("Nota nueva en el plan de pagos");
+      expect(correo.cuerpoTexto).toContain("Se agregó una nota en el plan de pagos");
+      expect(correo.cuerpoTexto).toContain("- Cuota: 2");
+      expect(correo.cuerpoTexto).toContain("- Nota: El cliente pidió facturar a otra razón social antes del viernes");
+      expect(correo.cuerpoTexto).not.toContain("Monto");
+      expect(correo.cuerpoTexto).toContain("https://ems.ruizmier.com/work-orders/wo-3");
+    });
+
+    it("nota del plan (sin cuota): no inventa la línea de cuota", () => {
+      const correo = cuota("wo.installment.note_added", {
+        amount: null,
+        installment_number: null,
+        excerpt: "Pendiente de contrato firmado",
+      });
+      expect(correo.cuerpoTexto).not.toContain("- Cuota:");
+      expect(correo.cuerpoTexto).toContain("- Nota: Pendiente de contrato firmado");
+    });
   });
 
   describe("responsables del encargo (D-26)", () => {
@@ -571,7 +594,7 @@ describe("renderizarCorreoNotificacion — eventos", () => {
     // calendario: reordenarla seria corromperla.
     const correo = renderizarCorreoNotificacion(
       base({
-        typeKey: "fund.request.decided",
+        typeKey: "fund.disbursement.done",
         entityId: "fr-1",
         payload: { notes: "2026-09-18" },
       }),
@@ -638,7 +661,7 @@ describe("renderizarCorreoNotificacion — eventos", () => {
 
   it("escapa el payload: lo escriben los usuarios", () => {
     const correo = renderizarCorreoNotificacion(
-      base({ typeKey: "fund.request.decided", entityId: "fr-1", payload: { notes: "<script>x</script>" } }),
+      base({ typeKey: "fund.disbursement.done", entityId: "fr-1", payload: { notes: "<script>x</script>" } }),
     );
     expect(correo.cuerpoHtml).not.toContain("<script>");
     expect(correo.cuerpoHtml).toContain("&lt;script&gt;");

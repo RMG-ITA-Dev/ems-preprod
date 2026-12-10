@@ -1131,6 +1131,33 @@ BEGIN
   END IF;
   RAISE NOTICE 'PASS - el gasto enviado notifica al gerente de SU OT';
 
+  -- D-56b: dos gastos enviados en la MISMA sentencia son UN aviso por solicitud y gerente, con n = 2. Va en un
+  -- sub-bloque que se deshace (P0099) para no mover los conteos de los grupos siguientes.
+  BEGIN
+    INSERT INTO public.fund_request_expenses (fund_request_id, wo_id, expense_date, amount, currency, status)
+    VALUES (v_fr, v_wo, CURRENT_DATE, 10, 'BOB', 'borrador'), (v_fr, v_wo, CURRENT_DATE, 20, 'BOB', 'borrador');
+    SELECT COUNT(*) INTO v_prev FROM public.notifications
+     WHERE type_key = 'fund.expense.submitted_for_approval'
+       AND recipient_staff_id = '59f00000-0000-4000-8000-000000000002';
+    UPDATE public.fund_request_expenses SET status = 'pendiente_aprobacion'
+     WHERE fund_request_id = v_fr AND status = 'borrador';
+    SELECT COUNT(*) INTO v_n FROM public.notifications
+     WHERE type_key = 'fund.expense.submitted_for_approval'
+       AND recipient_staff_id = '59f00000-0000-4000-8000-000000000002';
+    IF v_n <> v_prev + 1 THEN
+      RAISE EXCEPTION 'TEST FAIL - 2 gastos en una sentencia generaron % avisos, se esperaba 1', v_n - v_prev;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM public.notifications
+                    WHERE type_key = 'fund.expense.submitted_for_approval'
+                      AND recipient_staff_id = '59f00000-0000-4000-8000-000000000002'
+                      AND (payload->>'n')::integer = 2) THEN
+      RAISE EXCEPTION 'TEST FAIL - el aviso agrupado no lleva n = 2';
+    END IF;
+    RAISE NOTICE 'PASS - los gastos enviados en una sentencia salen como UN aviso por solicitud con n';
+    RAISE EXCEPTION USING ERRCODE = 'P0099', MESSAGE = 'deshacer sub-bloque';
+  EXCEPTION WHEN SQLSTATE 'P0099' THEN NULL;
+  END;
+
   -- 5.e Multa IVA: al solicitante, con el monto.
   UPDATE public.fund_request_expenses SET iva_penalty_amount = 13 WHERE fre_id = v_fre;
   SELECT COUNT(*) INTO v_n FROM public.notifications
@@ -1560,6 +1587,24 @@ BEGIN
     RAISE EXCEPTION 'TEST FAIL - el segundo reenvio no aviso a Riesgos (hubo %)', v_n;
   END IF;
   RAISE NOTICE 'PASS - reenviar los datos es reenvio, no una entrada nueva a la cola';
+
+  -- 8.d2 (10/12/2026): el Socio rechaza y el gerente reenvia con Riesgos todavia en Pending. Riesgos ya tenia la OT en su
+  -- cola desde el envio inicial y no dictamino: no recibe otro wo.submitted_risk. Sub-bloque que se deshace (P0098).
+  DECLARE v_antes integer;
+  BEGIN
+    SELECT COUNT(*) INTO v_antes FROM public.notifications
+     WHERE type_key = 'wo.submitted_risk' AND recipient_staff_id = c_risk;
+    UPDATE public.work_orders SET approval_status = 'Rejected' WHERE wo_id = v_wo;
+    UPDATE public.work_orders SET approval_status = 'Pending_Approval' WHERE wo_id = v_wo;
+    SELECT COUNT(*) INTO v_n FROM public.notifications
+     WHERE type_key = 'wo.submitted_risk' AND recipient_staff_id = c_risk;
+    IF v_n <> v_antes THEN
+      RAISE EXCEPTION 'TEST FAIL - reenviar tras un rechazo del Socio volvio a avisar a Riesgos (% -> %)', v_antes, v_n;
+    END IF;
+    RAISE NOTICE 'PASS - el reenvio tras un rechazo del Socio no repite el aviso de entrada a Riesgos';
+    RAISE EXCEPTION USING ERRCODE = 'P0098', MESSAGE = 'deshacer sub-bloque';
+  EXCEPTION WHEN SQLSTATE 'P0098' THEN NULL;
+  END;
 
   -- 8.e Riesgos aprueba y la OT cierra (segunda sentencia). Un solo wo.approved_risk.
   UPDATE public.work_orders SET risk_status = 'Approved', risk_approved_by = c_risk,
@@ -4175,10 +4220,13 @@ BEGIN
    WHERE entity_id = 'f9f00000-0000-4000-8000-000000000009'
      AND type_key = 'fund.disbursement.done'
      AND recipient_staff_id IN (c_assist, c_mgr);
-  IF v_n <> 2 THEN
-    RAISE EXCEPTION 'TEST FAIL - con solicitante y gerente distintos hubo % avisos de desembolso, se esperaban 2', v_n;
+  -- D-36b: UN aviso (campana y correo) al solicitante; el gerente de la OT va en copia de constancia, sin campana.
+  IF v_n <> 1 OR EXISTS (SELECT 1 FROM public.notifications
+                          WHERE entity_id = 'f9f00000-0000-4000-8000-000000000009'
+                            AND type_key = 'fund.disbursement.done' AND recipient_staff_id = c_mgr) THEN
+    RAISE EXCEPTION 'TEST FAIL - con solicitante y gerente distintos hubo % avisos de desembolso entre ambos, se esperaba 1 (solo el solicitante)', v_n;
   END IF;
-  RAISE NOTICE 'PASS - el UNION deduplica sin sacar al gerente que no es el solicitante';
+  RAISE NOTICE 'PASS - el desembolso es un solo aviso al solicitante; el gerente que no lo es queda en copia, sin campana';
 
   -- 18.d `is_assigned_to_client()` tiene que reconocer las MISMAS columnas que
   --      `notif_client_assigned()`. Si no, el aviso de cliente sale con enlace —los dos

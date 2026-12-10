@@ -218,17 +218,21 @@ export const TEXTOS_NOTIFICACION: Record<string, Copia> = {
     intro: "Se registró el cobro de una cuota del plan de pagos de una orden de trabajo de su encargo.",
     boton: "Ver plan de pagos",
   },
+  // 10/12/2026: la nota de una cuota (o del plan) va por correo al momento. La reciben el gerente y el socio cuando la
+  // escribe Cobranzas/Contabilidad, y Contabilidad y Cobranzas cuando la escribe otro rol: por eso el texto no dice
+  // "su encargo". El extracto (140 caracteres) y el número de cuota van en las líneas de detalle; una nota del plan
+  // no trae cuota y esa línea se omite sola.
+  "wo.installment.note_added": {
+    asunto: "Nota nueva en el plan de pagos",
+    intro: "Se agregó una nota en el plan de pagos de una orden de trabajo.",
+    boton: "Ver plan de pagos",
+  },
 
   // ── Solicitud de fondos ──
   "fund.request.submitted_for_approval": {
     asunto: "Solicitud de fondos pendiente de su aprobación",
     intro: "Una solicitud de fondos espera su aprobación.",
     boton: "Revisar solicitud",
-  },
-  "fund.request.decided": {
-    asunto: "Decisión sobre su solicitud de fondos",
-    intro: "El gerente decidió sobre su solicitud de fondos.",
-    boton: "Ver solicitud",
   },
   "fund.disbursement.done": {
     asunto: "Fondos desembolsados",
@@ -315,6 +319,8 @@ export const DETALLES_PAYLOAD: { clave: string; etiqueta: string; formato?: "fec
   // trae el plan cuando el Socio recibe la OT para aprobar (D-32).
   { clave: "installment_number", etiqueta: "Cuota" },
   { clave: "installment_count", etiqueta: "Cuotas del plan de pagos" },
+  // Nota de cuota (wo.installment.note_added): el extracto que guarda notif_installment_note_added.
+  { clave: "excerpt", etiqueta: "Nota" },
   // Responsables del encargo (D-26): el cargo ya resuelto en español, y, si la persona entra o
   // sale de varios cargos a la vez, la línea compuesta `cambios` (la arma `detallesDeEvento`).
   { clave: "role_label", etiqueta: "Cargo" },

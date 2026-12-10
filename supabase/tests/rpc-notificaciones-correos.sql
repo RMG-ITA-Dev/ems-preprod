@@ -88,10 +88,10 @@ BEGIN
        'wo.submitted_partner', 'wo.submitted_risk', 'wo.risk.resubmitted', 'wo.rejected_partner',
        'wo.rejected_risk', 'wo.approval_reverted', 'wo.emergency.deadline_near',
        'wo.emergency.deadline_passed', 'wo.emergency.step1_done',
-       'fund.request.submitted_for_approval', 'fund.request.decided', 'fund.disbursement.done',
+       'fund.request.submitted_for_approval', 'fund.disbursement.done',
        'fund.settlement.recorded', 'fund.settlement.confirmed', 'fund.expense.expired',
        'wo.installment.confirmed', 'wo.installment.not_confirmed', 'wo.installment.billed',
-       'digest.daily']);
+       'wo.installment.note_added', 'digest.daily']);
   IF v_n <> 23 THEN
     RAISE EXCEPTION 'TEST FAIL - la lista de tipos con correo no es la aprobada (coinciden %)', v_n;
   END IF;

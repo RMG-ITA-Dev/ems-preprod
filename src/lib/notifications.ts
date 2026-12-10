@@ -583,6 +583,12 @@ export function notificationLabelKey(
     const n = event.payload?.installment_number;
     if (n === undefined || n === null || n === "") return `${event.label_key}_plan`;
   }
+  // D-56b: los gastos enviados a aprobación salen agrupados por solicitud y llevan `n`. Las filas anteriores (un gasto,
+  // con monto y sin `n`) conservan su texto.
+  if (event.type_key === "fund.expense.submitted_for_approval"
+      && event.payload?.n !== undefined && event.payload?.n !== null) {
+    return `${event.label_key}_batch`;
+  }
   // M7b: el aviso de cuota próxima también sale si ya estaba confirmada; ese texto no pide confirmar de nuevo.
   if (event.type_key === "wo.installment.confirmation_pending" && event.payload?.context === "confirmed") {
     return `${event.label_key}_confirmed`;

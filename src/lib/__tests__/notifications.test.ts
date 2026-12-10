@@ -1127,6 +1127,15 @@ describe("isLegacyWoPendingDuplicated (OT enviada a tu aprobacion vs WO pendient
   });
 });
 
+describe("notificationLabelKey (gastos enviados a aprobación, agrupados)", () => {
+  const base = { type_key: "fund.expense.submitted_for_approval", label_key: "notifications.types.fund.expense.submitted_for_approval" };
+  it("con n usa el texto agrupado; sin n (fila anterior, un gasto) conserva el de siempre", () => {
+    expect(notificationLabelKey({ ...base, payload: { n: 2, request_number: "FR-1" } })).toBe(`${base.label_key}_batch`);
+    expect(notificationLabelKey({ ...base, payload: { amount: 200, currency: "BOB" } })).toBe(base.label_key);
+    expect(notificationLabelKey({ ...base, payload: null })).toBe(base.label_key);
+  });
+});
+
 describe("notificationLabelKey (nota de cuota vs nota del plan)", () => {
   const base = { type_key: "wo.installment.note_added", label_key: "notifications.types.wo.installment.note_added" };
 

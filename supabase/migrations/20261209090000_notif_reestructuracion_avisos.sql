@@ -75,29 +75,32 @@ INSERT INTO public.notification_role_types (role_key, type_key, scope_key) VALUE
   ('risk_partner',   'client.rejected', 'own')
 ON CONFLICT DO NOTHING;
 
--- Con correo individual: exactamente estos 23 (plan_v2 §3.1). Todo lo demás (incluidos los dormidos) en false:
+-- Con correo individual: exactamente estos 24 (plan_v2 §3.1 más la nota de cuota, abajo). Todo lo demás (incluidos los dormidos) en false:
 -- lo que se multiplica por boleta, cuota, gasto o asignación va en el resumen (D-06). Lo que ninguna
 -- decisión toca se queda como estaba (I-1): auth.role.changed, wo.approval_reverted, wo.emergency.deadline_*,
--- fund.request.decided, fund.disbursement.done, fund.settlement.* y fund.expense.expired.
+-- fund.disbursement.done, fund.settlement.* y fund.expense.expired. (fund.request.decided es solo campana, 10/12/2026.)
+-- wo.installment.note_added (10/12/2026, a pedido del operador tras la prueba en Test): la nota de una cuota puede traer un
+-- dato urgente de Cobranzas/Contabilidad al gerente y al socio, o al revés, y no puede esperar al resumen. Sale un correo
+-- por nota y destinatario; ninguna concesión de ese tipo tiene alcance `firm`, así que notify_staff lo encola.
 UPDATE public.notification_types nt
    SET email_enabled = (nt.type_key = ANY (ARRAY[
          'auth.role.changed', 'client.pending_activation', 'client.rejected', 'engagement.owners.changed',
          'wo.submitted_partner', 'wo.submitted_risk', 'wo.risk.resubmitted', 'wo.rejected_partner',
          'wo.rejected_risk', 'wo.approval_reverted', 'wo.emergency.deadline_near',
          'wo.emergency.deadline_passed', 'wo.emergency.step1_done',
-         'fund.request.submitted_for_approval', 'fund.request.decided', 'fund.disbursement.done',
+         'fund.request.submitted_for_approval', 'fund.disbursement.done',
          'fund.settlement.recorded', 'fund.settlement.confirmed', 'fund.expense.expired',
          'wo.installment.confirmed', 'wo.installment.not_confirmed', 'wo.installment.billed',
-         'digest.daily']))
+         'wo.installment.note_added', 'digest.daily']))
  WHERE nt.email_enabled IS DISTINCT FROM (nt.type_key = ANY (ARRAY[
          'auth.role.changed', 'client.pending_activation', 'client.rejected', 'engagement.owners.changed',
          'wo.submitted_partner', 'wo.submitted_risk', 'wo.risk.resubmitted', 'wo.rejected_partner',
          'wo.rejected_risk', 'wo.approval_reverted', 'wo.emergency.deadline_near',
          'wo.emergency.deadline_passed', 'wo.emergency.step1_done',
-         'fund.request.submitted_for_approval', 'fund.request.decided', 'fund.disbursement.done',
+         'fund.request.submitted_for_approval', 'fund.disbursement.done',
          'fund.settlement.recorded', 'fund.settlement.confirmed', 'fund.expense.expired',
          'wo.installment.confirmed', 'wo.installment.not_confirmed', 'wo.installment.billed',
-         'digest.daily']));
+         'wo.installment.note_added', 'digest.daily']));
 
 -- ---------------------------------------------------------------------
 -- 3) Concesiones
@@ -1047,8 +1050,12 @@ BEGIN
   -- de la pista de Riesgos llevan `v_is_client`, no solo este.
   v_to_risk := v_is_client
            AND NEW.risk_status = 'Pending'
-           AND (v_submitted OR v_rev_risk)
+           AND ((v_submitted AND OLD.approval_status = 'Draft') OR v_rev_risk)
            AND NOT COALESCE(v_resubmit, false);
+  -- 10/12/2026 (a pedido del operador): el reenvio tras un rechazo del SOCIO (Rejected -> Pending_Approval) no vuelve a
+  -- avisar a Riesgos. Riesgos no habia dictaminado (risk_status sigue en Pending) y ya tenia la OT en su cola desde el
+  -- envio inicial; un segundo "pendiente de revision" por la misma OT es ruido. El reenvio tras un rechazo de RIESGOS
+  -- sigue por v_resubmit (wo.risk.resubmitted).
 
   -- Emergencia = el gerente envió SIN datos de riesgo, justificando. Es la misma condición
   -- que habilita el flujo de dos firmas en el frontend.
@@ -1492,13 +1499,8 @@ BEGIN
     'currency',        NEW.currency,
     'description',     COALESCE(NEW.description, ''));
 
-  -- Entro a aprobacion: al gerente de su OT (envio inicial y reenvios).
-  IF NEW.status = 'pendiente_aprobacion'
-     AND OLD.status IS DISTINCT FROM 'pendiente_aprobacion'
-     AND v_manager IS NOT NULL THEN
-    PERFORM public.notify_staff('fund.expense.submitted_for_approval',
-                                v_manager, NEW.fre_id::text, v_payload);
-  END IF;
+  -- D-56b (10/12/2026, a pedido del operador): los gastos enviados a aprobacion salen agrupados por solicitud y gerente
+  -- de la OT (trg_fund_expense_batch_notify), no gasto por gasto.
 
   -- Decision del gerente sobre el gasto: al solicitante.
   IF OLD.status = 'pendiente_aprobacion'
@@ -2625,6 +2627,31 @@ BEGIN
     END IF;
   END LOOP;
 
+  -- D-56b: gastos que ENTRAN a aprobacion (envio inicial y reenvios) -> UN aviso por solicitud y gerente de la OT, con
+  -- n = enviados en esta sentencia. El envio en lote del solicitante es una sola sentencia (.in(ids)); un gasto suelto
+  -- es el caso n = 1. Solo campana: el correo no cambia (el tipo no lo manda).
+  FOR v_rec IN
+    SELECT fr.fund_request_id,
+           COALESCE(fr.request_number, '') AS request_number,
+           frw.manager_staff_id            AS manager_staff_id,
+           COUNT(*)                        AS n
+      FROM new_rows nw
+      JOIN old_rows od ON od.fre_id = nw.fre_id
+      JOIN public.fund_requests fr ON fr.fund_request_id = nw.fund_request_id
+      JOIN public.fund_request_work_orders frw
+        ON frw.fund_request_id = nw.fund_request_id AND frw.wo_id = nw.wo_id
+     WHERE nw.status = 'pendiente_aprobacion'
+       AND od.status IS DISTINCT FROM 'pendiente_aprobacion'
+       AND frw.manager_staff_id IS NOT NULL
+     GROUP BY fr.fund_request_id, fr.request_number, frw.manager_staff_id
+  LOOP
+    PERFORM public.notify_staff('fund.expense.submitted_for_approval', v_rec.manager_staff_id,
+              v_rec.fund_request_id::text,
+              jsonb_build_object('fund_request_id', v_rec.fund_request_id,
+                                 'request_number',  v_rec.request_number,
+                                 'n',               v_rec.n));
+  END LOOP;
+
   RETURN NULL;
 EXCEPTION WHEN OTHERS THEN
   RAISE WARNING 'notif_fund_expense_batch_notify fallo: %', SQLERRM;
@@ -2633,13 +2660,149 @@ END;
 $BODY$;
 
 COMMENT ON FUNCTION public.notif_fund_expense_batch_notify() IS
-  'D-56: aviso agrupado de gastos aprobados (por el gerente o por Contabilidad) por solicitud y encargo: "del encargo CODIGO se aprobaron n/m gastos". Solo campana. Degrada a WARNING.';
+  'D-56: aviso agrupado de gastos aprobados (por el gerente o por Contabilidad) por solicitud y encargo: "del encargo CODIGO se aprobaron n/m gastos". D-56b: tambien los gastos enviados a aprobacion, un aviso por solicitud y gerente con n. Solo campana. Degrada a WARNING.';
 
 DROP TRIGGER IF EXISTS trg_fund_expense_batch_notify ON public.fund_request_expenses;
 CREATE TRIGGER trg_fund_expense_batch_notify
   AFTER UPDATE ON public.fund_request_expenses
   REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
   FOR EACH STATEMENT EXECUTE FUNCTION public.notif_fund_expense_batch_notify();
+
+-- ---------------------------------------------------------------------
+-- 7b) Desembolso y liquidacion: un solo correo al solicitante, con copia (D-36b)
+-- ---------------------------------------------------------------------
+-- Misma funcion que 20260911100200 salvo los bloques del desembolso y la liquidacion registrada. El cierre sigue como estaba.
+CREATE OR REPLACE FUNCTION public.notify_fund_request_events() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $BODY$
+DECLARE
+  v_payload jsonb;
+  v_rec     record;
+BEGIN
+  v_payload := jsonb_build_object(
+    'request_number', COALESCE(NEW.request_number, ''),
+    'amount',         NEW.total_requested_amount,
+    'currency',       NEW.currency);
+
+  -- Entro a aprobacion: a CADA gerente de las OT. "Entro", no "salio de borrador": cubre el
+  -- envio inicial y los reenvios desde observado/rechazado por igual.
+  IF NEW.status = 'pendiente_aprobacion'
+     AND OLD.status IS DISTINCT FROM 'pendiente_aprobacion' THEN
+    FOR v_rec IN SELECT staff_id FROM public.notif_fund_request_managers(NEW.fund_request_id)
+    LOOP
+      PERFORM public.notify_staff('fund.request.submitted_for_approval',
+                                  v_rec.staff_id, NEW.fund_request_id::text, v_payload);
+    END LOOP;
+  END IF;
+
+  -- Decision del gerente: al solicitante.
+  IF OLD.status = 'pendiente_aprobacion'
+     AND NEW.status IN ('aprobado_gerente', 'observado', 'rechazado') THEN
+    PERFORM public.notify_staff('fund.request.decided',
+              NEW.requester_staff_id, NEW.fund_request_id::text,
+              v_payload || jsonb_build_object('decision', NEW.status::text));
+  END IF;
+
+  -- Desembolso / liquidacion / cierre: al solicitante Y a los gerentes. Se miran los
+  -- timestamps y no el status: son hitos independientes de la maquina de estados (la
+  -- liquidacion es de dos pasos manuales) y el status puede no moverse.
+  --
+  -- El UNION no es cosmetico y el DISTINCT de notif_fund_request_managers() no alcanza: el
+  -- solicitante PUEDE ser tambien gerente de la OT. `manager` tiene `fund_request.create`, y
+  -- `fr_wo_set_manager()` copia `manager_staff_id` desde `engagements.manager_id`, asi que un
+  -- Gerente que pide fondos contra una OT de su propio encargo cae en las dos listas. Como
+  -- notify_staff() no deduplica --inserta una fila por llamada, y el dedupe_key del correo es
+  -- el notification_id, distinto en cada INSERT-- recibia dos campanas y dos correos por hito.
+  -- Es el mismo patron que ya usaba la cancelacion, mas abajo.
+  -- D-36b (10/12/2026, a pedido del operador): el desembolso sale en UN solo correo al solicitante, con copia de
+  -- constancia a los gerentes de las OT, a quien registro el desembolso en Contabilidad y al Gerente de Contabilidad
+  -- de la sociedad. Las copias no tienen campana (D-46). Si el solicitante es tambien gerente de la OT, la copia lo
+  -- excluye (notif_attach_cc descarta al propio principal), asi que recibe un solo aviso.
+  IF OLD.disbursed_at IS NULL AND NEW.disbursed_at IS NOT NULL THEN
+    PERFORM public.notif_notify_with_cc(
+      'fund.disbursement.done',
+      ARRAY[NEW.requester_staff_id],
+      NEW.fund_request_id::text,
+      v_payload || jsonb_build_object('disbursed', NEW.total_disbursed_amount),
+      ARRAY(
+        SELECT m.staff_id FROM public.notif_fund_request_managers(NEW.fund_request_id) m
+        UNION
+        SELECT NEW.disbursed_by_staff_id WHERE NEW.disbursed_by_staff_id IS NOT NULL
+        UNION
+        SELECT a.staff_id FROM public.notif_staff_by_roles_in_society(
+                 ARRAY['accounting_manager'], public.fund_request_society_id(NEW.fund_request_id)) a));
+  END IF;
+
+  -- D-36b: igual que el desembolso, la liquidacion registrada sale en UN correo al solicitante, con copia de constancia
+  -- a los gerentes de las OT, a quien la registro y al Gerente de Contabilidad de la sociedad (sin campana).
+  IF OLD.settled_at IS NULL AND NEW.settled_at IS NOT NULL THEN
+    PERFORM public.notif_notify_with_cc(
+      'fund.settlement.recorded',
+      ARRAY[NEW.requester_staff_id],
+      NEW.fund_request_id::text,
+      v_payload || jsonb_build_object('balance', NEW.settlement_balance),
+      ARRAY(
+        SELECT m.staff_id FROM public.notif_fund_request_managers(NEW.fund_request_id) m
+        UNION
+        SELECT NEW.settled_by_staff_id WHERE NEW.settled_by_staff_id IS NOT NULL
+        UNION
+        SELECT a.staff_id FROM public.notif_staff_by_roles_in_society(
+                 ARRAY['accounting_manager'], public.fund_request_society_id(NEW.fund_request_id)) a));
+  END IF;
+
+  -- Fase 4 (plan-contabilidad-gastos): si el cierre es la confirmación del movimiento de dinero,
+  -- el solicitante recibe un aviso propio ("Tu reembolso fue pagado" / "Contabilidad recibió tu
+  -- devolución" / "Se aplicó el descuento"), con fecha y hora, EN LUGAR del genérico "Solicitud
+  -- cerrada". Los gerentes de OT siguen recibiendo el genérico (decisión de Neil, 2026-10-09).
+  IF OLD.settlement_confirmed_at IS NULL AND NEW.settlement_confirmed_at IS NOT NULL THEN
+    PERFORM public.notify_staff('fund.settlement.confirmed',
+              NEW.requester_staff_id, NEW.fund_request_id::text,
+              v_payload || jsonb_build_object(
+                'context', CASE NEW.settlement_resolution
+                             WHEN 'pago_solicitante'   THEN 'reimbursement'
+                             WHEN 'devolucion'         THEN 'return'
+                             WHEN 'descuento_planilla' THEN 'payroll'
+                           END,
+                -- El monto del aviso es el del movimiento, no el solicitado.
+                'amount', NEW.settlement_amount,
+                'confirmed_label', to_char(NEW.settlement_confirmed_at AT TIME ZONE 'America/La_Paz',
+                                           'DD/MM/YYYY HH24:MI'),
+                'reference', NEW.settlement_reference));
+  END IF;
+
+  IF OLD.closed_at IS NULL AND NEW.closed_at IS NOT NULL THEN
+    FOR v_rec IN
+      SELECT NEW.requester_staff_id AS staff_id
+       WHERE NEW.settlement_confirmed_at IS NULL
+      UNION
+      SELECT staff_id FROM public.notif_fund_request_managers(NEW.fund_request_id)
+       WHERE NEW.settlement_confirmed_at IS NULL
+          OR staff_id IS DISTINCT FROM NEW.requester_staff_id
+    LOOP
+      PERFORM public.notify_staff('fund.request.closed',
+                v_rec.staff_id, NEW.fund_request_id::text, v_payload);
+    END LOOP;
+  END IF;
+
+  -- Cancelacion: admins (alcance firm) + los gerentes que la autorizaron.
+  IF NEW.status = 'cancelado' AND OLD.status IS DISTINCT FROM 'cancelado' THEN
+    FOR v_rec IN
+      SELECT staff_id FROM public.notif_staff_by_roles(ARRAY['admin'])
+      UNION
+      SELECT staff_id FROM public.notif_fund_request_managers(NEW.fund_request_id)
+    LOOP
+      PERFORM public.notify_staff('fund.request.cancelled',
+                                  v_rec.staff_id, NEW.fund_request_id::text, v_payload);
+    END LOOP;
+  END IF;
+
+  RETURN NULL;
+EXCEPTION WHEN OTHERS THEN
+  RAISE WARNING 'notify_fund_request_events fallo para % : %', NEW.fund_request_id, SQLERRM;
+  RETURN NULL;
+END;
+$BODY$;
 
 -- ---------------------------------------------------------------------
 -- 8) Resumen diario unificado (D-14 a D-16, D-18, D-23, D-39, D-54, D-57, D-65)
@@ -2995,7 +3158,14 @@ BEGIN
         FROM public.notifications n
        WHERE n.recipient_staff_id = v_r.sid
          AND (n.type_key IN ('engagement.sqr_assigned', 'engagement.encargado_assigned', 'engagement.specialist_assigned')
-              OR (n.type_key = 'engagement.staffing.changed' AND n.payload->>'context' = 'assigned'))
+              -- Una linea por encargo (10/12/2026): si la persona ya tiene su designacion de cargo (SQR, encargado o
+              -- especialista) en este encargo dentro de la ventana, no se repite como "al equipo de trabajo".
+              OR (n.type_key = 'engagement.staffing.changed' AND n.payload->>'context' = 'assigned'
+                  AND NOT EXISTS (SELECT 1 FROM public.notifications d
+                                   WHERE d.recipient_staff_id = n.recipient_staff_id
+                                     AND d.type_key IN ('engagement.sqr_assigned', 'engagement.encargado_assigned', 'engagement.specialist_assigned')
+                                     AND d.payload->>'engagement_id' IS NOT DISTINCT FROM n.payload->>'engagement_id'
+                                     AND d.created_at >= v_since AND d.created_at < v_until)))
          AND n.created_at >= v_since AND n.created_at < v_until;
       IF jsonb_array_length(v_items) > 0 THEN
         v_blocks := v_blocks || jsonb_build_object('assignments', jsonb_build_object('urgent', false, 'items', v_items));

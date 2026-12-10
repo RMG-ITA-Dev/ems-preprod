@@ -2881,6 +2881,7 @@
         },
         "expense": {
           "submitted_for_approval": "Gasto de {{currency}} {{amount}} enviado a tu aprobación",
+          "submitted_for_approval_batch": "Solicitud {{request_number}}: gastos enviados a tu aprobación ({{n}})",
           "decided": "Tu gasto de {{currency}} {{amount}}",
           "returned_no_support": "Gasto devuelto por falta de respaldo",
           "iva_penalty": "Multa IVA de {{penalty}} aplicada a tu gasto",

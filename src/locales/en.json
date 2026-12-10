@@ -2881,6 +2881,7 @@
         },
         "expense": {
           "submitted_for_approval": "Expense of {{currency}} {{amount}} sent for your approval",
+          "submitted_for_approval_batch": "Request {{request_number}}: expenses sent for your approval ({{n}})",
           "decided": "Your expense of {{currency}} {{amount}}",
           "returned_no_support": "Expense returned for missing support",
           "iva_penalty": "VAT penalty of {{penalty}} applied to your expense",
