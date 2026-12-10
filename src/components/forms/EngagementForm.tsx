@@ -102,6 +102,7 @@ import {
   ENGAGEMENT_NAME_DESCRIPTION_MAX_LENGTH,
   administrativeAreaOptions,
   buildEngagementName,
+  engagementClientLabel,
   fixedAdministrativeArea,
   ENGAGEMENT_NAME_MAX_LENGTH,
   ENGAGEMENT_NAME_MANUAL_MIN_LENGTH,
@@ -1195,7 +1196,8 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
     const practica = (allServices ?? []).find((s) => s.code === wNamePractica);
     const servicio = (allTaxonomies ?? []).find((tx) => tx.taxonomy_id === wNameTaxonomyId);
     return {
-      clientName: client?.client_legal_name,
+      // Nombre corto del cliente si lo tiene; si no, la razón social (docs/plan-nombre-corto-cliente.md).
+      clientName: engagementClientLabel(client),
       funcion: selectedFuncion,
       service: servicio,
       practicaAbbreviation: practica?.abbreviation?.trim() || practica?.name,

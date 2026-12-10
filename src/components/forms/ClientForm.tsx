@@ -31,6 +31,7 @@ import { toast } from "sonner";
 import { Info } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useClientContacts, type ClientContact } from "@/hooks/useClientContacts";
+import { CLIENT_SHORT_NAME_MAX_LENGTH } from "@/lib/engagementName";
 import { ClientContactsSection } from "@/components/clients/ClientContactsSection";
 import { ClientRelationshipSection } from "@/components/clients/ClientRelationshipSection";
 // 1116-237: el esquema del teléfono vive ahora en clientContacts.ts (buildPhoneSchema, lo usa el diálogo de contacto).
@@ -39,7 +40,7 @@ import { isUsableContact, PARENT_RELATIONSHIPS, type ContactDraft } from "@/comp
 // Los mensajes de los contactos pasan por i18n: eran texto fijo en español (y el de formato de
 // correo en inglés), así que según qué fallara el formulario mezclaba idiomas. `t` por defecto
 // devuelve la clave, que es lo que ven los tests del schema.
-type Translate = (key: string) => string;
+type Translate = (key: string, options?: Record<string, unknown>) => string;
 
 // 1116-237: un contacto del borrador. El correo y el teléfono pueden venir vacíos de ETL; el diálogo exige
 // correo en lo que se agrega o edita, y el mínimo de abajo lo exige en uno de cada tipo.
@@ -54,6 +55,11 @@ const contactItemSchema = z.object({
 
 export const buildFormSchema = (t: Translate = (k) => k) => z.object({
   client_legal_name: z.string().min(1, "Client name is required"),
+  // Nombre corto (docs/plan-nombre-corto-cliente.md): opcional, solo para armar el nombre del encargo.
+  short_name: z
+    .string()
+    .max(CLIENT_SHORT_NAME_MAX_LENGTH, t("validation.clientShortNameMax", { max: CLIENT_SHORT_NAME_MAX_LENGTH }))
+    .optional(),
   tax_id: z
     .string()
     .min(1, "NIT is required")
@@ -193,6 +199,7 @@ export function ClientForm({
     resolver: zodResolver(schema),
     defaultValues: {
       client_legal_name: "",
+      short_name: "",
       tax_id: "",
       industry_id: "",
       contacts: [],
@@ -224,6 +231,7 @@ export function ClientForm({
       setHydratedRejectedAt(client.rejected_at ?? null);
       form.reset({
         client_legal_name: client.client_legal_name,
+        short_name: client.short_name ?? "",
         tax_id: client.tax_id,
         industry_id: client.industry_id || "",
         // 1116-237: TODOS los contactos activos entran a la lista (antes solo el primero de cada tipo).
@@ -272,6 +280,8 @@ export function ClientForm({
 
     const payload = {
       client_legal_name: trimmedName,
+      // Nombre corto: siempre se manda; vacío o en blanco lo limpia (null) y el encargo usa la razón social.
+      short_name: data.short_name?.trim() || null,
       tax_id: data.tax_id,
       ...(industryChanged ? { industry_id: nextIndustryId } : {}),
       address: data.address || undefined,
@@ -400,6 +410,26 @@ export function ClientForm({
                     <FormControl>
                       <Input className="h-8 text-sm" placeholder={t("client.placeholderLegalName")} {...field} />
                     </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+              <FormField
+                control={form.control}
+                name="short_name"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel className="text-xs">{t("client.shortName")}</FormLabel>
+                    <FormControl>
+                      <Input
+                        className="h-8 text-sm"
+                        placeholder={t("client.placeholderShortName")}
+                        maxLength={CLIENT_SHORT_NAME_MAX_LENGTH}
+                        {...field}
+                        value={field.value ?? ""}
+                      />
+                    </FormControl>
+                    <FormDescription className="text-xs">{t("client.shortNameHint")}</FormDescription>
                     <FormMessage />
                   </FormItem>
                 )}
@@ -535,6 +565,26 @@ export function ClientForm({
                       <FormControl>
                         <Input placeholder={t("client.placeholderLegalName")} {...field} />
                       </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+
+                <FormField
+                  control={form.control}
+                  name="short_name"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t("client.shortName")}</FormLabel>
+                      <FormControl>
+                        <Input
+                          placeholder={t("client.placeholderShortName")}
+                          maxLength={CLIENT_SHORT_NAME_MAX_LENGTH}
+                          {...field}
+                          value={field.value ?? ""}
+                        />
+                      </FormControl>
+                      <FormDescription>{t("client.shortNameHint")}</FormDescription>
                       <FormMessage />
                     </FormItem>
                   )}

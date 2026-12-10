@@ -106,6 +106,8 @@ export interface Client {
   // ETL fase 1: atributos de clasificación y relación (nullable). 1116-237: parent_client_id y
   // parent_relationship se editan en la ficha (ClientRelationshipSection); el resto sigue sin editor.
   operating_name?: string | null;
+  // Nombre corto (docs/plan-nombre-corto-cliente.md): lo edita la ficha; no es operating_name (ETL).
+  short_name?: string | null;
   client_type?: "entidad" | "sucursal" | "proyecto" | "fideicomiso" | null;
   parent_client_id?: string | null;
   parent_relationship?: "proyecto_de" | "sucursal_de" | "administrado_por" | null;
@@ -163,6 +165,8 @@ export interface ClientDirectoryEntry {
   // 1028-211: número del cliente entre los de igual razón social, por fecha de alta y sobre toda la
   // firma (lo calcula la vista). NULL si el nombre es único.
   homonym_seq: number | null;
+  // Nombre corto (docs/plan-nombre-corto-cliente.md): arma el nombre del encargo; NULL usa la razón social.
+  short_name: string | null;
 }
 
 export interface Engagement {
@@ -844,7 +848,7 @@ export function useClientDirectory() {
     queryFn: async () => {
       const { data, error } = await supabase
         .from('clients_directory')
-        .select('client_id, client_legal_name, is_active, homonym_seq')
+        .select('client_id, client_legal_name, is_active, homonym_seq, short_name')
         .order('client_legal_name');
       if (error) throw error;
       // `as unknown as`: types.ts no conoce homonym_seq (1028-211) hasta regenerarlo contra el proyecto.

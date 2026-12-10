@@ -8923,7 +8923,11 @@ CREATE TABLE public.clients (
     -- reject_client y el reenvío de save_client_with_contacts; trg_clients_enforce_activation los protege.
     rejected_at timestamp with time zone,
     rejected_by_staff_id uuid,
-    rejection_reason text
+    rejection_reason text,
+    -- Nombre corto (docs/plan-nombre-corto-cliente.md): opcional, lo escribe la ficha por
+    -- save_client_with_contacts. Arma el nombre del encargo en lugar de la razón social. No es
+    -- operating_name (nombre operativo de la carga ETL), que no se toca.
+    short_name character varying(150)
 );
 
 
@@ -8949,6 +8953,7 @@ COMMENT ON COLUMN public.clients.deactivated_by_staff_id IS '1028-211: quién hi
 COMMENT ON COLUMN public.clients.rejected_at IS 'Rechazo vigente de un cliente Pendiente (reject_client). NULL si no está Rechazado. Activar o reenviar lo borra.';
 COMMENT ON COLUMN public.clients.rejected_by_staff_id IS 'Quién rechazó (get_my_staff_id() de la sesión). NULL si se borró su ficha de staff.';
 COMMENT ON COLUMN public.clients.rejection_reason IS 'Motivo del rechazo vigente, sin espacios en los extremos, 1 a 1000 caracteres.';
+COMMENT ON COLUMN public.clients.short_name IS 'Nombre corto del cliente (opcional, hasta 150). Arma el nombre automático del encargo; si es NULL se usa la razón social. Distinto de operating_name (ETL).';
 
 
 --
@@ -11282,6 +11287,7 @@ $$;
 -- columna): si no coincide con el rechazo vigente, CLIENT_REJECTION_CHANGED. En esa rama se ignora is_active; al
 -- final se borra el rechazo y el cliente vuelve a Pendiente (notify_client_events avisa de nuevo a quienes activan).
 -- Con client.update (admin) todo sigue como antes y no se reenvia.
+-- short_name (docs/plan-nombre-corto-cliente.md): sin espacios en los bordes; vacío = NULL; clave ausente = se conserva.
 CREATE FUNCTION public.save_client_with_contacts(
   p_client_id uuid,
   p_is_new boolean,
@@ -11338,7 +11344,7 @@ BEGIN
 
   IF p_is_new THEN
     INSERT INTO public.clients (client_id, client_legal_name, tax_id, industry_id, address, is_active,
-                                parent_client_id, parent_relationship)
+                                parent_client_id, parent_relationship, short_name)
     VALUES (
       p_client_id,
       p_client->>'client_legal_name',
@@ -11347,7 +11353,8 @@ BEGIN
       NULLIF(p_client->>'address', ''),
       COALESCE((p_client->>'is_active')::boolean, true),
       NULLIF(p_client->>'parent_client_id', '')::uuid,
-      NULLIF(p_client->>'parent_relationship', '')
+      NULLIF(p_client->>'parent_relationship', ''),
+      NULLIF(btrim(p_client->>'short_name'), '')
     );
   ELSE
     UPDATE public.clients c
@@ -11359,7 +11366,8 @@ BEGIN
            is_active         = CASE WHEN p_client ? 'is_active' AND NOT v_resubmit THEN (p_client->>'is_active')::boolean ELSE c.is_active END,
            -- 1116-237: el par viaja junto; cada clave ausente conserva su valor (los datos de ETL no se pisan).
            parent_client_id    = CASE WHEN p_client ? 'parent_client_id' THEN NULLIF(p_client->>'parent_client_id', '')::uuid ELSE c.parent_client_id END,
-           parent_relationship = CASE WHEN p_client ? 'parent_relationship' THEN NULLIF(p_client->>'parent_relationship', '') ELSE c.parent_relationship END
+           parent_relationship = CASE WHEN p_client ? 'parent_relationship' THEN NULLIF(p_client->>'parent_relationship', '') ELSE c.parent_relationship END,
+           short_name          = CASE WHEN p_client ? 'short_name' THEN NULLIF(btrim(p_client->>'short_name'), '') ELSE c.short_name END
      WHERE c.client_id = p_client_id;
     GET DIAGNOSTICS v_count = ROW_COUNT;
     IF v_count = 0 THEN

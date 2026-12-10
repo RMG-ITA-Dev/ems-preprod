@@ -236,8 +236,9 @@ BEGIN
   -- 4. Directorio de clientes ───────────────────────────────────────────────────────────────────────
   SELECT string_agg(column_name, ',' ORDER BY ordinal_position) INTO v_cols
     FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'clients_directory';
-  IF v_cols IS DISTINCT FROM 'client_id,client_legal_name,is_active,homonym_seq' THEN
-    RAISE EXCEPTION 'B3c FAIL — clients_directory debe tener solo client_id, client_legal_name, is_active y homonym_seq y tiene %', v_cols;
+  -- short_name: nombre corto para el nombre del encargo (docs/plan-nombre-corto-cliente.md).
+  IF v_cols IS DISTINCT FROM 'client_id,client_legal_name,is_active,homonym_seq,short_name' THEN
+    RAISE EXCEPTION 'B3c FAIL — clients_directory debe tener solo client_id, client_legal_name, is_active, homonym_seq y short_name y tiene %', v_cols;
   END IF;
   -- Asistente y senior (sin client.read) leen el nombre de TODOS los clientes por el directorio...
   IF pg_temp.count_as(u5, 'clients_directory') <> v_cli OR pg_temp.count_as(u6, 'clients_directory') <> v_cli THEN
