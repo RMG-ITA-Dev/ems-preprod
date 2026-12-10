@@ -21,6 +21,21 @@ function texto(valor: unknown): string | null {
   return typeof valor === "string" && valor.trim() ? valor.trim() : null;
 }
 
+const CARGOS_DE_ESPECIALISTA = ["specialist_it", "specialist_tax"];
+
+/**
+ * `engagement.owners.changed` trae `payload.changes = [{role, direction}]`: true si la persona tiene cambios y TODOS
+ * son de cargos de especialista (ITA/TAX). El admin recibe `changes = []` y devuelve false. Espejo de
+ * `isSpecialistOnlyOwnersChange` (src/lib/notifications.ts).
+ */
+function soloCargosDeEspecialista(changes: unknown): boolean {
+  if (!Array.isArray(changes) || changes.length === 0) return false;
+  return changes.every(
+    (c) => typeof c === "object" && c !== null
+      && CARGOS_DE_ESPECIALISTA.includes(String((c as { role?: unknown }).role)),
+  );
+}
+
 /**
  * Devuelve la ruta relativa, o null si no hay a dónde ir.
  *
@@ -113,6 +128,12 @@ export function rutaDeNotificacion(datos: DatosRuta): string | null {
   // encargo en el detalle.
   if (typeKey === "engagement.specialist_assigned") return null;
 
+  // R14 (notif, 10/12/2026): D-62 suprime `specialist_assigned` para quien ENTRA en el mismo guardado, así que
+  // `engagement.owners.changed` es su único aviso y, con el enlace genérico de más abajo, lo llevaría al mismo
+  // «encargo no disponible». Si TODOS sus cambios son de cargos de especialista sale sin enlace (y por tanto sin botón),
+  // igual que `specialist_assigned`. Si además cambia otro cargo se conserva el enlace. Misma salvedad del creador.
+  if (typeKey === "engagement.owners.changed" && soloCargosDeEspecialista(payload.changes)) return null;
+
   // Acá vivía una excepción a mano para `engagement.sqr_assigned` y `engagement.encargado_assigned`,
   // que apagaba el enlace porque Senior/Semi Senior reciben esas asignaciones sin tener
   // `engagement.read`. La reemplaza el `sin_ruta` de arriba, que cubre la clase entera en vez de
@@ -178,6 +199,16 @@ export function rutaDeBloqueResumen(bloque: string, items: unknown[] = []): stri
       return "/fund-requests/approvals?tab=expenses";
     case "expenses_approved_by_manager":
       return "/fund-requests/disbursements?tab=expenses_review";
+    case "fund_queues": {
+      // Una sola pantalla con una pestaña por cola: el enlace va a la de la primera cola presente.
+      const pestana: Record<string, string> = {
+        review: "expenses_review",
+        disbursement: "to_disburse",
+        settlement: "ready_to_settle",
+        closure: "in_settlement",
+      };
+      return `/fund-requests/disbursements?tab=${typeof primero.kind === "string" ? pestana[primero.kind] ?? "to_disburse" : "to_disburse"}`;
+    }
     case "installments":
     case "approved_wo":
       return "/work-orders";

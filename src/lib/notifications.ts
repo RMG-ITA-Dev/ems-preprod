@@ -752,6 +752,20 @@ const RISK_NOTIFICATION_TYPES = new Set([
 ]);
 
 /**
+ * `engagement.owners.changed` trae `payload.changes = [{role, direction}]`. `true` si la persona tiene cambios y TODOS
+ * son de cargos de especialista (ITA/TAX); el admin trae `changes = []` y da `false`. Espejo de
+ * `soloCargosDeEspecialista` (supabase/functions/_shared/plantillas/rutas.ts).
+ */
+export function isSpecialistOnlyOwnersChange(payload: Record<string, unknown> | null | undefined): boolean {
+  const changes = payload?.changes;
+  if (!Array.isArray(changes) || changes.length === 0) return false;
+  return changes.every(
+    (c) => typeof c === "object" && c !== null
+      && ["specialist_it", "specialist_tax"].includes(String((c as { role?: unknown }).role)),
+  );
+}
+
+/**
  * A donde lleva un evento al hacer click, o `null` si todavia no hay destino para su modulo
  * o si el usuario no puede abrir esa pantalla.
  *
@@ -875,6 +889,12 @@ export function notificationRoute(
       // `engagement.read`; lo que les falta es la FILA. La fila de la campana queda como texto,
       // con su chip de codigo y su boton de descartar.
       if (event.type_key === "engagement.specialist_assigned") return null;
+
+      // R14 (notif, 10/12/2026): D-62 suprime `specialist_assigned` para quien ENTRA en el mismo guardado, asi que
+      // `engagement.owners.changed` es su unico aviso y con el enlace generico de abajo caeria en el mismo
+      // `engagement.unavailable`. Si TODOS sus cambios son de cargos de especialista se pinta como texto; si ademas
+      // cambia otro cargo se conserva el enlace. Misma salvedad del creador que arriba.
+      if (event.type_key === "engagement.owners.changed" && isSpecialistOnlyOwnersChange(event.payload)) return null;
 
       // El resto lleva engagement_id en entity_id, incluidos los team_assigned/team_unassigned
       // de staffing: la asignacion no tiene pantalla propia, se edita en el equipo del encargo.

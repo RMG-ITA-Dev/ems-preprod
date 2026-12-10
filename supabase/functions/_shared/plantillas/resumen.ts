@@ -52,6 +52,7 @@ const ORDEN_BLOQUES = [
   "fund_deadlines",
   "expenses_to_approve",
   "expenses_approved_by_manager",
+  "fund_queues",
   "installments",
   "assignments",
   "ending_soon",
@@ -69,6 +70,9 @@ const TEXTO_ENLACE: Record<string, string> = {
   "/fund-requests/approvals": "Ir a aprobación de gastos",
   "/fund-requests/approvals?tab=expenses": "Ir a aprobación de gastos",
   "/fund-requests/disbursements?tab=expenses_review": "Ir a revisión de gastos",
+  "/fund-requests/disbursements?tab=to_disburse": "Ir a desembolsos",
+  "/fund-requests/disbursements?tab=ready_to_settle": "Ir a liquidaciones",
+  "/fund-requests/disbursements?tab=in_settlement": "Ir a cierres de solicitudes",
   "/work-orders": "Ir a órdenes de trabajo",
   "/engagements": "Ir a encargos",
 };
@@ -338,6 +342,24 @@ function seccionGastosAprobados(bloque: Obj): ItemSeccion[] {
   }));
 }
 
+/**
+ * Colas de fondos de Contabilidad (R15, D-15): lo que cubría el semanal `fund.reminder.weekly`. Una línea por cola con
+ * algo pendiente; el emisor no manda las que están en 0. Cuenta solicitudes, no gastos.
+ */
+function seccionColasFondos(bloque: Obj): ItemSeccion[] {
+  const frases: Record<string, [string, string]> = {
+    review: ["solicitud con gastos por revisar", "solicitudes con gastos por revisar"],
+    disbursement: ["solicitud aprobada por desembolsar", "solicitudes aprobadas por desembolsar"],
+    settlement: ["solicitud lista para liquidar", "solicitudes listas para liquidar"],
+    closure: ["solicitud liquidada por cerrar", "solicitudes liquidadas por cerrar"],
+  };
+  return lista(bloque.items).flatMap((item) => {
+    const frase = frases[texto(item.kind)];
+    const n = entero(item.count) ?? 0;
+    return frase && n > 0 ? [{ texto: cantidad(n, frase[0], frase[1]) }] : [];
+  });
+}
+
 const ETIQUETA_CUOTA: Record<string, string> = {
   overdue: "Vencida",
   upcoming: "Próxima",
@@ -450,6 +472,7 @@ const BLOQUES: Record<string, { titulo: string; items: (bloque: Obj, hoy: string
     titulo: "Gastos aprobados por el gerente, pendientes de su revisión",
     items: seccionGastosAprobados,
   },
+  fund_queues: { titulo: "Fondos pendientes de atender", items: seccionColasFondos },
   installments: { titulo: "Cuotas del plan de pagos", items: seccionCuotas },
   assignments: { titulo: "Nuevas asignaciones", items: seccionAsignaciones },
   ending_soon: { titulo: "Encargos por finalizar", items: seccionPorFinalizar },

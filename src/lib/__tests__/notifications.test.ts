@@ -14,6 +14,7 @@ import {
   notificationState,
   notificationStateTone,
   notificationRoute,
+  isSpecialistOnlyOwnersChange,
   notificationMeta,
   notificationRoleChange,
   isCodeMeta,
@@ -626,6 +627,33 @@ describe("notificationRoute", () => {
                 entity_id: "eng-1",
                 payload: { context: "it", engagement_code: "12-06" } };
     expect(notificationRoute(e, () => true)).toBeNull();
+  });
+
+  it("R14: owners.changed de quien SOLO cambia en cargos de especialista no rutea (D-62 dejo este como unico aviso)", () => {
+    const e = (changes: unknown) => ({ ...event("n1", "engagement"), type_key: "engagement.owners.changed",
+                                       entity_id: "eng-1", payload: { changes } });
+    // Entra, sale, ITA o TAX: todos sus cambios son de especialista -> sin enlace, aunque `can` diga que si.
+    expect(notificationRoute(e([{ role: "specialist_it", direction: "in" }]), () => true)).toBeNull();
+    expect(notificationRoute(e([{ role: "specialist_tax", direction: "out" }]), () => true)).toBeNull();
+    expect(notificationRoute(e([{ role: "specialist_it", direction: "in" },
+                                { role: "specialist_tax", direction: "in" }]), () => true)).toBeNull();
+    // Si ademas cambia otro cargo, el enlace se conserva (puede abrirlo como gerente).
+    expect(notificationRoute(e([{ role: "specialist_it", direction: "in" },
+                                { role: "manager", direction: "out" }]), () => true)).toBe("/engagements/eng-1");
+    // El admin (changes = []) y los avisos sin `changes` (filas anteriores) siguen enlazando.
+    expect(notificationRoute(e([]), () => true)).toBe("/engagements/eng-1");
+    expect(notificationRoute({ ...e([]), payload: {} }, () => true)).toBe("/engagements/eng-1");
+    expect(notificationRoute(e([{ role: "partner", direction: "in" }]), () => true)).toBe("/engagements/eng-1");
+  });
+
+  it("R14: isSpecialistOnlyOwnersChange exige cambios y que todos sean de especialista", () => {
+    expect(isSpecialistOnlyOwnersChange(null)).toBe(false);
+    expect(isSpecialistOnlyOwnersChange({})).toBe(false);
+    expect(isSpecialistOnlyOwnersChange({ changes: "specialist_it" })).toBe(false);
+    expect(isSpecialistOnlyOwnersChange({ changes: [] })).toBe(false);
+    expect(isSpecialistOnlyOwnersChange({ changes: [null] })).toBe(false);
+    expect(isSpecialistOnlyOwnersChange({ changes: [{ role: "specialist_it" }] })).toBe(true);
+    expect(isSpecialistOnlyOwnersChange({ changes: [{ role: "specialist_it" }, { role: "sqr" }] })).toBe(false);
   });
 
   it("el resto de los eventos de encargo si rutea al detalle", () => {

@@ -457,6 +457,53 @@ describe("renderizarResumenDiario — contenido de los bloques", () => {
   });
 });
 
+describe("renderizarResumenDiario — colas de fondos de Contabilidad (R15, D-15)", () => {
+  const colas = (items: unknown[], extra: Record<string, unknown> = {}) =>
+    resumen({
+      date: "2026-12-14",
+      urgent: false,
+      blocks: { fund_queues: { urgent: false, items, ...extra } },
+    });
+
+  it("una línea por cola con algo pendiente, en singular o plural, y el enlace va a la primera cola", () => {
+    const correo = colas([
+      { kind: "review", count: 1 },
+      { kind: "disbursement", count: 3 },
+      { kind: "settlement", count: 2 },
+      { kind: "closure", count: 1 },
+    ]);
+    expect(correo.cuerpoTexto).toContain("Fondos pendientes de atender");
+    expect(correo.cuerpoTexto).toContain("1 solicitud con gastos por revisar");
+    expect(correo.cuerpoTexto).toContain("3 solicitudes aprobadas por desembolsar");
+    expect(correo.cuerpoTexto).toContain("2 solicitudes listas para liquidar");
+    expect(correo.cuerpoTexto).toContain("1 solicitud liquidada por cerrar");
+    expect(correo.cuerpoTexto).toContain("https://ems.ruizmier.com/fund-requests/disbursements?tab=expenses_review");
+    expect(correo.cuerpoTexto).toContain("Ir a revisión de gastos");
+  });
+
+  it("el enlace sigue a la primera cola presente (sin revisión, va a desembolsos)", () => {
+    const correo = colas([{ kind: "disbursement", count: 2 }, { kind: "closure", count: 1 }]);
+    expect(correo.cuerpoTexto).toContain("https://ems.ruizmier.com/fund-requests/disbursements?tab=to_disburse");
+    expect(correo.cuerpoTexto).toContain("Ir a desembolsos");
+    expect(correo.cuerpoTexto).not.toContain("por revisar");
+  });
+
+  it("una cola en 0 o desconocida no dice nada, y un bloque sin líneas no deja sección", () => {
+    const sola = colas([{ kind: "settlement", count: 4 }, { kind: "review", count: 0 }, { kind: "otra", count: 5 }]);
+    expect(sola.cuerpoTexto).toContain("4 solicitudes listas para liquidar");
+    expect(sola.cuerpoTexto).not.toContain("por revisar");
+    expect(sola.cuerpoTexto).not.toContain("otra");
+    const vacio = colas([{ kind: "review", count: 0 }]);
+    expect(vacio.cuerpoTexto).not.toContain("Fondos pendientes de atender");
+  });
+
+  it("sin permiso sobre la pantalla (sin_ruta) el bloque sale sin enlace", () => {
+    const correo = colas([{ kind: "disbursement", count: 1 }], { sin_ruta: true });
+    expect(correo.cuerpoTexto).toContain("1 solicitud aprobada por desembolsar");
+    expect(correo.cuerpoTexto).not.toContain("/fund-requests/disbursements");
+  });
+});
+
 describe("renderizarResumenDiario — escape de HTML", () => {
   it("escapa todo texto dinámico en el HTML", () => {
     const hostil = '<img src=x onerror="alert(1)">';
@@ -570,6 +617,17 @@ describe("rutaDeBloqueResumen", () => {
     expect(rutaDeBloqueResumen("assignments")).toBe("/engagements");
     expect(rutaDeBloqueResumen("ending_soon")).toBe("/engagements");
     expect(rutaDeBloqueResumen("congrats")).toBeNull();
+  });
+
+  it("las colas de fondos de Contabilidad llevan a la pestaña de su primera cola", () => {
+    const base = "/fund-requests/disbursements?tab=";
+    expect(rutaDeBloqueResumen("fund_queues", [{ kind: "review" }, { kind: "closure" }])).toBe(`${base}expenses_review`);
+    expect(rutaDeBloqueResumen("fund_queues", [{ kind: "disbursement" }])).toBe(`${base}to_disburse`);
+    expect(rutaDeBloqueResumen("fund_queues", [{ kind: "settlement" }])).toBe(`${base}ready_to_settle`);
+    expect(rutaDeBloqueResumen("fund_queues", [{ kind: "closure" }])).toBe(`${base}in_settlement`);
+    // Sin renglones o con un tipo desconocido cae en la primera pestaña, no en una ruta inventada.
+    expect(rutaDeBloqueResumen("fund_queues", [])).toBe(`${base}to_disburse`);
+    expect(rutaDeBloqueResumen("fund_queues", [{ kind: "otra" }])).toBe(`${base}to_disburse`);
   });
 
   it("devoluciones y plazos eligen destino según lo que traen", () => {

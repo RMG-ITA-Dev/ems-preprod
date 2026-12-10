@@ -1187,6 +1187,197 @@ BEGIN
   RAISE NOTICE 'PASS 21.11 — los días del bloque «por finalizar» se calculan contra hoy con la fecha vigente';
 END $$;
 
+-- ── Caso 22: R16 (iteración 7 de reviews) — el aviso de SALIDA llega a los roles senior ─────────────────────
+-- senior, semisenior, ita_senior y tax_senior no tenían `engagement.owners.changed`: quien SALÍA de encargado o de SQR no
+-- recibía nada. Ahora lo tienen con alcance `own`, que en este tipo significa «solo el aviso de SALIDA»: quien ENTRA sigue
+-- con su `*_assigned` (y su línea del resumen). Sale el 12 (senior) y el 14 (semisenior); el 2 es partner (`assigned`).
+DO $$
+DECLARE
+  v_eng uuid := 'e0ad0000-0000-4000-8000-000000000050';
+  v_soc uuid := (SELECT society_id FROM public.society ORDER BY name LIMIT 1);
+  v_cli uuid := 'c0ad0000-0000-4000-8000-000000000001';
+BEGIN
+  PERFORM pg_temp.nosession();
+
+  -- 22.1 Las concesiones: solo los cuatro roles senior son nuevos; el resto conserva su alcance.
+  PERFORM pg_temp.expect('caso 22.1: los cuatro roles senior reciben owners.changed con alcance own',
+    (SELECT string_agg(role_key, ',' ORDER BY role_key) FROM public.notification_role_types
+      WHERE type_key = 'engagement.owners.changed' AND scope_key = 'own'), 'ita_senior,semisenior,senior,tax_senior');
+  PERFORM pg_temp.expect('caso 22.1: senior_partner, partner y director conservan assigned',
+    (SELECT string_agg(role_key || '=' || scope_key, ',' ORDER BY role_key) FROM public.notification_role_types
+      WHERE type_key = 'engagement.owners.changed' AND role_key IN ('senior_partner', 'partner', 'director')),
+    'director=assigned,partner=assigned,senior_partner=assigned');
+
+  -- Encargo sin OT y de Cliente: nace habilitado. El 12 (senior) es SQR y el 14 (semisenior) es encargado.
+  INSERT INTO public.engagements (engagement_id, client_id, engagement_name, engagement_code, partner_id, manager_id,
+                                  sqr_id, encargado_id, created_by_staff_id, fecha_cierre, society_id, work_order_required)
+  VALUES (v_eng, v_cli, 'NR Encargo Cincuenta', 'NR50', pg_temp.sid(2), pg_temp.sid(1), pg_temp.sid(12), pg_temp.sid(14),
+          pg_temp.sid(1), '2099-12-31', v_soc, false);
+
+  -- 22.2 Salen los dos: cada uno recibe UN aviso de salida (campana y correo) y el admin conserva su auditoría.
+  DELETE FROM public.notification_emails;
+  DELETE FROM public.notifications;
+  UPDATE public.engagements SET sqr_id = NULL, encargado_id = NULL WHERE engagement_id = v_eng;
+  PERFORM pg_temp.expect('caso 22.2: el senior que sale de SQR recibe 1 aviso de salida',
+    (SELECT COUNT(*)::text FROM public.notifications
+      WHERE type_key = 'engagement.owners.changed' AND recipient_staff_id = pg_temp.sid(12)
+        AND payload->'changes' = '[{"role":"sqr","direction":"out"}]'::jsonb AND payload->>'context' = 'out'), '1');
+  PERFORM pg_temp.expect('caso 22.2: el semisenior que sale de encargado recibe 1 aviso de salida',
+    (SELECT COUNT(*)::text FROM public.notifications
+      WHERE type_key = 'engagement.owners.changed' AND recipient_staff_id = pg_temp.sid(14)
+        AND payload->'changes' = '[{"role":"encargado","direction":"out"}]'::jsonb AND payload->>'context' = 'out'), '1');
+  PERFORM pg_temp.expect('caso 22.2: y reciben el correo individual (no el admin)',
+    (SELECT string_agg(right(recipient_staff_id::text, 2), ',' ORDER BY recipient_staff_id::text)
+       FROM public.notification_emails WHERE type_key = 'engagement.owners.changed'), '0c,0e');
+  PERFORM pg_temp.expect('caso 22.2: el admin sigue recibiendo su campana de auditoria',
+    (SELECT COUNT(*)::text FROM public.notifications
+      WHERE type_key = 'engagement.owners.changed' AND recipient_staff_id = pg_temp.sid(11)), '1');
+
+  -- 22.3 Entran otra vez: reciben su designación y NO el aviso de cambio de responsable (la entrada no cambia).
+  DELETE FROM public.notification_emails;
+  DELETE FROM public.notifications;
+  UPDATE public.engagements SET sqr_id = pg_temp.sid(12), encargado_id = pg_temp.sid(14) WHERE engagement_id = v_eng;
+  PERFORM pg_temp.expect('caso 22.3: el senior que entra como SQR recibe su sqr_assigned',
+    (SELECT COUNT(*)::text FROM public.notifications
+      WHERE type_key = 'engagement.sqr_assigned' AND recipient_staff_id = pg_temp.sid(12)), '1');
+  PERFORM pg_temp.expect('caso 22.3: el semisenior que entra como encargado recibe su encargado_assigned',
+    (SELECT COUNT(*)::text FROM public.notifications
+      WHERE type_key = 'engagement.encargado_assigned' AND recipient_staff_id = pg_temp.sid(14)), '1');
+  PERFORM pg_temp.expect('caso 22.3: quien entra con alcance own no recibe owners.changed (ni campana ni correo)',
+    (SELECT (SELECT COUNT(*) FROM public.notifications
+              WHERE type_key = 'engagement.owners.changed' AND recipient_staff_id IN (pg_temp.sid(12), pg_temp.sid(14)))::text || '/' ||
+            (SELECT COUNT(*) FROM public.notification_emails
+              WHERE type_key = 'engagement.owners.changed' AND recipient_staff_id IN (pg_temp.sid(12), pg_temp.sid(14)))::text), '0/0');
+
+  -- 22.4 Mixto en un solo guardado: el 12 sale de SQR y entra de encargado; el 14 sale de encargado. El 12 recibe el aviso de
+  -- salida de SQR Y conserva su encargado_assigned (la salida no cubre ninguna designación: no se suprime por D-62).
+  DELETE FROM public.notification_emails;
+  DELETE FROM public.notifications;
+  UPDATE public.engagements SET sqr_id = NULL, encargado_id = pg_temp.sid(12) WHERE engagement_id = v_eng;
+  PERFORM pg_temp.expect('caso 22.4: el 12 recibe solo el aviso de salida de SQR',
+    (SELECT COUNT(*)::text FROM public.notifications
+      WHERE type_key = 'engagement.owners.changed' AND recipient_staff_id = pg_temp.sid(12)
+        AND payload->'changes' = '[{"role":"sqr","direction":"out"}]'::jsonb), '1');
+  PERFORM pg_temp.expect('caso 22.4: y su designacion de encargado no se suprime',
+    (SELECT COUNT(*)::text FROM public.notifications
+      WHERE type_key = 'engagement.encargado_assigned' AND recipient_staff_id = pg_temp.sid(12)), '1');
+  PERFORM pg_temp.expect('caso 22.4: el 14 recibe su aviso de salida de encargado y ninguna designacion',
+    (SELECT COUNT(*) FILTER (WHERE type_key = 'engagement.owners.changed' AND payload->'changes' = '[{"role":"encargado","direction":"out"}]'::jsonb)::text || '/' ||
+            COUNT(*) FILTER (WHERE type_key = 'engagement.encargado_assigned')::text
+       FROM public.notifications WHERE recipient_staff_id = pg_temp.sid(14)), '1/0');
+
+  -- 22.5 Un rol con alcance assigned no cambia: el partner (2) que entra como SQR recibe solo owners.changed (D-62).
+  DELETE FROM public.notification_emails;
+  DELETE FROM public.notifications;
+  UPDATE public.engagements SET sqr_id = pg_temp.sid(2) WHERE engagement_id = v_eng;
+  PERFORM pg_temp.expect('caso 22.5: el partner que entra como SQR recibe owners.changed y no sqr_assigned',
+    (SELECT COUNT(*) FILTER (WHERE type_key = 'engagement.owners.changed' AND payload->'changes' = '[{"role":"sqr","direction":"in"}]'::jsonb)::text || '/' ||
+            COUNT(*) FILTER (WHERE type_key = 'engagement.sqr_assigned')::text
+       FROM public.notifications WHERE recipient_staff_id = pg_temp.sid(2)), '1/0');
+  RAISE NOTICE 'PASS 22 — el aviso de salida llega a los roles senior, su entrada sigue como designacion y D-62 no cambia para el resto';
+
+  DELETE FROM public.notification_emails;
+  DELETE FROM public.notifications;
+END $$;
+
+-- ── Caso 23: R15 (iteración 7 de reviews, D-15) — colas de fondos de Contabilidad en el resumen del lunes ─────────────
+-- El semanal `fund.reminder.weekly` mandaba a Contabilidad cuatro contadores y no tenía reemplazo. Ahora el resumen del LUNES trae
+-- el bloque `fund_queues` con las colas que tengan algo (revisión, desembolso, liquidación, cierre), y sin nada no sale ni el
+-- bloque ni el correo. Lunes 14/12/2026; el 6 es accounting_manager, el 7 accounting_analyst y el 4 collections_analyst.
+DO $$
+DECLARE
+  v_lun date := date '2026-12-14';
+  v_mar date := date '2026-12-15';
+  v_q   jsonb;
+BEGIN
+  PERFORM pg_temp.nosession();
+  -- Estado limpio de fondos (los casos anteriores dejaron solicitudes); con réplica para no pelear con claves foráneas.
+  SET LOCAL session_replication_role = replica;
+  DELETE FROM public.fund_request_expenses;
+  DELETE FROM public.fund_request_work_orders;
+  DELETE FROM public.fund_requests;
+  SET LOCAL session_replication_role = origin;
+  DELETE FROM public.notification_emails;
+  DELETE FROM public.notifications;
+
+  -- 23.1 Sin nada pendiente: ni bloque ni correo para Contabilidad.
+  PERFORM pg_temp.expect('caso 23.1: sin colas con algo no hay bloque para el gerente de Contabilidad',
+    COALESCE(pg_temp.blocks(6, v_lun) ? 'fund_queues', false)::text, 'false');
+  PERFORM pg_temp.expect('caso 23.1: ni para el analista, y el analista no recibe correo alguno (sin otros bloques)',
+    COALESCE(pg_temp.blocks(7, v_lun) ? 'fund_queues', false)::text || '/' ||
+    (SELECT COUNT(*) FROM public.notif_emit_daily_digest(v_lun, true) WHERE staff_id = pg_temp.sid(7))::text, 'false/0');
+
+  -- 23.2 Cifras distintas por cola para detectar un cruce: revisión 1, desembolso 2, liquidación 1, cierre 3.
+  SET LOCAL session_replication_role = replica;
+  -- Revisión: fondos entregados con un gasto aprobado por el gerente.
+  INSERT INTO public.fund_requests (fund_request_id, requester_staff_id, total_requested_amount, currency, status)
+  VALUES ('f0ad0000-0000-4000-8000-000000000001', pg_temp.sid(12), 100, 'BOB', 'fondos_entregados');
+  INSERT INTO public.fund_request_expenses (fund_request_id, wo_id, expense_date, amount, currency, status)
+  VALUES ('f0ad0000-0000-4000-8000-000000000001', gen_random_uuid(), v_lun, 10, 'BOB', 'aprobado_gerente');
+  -- Desembolso: aprobadas por el gerente y sin desembolsar (2).
+  INSERT INTO public.fund_requests (fund_request_id, requester_staff_id, total_requested_amount, currency, status)
+  SELECT gen_random_uuid(), pg_temp.sid(12), 100, 'BOB', 'aprobado_gerente' FROM generate_series(1, 2);
+  -- Liquidación: fondos entregados, sin gastos en curso y con la fecha fin ya pasada.
+  INSERT INTO public.fund_requests (fund_request_id, requester_staff_id, total_requested_amount, currency, status, expense_period_month)
+  VALUES ('f0ad0000-0000-4000-8000-000000000003', pg_temp.sid(12), 100, 'BOB', 'fondos_entregados', date '2026-01-01');
+  -- Cierre: liquidadas y sin cerrar (3); periodo futuro y sin gastos para no contarlas también como liquidación.
+  INSERT INTO public.fund_requests (fund_request_id, requester_staff_id, total_requested_amount, currency, status,
+                                    expense_period_month, settled_at)
+  SELECT gen_random_uuid(), pg_temp.sid(12), 100, 'BOB', 'fondos_entregados', date '2099-01-01', now() FROM generate_series(1, 3);
+  SET LOCAL session_replication_role = origin;
+
+  v_q := pg_temp.blocks(6, v_lun) -> 'fund_queues';
+  PERFORM pg_temp.expect('caso 23.2: el lunes, el gerente de Contabilidad recibe las cuatro colas con su cifra y en orden',
+    (v_q -> 'items')::text,
+    '[{"kind": "review", "count": 1}, {"kind": "disbursement", "count": 2}, {"kind": "settlement", "count": 1}, {"kind": "closure", "count": 3}]');
+  PERFORM pg_temp.expect('caso 23.2: no es urgente y lleva enlace (Contabilidad puede abrir la pantalla)',
+    ((v_q ->> 'urgent') || '/' || COALESCE(v_q ->> 'sin_ruta', 'con enlace')), 'false/con enlace');
+  PERFORM pg_temp.expect('caso 23.2: el analista recibe lo mismo (misma concesión y misma sociedad)',
+    (pg_temp.blocks(7, v_lun) -> 'fund_queues' -> 'items')::text, (v_q -> 'items')::text);
+  PERFORM pg_temp.expect('caso 23.2: Cobranzas y el gerente de la OT no reciben el bloque',
+    COALESCE(pg_temp.blocks(4, v_lun) ? 'fund_queues', false)::text || '/' || COALESCE(pg_temp.blocks(1, v_lun) ? 'fund_queues', false)::text,
+    'false/false');
+
+  -- 23.3 Cadencia: martes a viernes no sale (es la del semanal, lunes).
+  PERFORM pg_temp.expect('caso 23.3: el martes no sale el bloque',
+    COALESCE(pg_temp.blocks(6, v_mar) ? 'fund_queues', false)::text, 'false');
+
+  -- 23.4 Cada cola respeta la concesión del rol, como el semanal: sin la de liquidaciones el analista no la ve; el gerente sí.
+  DELETE FROM public.notification_role_types WHERE role_key = 'accounting_analyst' AND type_key = 'fund.settlement.pending';
+  PERFORM pg_temp.expect('caso 23.4: el analista sin la concesion de liquidaciones no la recibe; el gerente si',
+    (SELECT string_agg(i ->> 'kind', ',') FROM jsonb_array_elements(pg_temp.blocks(7, v_lun) -> 'fund_queues' -> 'items') i) || '|' ||
+    (SELECT string_agg(i ->> 'kind', ',') FROM jsonb_array_elements(pg_temp.blocks(6, v_lun) -> 'fund_queues' -> 'items') i),
+    'review,disbursement,closure|review,disbursement,settlement,closure');
+  INSERT INTO public.notification_role_types (role_key, type_key, scope_key)
+  VALUES ('accounting_analyst', 'fund.settlement.pending', 'department');
+
+  -- 23.5 Emisión real: el gerente recibe su digest.daily con el bloque; Cobranzas no recibe ninguno por esto.
+  PERFORM 1 FROM public.notif_emit_daily_digest(v_lun, false);
+  -- El resumen es solo correo (sin campana): se mira la fila de la cola.
+  PERFORM pg_temp.expect('caso 23.5: el correo encolado del gerente de Contabilidad lleva el bloque fund_queues, una sola vez',
+    (SELECT COUNT(*)::text || '/' || bool_and(payload -> 'blocks' ? 'fund_queues')::text
+       FROM public.notification_emails WHERE type_key = 'digest.daily' AND recipient_staff_id = pg_temp.sid(6)), '1/true');
+  PERFORM pg_temp.expect('caso 23.5: el del analista tambien, y el de Cobranzas no lo lleva',
+    (SELECT COUNT(*) FILTER (WHERE recipient_staff_id = pg_temp.sid(7) AND payload -> 'blocks' ? 'fund_queues')::text || '/' ||
+            COUNT(*) FILTER (WHERE recipient_staff_id = pg_temp.sid(4) AND payload -> 'blocks' ? 'fund_queues')::text
+       FROM public.notification_emails WHERE type_key = 'digest.daily'), '1/0');
+
+  -- 23.6 Se atiende todo: sin colas con algo, desaparece el bloque y el analista deja de recibir correo.
+  SET LOCAL session_replication_role = replica;
+  DELETE FROM public.fund_request_expenses;
+  DELETE FROM public.fund_requests;
+  SET LOCAL session_replication_role = origin;
+  DELETE FROM public.notification_emails;
+  DELETE FROM public.notifications;
+  PERFORM pg_temp.expect('caso 23.6: sin pendientes no hay bloque ni correo para el analista',
+    COALESCE(pg_temp.blocks(6, v_lun) ? 'fund_queues', false)::text || '/' ||
+    (SELECT COUNT(*) FROM public.notif_emit_daily_digest(v_lun, true) WHERE staff_id = pg_temp.sid(7))::text, 'false/0');
+  RAISE NOTICE 'PASS 23 — el resumen del lunes lleva las colas de fondos de Contabilidad solo si tienen algo, por rol y sin correo si no hay nada';
+
+  DELETE FROM public.notification_emails;
+  DELETE FROM public.notifications;
+END $$;
+
 DO $$ BEGIN RAISE NOTICE 'NOTIF REESTRUCTURACION: ALL CHECKS PASSED (rolled back)'; END $$;
 
 ROLLBACK;

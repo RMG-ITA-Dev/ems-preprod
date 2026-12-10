@@ -293,8 +293,10 @@ BEGIN
   -- envian horas (antes 7): +8 roles x 3 tipos. 807 + 24 = 831.
   -- La reversión por fila (2026-12-09) siembra las mismas 8 concesiones approval.line_rejected en notificaciones_02_seed; la migración
   -- usa ON CONFLICT DO NOTHING, así que el total no cambia: sigue siendo 831 (la unión de ambos cambios es el mismo conjunto).
-  IF v_grants <> 831 THEN
-    RAISE EXCEPTION 'TEST FAIL — % concesiones, se esperaban 831', v_grants;
+  -- +4 (10/12/2026, R16): senior, semisenior, ita_senior y tax_senior reciben engagement.owners.changed con alcance own
+  -- (solo el aviso de SALIDA de un cargo). 831 + 4 = 835.
+  IF v_grants <> 835 THEN
+    RAISE EXCEPTION 'TEST FAIL — % concesiones, se esperaban 835', v_grants;
   END IF;
   -- 08/12/2026: un gerente al que le rechazan las horas se entera (el ita_manager no recibia nada); los roles que no envian horas siguen sin el aviso.
   IF (SELECT count(*) FROM public.notification_role_types
@@ -334,7 +336,7 @@ BEGIN
   IF v_roles <> 24 THEN
     RAISE EXCEPTION 'TEST FAIL — % roles con notificaciones, se esperaban los 24', v_roles;
   END IF;
-  RAISE NOTICE 'PASS — seed + notif convergen a la matriz: 109 tipos, 831 concesiones, 24 roles';
+  RAISE NOTICE 'PASS — seed + notif convergen a la matriz: 109 tipos, 835 concesiones, 24 roles';
 
   -- La FK a authorization_roles ya lo garantiza, pero un seed mal generado podría
   -- referenciar un role_key que exista y no corresponda: esto lo hace explícito.

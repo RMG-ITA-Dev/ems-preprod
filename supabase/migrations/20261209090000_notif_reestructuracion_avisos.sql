@@ -75,7 +75,7 @@ INSERT INTO public.notification_role_types (role_key, type_key, scope_key) VALUE
   ('risk_partner',   'client.rejected', 'own')
 ON CONFLICT DO NOTHING;
 
--- Con correo individual: exactamente estos 24 (plan_v2 §3.1 más la nota de cuota, abajo). Todo lo demás (incluidos los dormidos) en false:
+-- Con correo individual: exactamente estos 23 (plan_v2 §3.1, más la nota de cuota y sin fund.request.decided, que es solo campana). Todo lo demás (incluidos los dormidos) en false:
 -- lo que se multiplica por boleta, cuota, gasto o asignación va en el resumen (D-06). Lo que ninguna
 -- decisión toca se queda como estaba (I-1): auth.role.changed, wo.approval_reverted, wo.emergency.deadline_*,
 -- fund.disbursement.done, fund.settlement.* y fund.expense.expired. (fund.request.decided es solo campana, 10/12/2026.)
@@ -192,6 +192,19 @@ SELECT DISTINCT nrt.role_key, v.type_key, 'own'
   FROM public.notification_role_types nrt
  CROSS JOIN (VALUES ('approval.line_approved'), ('approval.line_rejected'), ('approval.revision_requested')) AS v(type_key)
  WHERE nrt.type_key = 'timesheet.pending_approval'
+ON CONFLICT DO NOTHING;
+
+-- R16 (iteración 7 de reviews, 10/12/2026): D-26 avisa también a quien SALE de un cargo, pero senior, semisenior, ita_senior
+-- y tax_senior (los roles que reciben sqr_assigned / encargado_assigned) no tenían concesión de engagement.owners.changed y
+-- notify_staff descartaba el aviso: el senior al que sacaban de encargado o de SQR no se enteraba. Se concede con alcance
+-- `own`, y en este tipo `own` significa «solo el aviso de SALIDA»: quien ENTRA con ese alcance sigue recibiendo su designación
+-- (*_assigned, que alimenta su línea «Nuevas asignaciones» del resumen) y no este aviso; lo decide notify_engagement_events.
+-- Los demás roles ya tienen el tipo con `assigned`/`firm` y no se tocan (ON CONFLICT DO NOTHING). Sin engagement.read,
+-- notify_staff lo marca sin_ruta. Idempotente.
+INSERT INTO public.notification_role_types (role_key, type_key, scope_key)
+SELECT DISTINCT nrt.role_key, 'engagement.owners.changed', 'own'
+  FROM public.notification_role_types nrt
+ WHERE nrt.type_key IN ('engagement.sqr_assigned', 'engagement.encargado_assigned')
 ON CONFLICT DO NOTHING;
 
 -- client.pending_activation: el admin recibe el correo cuando el creador no tiene sociedad (D-28). Con
@@ -687,7 +700,16 @@ BEGIN
           UNION ALL SELECT 'specialist_tax', OLD.specialist_tax_id, NEW.specialist_tax_id
         ), mov AS (
           SELECT c.despues AS sid, c.cargo, 'in'::text AS dir
-            FROM cargos c WHERE c.despues IS NOT NULL AND c.despues IS DISTINCT FROM c.antes
+            FROM cargos c
+           WHERE c.despues IS NOT NULL AND c.despues IS DISTINCT FROM c.antes
+             -- R16: un rol con concesión `own` de este tipo recibe solo el aviso de SALIDA; su entrada la cubre `*_assigned`.
+             AND NOT EXISTS (SELECT 1
+                               FROM public.staff s2
+                               JOIN public.user_roles ur2 ON ur2.user_id = s2.auth_user_id
+                               JOIN public.notification_role_types nrt2 ON nrt2.role_key = ur2.role_key
+                              WHERE s2.staff_id = c.despues
+                                AND nrt2.type_key = 'engagement.owners.changed'
+                                AND nrt2.scope_key = 'own')
           UNION ALL
           SELECT c.antes, c.cargo, 'out'
             FROM cargos c WHERE c.antes IS NOT NULL AND c.antes IS DISTINCT FROM c.despues
@@ -720,7 +742,9 @@ BEGIN
                                  WHEN 'specialist_tax' THEN 'Gerente especialista TAX'
                                  ELSE v_cargo END) END
                   || CASE WHEN v_solo_sale THEN jsonb_build_object('context', 'out') ELSE '{}'::jsonb END);
-        IF v_id IS NOT NULL THEN
+        -- R16: el aviso de SOLO salida no cubre ninguna designación: si esa persona entró a otro cargo en el mismo guardado
+        -- y su entrada se excluyó arriba (rol `own`), su `*_assigned` no debe suprimirse por D-62.
+        IF v_id IS NOT NULL AND NOT v_solo_sale THEN
           v_owner_notified := array_append(v_owner_notified, v_rec.staff_id);
         END IF;
       END LOOP;
@@ -2849,6 +2873,7 @@ CREATE OR REPLACE FUNCTION public.notif_digest_block_permission(p_block text, p_
                                                  ELSE 'fund_request.read' END
     WHEN 'expenses_to_approve'         THEN 'fund_approval.read'
     WHEN 'expenses_approved_by_manager' THEN 'fund_disbursement.read'
+    WHEN 'fund_queues'                 THEN 'fund_disbursement.read'
     WHEN 'installments'                THEN 'work_order.read'
     WHEN 'approved_wo'                 THEN 'work_order.read'
     WHEN 'assignments'                 THEN 'engagement.read'
@@ -2879,6 +2904,7 @@ DECLARE
   c_asignaciones_solo_lunes   constant boolean := true;
   c_gastos_por_aprobar_lunes  constant boolean := true;
   c_gastos_aprobados_lunes    constant boolean := true;
+  c_colas_fondos_lunes        constant boolean := true;
 
   -- D-17: roles que no cargan horas propias.
   c_sin_horas constant text[] := ARRAY['accounting_manager', 'accounting_analyst', 'collections_analyst',
@@ -3085,6 +3111,29 @@ BEGIN
       IF jsonb_array_length(v_items) > 0 THEN
         v_blocks := v_blocks || jsonb_build_object('expenses_approved_by_manager',
                       jsonb_build_object('urgent', false, 'items', v_items));
+      END IF;
+    END IF;
+
+    -- ── Colas de fondos de Contabilidad (R15, D-15): lo que cubría el semanal `fund.reminder.weekly` ──
+    -- Estado vivo de SU sociedad (staff_society_scope; NULL = toda la firma): solicitudes con gastos por revisar, aprobadas
+    -- por desembolsar, listas para liquidar y liquidadas por cerrar. Mismos contadores y mismo alcance que la campana. Solo el
+    -- lunes (la cadencia del semanal, D-16) y solo con lo que tenga algo: una cola en 0 no aparece y, si ninguna tiene nada ni
+    -- hay otro bloque, no se manda correo (CONTINUE WHEN v_blocks = '{}'). Cada cola respeta la concesión del rol, como el semanal.
+    IF (v_monday OR NOT c_colas_fondos_lunes) AND v_r.role_key IN ('accounting_manager', 'accounting_analyst') THEN
+      v_soc := public.staff_society_scope(v_r.sid);
+      SELECT COALESCE(jsonb_agg(jsonb_build_object('kind', k.kind, 'count', (k.agg->>'count')::integer) ORDER BY k.ord),
+                      '[]'::jsonb)
+        INTO v_items
+        FROM (VALUES
+                (1, 'review',       'fund.expense.review_pending',  public.notif_agg_fund_expense_review_pending(v_soc)),
+                (2, 'disbursement', 'fund.disbursement.pending',    public.notif_agg_fund_disbursement_pending(v_soc)),
+                (3, 'settlement',   'fund.settlement.pending',      public.notif_agg_fund_settlement_pending(v_soc)),
+                (4, 'closure',      'fund.request.closure_pending', public.notif_agg_fund_closure_pending(v_soc))
+             ) AS k(ord, kind, type_key, agg)
+       WHERE public.notif_role_tiene(v_r.role_key, k.type_key)
+         AND COALESCE((k.agg->>'count')::integer, 0) > 0;
+      IF jsonb_array_length(v_items) > 0 THEN
+        v_blocks := v_blocks || jsonb_build_object('fund_queues', jsonb_build_object('urgent', false, 'items', v_items));
       END IF;
     END IF;
 

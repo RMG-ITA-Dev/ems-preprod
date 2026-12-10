@@ -683,6 +683,40 @@ describe("rutas", () => {
     ).toBe("/engagements/eng-1");
   });
 
+  it("R14: owners.changed de quien solo cambia en cargos de especialista sale sin enlace (D-62 lo dejo como unico aviso)", () => {
+    const ruta = (changes: unknown) =>
+      rutaDeNotificacion({ typeKey: "engagement.owners.changed", entityId: "eng-1", payload: { changes } });
+    expect(ruta([{ role: "specialist_it", direction: "in" }])).toBeNull();
+    expect(ruta([{ role: "specialist_tax", direction: "out" }])).toBeNull();
+    expect(ruta([{ role: "specialist_it", direction: "in" }, { role: "specialist_tax", direction: "in" }])).toBeNull();
+    // Con otro cargo de por medio, o sin cambios propios (admin) / sin `changes`, conserva el enlace.
+    expect(ruta([{ role: "specialist_it", direction: "in" }, { role: "manager", direction: "out" }]))
+      .toBe("/engagements/eng-1");
+    expect(ruta([])).toBe("/engagements/eng-1");
+    expect(rutaDeNotificacion({ typeKey: "engagement.owners.changed", entityId: "eng-1" })).toBe("/engagements/eng-1");
+    expect(ruta([{ role: "partner", direction: "in" }])).toBe("/engagements/eng-1");
+  });
+
+  it("R14: el correo de quien solo entra como especialista sale sin botón ni enlace", () => {
+    const correo = renderizarCorreoNotificacion(
+      base({
+        typeKey: "engagement.owners.changed",
+        entityId: "eng-1",
+        payload: {
+          engagement_code: "12-06",
+          engagement_name: "Auditoría Externa 2026",
+          client_name: "ACME S.A.",
+          role_label: "Gerente especialista ITA",
+          changes: [{ role: "specialist_it", direction: "in" }],
+        },
+      }),
+    );
+    expect(correo.asunto).toBe("Cambios en responsables del encargo");
+    expect(correo.cuerpoTexto).toContain("- Cargo: Gerente especialista ITA");
+    expect(correo.cuerpoTexto).not.toContain("https://ems.ruizmier.com");
+    expect(correo.cuerpoHtml).not.toContain("<a href=");
+  });
+
   it("un gasto lleva a la pantalla de gastos de SU solicitud", () => {
     // entity_id es el fre_id, que no es parametro de ninguna ruta.
     const ruta = rutaDeNotificacion({
