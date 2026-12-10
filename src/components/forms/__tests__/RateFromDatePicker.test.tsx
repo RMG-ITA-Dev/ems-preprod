@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeAll } from "vitest";
+import { describe, it, expect, vi, beforeAll, afterEach } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { format } from "date-fns";
 
@@ -69,5 +69,51 @@ describe("RateFromDatePicker (1028-214)", () => {
     fireEvent.click(screen.getAllByRole("button").find((b) => b.getAttribute("name") === "next-month")!);
     fireEvent.click(dayButton(15));
     expect(onPick).not.toHaveBeenCalled();
+  });
+});
+
+describe("RateFromDatePicker: límites y etiqueta propios (conta/fecha_pasada)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("RDP5: con maxDate, un navegador ya en 'mañana' no ofrece ese día, pero sí el último permitido", () => {
+    // Hora local del navegador: 10/12/2026. La Paz (maxDate) todavía está en el 09/12.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 10, 9, 0, 0));
+    const onPick = vi.fn();
+    render(<RateFromDatePicker value={null} onPick={onPick} testId="p" maxDate="2026-12-09" />);
+    fireEvent.click(screen.getByTestId("p"));
+
+    expect(dayButton(10)).toBeDisabled();
+    expect(dayButton(9)).not.toBeDisabled();
+    fireEvent.click(dayButton(10));
+    expect(onPick).not.toHaveBeenCalled();
+    fireEvent.click(dayButton(9));
+    expect(onPick).toHaveBeenCalledWith("2026-12-09");
+  });
+
+  it("RDP6: con minDate, el día anterior no se puede elegir y el propio minDate sí (inclusivo)", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 20, 9, 0, 0));
+    const onPick = vi.fn();
+    render(<RateFromDatePicker value={null} onPick={onPick} testId="p" minDate="2026-12-05" />);
+    fireEvent.click(screen.getByTestId("p"));
+
+    expect(dayButton(4)).toBeDisabled();
+    fireEvent.click(dayButton(4));
+    expect(onPick).not.toHaveBeenCalled();
+    expect(dayButton(5)).not.toBeDisabled();
+    fireEvent.click(dayButton(5));
+    expect(onPick).toHaveBeenCalledWith("2026-12-05");
+  });
+
+  it("RDP7: ariaLabel reemplaza aria-label y title; sin la prop sigue la etiqueta de TC", () => {
+    const { rerender } = render(<RateFromDatePicker value={null} onPick={vi.fn()} testId="p" ariaLabel="Fecha real de pago" />);
+    expect(screen.getByTestId("p")).toHaveAttribute("aria-label", "Fecha real de pago");
+    expect(screen.getByTestId("p")).toHaveAttribute("title", "Fecha real de pago");
+
+    rerender(<RateFromDatePicker value={null} onPick={vi.fn()} testId="p" />);
+    expect(screen.getByTestId("p")).toHaveAttribute("aria-label", "workOrders.paymentPlan.rateFromDateAria");
   });
 });
