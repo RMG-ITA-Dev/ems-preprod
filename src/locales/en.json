@@ -832,7 +832,7 @@
     "newEngagementInactive": "The client is pending activation: Collections or Accounting must activate it before an engagement can be created.",
     "homonymTag": "Same-name client no. {{n}}",
     "placeholderLegalName": "Company Name S.A.",
-    "placeholderShortName": "E.g.: BANK X",
+    "placeholderShortName": "Company",
     "placeholderContactName": "John Doe",
     "placeholderEmail": "contact@company.com",
     "placeholderAddress": "Street, City",

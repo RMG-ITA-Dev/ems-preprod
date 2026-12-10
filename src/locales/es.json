@@ -832,7 +832,7 @@
     "newEngagementInactive": "El cliente está pendiente de activación: Cobranzas o Contabilidad deben activarlo antes de crear un encargo.",
     "homonymTag": "Cliente homónimo n.º {{n}}",
     "placeholderLegalName": "Empresa S.A.",
-    "placeholderShortName": "Ej.: BANCO X",
+    "placeholderShortName": "Empresa",
     "placeholderContactName": "Juan Pérez",
     "placeholderEmail": "contacto@empresa.com",
     "placeholderAddress": "Calle, Ciudad",
