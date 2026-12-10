@@ -5,7 +5,9 @@ import { format } from "date-fns";
  *
  * - Cliente (funcion 1):        "<RAZÓN SOCIAL EN MAYÚSCULAS> · <abreviatura del servicio> · <fecha de corte>"
  *                               → "BANCO X S.A. · AUD-NR · 31/12/2026" (servicio del mapa de abajo;
- *                               si no está en el mapa, la abreviatura de la práctica: "AUD")
+ *                               si no está en el mapa, la abreviatura de la práctica: "AUD").
+ *                               Desde 2026-12-10 va el nombre corto del cliente si lo tiene
+ *                               (engagementClientLabel); si no, la razón social.
  * - No-Cliente (funcion 0/2/3): por ahora el usuario lo escribe a mano, como siempre (decisión
  *                               2026-12-08: se define después con otras áreas). El formato
  *                               "ADM <ÁREA> <Descripción>" queda listo y apagado con
@@ -119,6 +121,21 @@ export function serviceAbbreviation(service: { name?: string | null; code?: stri
     SERVICE_ABBREVIATIONS.find((entry) => name && normalizeKey(entry.name) === name) ??
     SERVICE_ABBREVIATIONS.find((entry) => code && normalizeKey(entry.code) === code)
   )?.abbreviation;
+}
+
+/** Largo máximo del nombre corto del cliente (columna `clients.short_name`, varchar(150)). */
+export const CLIENT_SHORT_NAME_MAX_LENGTH = 150;
+
+/**
+ * Nombre del cliente que va en el nombre del encargo (docs/plan-nombre-corto-cliente.md, 2026-12-10):
+ * el nombre corto si tiene algo escrito; si no, la razón social. Las mayúsculas y el recorte los
+ * aplica después el armado del nombre, igual para los dos.
+ */
+export function engagementClientLabel(
+  client: { short_name?: string | null; client_legal_name?: string | null } | null | undefined,
+): string | undefined {
+  if (!client) return undefined;
+  return client.short_name?.trim() || client.client_legal_name || undefined;
 }
 
 export interface EngagementNameParts {

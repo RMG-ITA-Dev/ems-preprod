@@ -2090,6 +2090,17 @@
  service_role  | public       | clients                                        | rejection_reason                 | REFERENCES
  service_role  | public       | clients                                        | rejection_reason                 | SELECT
  service_role  | public       | clients                                        | rejection_reason                 | UPDATE
+ authenticated | public       | clients                                        | short_name                       | INSERT
+ authenticated | public       | clients                                        | short_name                       | SELECT
+ authenticated | public       | clients                                        | short_name                       | UPDATE
+ postgres      | public       | clients                                        | short_name                       | INSERT
+ postgres      | public       | clients                                        | short_name                       | REFERENCES
+ postgres      | public       | clients                                        | short_name                       | SELECT
+ postgres      | public       | clients                                        | short_name                       | UPDATE
+ service_role  | public       | clients                                        | short_name                       | INSERT
+ service_role  | public       | clients                                        | short_name                       | REFERENCES
+ service_role  | public       | clients                                        | short_name                       | SELECT
+ service_role  | public       | clients                                        | short_name                       | UPDATE
  authenticated | public       | clients                                        | tax_id                           | INSERT
  authenticated | public       | clients                                        | tax_id                           | SELECT
  authenticated | public       | clients                                        | tax_id                           | UPDATE
@@ -2148,6 +2159,15 @@
  service_role  | public       | clients_directory                              | is_active                        | REFERENCES
  service_role  | public       | clients_directory                              | is_active                        | SELECT
  service_role  | public       | clients_directory                              | is_active                        | UPDATE
+ authenticated | public       | clients_directory                              | short_name                       | SELECT
+ postgres      | public       | clients_directory                              | short_name                       | INSERT
+ postgres      | public       | clients_directory                              | short_name                       | REFERENCES
+ postgres      | public       | clients_directory                              | short_name                       | SELECT
+ postgres      | public       | clients_directory                              | short_name                       | UPDATE
+ service_role  | public       | clients_directory                              | short_name                       | INSERT
+ service_role  | public       | clients_directory                              | short_name                       | REFERENCES
+ service_role  | public       | clients_directory                              | short_name                       | SELECT
+ service_role  | public       | clients_directory                              | short_name                       | UPDATE
  authenticated | public       | engagement_assignments                         | allocation_percent               | INSERT
  authenticated | public       | engagement_assignments                         | allocation_percent               | SELECT
  authenticated | public       | engagement_assignments                         | allocation_percent               | UPDATE
@@ -9164,5 +9184,5 @@
  anon          | storage      | vector_indexes                                 | updated_at                       | SELECT
  authenticated | storage      | vector_indexes                                 | updated_at                       | SELECT
  service_role  | storage      | vector_indexes                                 | updated_at                       | SELECT
-(9164 rows)
+(9184 rows)
 

@@ -223,6 +223,8 @@ export function useSaveClientWithContacts() {
         // 1116-237: el cliente relacionado. Ausente conserva lo guardado; null lo quita. Viajan juntos.
         parent_client_id?: string | null;
         parent_relationship?: "proyecto_de" | "sucursal_de" | "administrado_por" | null;
+        // Nombre corto (docs/plan-nombre-corto-cliente.md). Ausente conserva lo guardado; null o "" lo limpia.
+        short_name?: string | null;
         // Rechazo de clientes: en el reenvío del creador, el rejected_at que muestra la ficha (dato de control).
         expected_rejected_at?: string;
       };
