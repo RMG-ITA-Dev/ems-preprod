@@ -6,8 +6,47 @@ import {
   buildEngagementNameSegments,
   parseAdministrativeName,
   joinEngagementNameSegments,
+  engagementClientLabel,
+  CLIENT_SHORT_NAME_MAX_LENGTH,
   ENGAGEMENT_NAME_MAX_LENGTH,
 } from "../engagementName";
+
+describe("engagementClientLabel (nombre corto, 2026-12-10)", () => {
+  const legal = "Banco Nacional de Ejemplo S.A.";
+
+  it("usa el nombre corto si tiene algo escrito, sin espacios en los bordes", () => {
+    expect(engagementClientLabel({ short_name: "  Banco Ejemplo ", client_legal_name: legal })).toBe("Banco Ejemplo");
+  });
+
+  it.each([null, undefined, "", "   "])("nombre corto %j: usa la razón social", (short_name) => {
+    expect(engagementClientLabel({ short_name, client_legal_name: legal })).toBe(legal);
+  });
+
+  it("sin cliente: undefined", () => {
+    expect(engagementClientLabel(null)).toBeUndefined();
+    expect(engagementClientLabel(undefined)).toBeUndefined();
+  });
+
+  it("arma el nombre del encargo en mayúsculas, con tildes", () => {
+    const clientName = engagementClientLabel({ short_name: "Cámara Ñandú", client_legal_name: legal });
+    expect(
+      buildEngagementName({ clientName, funcion: 1, practicaAbbreviation: "AUD", closingDate: new Date(2026, 11, 31) })
+    ).toBe("CÁMARA ÑANDÚ · AUD · 31/12/2026");
+  });
+
+  it("un nombre corto de 150 caracteres entra entero (no se recorta)", () => {
+    const shortName = "X".repeat(CLIENT_SHORT_NAME_MAX_LENGTH);
+    const name = buildEngagementName({
+      clientName: engagementClientLabel({ short_name: shortName, client_legal_name: legal }),
+      funcion: 1,
+      service: { name: "Audit Engagements No Regulados Recurrente", code: "S04" },
+      practicaAbbreviation: "AUD",
+      closingDate: new Date(2026, 11, 31),
+    });
+    expect(name).toBe(`${shortName} · AUD-NR · 31/12/2026`);
+    expect(name!.length).toBeLessThanOrEqual(ENGAGEMENT_NAME_MAX_LENGTH);
+  });
+});
 
 const dec31 = new Date(2026, 11, 31);
 const base = { clientName: "Banco X S.A.", funcion: 1, practicaAbbreviation: "AUD", closingDate: dec31 };

@@ -61,9 +61,10 @@ DROP VIEW IF EXISTS public.clients_directory;
 -- distinguir mayúsculas ni espacios en los bordes) por fecha de alta, con client_id como desempate; es NULL para un
 -- nombre único. Se calcula en la subconsulta, sobre TODOS los clientes y ANTES del corte por sociedad, para que el
 -- mismo cliente tenga el mismo número en todas las pantallas y para todos los usuarios. No expone NIT ni contacto.
+-- short_name (docs/plan-nombre-corto-cliente.md) va al final: el formulario del encargo arma el nombre con él.
 CREATE VIEW public.clients_directory WITH (security_invoker = false) AS
-  SELECT c.client_id, c.client_legal_name, c.is_active, c.homonym_seq
-    FROM (SELECT cl.client_id, cl.client_legal_name, cl.is_active,
+  SELECT c.client_id, c.client_legal_name, c.is_active, c.homonym_seq, c.short_name
+    FROM (SELECT cl.client_id, cl.client_legal_name, cl.is_active, cl.short_name,
                  CASE WHEN count(*) OVER same_name > 1
                       THEN row_number() OVER (same_name ORDER BY cl.created_at, cl.client_id)
                  END AS homonym_seq
@@ -77,7 +78,8 @@ CREATE VIEW public.clients_directory WITH (security_invoker = false) AS
 COMMENT ON VIEW public.clients_directory IS
   'B3c: directorio de nombres de cliente para quien no tiene client.read. SECURITY DEFINER a proposito (lee por '
   'encima de la RLS de clients): NUNCA agregar contacto, NIT ni industria. Solo SELECT para authenticated. '
-  'homonym_seq (1028-211): número del cliente entre los de igual razón social, por fecha de alta; NULL si el nombre es único.';
+  'homonym_seq (1028-211): número del cliente entre los de igual razón social, por fecha de alta; NULL si el nombre es único. '
+  'short_name: nombre corto para el nombre del encargo (no es dato sensible).';
 
 -- El privilegio por defecto del esquema le da todo a anon y authenticated al crear la vista: se limpia.
 REVOKE ALL ON public.clients_directory FROM PUBLIC, anon, authenticated;

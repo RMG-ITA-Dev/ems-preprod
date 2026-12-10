@@ -108,6 +108,7 @@ DECLARE
   v_txt    text;
   v_note   uuid;
   v_i3x    uuid;
+  v_ipast  uuid;
   v_i4     uuid;
   v_i4b    uuid;
   v_i4c    uuid;
@@ -225,6 +226,12 @@ BEGIN
     (plan_id, wo_id, installment_number, percentage, amount, status, agreed_invoice_date, agreed_payment_date, invoice_exchange_rate, payment_exchange_rate)
   VALUES (v_plan1, c_wo1, 3, 0, 0, 'Pending', v_today + 90, v_today + 120, 6.96, 6.96)
   RETURNING installment_id INTO v_i3x;
+  -- conta/fecha_pasada: otra cuota de c_wo1 que queda Pendiente para facturarla y cobrarla con
+  -- fechas pasadas elegidas por la persona (bloque 3.c).
+  INSERT INTO public.wo_payment_installments
+    (plan_id, wo_id, installment_number, percentage, amount, status, agreed_invoice_date, agreed_payment_date, invoice_exchange_rate, payment_exchange_rate)
+  VALUES (v_plan1, c_wo1, 4, 0, 0, 'Pending', v_today + 100, v_today + 130, 6.96, 6.96)
+  RETURNING installment_id INTO v_ipast;
 
   UPDATE public.work_orders SET approval_status = 'Approved' WHERE wo_id = c_wo1;
 
@@ -367,6 +374,52 @@ BEGIN
     RAISE EXCEPTION 'TEST FAIL - cobrar no dejo la cuota como corresponde: %', v_row;
   END IF;
   RAISE NOTICE 'PASS - cobrar valida la fecha real y congela el TC de pago';
+
+  -- 3.c conta/fecha_pasada: facturar y cobrar con la fecha REAL que eligio la persona, anterior
+  -- a hoy. El vencimiento sale de la fecha elegida (factura - 20 + 30 = hoy + 10) y se conserva
+  -- al cobrar; la bitacora estampa cada fecha elegida; repetir el cobro es una transicion
+  -- obsoleta (INSTALLMENT_STALE) y no pisa la fecha ya registrada.
+  v_row := public.invoice_installment(v_ipast, 'Pending', v_today - 20 + 30, v_today - 20, 6.96);
+  IF v_row.status <> 'Invoiced'
+     OR v_row.collection_invoice_date <> v_today - 20
+     OR v_row.collection_payment_date <> v_today + 10 THEN
+    RAISE EXCEPTION 'TEST FAIL - facturar con fecha pasada no dejo las fechas elegidas: %', v_row;
+  END IF;
+
+  v_row := public.collect_installment(v_ipast, 'Invoiced', v_today - 5);
+  IF v_row.status <> 'Completed'
+     OR v_row.payment_date_actual <> v_today - 5
+     OR v_row.collection_payment_date <> v_today + 10 THEN
+    RAISE EXCEPTION 'TEST FAIL - cobrar con fecha pasada no dejo la fecha elegida ni conservo el vencimiento: %', v_row;
+  END IF;
+
+  SELECT COUNT(*) INTO v_n FROM public.wo_installment_events
+   WHERE installment_id = v_ipast AND action = 'status_change'
+     AND to_status = 'Invoiced' AND new_date = v_today - 20;
+  IF v_n <> 1 THEN
+    RAISE EXCEPTION 'TEST FAIL - la bitacora no registro la fecha de facturacion elegida (% filas)', v_n;
+  END IF;
+  SELECT COUNT(*) INTO v_n FROM public.wo_installment_events
+   WHERE installment_id = v_ipast AND action = 'status_change'
+     AND to_status = 'Completed' AND new_date = v_today - 5;
+  IF v_n <> 1 THEN
+    RAISE EXCEPTION 'TEST FAIL - la bitacora no registro la fecha de pago elegida (% filas)', v_n;
+  END IF;
+
+  denied := false;
+  BEGIN
+    PERFORM public.collect_installment(v_ipast, 'Invoiced', v_today);
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'INSTALLMENT_STALE%' THEN denied := true; ELSE RAISE; END IF;
+  END;
+  IF NOT denied THEN
+    RAISE EXCEPTION 'TEST FAIL - repetir el cobro con un estado esperado obsoleto no fue rechazado';
+  END IF;
+  SELECT payment_date_actual INTO v_txt FROM public.wo_payment_installments WHERE installment_id = v_ipast;
+  IF v_txt::date <> v_today - 5 THEN
+    RAISE EXCEPTION 'TEST FAIL - el cobro obsoleto pisó la fecha de pago registrada: %', v_txt;
+  END IF;
+  RAISE NOTICE 'PASS - facturar y cobrar con fechas pasadas guarda las fechas elegidas';
 
   -- Cobrada es terminal.
   denied := false;

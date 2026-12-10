@@ -349,11 +349,12 @@ BEGIN
   IF v_err IS NULL OR v_err NOT LIKE '%HOLIDAYS_CONFLICT%' THEN RAISE EXCEPTION 'FAIL T08: un autor contradictorio debía abortar (dio %)', v_err; END IF;
   RAISE NOTICE 'PASS T08: autor contradictorio aborta la llamada';
 
-  -- Directorio de clientes: exactamente 4 columnas (1028-211 suma homonym_seq, el número entre homónimos).
+  -- Directorio de clientes: exactamente 5 columnas (1028-211 suma homonym_seq, el número entre homónimos; el nombre
+  -- corto suma short_name, que no es un atributo de ETL: docs/plan-nombre-corto-cliente.md).
   SELECT string_agg(column_name::text, ',' ORDER BY column_name) INTO v_cols
     FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'clients_directory';
-  IF v_cols IS DISTINCT FROM 'client_id,client_legal_name,homonym_seq,is_active' THEN
-    RAISE EXCEPTION 'FAIL T08: clients_directory debe exponer solo client_id, client_legal_name, is_active, homonym_seq (expone %)', v_cols;
+  IF v_cols IS DISTINCT FROM 'client_id,client_legal_name,homonym_seq,is_active,short_name' THEN
+    RAISE EXCEPTION 'FAIL T08: clients_directory debe exponer solo client_id, client_legal_name, is_active, homonym_seq, short_name (expone %)', v_cols;
   END IF;
   RAISE NOTICE 'PASS T08: clients_directory no expone NIT, industria, atributos nuevos ni contactos';
 

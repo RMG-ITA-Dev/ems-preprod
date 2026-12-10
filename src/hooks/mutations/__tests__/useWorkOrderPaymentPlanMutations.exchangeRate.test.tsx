@@ -379,6 +379,57 @@ describe("useWorkOrderPaymentPlanMutations — exchange rate (0722-156b Fase 2)"
       expect(mockRpc.mock.calls[0][1].p_payment_due_date).toBe("2026-10-18");
     });
 
+    it("PFP1: facturar con una fecha elegida la manda como p_invoice_date y calcula el vencimiento desde ella (01/09 + 30 = 01/10)", async () => {
+      const mockRpc = vi.fn().mockResolvedValue({ error: null });
+      vi.mocked(supabase.rpc).mockImplementation(mockRpc as never);
+
+      const { result } = renderHook(() => useUpdateInstallmentStatus(), { wrapper: createWrapper() });
+      result.current.mutate({
+        installmentId: "inst-1",
+        newStatus: "Invoiced",
+        prevStatus: "Pending",
+        woId: "wo-1",
+        invoiceDate: "2026-09-01",
+        paymentDays: 30,
+      });
+      await waitFor(() => expect(result.current.isSuccess).toBe(true));
+      expect(mockRpc.mock.calls[0][1].p_invoice_date).toBe("2026-09-01");
+      expect(mockRpc.mock.calls[0][1].p_payment_due_date).toBe("2026-10-01");
+    });
+
+    it("PFP2: cobrar con una fecha elegida la manda como p_payment_date (no la de hoy)", async () => {
+      const mockRpc = vi.fn().mockResolvedValue({ error: null });
+      vi.mocked(supabase.rpc).mockImplementation(mockRpc as never);
+
+      const { result } = renderHook(() => useUpdateInstallmentStatus(), { wrapper: createWrapper() });
+      result.current.mutate({
+        installmentId: "inst-1",
+        newStatus: "Completed",
+        prevStatus: "Invoiced",
+        woId: "wo-1",
+        paymentDate: "2026-09-10",
+      });
+      await waitFor(() => expect(result.current.isSuccess).toBe(true));
+      expect(mockRpc.mock.calls[0][1].p_payment_date).toBe("2026-09-10");
+    });
+
+    it("PFP3: fecha futura y pago anterior a la factura tienen cada uno su mensaje traducido", async () => {
+      const mockRpc = vi
+        .fn()
+        .mockResolvedValueOnce({ error: { message: "INSTALLMENT_DATE_FUTURE: la fecha no puede ser futura" } })
+        .mockResolvedValueOnce({ error: { message: "INSTALLMENT_DATE_BEFORE_INVOICE: el pago no puede ser anterior a la factura" } });
+      vi.mocked(supabase.rpc).mockImplementation(mockRpc as never);
+
+      const { result } = renderHook(() => useUpdateInstallmentStatus(), { wrapper: createWrapper() });
+      result.current.mutate({ installmentId: "inst-1", newStatus: "Invoiced", prevStatus: "Pending", woId: "wo-1" });
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith("workOrders.paymentPlan.errorInstallmentDateFuture"));
+
+      result.current.mutate({ installmentId: "inst-1", newStatus: "Completed", prevStatus: "Invoiced", woId: "wo-1" });
+      await waitFor(() =>
+        expect(toast.error).toHaveBeenCalledWith("workOrders.paymentPlan.errorInstallmentDateBeforeInvoice"),
+      );
+    });
+
     it("PCAL3: reprogramar manda p_new_payment_due_date = nueva facturación + plazo (vie 30/10 + 15 = sáb 14/11)", async () => {
       const mockRpc = vi.fn().mockResolvedValue({ error: null });
       vi.mocked(supabase.rpc).mockImplementation(mockRpc as never);

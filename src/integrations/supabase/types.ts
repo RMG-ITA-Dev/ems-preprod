@@ -511,6 +511,7 @@ export type Database = {
           operating_name: string | null
           parent_client_id: string | null
           parent_relationship: string | null
+          short_name: string | null
           tax_id: string
           updated_at: string | null
         }
@@ -528,6 +529,7 @@ export type Database = {
           operating_name?: string | null
           parent_client_id?: string | null
           parent_relationship?: string | null
+          short_name?: string | null
           tax_id: string
           updated_at?: string | null
         }
@@ -545,6 +547,7 @@ export type Database = {
           operating_name?: string | null
           parent_client_id?: string | null
           parent_relationship?: string | null
+          short_name?: string | null
           tax_id?: string
           updated_at?: string | null
         }
@@ -4057,16 +4060,19 @@ export type Database = {
           client_id: string | null
           client_legal_name: string | null
           is_active: boolean | null
+          short_name: string | null
         }
         Insert: {
           client_id?: string | null
           client_legal_name?: string | null
           is_active?: boolean | null
+          short_name?: string | null
         }
         Update: {
           client_id?: string | null
           client_legal_name?: string | null
           is_active?: boolean | null
+          short_name?: string | null
         }
         Relationships: []
       }

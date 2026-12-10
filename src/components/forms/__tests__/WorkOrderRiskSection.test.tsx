@@ -1,5 +1,32 @@
 import React from "react";
 import { describe, it, expect, vi, beforeAll } from "vitest";
+
+// DateField (calendario en un Popover) se prueba aparte en DateField.test.tsx. Acá es un
+// <input type="date"> para no reescribir cada interacción de estas suites.
+vi.mock("@/components/forms/DateField", () => ({
+  DateField: ({
+    value,
+    onChange,
+    disabled,
+    id,
+    testId,
+  }: {
+    value: string;
+    onChange: (v: string) => void;
+    disabled?: boolean;
+    id?: string;
+    testId?: string;
+  }) => (
+    <input
+      type="date"
+      id={id}
+      data-testid={testId}
+      value={value}
+      disabled={disabled}
+      onChange={(e) => onChange(e.target.value)}
+    />
+  ),
+}));
 import { render, screen, fireEvent, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import es from "@/locales/es.json";

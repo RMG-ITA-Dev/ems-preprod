@@ -20,6 +20,12 @@ interface RateFromDatePickerProps {
   compact?: boolean;
   testId: string;
   className?: string;
+  /** Primer día elegible (yyyy-MM-dd, inclusivo). Sin él no hay mínimo. */
+  minDate?: string;
+  /** Último día elegible (yyyy-MM-dd, inclusivo). Sin él, el último es hoy del navegador. */
+  maxDate?: string;
+  /** Reemplaza la etiqueta accesible (aria-label y title) cuando el selector no es de TC. */
+  ariaLabel?: string;
 }
 
 /**
@@ -36,12 +42,15 @@ export function RateFromDatePicker({
   compact,
   testId,
   className,
+  minDate,
+  maxDate,
+  ariaLabel,
 }: RateFromDatePickerProps) {
   const { t, i18n } = useTranslation();
   const [open, setOpen] = useState(false);
   const locale = i18n.language?.startsWith("en") ? enUS : es;
   const selected = value ? parseISO(value) : undefined;
-  const label = t("workOrders.paymentPlan.rateFromDateAria");
+  const label = ariaLabel ?? t("workOrders.paymentPlan.rateFromDateAria");
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -68,10 +77,15 @@ export function RateFromDatePicker({
       <PopoverContent className="w-auto p-0" align="start">
         <Calendar
           mode="single"
+          // Siempre 6 semanas: el alto no cambia según el mes y el popover no salta de lugar.
+          fixedWeeks
           locale={locale}
           selected={selected}
           defaultMonth={selected}
-          disabled={{ after: new Date() }}
+          disabled={[
+            { after: maxDate ? parseISO(maxDate) : new Date() },
+            ...(minDate ? [{ before: parseISO(minDate) }] : []),
+          ]}
           onSelect={(date) => {
             if (!date) return;
             setOpen(false);

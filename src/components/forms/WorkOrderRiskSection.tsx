@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/select";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Input } from "@/components/ui/input";
+import { DateField } from "./DateField";
 import { Textarea } from "@/components/ui/textarea";
 import {
   AlertDialog,
@@ -313,12 +314,10 @@ export function WorkOrderRiskSection({
                 {riskFieldsEditable && <span className="text-destructive"> *</span>}
               </Label>
               {riskFieldsEditable ? (
-                <Input
-                  type="date"
+                <DateField
                   value={sanCompletedAt ? sanCompletedAt.split("T")[0] : ""}
-                  onChange={(e) =>
-                    onRiskAssessmentChange?.("sanCompletedAt", e.target.value || null)
-                  }
+                  onChange={(v) => onRiskAssessmentChange?.("sanCompletedAt", v || null)}
+                  allowClear
                 />
               ) : (
                 <p className="text-sm py-2">
@@ -336,12 +335,10 @@ export function WorkOrderRiskSection({
                 {riskFieldsEditable && <span className="text-destructive"> *</span>}
               </Label>
               {riskFieldsEditable ? (
-                <Input
-                  type="date"
+                <DateField
                   value={ceacCompletedAt ? ceacCompletedAt.split("T")[0] : ""}
-                  onChange={(e) =>
-                    onRiskAssessmentChange?.("ceacCompletedAt", e.target.value || null)
-                  }
+                  onChange={(v) => onRiskAssessmentChange?.("ceacCompletedAt", v || null)}
+                  allowClear
                 />
               ) : (
                 <p className="text-sm py-2">

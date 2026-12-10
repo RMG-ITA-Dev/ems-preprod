@@ -52,6 +52,7 @@ import { useLatestExchangeRate } from "@/hooks/useExchangeRate";
 import { useInstallmentNotes, notesForInstallment, planLevelNotes } from "@/hooks/useInstallmentNotes";
 import { useWorkOrderClientContacts } from "@/hooks/useClientContacts";
 import { InstallmentNotesThread } from "./InstallmentNotesThread";
+import { DateField } from "./DateField";
 import { RateFromDatePicker } from "./RateFromDatePicker";
 import {
   distributePercentages,
@@ -330,6 +331,12 @@ export function WorkOrderPaymentPlanSection({
     row: PaymentInstallmentInput;
     newStatus: "Invoiced" | "Completed" | "Overdue";
   } | null>(null);
+  // conta/fecha_pasada: la fecha real de facturación (Pending → Invoiced) o de pago (→ Completed)
+  // que la persona elige en el diálogo. Arranca en hoy de La Paz y se reinicia en cada apertura.
+  const [transitionDate, setTransitionDate] = useState("");
+  // conta/fecha_pasada: true cuando el TC del diálogo ya no debe re-sugerirse al cambiar la fecha:
+  // modo fijo, TC ya capturado en la cuota, tecleado a mano o elegido en el calendario de TC.
+  const [dialogRatePinned, setDialogRatePinned] = useState(false);
   const [pendingCollectionDate, setPendingCollectionDate] = useState<{
     installmentId: string;
     newDate: string;
@@ -494,6 +501,47 @@ export function WorkOrderPaymentPlanSection({
   const currentPlan = plan ?? { wo_id: woId, exchange_rate: null, payment_days: 30, exchange_rate_mode: "fijo" as ExchangeRateMode };
   const numInstallments = installments.length;
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/La_Paz" }).format(new Date());
+
+  // conta/fecha_pasada: el selector de fecha real solo existe donde la transición la registra:
+  // facturar (Pending → Invoiced) y cobrar (→ Completed). Overdue ↔ Invoiced conserva las fechas.
+  const transitionDateVisible =
+    !!pendingChange &&
+    ((pendingChange.newStatus === "Invoiced" && pendingChange.row.status === "Pending") ||
+      pendingChange.newStatus === "Completed");
+  // La fecha con la que arranca el diálogo. Al facturar una cuota Pendiente que ya tiene su Fecha
+  // Fact. de cobranza puesta en la columna (editable antes de facturar), se respeta esa fecha en
+  // vez de volver a pedirla; vale solo si no es futura. Al cobrar, o sin fecha puesta, hoy.
+  const initialTransitionDate = (row: PaymentInstallmentInput, newStatus: string) =>
+    newStatus === "Invoiced" &&
+    row.status === "Pending" &&
+    row.collection_invoice_date &&
+    row.collection_invoice_date <= today
+      ? row.collection_invoice_date
+      : today;
+  // Re-sugiere el TC con la cotización de `d` (solo modo variable, moneda ≠ BOB y TC no fijado).
+  // La usan el selector de fecha del diálogo y la apertura con una fecha ya puesta.
+  const suggestRateForDate = async (row: PaymentInstallmentInput, d: string, pinned: boolean) => {
+    if (installmentCurrency(row) === "BOB" || currentPlan.exchange_rate_mode !== "variable" || pinned) return;
+    const result = await lookupRate("dialog", d);
+    if (result.status === "stale") return;
+    // Sin cotización para esa fecha ni anterior: se conserva el TC que había.
+    if (result.status === "none") {
+      toast.error(t("workOrders.paymentPlan.invoiceRateNotFound"));
+      return;
+    }
+    setInvoiceRate(result.rate);
+    setInvoiceRateOriginDate(result.sourceDate);
+    setRateNote("dialog", d, result.sourceDate);
+  };
+  // Al cobrar, el pago no puede ser anterior a la factura (INSTALLMENT_DATE_BEFORE_INVOICE).
+  const transitionMinDate =
+    pendingChange?.newStatus === "Completed" ? pendingChange.row.collection_invoice_date ?? undefined : undefined;
+  // Defensa: el calendario ya impide estas fechas, pero Confirmar no debe depender de eso.
+  const transitionDateInvalid =
+    transitionDateVisible &&
+    (!transitionDate ||
+      transitionDate > today ||
+      (!!transitionMinDate && transitionDate < transitionMinDate));
 
   // MUST FIX review iteracion 2 #1/#3 (decision del operador 2026-09-07: "si una cuota
   // ya esta facturada, no se puede modificar o eliminar de ninguna manera"): una cuota
@@ -1040,9 +1088,12 @@ export function WorkOrderPaymentPlanSection({
     newStatus: PaymentInstallmentStatus,
     // Cobranzas Fase 6: el TC que la persona confirmó en el diálogo de facturar, y de qué
     // cotización salió (1028-214; null = lo escribió a mano o es el TC del plan).
-    rateOverride?: { invoiceRate: number | null; rateOriginDate: string | null },
+    // conta/fecha_pasada: `transitionDate` es la fecha real de facturación o de pago elegida en el
+    // diálogo; sin ella (llamadores que no pasan por el diálogo) rige hoy de La Paz.
+    rateOverride?: { invoiceRate: number | null; rateOriginDate: string | null; transitionDate?: string },
   ) => {
     const updates: Partial<PaymentInstallmentInput> = { status: newStatus };
+    const chosenDate = rateOverride?.transitionDate || today;
     // El TC del diálogo sólo vale para una cuota que NO va en Bs: en una cuota en bolivianos no
     // hay nada que convertir, y aplicarlo igual le escribía un TC sin sentido —a veces uno
     // heredado de otro diálogo— que en modo fijo hacía rebotar el cobro.
@@ -1051,14 +1102,14 @@ export function WorkOrderPaymentPlanSection({
     if (newStatus === "Invoiced") {
       if (inst.status !== "Overdue") {
         // First invoice (Pending / auto-Overdue→Invoiced): set collection dates
-        updates.collection_invoice_date = today;
-        updates.collection_payment_date = computePaymentDate(today, currentPlan.payment_days);
+        updates.collection_invoice_date = chosenDate;
+        updates.collection_payment_date = computePaymentDate(chosenDate, currentPlan.payment_days);
       }
       // Manual Overdue→Invoiced revert: keep existing collection dates
       updates.payment_date_actual = null;
     }
     if (newStatus === "Completed") {
-      updates.payment_date_actual = today;
+      updates.payment_date_actual = chosenDate;
       // El TC con el que se cobró, confirmado en el diálogo. Sin esto, se cobraba con lo que
       // hubiera quedado en la columna y después ya no se podía corregir.
       if (rate != null) {
@@ -1083,6 +1134,10 @@ export function WorkOrderPaymentPlanSection({
         prevStatus: inst.status as PaymentInstallmentStatus,
         woId,
         paymentDays: currentPlan.payment_days,
+        // conta/fecha_pasada: solo las transiciones que registran fecha la mandan. La vuelta de
+        // mora (Overdue → Invoiced) conserva las fechas de cobranza, así que no lleva invoiceDate.
+        invoiceDate: newStatus === "Invoiced" && inst.status !== "Overdue" ? chosenDate : undefined,
+        paymentDate: newStatus === "Completed" ? chosenDate : undefined,
         // 0722-156b: snapshot atomico del TC vigente en el local state al momento
         // de confirmar la transicion — el trigger de freeze evalua OLD.status, asi
         // que esto sigue permitido en la MISMA transicion que congela la cuota.
@@ -1240,6 +1295,34 @@ export function WorkOrderPaymentPlanSection({
   const formatBob = (amount: number) =>
     Number(amount).toLocaleString("es-BO", { minimumFractionDigits: 0, maximumFractionDigits: 0 });
 
+  // conta/fecha_pasada: la celda de la columna Fecha Pago. Una cuota completada con fecha real de
+  // pago la muestra ENCIMA de la prevista (verde la real, plomo la prevista) y siempre las dos,
+  // aunque coincidan. Sin fecha real (no completada, o dato importado antiguo), solo la prevista,
+  // que hereda el color plomo de la celda.
+  const renderPaymentDateCell = (row: PaymentInstallmentInput) => {
+    if (row.status === "Completed" && row.payment_date_actual) {
+      return (
+        <>
+          <span
+            className="block text-success"
+            title={t("workOrders.paymentPlan.paymentDateActualTitle")}
+            data-testid="payment-date-actual"
+          >
+            {fmtDate(row.payment_date_actual)}
+          </span>
+          <span
+            className="block text-muted-foreground"
+            title={t("workOrders.paymentPlan.paymentDateExpectedTitle")}
+            data-testid="payment-date-expected"
+          >
+            {fmtDate(row.collection_payment_date)}
+          </span>
+        </>
+      );
+    }
+    return <span data-testid="payment-date-expected">{fmtDate(row.collection_payment_date)}</span>;
+  };
+
   // Cobranzas Fase 7: las piezas de una fila de gastos facturados. Las usan la tabla (escritorio)
   // y la tarjeta (móvil, AGENTS.md regla 7), para que las dos vistas no se desincronicen.
   const expenseRowParts = (row: PaymentInstallmentInput) => {
@@ -1351,11 +1434,7 @@ export function WorkOrderPaymentPlanSection({
         {fmtDate(row.collection_invoice_date)}
       </>
     );
-    const paymentDate = (
-      <>
-        {fmtDate(row.collection_payment_date)}
-      </>
-    );
+    const paymentDate = renderPaymentDateCell(row);
     const statusCell = (
       <>
         {isStatusEditable && availableOptions.length > 0 ? (
@@ -1378,8 +1457,15 @@ export function WorkOrderPaymentPlanSection({
                 setInvoiceRateOriginDate(
                   (row.currency ?? "BOB") !== "BOB" && latestBuyRate != null ? latestBuyRateDate : null,
                 );
+                // conta/fecha_pasada: en modo fijo el TC es el del plan y no se re-sugiere.
+                const startDate = initialTransitionDate(row, s);
+                const pinnedNow = currentPlan.exchange_rate_mode === "fijo";
+                setDialogRatePinned(pinnedNow);
+                setTransitionDate(startDate);
                 clearRateNote("dialog");
                 setPendingChange({ row, newStatus: s });
+                // El TC que se prellenó arriba es el de hoy; si la fecha de arranque es otra, el de ese día.
+                if (startDate !== today) void suggestRateForDate(row, startDate, pinnedNow);
               } else {
                 handleStatusChange(row, s);
               }
@@ -1766,12 +1852,11 @@ export function WorkOrderPaymentPlanSection({
                         {idx + 1}
                       </td>
                       <td className="py-3 px-3 border-b border-border/50 align-top">
-                        <Input
-                          type="date"
-                          lang="es-BO"
+                        <DateField
                           value={inst.agreed_invoice_date ?? ""}
-                          onChange={(e) => handleInvoiceDateChange(idx, e.target.value)}
+                          onChange={(v) => handleInvoiceDateChange(idx, v)}
                           disabled={!dateEditable}
+                          allowClear
                           className="h-8 text-sm"
                         />
                         {/* Cobranzas Fase 3 (issue #352). La fecha de arriba es la ACORDADA y
@@ -2139,19 +2224,17 @@ export function WorkOrderPaymentPlanSection({
                          el operador de mantener este comportamiento tal como estaba. */}
                       <td className="py-3 px-3 border-b border-l border-border/50 bg-muted/10">
                         {isStatusEditable ? (
-                          <Input
-                            type="date"
-                            lang="es-BO"
+                          <DateField
                             value={inst.collection_invoice_date ?? ""}
-                            onChange={(e) => {
-                              if (inst.installment_id && e.target.value) {
+                            onChange={(v) => {
+                              if (inst.installment_id && v) {
                                 if (isPaymentPlanDirty) {
                                   toast.error(t("workOrders.paymentPlan.validationSavePlanFirst"));
                                   return;
                                 }
-                                openCollectionDateDialog(inst, e.target.value);
+                                openCollectionDateDialog(inst, v);
                               } else {
-                                handleCollectionInvoiceDateChange(idx, e.target.value);
+                                handleCollectionInvoiceDateChange(idx, v);
                               }
                             }}
                             className="h-8 text-sm"
@@ -2163,7 +2246,7 @@ export function WorkOrderPaymentPlanSection({
                         )}
                       </td>
                       <td className="py-3 px-3 text-muted-foreground font-mono text-xs border-b border-border/50 bg-muted/10">
-                        {fmtDate(inst.collection_payment_date)}
+                        {renderPaymentDateCell(inst)}
                       </td>
                       <td className="py-3 px-3 border-b border-r border-border/50 bg-muted/10">
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -2183,6 +2266,11 @@ export function WorkOrderPaymentPlanSection({
                                 return;
                               }
                               if (s === "Invoiced" || s === "Completed" || s === "Overdue") {
+                                // conta/fecha_pasada: sin TC protegido hasta que alguna de las ramas
+                                // de abajo (o la persona, en el diálogo) lo fije.
+                                let pinnedNow = false;
+                                setDialogRatePinned(false);
+                                setTransitionDate(initialTransitionDate(inst, s));
                                 if (s === "Invoiced") {
                                   // El modo decide el VALOR POR DEFECTO, no si se puede tocar:
                                   // fijo trae el TC del plan, variable el del día (Q49).
@@ -2197,6 +2285,11 @@ export function WorkOrderPaymentPlanSection({
                                   setInvoiceRate(prefill.rate);
                                   setInvoiceRateOriginDate(prefill.date);
                                   setInvoiceRateDate("");
+                                  // Protegido: modo fijo, o un TC que alguien ya trajo de una fecha.
+                                  pinnedNow =
+                                    currentPlan.exchange_rate_mode === "fijo" ||
+                                    (inst.invoice_exchange_rate != null && !!inst.invoice_exchange_rate_date);
+                                  setDialogRatePinned(pinnedNow);
                                 }
                                 if (s === "Completed") {
                                   // Al cobrar, el TC por defecto es el del día: es el día en
@@ -2209,10 +2302,17 @@ export function WorkOrderPaymentPlanSection({
                                   setInvoiceRate(prefill.rate);
                                   setInvoiceRateOriginDate(prefill.date);
                                   setInvoiceRateDate("");
+                                  // Protegido: modo fijo, o un TC de pago ya capturado en la cuota.
+                                  setDialogRatePinned(
+                                    currentPlan.exchange_rate_mode === "fijo" || inst.payment_exchange_rate != null,
+                                  );
                                 }
                                 // El aviso de "otra fecha" era de la cuota anterior.
                                 clearRateNote("dialog");
                                 setPendingChange({ row: inst, newStatus: s });
+                                // El TC prellenado es el de hoy; con otra fecha de arranque, el de ese día.
+                                const startDate = initialTransitionDate(inst, s);
+                                if (startDate !== today) void suggestRateForDate(inst, startDate, pinnedNow);
                               } else {
                                 handleStatusChange(inst, s);
                               }
@@ -2486,8 +2586,11 @@ export function WorkOrderPaymentPlanSection({
           </DialogTitle>
           <DialogDescription className="pt-2 space-y-2">
             <span className="block">
-              {pendingChange?.newStatus === "Invoiced" && t("workOrders.paymentPlan.confirmInvoicedDesc", { date: fmtDate(today) })}
-              {pendingChange?.newStatus === "Completed" && t("workOrders.paymentPlan.confirmCompletedDesc", { date: fmtDate(today) })}
+              {pendingChange?.newStatus === "Invoiced" &&
+                (pendingChange.row.status === "Overdue"
+                  ? t("workOrders.paymentPlan.confirmRestoreInvoicedDesc")
+                  : t("workOrders.paymentPlan.confirmInvoicedDesc", { date: fmtDate(transitionDate) }))}
+              {pendingChange?.newStatus === "Completed" && t("workOrders.paymentPlan.confirmCompletedDesc", { date: fmtDate(transitionDate) })}
               {pendingChange?.newStatus === "Overdue" && t("workOrders.paymentPlan.confirmOverdueDesc")}
             </span>
             {pendingChange?.newStatus !== "Overdue" && (
@@ -2513,6 +2616,38 @@ export function WorkOrderPaymentPlanSection({
               isAdmin={isAdminViewer}
               onDirtyChange={notesSlotCallback("invoice")}
             />
+          </div>
+        )}
+        {/* conta/fecha_pasada: la fecha real de facturación o de pago. Hoy (La Paz) preseleccionado,
+            sin fechas futuras; al cobrar, tampoco anteriores a la factura. También aparece en
+            cuotas en Bs (no depende de que haya TC). En modo variable, elegir otra fecha trae el
+            TC de ese día salvo que ya esté protegido (tecleado, elegido en su calendario,
+            capturado en la cuota o modo fijo). */}
+        {transitionDateVisible && pendingChange && (
+          <div className="space-y-2 rounded-md border border-border/60 bg-muted/10 p-3">
+            <Label className="text-xs">
+              {pendingChange.newStatus === "Invoiced"
+                ? t("workOrders.paymentPlan.transitionInvoiceDateLabel")
+                : t("workOrders.paymentPlan.transitionPaymentDateLabel")}
+            </Label>
+            <div>
+              <RateFromDatePicker
+                value={transitionDate || null}
+                loading={!!rateLookupPending.dialog}
+                testId="transition-date"
+                minDate={transitionMinDate}
+                maxDate={today}
+                ariaLabel={
+                  pendingChange.newStatus === "Invoiced"
+                    ? t("workOrders.paymentPlan.transitionInvoiceDateLabel")
+                    : t("workOrders.paymentPlan.transitionPaymentDateLabel")
+                }
+                onPick={async (d) => {
+                  setTransitionDate(d);
+                  await suggestRateForDate(pendingChange.row, d, dialogRatePinned);
+                }}
+              />
+            </div>
           </div>
         )}
         {/* Cobranzas Fase 6 (decisión Q49): el TC con el que se factura. Se autocompleta según
@@ -2541,6 +2676,8 @@ export function WorkOrderPaymentPlanSection({
                     setInvoiceRateDate("");
                     setInvoiceRateOriginDate(null);
                     clearRateNote("dialog");
+                    // conta/fecha_pasada: lo tecleado no se pisa al cambiar la fecha de la transición.
+                    setDialogRatePinned(true);
                   }}
                   decimals={6}
                   min={0}
@@ -2558,6 +2695,8 @@ export function WorkOrderPaymentPlanSection({
                     testId="invoice-rate-date"
                     onPick={async (d) => {
                       setInvoiceRateDate(d);
+                      // conta/fecha_pasada: un TC elegido en su propio calendario tampoco se pisa.
+                      setDialogRatePinned(true);
                       const result = await lookupRate("dialog", d);
                       if (result.status === "stale") return;
                       // Sin cotización para esa fecha ni ninguna anterior: se deja lo que haya
@@ -2591,13 +2730,15 @@ export function WorkOrderPaymentPlanSection({
           <Button
             variant={pendingChange?.newStatus === "Overdue" ? "destructive" : "default"}
             // Review de Codex: no confirmar con el TC anterior mientras se trae el de la fecha.
-            disabled={!!rateLookupPending.dialog}
+            // conta/fecha_pasada: tampoco con una fecha vacía, futura o anterior a la factura.
+            disabled={!!rateLookupPending.dialog || transitionDateInvalid}
             data-testid="confirm-status-change"
             onClick={() => {
               if (pendingChange) {
                 handleStatusChange(pendingChange.row, pendingChange.newStatus, {
                   invoiceRate,
                   rateOriginDate: invoiceRateOriginDate,
+                  transitionDate: transitionDateVisible ? transitionDate : undefined,
                 });
                 setPendingChange(null);
               }
@@ -2689,13 +2830,7 @@ export function WorkOrderPaymentPlanSection({
         <div className="space-y-3">
           <div className="space-y-1.5">
             <Label htmlFor="reschedule-date">{t("workOrders.paymentPlan.rescheduleNewDate")}</Label>
-            <Input
-              id="reschedule-date"
-              type="date"
-              lang="es-BO"
-              value={scheduleDate}
-              onChange={(e) => setScheduleDate(e.target.value)}
-            />
+            <DateField id="reschedule-date" value={scheduleDate} onChange={setScheduleDate} />
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="reschedule-reason">{t("workOrders.paymentPlan.rescheduleReason")}</Label>
