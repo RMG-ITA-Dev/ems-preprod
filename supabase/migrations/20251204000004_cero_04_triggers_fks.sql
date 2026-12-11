@@ -536,7 +536,10 @@ CREATE TRIGGER update_staff_updated_at BEFORE UPDATE ON public.staff FOR EACH RO
 -- Name: time_entries update_time_entries_updated_at; Type: TRIGGER; Schema: public; Owner: -
 --
 
-CREATE TRIGGER update_time_entries_updated_at BEFORE UPDATE ON public.time_entries FOR EACH ROW EXECUTE FUNCTION public.update_updated_at_column();
+-- Solo si la fila cambia de verdad: el guardado en lote de la Hoja reescribe cada celda con su
+-- mismo valor, y submit_timesheet_safe usa updated_at para saber si una fila rechazada se
+-- corrigió. Sin el WHEN, una fila rechazada sin tocar volvía a pending al reenviar.
+CREATE TRIGGER update_time_entries_updated_at BEFORE UPDATE ON public.time_entries FOR EACH ROW WHEN (OLD.* IS DISTINCT FROM NEW.*) EXECUTE FUNCTION public.update_updated_at_column();
 
 
 --

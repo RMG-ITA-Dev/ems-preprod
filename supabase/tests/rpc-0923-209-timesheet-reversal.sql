@@ -872,6 +872,17 @@ BEGIN
     RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 32: retirar el envío borró la aprobación de la otra fila (%)', v_st;
   END IF;
 
+  -- El guardado en lote de la Hoja reescribe cada celda con su mismo valor antes de enviar.
+  -- Un UPDATE sin cambios no debe mover updated_at (disparador update_time_entries_updated_at
+  -- con WHEN): si lo moviera, la fila parecería corregida y volvería a pending.
+  UPDATE public.time_entries SET hours_logged = hours_logged
+   WHERE time_id = '7e923209-0000-4000-8000-000000000001';
+  PERFORM 1 FROM public.time_entries
+   WHERE time_id = '7e923209-0000-4000-8000-000000000001' AND updated_at < now() - interval '90 minutes';
+  IF NOT FOUND THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 32: reescribir una celda con el mismo valor movió updated_at';
+  END IF;
+
   -- Reenviar SIN modificar: la fila sigue rechazada.
   PERFORM public.submit_timesheet_safe(c_pr, c_own, c_e, c_a, false);
   SELECT status INTO v_st FROM public.timesheet_line_approvals WHERE approval_id = '1a923209-0000-4000-8000-000000000031';
@@ -892,7 +903,7 @@ BEGIN
   IF v_st <> 'approved' THEN
     RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 32: la otra fila perdió su aprobación en el flujo (%)', v_st;
   END IF;
-  RAISE NOTICE 'PASS — check 32: flujo completo -- ejecutar, reenviar sin cambios (sigue rejected), modificar y reenviar (pending); la otra fila conserva su aprobación';
+  RAISE NOTICE 'PASS — check 32: flujo completo -- ejecutar, reescribir sin cambios (no mueve updated_at), reenviar sin cambios (sigue rejected), modificar y reenviar (pending); la otra fila conserva su aprobación';
 END $$;
 
 -- ── Check 10: RLS -- el solicitante ve su fila, el admin ve todas, un tercero ninguna ──
