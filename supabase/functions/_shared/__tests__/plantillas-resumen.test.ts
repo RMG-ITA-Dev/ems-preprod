@@ -340,7 +340,7 @@ describe("renderizarResumenDiario — fechas y moneda", () => {
     expect(orden).toEqual([...orden].sort((a, b) => a - b));
   });
 
-  it("una sección de más de 15 renglones se corta en 15 y resume el resto con \"y N más\" (Cobranzas, 11/12)", () => {
+  it("las cuotas se cortan en 10 y se resume el resto con \"y N más\" (Cobranzas, 11/12)", () => {
     const cuotas = Array.from({ length: 20 }, (_, i) => ({
       bucket: "overdue",
       engagement_code: `OT-${String(i + 1).padStart(2, "0")}`,
@@ -352,14 +352,14 @@ describe("renderizarResumenDiario — fechas y moneda", () => {
     }));
     const { cuerpoTexto } = resumen({ blocks: { installments: { urgent: true, items: cuotas } } });
     expect(cuerpoTexto).toContain("OT-01, cuota 1");
-    expect(cuerpoTexto).toContain("OT-15, cuota 1");
-    expect(cuerpoTexto).not.toContain("OT-16, cuota 1");
+    expect(cuerpoTexto).toContain("OT-10, cuota 1");
+    expect(cuerpoTexto).not.toContain("OT-11, cuota 1");
     expect(cuerpoTexto).not.toContain("OT-20, cuota 1");
-    expect(cuerpoTexto).toContain("… y 5 más, 5 urgentes. El detalle completo está en EMS.");
+    expect(cuerpoTexto).toContain("… y 10 más, 10 urgentes. El detalle completo está en EMS.");
   });
 
-  it("hasta 15 renglones salen completos y sin el renglón de resumen", () => {
-    const cuotas = Array.from({ length: 15 }, (_, i) => ({
+  it("hasta 10 cuotas salen completas y sin el renglón de resumen", () => {
+    const cuotas = Array.from({ length: 10 }, (_, i) => ({
       bucket: "overdue",
       engagement_code: `OT-${String(i + 1).padStart(2, "0")}`,
       installment_number: 1,
@@ -368,7 +368,7 @@ describe("renderizarResumenDiario — fechas y moneda", () => {
       days_late: 50 - i,
     }));
     const { cuerpoTexto } = resumen({ blocks: { installments: { urgent: true, items: cuotas } } });
-    expect(cuerpoTexto).toContain("OT-15, cuota 1");
+    expect(cuerpoTexto).toContain("OT-10, cuota 1");
     expect(cuerpoTexto).not.toContain("más.");
     expect(cuerpoTexto).not.toContain("El detalle completo está en EMS");
   });
@@ -387,7 +387,7 @@ describe("renderizarResumenDiario — fechas y moneda", () => {
     expect(cuerpoTexto).not.toContain("H-15");
   });
 
-  it("un renglón con muchas boletas muestra 10 líneas de detalle y resume el resto, urgentes primero", () => {
+  it("un renglón con muchas boletas muestra 5 personas de detalle y resume el resto, urgentes primero", () => {
     const gente = Array.from({ length: 25 }, (_, i) => ({
       name: `Persona ${String(i + 1).padStart(2, "0")}`,
       week_number: 40,
@@ -398,9 +398,9 @@ describe("renderizarResumenDiario — fechas y moneda", () => {
       blocks: { hours_to_approve: { urgent: false, items: [{ engagement_code: "H-01", count: 25, urgent: false, people: gente }] } },
     });
     expect(cuerpoTexto).toContain("Persona 25");
-    expect(cuerpoTexto).toContain("Persona 09");
-    expect(cuerpoTexto).not.toContain("Persona 12");
-    expect(cuerpoTexto).toContain("… y 15 más");
+    expect(cuerpoTexto).toContain("Persona 04");
+    expect(cuerpoTexto).not.toContain("Persona 06");
+    expect(cuerpoTexto).toContain("… y 20 más");
   });
 
   it("las boletas de una misma persona se agrupan en UNA línea; con una sola boleta sale como siempre", () => {
@@ -427,6 +427,43 @@ describe("renderizarResumenDiario — fechas y moneda", () => {
     expect(cuerpoTexto).toContain("Ana: 3 boletas (semanas 8, 9 y 10), la más antigua enviada el 30/11/2026, 4 líneas, URGENTE");
     expect(cuerpoTexto).toContain("Beto: semana 9 del 23/11/2026, enviada el 02/12/2026, 1 línea");
     expect(cuerpoTexto.match(/- Ana:/g)?.length).toBe(1);
+  });
+
+  it("horas por aprobar: solo las 3 OT más urgentes llevan detalle; las demás, una línea de resumen", () => {
+    const ot = (codigo: string, urgente: boolean, enviada: string, nombres: string[]) => ({
+      engagement_code: codigo,
+      count: nombres.length,
+      urgent: urgente,
+      people: nombres.map((name) => ({ name, week_number: 9, week_start: "2026-11-23", sent_date: enviada, lines: 1, urgent: urgente })),
+    });
+    const { cuerpoTexto } = resumen({
+      blocks: {
+        hours_to_approve: {
+          urgent: true,
+          // Desordenadas a propósito: la plantilla pone primero las urgentes y, entre ellas, la que espera hace más.
+          items: [
+            ot("D-04", false, "2026-12-09", ["Dora", "Dino"]),
+            ot("B-02", true, "2026-12-02", ["Beto"]),
+            ot("E-05", false, "2026-12-01", ["Eva"]),
+            ot("A-01", true, "2026-11-30", ["Ana", "Alan"]),
+            ot("C-03", true, "2026-12-04", ["Carla"]),
+          ],
+        },
+      },
+    });
+    // Las 3 con detalle: A-01 (la urgente más antigua), B-02 y C-03.
+    expect(cuerpoTexto).toContain("- Ana: semana 9 del 23/11/2026, enviada el 30/11/2026, 1 línea, URGENTE");
+    expect(cuerpoTexto).toContain("- Beto: semana 9");
+    expect(cuerpoTexto).toContain("- Carla: semana 9");
+    // Las otras dos, solo el resumen y sin personas.
+    expect(cuerpoTexto).toContain("E-05: 1 boleta por aprobar, 1 persona, la más antigua enviada el 01/12/2026");
+    expect(cuerpoTexto).toContain("D-04: 2 boletas por aprobar, 2 personas, la más antigua enviada el 09/12/2026");
+    expect(cuerpoTexto).not.toContain("Eva:");
+    expect(cuerpoTexto).not.toContain("Dora:");
+    // Orden: A-01, B-02, C-03 (urgentes por antigüedad), luego E-05 (la que espera hace más) y D-04.
+    const orden = ["A-01:", "B-02:", "C-03:", "E-05:", "D-04:"].map((c) => cuerpoTexto.indexOf(c));
+    expect(orden.every((i) => i >= 0)).toBe(true);
+    expect(orden).toEqual([...orden].sort((a, b) => a - b));
   });
 
   it("la penalidad de una devolución sale con moneda y la multa en cero no", () => {

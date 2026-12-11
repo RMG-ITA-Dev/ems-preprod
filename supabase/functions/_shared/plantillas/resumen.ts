@@ -191,14 +191,47 @@ function detalleDeBoletas(personas: Obj[]): string[] {
   });
 }
 
+/** Fecha de envío (texto ISO) de la boleta más antigua de una OT; sin dato, al final. */
+function envioMasAntiguo(item: Obj): string {
+  return lista(item.people).map((p) => texto(p.sent_date)).filter((d) => d !== "").sort()[0] ?? "9999-12-31";
+}
+
+/** Orden de las OT de "horas por aprobar": urgentes primero, luego la que espera hace más tiempo, luego por COT. */
+function ordenarOtDeHoras(items: Obj[]): Obj[] {
+  return [...items].sort((a, b) => {
+    const ua = a.urgent === true ? 0 : 1;
+    const ub = b.urgent === true ? 0 : 1;
+    if (ua !== ub) return ua - ub;
+    const ea = envioMasAntiguo(a);
+    const eb = envioMasAntiguo(b);
+    if (ea !== eb) return ea < eb ? -1 : 1;
+    const ca = codigoDeEncargo(a);
+    const cb = codigoDeEncargo(b);
+    return ca < cb ? -1 : ca > cb ? 1 : 0;
+  });
+}
+
 function seccionHoras(bloque: Obj): ItemSeccion[] {
-  return lista(bloque.items).map((item) => {
+  return ordenarOtDeHoras(lista(bloque.items)).map((item, indice) => {
     const personas = lista(item.people);
     const n = entero(item.count) ?? personas.length;
+    const titulo = `${codigoDeEncargo(item)}: ${cantidad(n, "boleta", "boletas")} por aprobar`;
+    if (indice < MAX_OT_CON_DETALLE) {
+      return { texto: titulo, urgente: item.urgent === true, detalle: detalleDeBoletas(personas) };
+    }
+    // Las demás OT: solo el resumen (cuántas personas y desde cuándo espera la más antigua).
+    const nombres = new Set(personas.map((p) => texto(p.name) || "Colaborador"));
+    const antiguo = envioMasAntiguo(item);
     return {
-      texto: `${codigoDeEncargo(item)}: ${cantidad(n, "boleta", "boletas")} por aprobar`,
+      texto: unir(
+        [
+          titulo,
+          nombres.size > 0 && cantidad(nombres.size, "persona", "personas"),
+          antiguo !== "9999-12-31" && `la más antigua enviada el ${fecha(antiguo)}`,
+        ],
+        ", ",
+      ),
       urgente: item.urgent === true,
-      detalle: detalleDeBoletas(personas),
     };
   });
 }
@@ -530,7 +563,11 @@ function seccionOtAprobadas(bloque: Obj): ItemSeccion[] {
 /** Tope de renglones por sección (Cobranzas, 11/12/2026): una lista más larga se corta y se resume con "y N más". */
 const MAX_RENGLONES_POR_SECCION = 15;
 /** Tope de líneas de detalle dentro de un renglón (p. ej. las boletas de una OT); mismo criterio. */
-const MAX_DETALLE_POR_RENGLON = 10;
+const MAX_DETALLE_POR_RENGLON = 5;
+/** Horas por aprobar: solo las OT más urgentes llevan detalle por persona; el resto sale como UNA línea de resumen. */
+const MAX_OT_CON_DETALLE = 3;
+/** Tope por sección cuando no es el general (Cobranzas pidió 10 para las cuotas). */
+const MAX_RENGLONES_POR_BLOQUE: Record<string, number> = { installments: 10 };
 
 /**
  * Acota una sección larga a sus MAX_RENGLONES más graves y agrega un renglón final con lo que quedó fuera. Los urgentes van primero
@@ -548,11 +585,11 @@ function acotarDetalle(item: ItemSeccion): ItemSeccion {
   };
 }
 
-function acotarRenglones(items: ItemSeccion[]): ItemSeccion[] {
-  if (items.length <= MAX_RENGLONES_POR_SECCION) return items.map(acotarDetalle);
+function acotarRenglones(items: ItemSeccion[], maximo: number = MAX_RENGLONES_POR_SECCION): ItemSeccion[] {
+  if (items.length <= maximo) return items.map(acotarDetalle);
   const ordenados = [...items.filter((i) => i.urgente === true), ...items.filter((i) => i.urgente !== true)];
-  const visibles = ordenados.slice(0, MAX_RENGLONES_POR_SECCION).map(acotarDetalle);
-  const ocultos = ordenados.slice(MAX_RENGLONES_POR_SECCION);
+  const visibles = ordenados.slice(0, maximo).map(acotarDetalle);
+  const ocultos = ordenados.slice(maximo);
   const urgentesOcultos = ocultos.filter((i) => i.urgente === true).length;
   const resto = unir(
     [`… y ${ocultos.length} más`, urgentesOcultos > 0 && cantidad(urgentesOcultos, "urgente", "urgentes")],
@@ -603,7 +640,7 @@ export function renderizarResumenDiario(datos: DatosResumen): CorreoRenderizado 
     try {
       const todos = definicion.items(bloque, hoy);
       if (todos.length === 0) continue;
-      const items = acotarRenglones(todos);
+      const items = acotarRenglones(todos, MAX_RENGLONES_POR_BLOQUE[clave] ?? MAX_RENGLONES_POR_SECCION);
       secciones.push({
         titulo: definicion.titulo,
         urgente: bloque.urgent === true,
