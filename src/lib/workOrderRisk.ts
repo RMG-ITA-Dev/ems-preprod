@@ -212,14 +212,18 @@ export function riskListGroups(row: RiskWorkOrderRow): Set<RiskListGroup> {
 }
 
 /**
- * Filtro activo al abrir `/risks`: Emergencia si existe alguna OT de emergencia; si no, Pendiente si hay
- * alguna; si no, Aprobado por Riesgos si hay alguna; y si tampoco, Todas (para no abrir en una lista vacía
- * cuando solo hay rechazadas o finalizadas). Una lista sin filas abre en Pendiente.
+ * Filtro activo al abrir `/risks`: Pendiente si hay alguna OT pendiente de aprobar; si no, Aprobado por
+ * Riesgos si hay alguna; y si tampoco, Todas (para no abrir en una lista vacía cuando solo hay rechazadas,
+ * finalizadas o emergencias ya aprobadas). Una lista sin filas abre en Pendiente.
+ *
+ * O1 (notif, 07/12/2026) enmienda D-11 / AC-09: ya NO abre en Emergencia aunque exista una OT de emergencia.
+ * Una `Emergency_Approved` ya resuelta dejaba al usuario en una lista sin nada por aprobar; una emergencia
+ * con pasos por firmar (`risk_status = 'Pending'`) ya pertenece al grupo Pendiente. El filtro Emergencia
+ * sigue disponible en el selector.
  */
 export function defaultRiskFilter(rows: readonly RiskWorkOrderRow[]): RiskListFilter {
   if (rows.length === 0) return "pending";
   const has = (group: RiskListGroup) => rows.some((r) => riskListGroups(r).has(group));
-  if (has("emergency")) return "emergency";
   if (has("pending")) return "pending";
   if (has("approved")) return "approved";
   return "all";

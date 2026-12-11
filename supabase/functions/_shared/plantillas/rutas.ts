@@ -11,8 +11,6 @@
  * 404, que es peor que no tener enlace. Cuando se toque una ruta de la app, se toca acá.
  */
 
-import { destinoDeRecordatorio, RUTAS_RECORDATORIO } from "./constants/recordatorios.ts";
-
 export type DatosRuta = {
   typeKey: string;
   entityId?: string | null;
@@ -21,6 +19,21 @@ export type DatosRuta = {
 
 function texto(valor: unknown): string | null {
   return typeof valor === "string" && valor.trim() ? valor.trim() : null;
+}
+
+const CARGOS_DE_ESPECIALISTA = ["specialist_it", "specialist_tax"];
+
+/**
+ * `engagement.owners.changed` trae `payload.changes = [{role, direction}]`: true si la persona tiene cambios y TODOS
+ * son de cargos de especialista (ITA/TAX). El admin recibe `changes = []` y devuelve false. Espejo de
+ * `isSpecialistOnlyOwnersChange` (src/lib/notifications.ts).
+ */
+function soloCargosDeEspecialista(changes: unknown): boolean {
+  if (!Array.isArray(changes) || changes.length === 0) return false;
+  return changes.every(
+    (c) => typeof c === "object" && c !== null
+      && CARGOS_DE_ESPECIALISTA.includes(String((c as { role?: unknown }).role)),
+  );
 }
 
 /**
@@ -48,14 +61,6 @@ export function rutaDeNotificacion(datos: DatosRuta): string | null {
   // es justo el permiso que `notif_permiso_de_ruta` exige para el módulo `work_order`, así que
   // ahora reciben el botón. El caso de `senior` sigue vigente.
   if (payload.sin_ruta === true) return null;
-
-  // Un recordatorio que resume contadores de pantallas distintas elige destino según lo que
-  // traiga el payload; el resto tiene uno fijo.
-  const porConcepto = destinoDeRecordatorio(typeKey, payload);
-  if (porConcepto) return porConcepto.ruta;
-
-  const recordatorio = RUTAS_RECORDATORIO[typeKey];
-  if (recordatorio) return recordatorio;
 
   // El recordatorio de revisión resume TODAS las solicitudes en revisión: va a la bandeja de
   // Contabilidad, no a una solicitud (calendario de gastos, Fase 3.9).
@@ -123,6 +128,12 @@ export function rutaDeNotificacion(datos: DatosRuta): string | null {
   // encargo en el detalle.
   if (typeKey === "engagement.specialist_assigned") return null;
 
+  // R14 (notif, 10/12/2026): D-62 suprime `specialist_assigned` para quien ENTRA en el mismo guardado, así que
+  // `engagement.owners.changed` es su único aviso y, con el enlace genérico de más abajo, lo llevaría al mismo
+  // «encargo no disponible». Si TODOS sus cambios son de cargos de especialista sale sin enlace (y por tanto sin botón),
+  // igual que `specialist_assigned`. Si además cambia otro cargo se conserva el enlace. Misma salvedad del creador.
+  if (typeKey === "engagement.owners.changed" && soloCargosDeEspecialista(payload.changes)) return null;
+
   // Acá vivía una excepción a mano para `engagement.sqr_assigned` y `engagement.encargado_assigned`,
   // que apagaba el enlace porque Senior/Semi Senior reciben esas asignaciones sin tener
   // `engagement.read`. La reemplaza el `sin_ruta` de arriba, que cubre la clase entera en vez de
@@ -158,6 +169,55 @@ export function rutaDeNotificacion(datos: DatosRuta): string | null {
   }
 
   return null;
+}
+
+/**
+ * A dónde lleva cada bloque del resumen diario (`digest.daily`). Son pantallas que ya existen y
+ * las mismas que usa la campana (`PENDING_ALARMS` en src/lib/notifications.ts); si una cambia en la
+ * app, se toca acá.
+ *
+ * `items` sólo desempata los bloques cuyo destino depende de lo que traen: los plazos de fondos
+ * (solicitante, gerente o Contabilidad) y las devoluciones (horas o gastos). Sin ruta devuelve null.
+ */
+export function rutaDeBloqueResumen(bloque: string, items: unknown[] = []): string | null {
+  const primero = items[0] && typeof items[0] === "object" ? (items[0] as Record<string, unknown>) : {};
+  switch (bloque) {
+    case "hours_to_approve":
+      return "/timesheet/approvals";
+    case "own_hours":
+      return "/timesheet";
+    case "returns":
+      // Las devoluciones de horas viven en la hoja de tiempo; las de gastos, en las solicitudes.
+      return typeof primero.type === "string" && primero.type.startsWith("approval.")
+        ? "/timesheet"
+        : "/fund-requests";
+    case "fund_deadlines":
+      if (primero.kind === "manager") return "/fund-requests/approvals?tab=expenses";
+      if (primero.kind === "review") return "/fund-requests/disbursements?tab=expenses_review";
+      return "/fund-requests";
+    case "expenses_to_approve":
+      return "/fund-requests/approvals?tab=expenses";
+    case "expenses_approved_by_manager":
+      return "/fund-requests/disbursements?tab=expenses_review";
+    case "fund_queues": {
+      // Una sola pantalla con una pestaña por cola: el enlace va a la de la primera cola presente.
+      const pestana: Record<string, string> = {
+        review: "expenses_review",
+        disbursement: "to_disburse",
+        settlement: "ready_to_settle",
+        closure: "in_settlement",
+      };
+      return `/fund-requests/disbursements?tab=${typeof primero.kind === "string" ? pestana[primero.kind] ?? "to_disburse" : "to_disburse"}`;
+    }
+    case "installments":
+    case "approved_wo":
+      return "/work-orders";
+    case "assignments":
+    case "ending_soon":
+      return "/engagements";
+    default:
+      return null;
+  }
 }
 
 /** Ruta relativa a URL absoluta contra el origen de la aplicación. */

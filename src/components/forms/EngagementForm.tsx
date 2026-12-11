@@ -44,6 +44,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { EngagementCreatedDialog } from "@/components/forms/EngagementCreatedDialog";
 import { StaffAssignmentsCard } from "@/components/engagements/StaffAssignmentsCard";
+import { COVERAGE_ASSIGNMENTS_HASH } from "@/lib/notifications";
 import { isSchedulerEnabled } from "@/lib/schedulerFeature";
 import { TaxonomyCombobox, NO_APLICA_VALUE } from "@/components/forms/TaxonomyCombobox";
 import { Engagement, useClientDirectory, useServices, useTaxonomies, useSocieties } from "@/hooks/useEmsData";
@@ -390,6 +391,16 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
   // `enforce_engagement_profile_scope` — si se toca uno, tocar el otro.
   const canChooseProfileScopeFreely = roleKey === "admin" || roleKey === "senior_partner";
   const isEdit = !!engagement;
+  useEffect(() => {
+    // El aviso "Posiciones por cubrir" abre la ficha con `#asignaciones` para caer donde se cubren. Se lee de
+    // `window.location` y no de `useLocation()`: la ficha se monta ya con el hash puesto, y asi no exige un Router.
+    if (!isEdit || window.location.hash !== COVERAGE_ASSIGNMENTS_HASH) return;
+    // Un respiro para que la tarjeta pinte su contenido antes de desplazar.
+    const timer = window.setTimeout(() => {
+      document.getElementById("asignaciones")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [isEdit]);
   // 1116-238: en el ALTA administrativa (Administrativa/Capacitación) Talento Humano también elige
   // sociedad (vía cliente interno), práctica y oficina. A diferencia de admin, sigue necesitando la
   // ficha completa (`canChooseProfileScopeFreely` sigue gobernando carga/error/ficha incompleta) y
@@ -3017,7 +3028,7 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
                 ambas ramas dependen del Scheduler, dejar solo el placeholder sería un
                 huérfano sin sentido. */}
             {isSchedulerEnabled() && (isEdit && engagement ? (
-              <div className="border border-border bg-background/50 rounded-xl p-8 space-y-4">
+              <div id="asignaciones" className="border border-border bg-background/50 rounded-xl p-8 space-y-4 scroll-mt-4">
                 <StaffAssignmentsCard
                   engagement={engagement}
                   onDirtyChange={setAssignmentsDirty}

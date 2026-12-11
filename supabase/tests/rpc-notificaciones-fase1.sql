@@ -247,8 +247,8 @@ BEGIN
   -- + 1 del rechazo de clientes: client.rejected.
   -- + 2 de 1110-220 plan_v5: engagement.partner_approval_requested y engagement.partner_approval_decided (firma del Socio
   --   de un no-Cliente sin OT: pedido al Socio y decisión al creador).
-  IF v_types <> 100 THEN
-    RAISE EXCEPTION 'TEST FAIL — % tipos sembrados, se esperaban 100 (¿corriste el parser?)', v_types;
+  IF v_types <> 109 THEN
+    RAISE EXCEPTION 'TEST FAIL — % tipos sembrados, se esperaban 109 (100 del seed + 9 de notif)', v_types;
   END IF;
   -- 492 = 464 + 28 concesiones nuevas de 0923-209 (1 admin/firm + 10 assigned + 17 own). El
   -- own de reversal_rejected creció de 11 a 17 en la review iteración 1 (hallazgo #3): cubre a
@@ -285,10 +285,26 @@ BEGIN
   --   aprueba el Aprobador del encargo administrativo (1110-220); Talento Humano veía un número sin acción posible.
   -- - 4 de 2026-12-01 (seguimiento de horas): it_security_manager no carga horas; sale de timesheet.overdue,
   --   timesheet.reverted, timesheet.pending_approval y timesheet.reminder.daily, igual que admin.
-  -- + 8 de la reversión por fila (2026-12-09): approval.line_rejected llega a los 15 roles con timesheet.create
-  --   (senior_partner, partner, sqr, director, manager, ita_manager, tax_manager, risk_partner).
-  IF v_grants <> 810 THEN
-    RAISE EXCEPTION 'TEST FAIL — % concesiones, se esperaban 810', v_grants;
+  -- - 2 de 2026-11-27: senior pierde wo.submitted_partner y wo.payment_plan.pending_approval (los avisos de OT son del Socio y el Gerente).
+  -- notif (plan_v2 §6.1, paso 3): el total sale de la migración 20261209090000: -dormidos (own_submit_confirmed, weekly_submitted,
+  -- payment_plan.pending_approval y los 4 resumenes viejos), -4 recortes de Riesgos/especialistas, +digest.daily (24), +contadores
+  -- (lines_to_approve, approval_pending, risk.review_pending), +cuotas y avisos agrupados. Medido sobre la base efimera.
+  -- +24 (08/12/2026): los veredictos sobre horas propias (line_approved, line_rejected, revision_requested) pasan a los 15 roles que
+  -- envian horas (antes 7): +8 roles x 3 tipos. 807 + 24 = 831.
+  -- La reversión por fila (2026-12-09) siembra las mismas 8 concesiones approval.line_rejected en notificaciones_02_seed; la migración
+  -- usa ON CONFLICT DO NOTHING, así que el total no cambia: sigue siendo 831 (la unión de ambos cambios es el mismo conjunto).
+  -- +4 (10/12/2026, R16): senior, semisenior, ita_senior y tax_senior reciben engagement.owners.changed con alcance own
+  -- (solo el aviso de SALIDA de un cargo). 831 + 4 = 835.
+  IF v_grants <> 835 THEN
+    RAISE EXCEPTION 'TEST FAIL — % concesiones, se esperaban 835', v_grants;
+  END IF;
+  -- 08/12/2026: un gerente al que le rechazan las horas se entera (el ita_manager no recibia nada); los roles que no envian horas siguen sin el aviso.
+  IF (SELECT count(*) FROM public.notification_role_types
+       WHERE type_key IN ('approval.line_approved', 'approval.line_rejected', 'approval.revision_requested')
+         AND role_key IN ('ita_manager', 'tax_manager', 'manager', 'partner', 'director', 'sqr', 'senior_partner', 'risk_partner')) <> 24
+     OR EXISTS (SELECT 1 FROM public.notification_role_types
+                 WHERE type_key = 'approval.line_rejected' AND role_key IN ('admin', 'hr_manager', 'accounting_manager')) THEN
+    RAISE EXCEPTION 'TEST FAIL — los veredictos de horas propias deben llegar a los 8 roles de gerencia que envian horas y a ningun rol que no las envia';
   END IF;
   -- 1110-220: los tres Gerentes de encargos administrativos reciben el envío de horas a aprobar.
   IF (SELECT count(*) FROM public.notification_role_types
@@ -320,7 +336,7 @@ BEGIN
   IF v_roles <> 24 THEN
     RAISE EXCEPTION 'TEST FAIL — % roles con notificaciones, se esperaban los 24', v_roles;
   END IF;
-  RAISE NOTICE 'PASS — seed converge a la matriz: 99 tipos, 793 concesiones, 24 roles';
+  RAISE NOTICE 'PASS — seed + notif convergen a la matriz: 109 tipos, 835 concesiones, 24 roles';
 
   -- La FK a authorization_roles ya lo garantiza, pero un seed mal generado podría
   -- referenciar un role_key que exista y no corresponda: esto lo hace explícito.
@@ -350,11 +366,15 @@ BEGIN
     RAISE EXCEPTION 'TEST FAIL — el rol sqr conserva wo.submitted_partner o wo.payment_plan.pending_approval';
   END IF;
   -- Contraparte: el socio y el director siguen recibiéndolos (la fila no se borró por error de más).
+  -- notif (D-32, CA-05): wo.payment_plan.pending_approval queda dormido (sin concesiones para ningun rol).
   IF NOT EXISTS (SELECT 1 FROM public.notification_role_types
                   WHERE role_key = 'partner' AND type_key = 'wo.submitted_partner' AND scope_key = 'assigned')
      OR NOT EXISTS (SELECT 1 FROM public.notification_role_types
-                     WHERE role_key = 'director' AND type_key = 'wo.payment_plan.pending_approval' AND scope_key = 'assigned') THEN
-    RAISE EXCEPTION 'TEST FAIL — partner/director perdieron wo.submitted_partner o wo.payment_plan.pending_approval';
+                     WHERE role_key = 'director' AND type_key = 'wo.submitted_partner' AND scope_key = 'assigned') THEN
+    RAISE EXCEPTION 'TEST FAIL — partner/director perdieron wo.submitted_partner';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.notification_role_types WHERE type_key = 'wo.payment_plan.pending_approval') THEN
+    RAISE EXCEPTION 'TEST FAIL — wo.payment_plan.pending_approval debe quedar dormido (sin concesiones)';
   END IF;
   RAISE NOTICE 'PASS — el SQR ya no tiene wo.submitted_partner ni wo.payment_plan.pending_approval; partner y director los conservan';
 
@@ -400,14 +420,12 @@ BEGIN
   DELETE FROM public.notification_emails WHERE notification_id = v_id;
   DELETE FROM public.notifications WHERE notification_id = v_id;
 
+  -- notif (D-30, CA-07): el envio a Riesgos es solo del supervisor; el Socio de Riesgos ya no lo recibe.
   v_id := public.notify_staff('wo.submitted_risk', '59f00000-0000-4000-8000-000000000008',
                               'e9f00000-0000-4000-8000-000000000002', '{}'::jsonb);
-  SELECT payload INTO v_p FROM public.notifications WHERE notification_id = v_id;
-  IF v_p IS NULL OR v_p->>'ruta' IS DISTINCT FROM 'risks' OR v_p ? 'sin_ruta' THEN
-    RAISE EXCEPTION 'TEST FAIL — wo.submitted_risk al risk_partner debía llevar ruta=risks y no sin_ruta (payload %)', v_p;
+  IF v_id IS NOT NULL THEN
+    RAISE EXCEPTION 'TEST FAIL — el risk_partner no debe recibir wo.submitted_risk (D-30)';
   END IF;
-  DELETE FROM public.notification_emails WHERE notification_id = v_id;
-  DELETE FROM public.notifications WHERE notification_id = v_id;
 
   -- Review R3-1: el aviso del paso 1 de emergencia lo recibe el risk_partner, que debe firmar el paso 2 en /risks; sin la marca
   -- su enlace caeria en /work-orders/:id, donde ya solo lee las OT en las que es socio.
@@ -428,7 +446,7 @@ BEGIN
   END IF;
   DELETE FROM public.notification_emails WHERE notification_id = v_id;
   DELETE FROM public.notifications WHERE notification_id = v_id;
-  RAISE NOTICE 'PASS — wo.submitted_risk lleva payload.ruta=risks (risk_supervisor y risk_partner, sin sin_ruta); el resto de OT, no';
+  RAISE NOTICE 'PASS — wo.submitted_risk lleva payload.ruta=risks (risk_supervisor, sin sin_ruta) y el risk_partner ya no lo recibe; el resto de OT, no';
 END $$;
 
 -- ── Grupo 1 — notify_staff(): el portón ─────────────────────────────────────
@@ -1115,6 +1133,33 @@ BEGIN
   END IF;
   RAISE NOTICE 'PASS - el gasto enviado notifica al gerente de SU OT';
 
+  -- D-56b: dos gastos enviados en la MISMA sentencia son UN aviso por solicitud y gerente, con n = 2. Va en un
+  -- sub-bloque que se deshace (P0099) para no mover los conteos de los grupos siguientes.
+  BEGIN
+    INSERT INTO public.fund_request_expenses (fund_request_id, wo_id, expense_date, amount, currency, status)
+    VALUES (v_fr, v_wo, CURRENT_DATE, 10, 'BOB', 'borrador'), (v_fr, v_wo, CURRENT_DATE, 20, 'BOB', 'borrador');
+    SELECT COUNT(*) INTO v_prev FROM public.notifications
+     WHERE type_key = 'fund.expense.submitted_for_approval'
+       AND recipient_staff_id = '59f00000-0000-4000-8000-000000000002';
+    UPDATE public.fund_request_expenses SET status = 'pendiente_aprobacion'
+     WHERE fund_request_id = v_fr AND status = 'borrador';
+    SELECT COUNT(*) INTO v_n FROM public.notifications
+     WHERE type_key = 'fund.expense.submitted_for_approval'
+       AND recipient_staff_id = '59f00000-0000-4000-8000-000000000002';
+    IF v_n <> v_prev + 1 THEN
+      RAISE EXCEPTION 'TEST FAIL - 2 gastos en una sentencia generaron % avisos, se esperaba 1', v_n - v_prev;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM public.notifications
+                    WHERE type_key = 'fund.expense.submitted_for_approval'
+                      AND recipient_staff_id = '59f00000-0000-4000-8000-000000000002'
+                      AND (payload->>'n')::integer = 2) THEN
+      RAISE EXCEPTION 'TEST FAIL - el aviso agrupado no lleva n = 2';
+    END IF;
+    RAISE NOTICE 'PASS - los gastos enviados en una sentencia salen como UN aviso por solicitud con n';
+    RAISE EXCEPTION USING ERRCODE = 'P0099', MESSAGE = 'deshacer sub-bloque';
+  EXCEPTION WHEN SQLSTATE 'P0099' THEN NULL;
+  END;
+
   -- 5.e Multa IVA: al solicitante, con el monto.
   UPDATE public.fund_request_expenses SET iva_penalty_amount = 13 WHERE fre_id = v_fre;
   SELECT COUNT(*) INTO v_n FROM public.notifications
@@ -1297,16 +1342,29 @@ BEGIN
   UPDATE public.fund_request_expenses SET status = 'aprobado_gerente' WHERE fre_id = v_e1;
 
   SELECT COUNT(*) INTO v_n FROM public.notifications
-   WHERE type_key = 'fund.expense.sent_to_support_review'
+   WHERE type_key = 'fund.expense.batch_sent_to_review'
      AND recipient_staff_id = v_acan;
   IF v_n <> 1 THEN
-    RAISE EXCEPTION 'TEST FAIL - el Analista de Contabilidad no recibio sent_to_support_review';
+    RAISE EXCEPTION 'TEST FAIL - el Analista de Contabilidad no recibio batch_sent_to_review';
   END IF;
   SELECT COUNT(*) INTO v_n FROM public.notifications
-   WHERE type_key = 'fund.expense.sent_to_support_review'
+   WHERE type_key = 'fund.expense.batch_sent_to_review'
      AND recipient_staff_id = '59f00000-0000-4000-8000-000000000003';
   IF v_n <> 1 THEN
-    RAISE EXCEPTION 'TEST FAIL - el GERENTE de Contabilidad no recibio sent_to_support_review';
+    RAISE EXCEPTION 'TEST FAIL - el GERENTE de Contabilidad no recibio batch_sent_to_review';
+  END IF;
+  -- D-56: ya no hay aviso por gasto de sent_to_support_review; el solicitante recibe UN aviso agrupado 1/2.
+  SELECT COUNT(*) INTO v_n FROM public.notifications
+   WHERE type_key = 'fund.expense.sent_to_support_review';
+  IF v_n <> 0 THEN
+    RAISE EXCEPTION 'TEST FAIL - sigue saliendo el aviso por gasto sent_to_support_review';
+  END IF;
+  SELECT COUNT(*) INTO v_n FROM public.notifications
+   WHERE type_key = 'fund.expense.batch_approved'
+     AND recipient_staff_id = '59f00000-0000-4000-8000-000000000001'
+     AND payload->>'stage' = 'manager' AND (payload->>'n')::int = 1 AND (payload->>'m')::int = 2;
+  IF v_n <> 1 THEN
+    RAISE EXCEPTION 'TEST FAIL - el solicitante no recibio batch_approved 1/2 del gerente (hubo %)', v_n;
   END IF;
   RAISE NOTICE 'PASS - la bandeja de revision llega al Analista Y al Gerente de Contabilidad';
 
@@ -1348,13 +1406,18 @@ BEGIN
   UPDATE public.fund_request_expenses SET status = 'revisado_asistente' WHERE fre_id = v_e1;
 
   SELECT COUNT(*) INTO v_n FROM public.notifications
-   WHERE type_key = 'fund.expense.reviewed'
-     AND recipient_staff_id = '59f00000-0000-4000-8000-000000000001';
+   WHERE type_key = 'fund.expense.batch_approved'
+     AND recipient_staff_id = '59f00000-0000-4000-8000-000000000001'
+     AND payload->>'stage' = 'accounting';
   IF v_n <> 1 THEN
-    RAISE EXCEPTION 'TEST FAIL - el solicitante no recibio fund.expense.reviewed';
+    RAISE EXCEPTION 'TEST FAIL - el solicitante no recibio batch_approved de Contabilidad';
+  END IF;
+  SELECT COUNT(*) INTO v_n FROM public.notifications WHERE type_key = 'fund.expense.reviewed';
+  IF v_n <> 0 THEN
+    RAISE EXCEPTION 'TEST FAIL - sigue saliendo el aviso por gasto fund.expense.reviewed';
   END IF;
   SELECT COUNT(*) INTO v_n FROM public.notifications
-   WHERE type_key = 'fund.expense.reviewed'
+   WHERE type_key IN ('fund.expense.reviewed', 'fund.expense.batch_approved')
      AND recipient_staff_id = '59f00000-0000-4000-8000-000000000002';
   IF v_n <> 0 THEN
     RAISE EXCEPTION 'TEST FAIL - el gerente recibio el aviso POR GASTO (deberia ser solo el consolidado)';
@@ -1398,7 +1461,8 @@ BEGIN
   END IF;
   RAISE NOTICE 'PASS - el consolidado sale UNA vez, al gerente, cuando cae el ultimo gasto';
 
-  -- 7.g Desembolso / liquidacion / cierre tambien al gerente (no solo al solicitante).
+  -- 7.g Liquidacion y cierre. D-36b (10/12/2026): la liquidacion registrada va al solicitante con copia de constancia
+  -- al gerente (sin campana); el cierre sigue llegando por campana al solicitante y al gerente.
   UPDATE public.fund_requests SET settled_at = now(), status = 'en_liquidacion'
    WHERE fund_request_id = v_fr;
   UPDATE public.fund_requests SET closed_at = now(), status = 'cerrado'
@@ -1406,11 +1470,17 @@ BEGIN
 
   SELECT COUNT(*) INTO v_n FROM public.notifications
    WHERE recipient_staff_id = '59f00000-0000-4000-8000-000000000002'
-     AND type_key IN ('fund.settlement.recorded', 'fund.request.closed');
-  IF v_n <> 2 THEN
-    RAISE EXCEPTION 'TEST FAIL - el gerente recibio % de los 2 hitos de cierre', v_n;
+     AND type_key = 'fund.request.closed';
+  IF v_n <> 1 THEN
+    RAISE EXCEPTION 'TEST FAIL - el gerente recibio % avisos de cierre, se esperaba 1', v_n;
   END IF;
-  RAISE NOTICE 'PASS - liquidacion y cierre tambien llegan al gerente';
+  SELECT COUNT(*) INTO v_n FROM public.notifications
+   WHERE recipient_staff_id = '59f00000-0000-4000-8000-000000000002'
+     AND type_key = 'fund.settlement.recorded';
+  IF v_n <> 0 THEN
+    RAISE EXCEPTION 'TEST FAIL - la liquidacion registrada le llego al gerente por campana (% avisos); va solo en copia', v_n;
+  END IF;
+  RAISE NOTICE 'PASS - el cierre llega al gerente por campana; la liquidacion registrada va en copia, sin campana';
 END $$;
 
 -- -- Grupo 8 -- FASE 3.b: work_orders, las dos pistas y sus tres trampas ------
@@ -1476,16 +1546,21 @@ BEGIN
   END IF;
   RAISE NOTICE 'PASS - la firma del Socio avisa UNA vez, aunque el cierre sea otra sentencia';
 
-  -- 8.c Riesgos rechaza: sube al Socio Y al Gerente, porque frena la OT entera.
+  -- 8.c Riesgos rechaza: D-31/D-60, solo al gerente general (el Socio ya no lo recibe).
   UPDATE public.work_orders SET risk_status = 'Rejected', risk_notes = 'faltan datos'
    WHERE wo_id = v_wo;
 
   SELECT COUNT(*) INTO v_n FROM public.notifications
-   WHERE type_key = 'wo.rejected_risk' AND recipient_staff_id IN (c_part, c_mgr);
-  IF v_n <> 2 THEN
-    RAISE EXCEPTION 'TEST FAIL - wo.rejected_risk no llego a Socio y Gerente (hubo %)', v_n;
+   WHERE type_key = 'wo.rejected_risk' AND recipient_staff_id = c_mgr;
+  IF v_n <> 1 THEN
+    RAISE EXCEPTION 'TEST FAIL - wo.rejected_risk no llego al Gerente (hubo %)', v_n;
   END IF;
-  RAISE NOTICE 'PASS - el rechazo de Riesgos sube al Socio ademas del Gerente';
+  SELECT COUNT(*) INTO v_n FROM public.notifications
+   WHERE type_key = 'wo.rejected_risk' AND recipient_staff_id <> c_mgr;
+  IF v_n <> 0 THEN
+    RAISE EXCEPTION 'TEST FAIL - wo.rejected_risk llego a alguien mas que el gerente general (hubo %)', v_n;
+  END IF;
+  RAISE NOTICE 'PASS - el rechazo de Riesgos va solo al gerente general (D-31)';
 
   -- 8.d Reenvio de los datos: es REENVIO, no una entrada nueva. Sin el `NOT v_resubmit` del
   -- disparador, Riesgos recibiria los dos avisos por el mismo hecho.
@@ -1521,6 +1596,24 @@ BEGIN
     RAISE EXCEPTION 'TEST FAIL - el segundo reenvio no aviso a Riesgos (hubo %)', v_n;
   END IF;
   RAISE NOTICE 'PASS - reenviar los datos es reenvio, no una entrada nueva a la cola';
+
+  -- 8.d2 (10/12/2026): el Socio rechaza y el gerente reenvia con Riesgos todavia en Pending. Riesgos ya tenia la OT en su
+  -- cola desde el envio inicial y no dictamino: no recibe otro wo.submitted_risk. Sub-bloque que se deshace (P0098).
+  DECLARE v_antes integer;
+  BEGIN
+    SELECT COUNT(*) INTO v_antes FROM public.notifications
+     WHERE type_key = 'wo.submitted_risk' AND recipient_staff_id = c_risk;
+    UPDATE public.work_orders SET approval_status = 'Rejected' WHERE wo_id = v_wo;
+    UPDATE public.work_orders SET approval_status = 'Pending_Approval' WHERE wo_id = v_wo;
+    SELECT COUNT(*) INTO v_n FROM public.notifications
+     WHERE type_key = 'wo.submitted_risk' AND recipient_staff_id = c_risk;
+    IF v_n <> v_antes THEN
+      RAISE EXCEPTION 'TEST FAIL - reenviar tras un rechazo del Socio volvio a avisar a Riesgos (% -> %)', v_antes, v_n;
+    END IF;
+    RAISE NOTICE 'PASS - el reenvio tras un rechazo del Socio no repite el aviso de entrada a Riesgos';
+    RAISE EXCEPTION USING ERRCODE = 'P0098', MESSAGE = 'deshacer sub-bloque';
+  EXCEPTION WHEN SQLSTATE 'P0098' THEN NULL;
+  END;
 
   -- 8.e Riesgos aprueba y la OT cierra (segunda sentencia). Un solo wo.approved_risk.
   UPDATE public.work_orders SET risk_status = 'Approved', risk_approved_by = c_risk,
@@ -1834,15 +1927,15 @@ BEGIN
           (now() AT TIME ZONE 'America/La_Paz')::date + 30, 6.96, 6.96)
   RETURNING installment_id INTO v_inst2;
 
-  -- 9.a Ahora SI hay cuotas: el envio anuncia el plan de pagos al Socio.
+  -- 9.a Con cuotas cargadas el envio YA NO anuncia el plan de pagos (D-32: el aviso queda dormido).
   UPDATE public.work_orders SET approval_status = 'Pending_Approval' WHERE wo_id = v_wo;
 
   SELECT COUNT(*) INTO v_n FROM public.notifications
-   WHERE type_key = 'wo.payment_plan.pending_approval' AND recipient_staff_id = c_part;
-  IF v_n <> 1 THEN
-    RAISE EXCEPTION 'TEST FAIL - el Socio no recibio wo.payment_plan.pending_approval (hubo %)', v_n;
+   WHERE type_key = 'wo.payment_plan.pending_approval';
+  IF v_n <> 0 THEN
+    RAISE EXCEPTION 'TEST FAIL - con cuotas cargadas salio wo.payment_plan.pending_approval (D-32, hubo %)', v_n;
   END IF;
-  RAISE NOTICE 'PASS - con cuotas cargadas, el envio anuncia tambien el plan de pagos';
+  RAISE NOTICE 'PASS - con cuotas cargadas, el envio no anuncia el plan de pagos (D-32)';
 
   -- 9.b Cambio de estado de una cuota: a Contabilidad, con el estado en el payload.
   -- Pending -> Invoiced es la única salida legal de 'Pending'.
@@ -2069,7 +2162,6 @@ BEGIN
   VALUES (v_eng, 'c9f00000-0000-4000-8000-000000000001', 'NOTIF Encargo Tres', '9F03',
           c_part, c_mgr, c_sen, c_mgr, '2026-12-31',
           (SELECT society_id FROM public.society ORDER BY name LIMIT 1));
-  UPDATE public.engagements SET specialist_it_id = c_ita WHERE engagement_id = v_eng;
 
   SELECT COUNT(*) INTO v_n FROM public.notifications
    WHERE type_key = 'engagement.created' AND recipient_staff_id IN (c_part, c_mgr);
@@ -2078,8 +2170,8 @@ BEGIN
   END IF;
   RAISE NOTICE 'PASS - el alta avisa a la conduccion del encargo';
 
-  -- El Encargado NO recibe engagement.created (columna Asistente/Senior en `no`): si el alta
-  -- no disparara ademas `encargado_assigned`, no se enteraria nunca de su primer encargo.
+  -- O2/O3 (punto 2 de notif, 07/12/2026, R1): el Encargado NO recibe engagement.created, y su aviso de cargo
+  -- ya NO sale en el alta: sale cuando la OT se aprueba y el encargo queda habilitado para trabajar.
   SELECT COUNT(*) INTO v_n FROM public.notifications
    WHERE type_key = 'engagement.created' AND recipient_staff_id = c_sen;
   IF v_n <> 0 THEN
@@ -2087,10 +2179,24 @@ BEGIN
   END IF;
   SELECT COUNT(*) INTO v_n FROM public.notifications
    WHERE type_key = 'engagement.encargado_assigned' AND recipient_staff_id = c_sen;
-  IF v_n <> 1 THEN
-    RAISE EXCEPTION 'TEST FAIL - el Encargado no recibio su asignacion en el alta (hubo %)', v_n;
+  IF v_n <> 0 THEN
+    RAISE EXCEPTION 'TEST FAIL - el Encargado recibio su asignacion en el alta, antes de habilitarse el encargo (hubo %)', v_n;
   END IF;
-  RAISE NOTICE 'PASS - el alta tambien asigna: el Encargado se entera aunque no reciba el alta';
+
+  -- Se aprueba la OT del encargo: queda habilitado y el Encargado se entera (una vez).
+  INSERT INTO public.work_orders (engagement_id, currency, season_mode, approval_status)
+  VALUES (v_eng, 'BOB', 'High', 'Draft');
+  UPDATE public.work_orders SET approval_status = 'Approved' WHERE engagement_id = v_eng;
+  SELECT COUNT(*) INTO v_n FROM public.notifications
+   WHERE type_key = 'engagement.encargado_assigned' AND recipient_staff_id = c_sen;
+  IF v_n <> 1 THEN
+    RAISE EXCEPTION 'TEST FAIL - el Encargado no recibio su asignacion al habilitarse el encargo (hubo %)', v_n;
+  END IF;
+  RAISE NOTICE 'PASS - el Encargado se entera al habilitarse el encargo, no en el alta';
+
+  -- Desde aqui el encargo esta HABILITADO: los UPDATE de responsables de abajo ejercen D-62 de verdad.
+  DELETE FROM public.notifications;
+  UPDATE public.engagements SET specialist_it_id = c_ita WHERE engagement_id = v_eng;
 
   -- 10.a.2 Los GERENTES ESPECIALISTAS tambien se enteran de su propia asignacion (D-43).
   --
@@ -2098,10 +2204,17 @@ BEGIN
   -- el mismo aviso generico que reciben cuando cambian al Socio o al SQR: tenian que abrir el
   -- encargo para saber si el cambio era sobre ellos.
   SELECT COUNT(*) INTO v_n FROM public.notifications
-   WHERE type_key = 'engagement.specialist_assigned' AND recipient_staff_id = c_ita
-     AND payload->>'context' = 'it';
+   WHERE type_key = 'engagement.owners.changed' AND recipient_staff_id = c_ita
+     AND payload->'changes' @> '[{"role":"specialist_it","direction":"in"}]'::jsonb
+     AND payload->>'role_label' = 'Gerente especialista ITA';
   IF v_n <> 1 THEN
-    RAISE EXCEPTION 'TEST FAIL - el especialista ITA no recibio su asignacion (hubo %)', v_n;
+    RAISE EXCEPTION 'TEST FAIL - el especialista ITA no recibio el aviso de que entra al cargo (hubo %)', v_n;
+  END IF;
+  -- D-62: quien entra recibe solo el aviso de cambio de responsable, no ademas el de designacion.
+  SELECT COUNT(*) INTO v_n FROM public.notifications
+   WHERE type_key = 'engagement.specialist_assigned' AND recipient_staff_id = c_ita;
+  IF v_n <> 0 THEN
+    RAISE EXCEPTION 'TEST FAIL - el especialista ITA recibio ademas specialist_assigned (D-62, hubo %)', v_n;
   END IF;
 
   -- Y el aviso tiene que traer CLIENTE, codigo y nombre del encargo, porque este es el unico
@@ -2110,7 +2223,7 @@ BEGIN
   -- es todo lo que va a poder leer del hecho. Sin `client_name` el correo dice "Auditoria
   -- Externa 2026" y no de quien.
   SELECT COUNT(*) INTO v_n FROM public.notifications
-   WHERE type_key = 'engagement.specialist_assigned' AND recipient_staff_id = c_ita
+   WHERE type_key = 'engagement.owners.changed' AND recipient_staff_id = c_ita
      AND payload->>'client_name' = 'NOTIF Cliente SA'
      AND COALESCE(payload->>'engagement_name', '') <> '';
   IF v_n <> 1 THEN
@@ -2119,7 +2232,8 @@ BEGIN
 
   -- El TAX no se asigno todavia: nadie recibe un aviso que no le toca.
   SELECT COUNT(*) INTO v_n FROM public.notifications
-   WHERE type_key = 'engagement.specialist_assigned' AND recipient_staff_id = c_tax;
+   WHERE type_key IN ('engagement.specialist_assigned', 'engagement.owners.changed')
+     AND recipient_staff_id = c_tax;
   IF v_n <> 0 THEN
     RAISE EXCEPTION 'TEST FAIL - el especialista TAX recibio una asignacion que no ocurrio';
   END IF;
@@ -2129,8 +2243,8 @@ BEGIN
   UPDATE public.engagements SET specialist_tax_id = c_tax WHERE engagement_id = v_eng;
 
   SELECT COUNT(*) INTO v_n FROM public.notifications
-   WHERE type_key = 'engagement.specialist_assigned' AND recipient_staff_id = c_tax
-     AND payload->>'context' = 'tax';
+   WHERE type_key = 'engagement.owners.changed' AND recipient_staff_id = c_tax
+     AND payload->'changes' @> '[{"role":"specialist_tax","direction":"in"}]'::jsonb;
   IF v_n <> 1 THEN
     RAISE EXCEPTION 'TEST FAIL - el especialista TAX no recibio su asignacion al reasignar (hubo %)', v_n;
   END IF;
@@ -2140,7 +2254,7 @@ BEGIN
   UPDATE public.engagements SET engagement_name = 'NOTIF Encargo Tres (bis)'
    WHERE engagement_id = v_eng;
   SELECT COUNT(*) INTO v_n FROM public.notifications
-   WHERE type_key = 'engagement.specialist_assigned';
+   WHERE type_key IN ('engagement.specialist_assigned', 'engagement.owners.changed');
   IF v_n <> 0 THEN
     RAISE EXCEPTION 'TEST FAIL - renombrar el encargo reaviso la asignacion del especialista';
   END IF;
@@ -2157,9 +2271,16 @@ BEGIN
     RAISE EXCEPTION 'TEST FAIL - el Admin no recibio engagement.owners.changed';
   END IF;
   SELECT COUNT(*) INTO v_n FROM public.notifications
-   WHERE type_key = 'engagement.sqr_assigned' AND recipient_staff_id = c_part;
+   WHERE type_key = 'engagement.owners.changed' AND recipient_staff_id = c_part
+     AND payload->'changes' @> '[{"role":"sqr","direction":"in"}]'::jsonb;
   IF v_n <> 1 THEN
-    RAISE EXCEPTION 'TEST FAIL - el nuevo SQR no recibio su asignacion';
+    RAISE EXCEPTION 'TEST FAIL - el nuevo SQR no recibio el aviso de que entra al cargo';
+  END IF;
+  -- D-62: sin el aviso de designacion aparte.
+  SELECT COUNT(*) INTO v_n FROM public.notifications
+   WHERE type_key = 'engagement.sqr_assigned' AND recipient_staff_id = c_part;
+  IF v_n <> 0 THEN
+    RAISE EXCEPTION 'TEST FAIL - el nuevo SQR recibio ademas sqr_assigned (D-62)';
   END IF;
   RAISE NOTICE 'PASS - el cambio de responsables audita y avisa al asignado';
 
@@ -2467,14 +2588,13 @@ BEGIN
 
   DELETE FROM public.notifications;
 
-  -- 11.a Envio: el dueno recibe SU acuse, con el contexto del envio.
+  -- 11.a Envio: el acuse propio ya no sale (D-24) y el informativo a la conduccion tampoco (D-25).
   UPDATE public.timesheet_periods SET submitted_at = now() WHERE period_id = v_per;
 
   SELECT COUNT(*) INTO v_n FROM public.notifications
-   WHERE type_key = 'timesheet.own_submit_confirmed' AND recipient_staff_id = c_own
-     AND payload->>'context' = 'submitted';
-  IF v_n <> 1 THEN
-    RAISE EXCEPTION 'TEST FAIL - el dueno no recibio el acuse de su envio (hubo %)', v_n;
+   WHERE type_key = 'timesheet.own_submit_confirmed';
+  IF v_n <> 0 THEN
+    RAISE EXCEPTION 'TEST FAIL - salio el acuse propio del envio, dormido por D-24 (hubo %)', v_n;
   END IF;
 
   -- El aprobador REAL (get_timesheet_approvers: gerente del encargo CON
@@ -2485,15 +2605,13 @@ BEGIN
     RAISE EXCEPTION 'TEST FAIL - el aprobador no recibio la boleta enviada (hubo %)', v_n;
   END IF;
 
-  -- Y el Socio —conduccion del encargo, pero sin permiso de aprobar horas— recibe el
-  -- informativo. Es el alcance `assigned` que reemplazo al `firm` de la matriz (D-12).
+  -- Y el Socio —conduccion del encargo, sin permiso de aprobar horas— ya no recibe el informativo (D-25).
   SELECT COUNT(*) INTO v_n FROM public.notifications
-   WHERE type_key = 'timesheet.weekly_submitted' AND recipient_staff_id = c_part
-     AND payload->>'staff_name' <> '';
-  IF v_n <> 1 THEN
-    RAISE EXCEPTION 'TEST FAIL - el Socio no recibio el informativo de envio (hubo %)', v_n;
+   WHERE type_key = 'timesheet.weekly_submitted';
+  IF v_n <> 0 THEN
+    RAISE EXCEPTION 'TEST FAIL - salio el informativo de envio, dormido por D-25 (hubo %)', v_n;
   END IF;
-  RAISE NOTICE 'PASS - un envio reparte tres avisos distintos: dueno, aprobador y conduccion';
+  RAISE NOTICE 'PASS - un envio solo avisa al aprobador (acuse propio e informativo dormidos)';
 
   -- Nadie recibe DOS filas por el mismo envio: al aprobador no le llega el informativo, y al
   -- dueno tampoco (su celda `propio` salio de la matriz al cerrar D-12).
@@ -2505,8 +2623,8 @@ BEGIN
   END IF;
   SELECT COUNT(*) INTO v_n FROM public.notifications
    WHERE recipient_staff_id = c_own;
-  IF v_n <> 1 THEN
-    RAISE EXCEPTION 'TEST FAIL - el dueno recibio % filas por un solo envio', v_n;
+  IF v_n <> 0 THEN
+    RAISE EXCEPTION 'TEST FAIL - el dueno recibio % filas por un solo envio (esperaba 0)', v_n;
   END IF;
   RAISE NOTICE 'PASS - un envio deja como maximo UNA fila por persona';
 
@@ -2604,10 +2722,9 @@ BEGIN
   UPDATE public.timesheet_periods SET submitted_at = NULL WHERE period_id = v_per;
 
   SELECT COUNT(*) INTO v_n FROM public.notifications
-   WHERE type_key = 'timesheet.own_submit_confirmed' AND recipient_staff_id = c_own
-     AND payload->>'context' = 'withdrawn';
-  IF v_n <> 1 THEN
-    RAISE EXCEPTION 'TEST FAIL - el retiro no le aviso al dueno (hubo %)', v_n;
+   WHERE type_key = 'timesheet.own_submit_confirmed';
+  IF v_n <> 0 THEN
+    RAISE EXCEPTION 'TEST FAIL - el retiro avisa al dueno con el acuse dormido (hubo %)', v_n;
   END IF;
   SELECT COUNT(*) INTO v_n FROM public.notifications
    WHERE recipient_staff_id IN (c_mgr, c_part);
@@ -3515,6 +3632,17 @@ END $$;
 --     aca se ejercita la transicion a mano, que es la unica forma de probarlo hoy;
 --   * el gap de cobertura es la resta entre lo que la OT aprobada pidio y el staffing
 --     vigente, con TRES alcances distintos segun el rol (D-40).
+--
+-- O5 (punto 2 de notif, 07/12/2026, R4-R6): el contador cuenta OT con posiciones sin cubrir (no posiciones) y cada
+-- item lleva las que le faltan a SU OT; lo ven solo quienes asignan personal (el alcance lo decide el cargo,
+-- partner_id / manager_id). `pg_temp.cov(agg)` devuelve 'OT/posiciones de la primera OT' ('-' sin items).
+-- work_orders tiene UNIQUE(engagement_id): hoy no existe un encargo con dos OT aprobadas, asi que el reparto
+-- acumulado entre varias OT no se puede ejercitar aqui.
+CREATE FUNCTION pg_temp.cov(p_agg jsonb) RETURNS text LANGUAGE sql AS $$
+  SELECT COALESCE(p_agg->'scheduler.coverage_gap'->>'count', 'null') || '/' ||
+         COALESCE(p_agg->'scheduler.coverage_gap'->'items'->0->>'count', '-')
+$$;
+
 DO $$
 DECLARE
   v_eng   uuid := 'e9f00000-0000-4000-8000-000000000009';
@@ -3583,11 +3711,10 @@ BEGIN
 
   PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-000000000002');  -- S_MGR (assigned)
   v_agg := public.get_my_notification_aggregates();
-  IF (v_agg->'scheduler.coverage_gap'->>'count')::int <> 3 THEN
-    RAISE EXCEPTION 'TEST FAIL - el gerente ve % posiciones sin cubrir, se esperaban 3',
-      v_agg->'scheduler.coverage_gap'->>'count';
+  IF pg_temp.cov(v_agg) <> '1/3' THEN
+    RAISE EXCEPTION 'TEST FAIL - el gerente ve % (OT/posiciones), se esperaba 1/3', pg_temp.cov(v_agg);
   END IF;
-  RAISE NOTICE 'PASS - sin nadie asignado, el gap es todo lo que pidio la OT';
+  RAISE NOTICE 'PASS - sin nadie asignado, la OT cuenta 1 y le faltan todas las posiciones que pidio';
 
   -- Con una persona asignada a esa categoria, el gap baja a 2.
   PERFORM set_config('request.jwt.claims', '', true);
@@ -3599,12 +3726,16 @@ BEGIN
 
   PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-000000000002');
   v_agg := public.get_my_notification_aggregates();
-  IF (v_agg->'scheduler.coverage_gap'->>'count')::int <> 2 THEN
-    RAISE EXCEPTION 'TEST FAIL - con una persona asignada el gap quedo en %, se esperaba 2',
-      v_agg->'scheduler.coverage_gap'->>'count';
+  IF pg_temp.cov(v_agg) <> '1/2' THEN
+    RAISE EXCEPTION 'TEST FAIL - con una persona asignada el gap quedo en % (OT/posiciones), se esperaba 1/2',
+      pg_temp.cov(v_agg);
   END IF;
 
-  -- Y el COT viaja en `items` para pintarse como chip (alcance `assigned`).
+  -- Y el COT viaja en `items` para pintarse como chip `codigo · N` (alcance `assigned`), con la OT y el encargo.
+  IF (v_agg->'scheduler.coverage_gap'->'items'->0->>'wo_id') <> v_wo::text
+     OR (v_agg->'scheduler.coverage_gap'->'items'->0->>'engagement_id') <> v_eng::text THEN
+    RAISE EXCEPTION 'TEST FAIL - el item de cobertura no trae la OT y el encargo';
+  END IF;
   IF (v_agg->'scheduler.coverage_gap'->'items'->0->>'engagement_code') <> '9F09' THEN
     RAISE EXCEPTION 'TEST FAIL - el contador no devolvio el COT del encargo con gap';
   END IF;
@@ -3616,9 +3747,8 @@ BEGIN
 
   PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-000000000002');
   v_agg := public.get_my_notification_aggregates();
-  IF (v_agg->'scheduler.coverage_gap'->>'count')::int <> 3 THEN
-    RAISE EXCEPTION 'TEST FAIL - una asignacion borrada siguio cubriendo (gap %)',
-      v_agg->'scheduler.coverage_gap'->>'count';
+  IF pg_temp.cov(v_agg) <> '1/3' THEN
+    RAISE EXCEPTION 'TEST FAIL - una asignacion borrada siguio cubriendo (OT/posiciones %)', pg_temp.cov(v_agg);
   END IF;
   RAISE NOTICE 'PASS - el staffing borrado deja de cubrir la posicion';
 
@@ -3638,9 +3768,8 @@ BEGIN
 
   PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-000000000002');
   v_agg := public.get_my_notification_aggregates();
-  IF (v_agg->'scheduler.coverage_gap'->>'count')::int <> 3 THEN
-    RAISE EXCEPTION 'TEST FAIL - una asignacion vencida siguio cubriendo (gap %)',
-      v_agg->'scheduler.coverage_gap'->>'count';
+  IF pg_temp.cov(v_agg) <> '1/3' THEN
+    RAISE EXCEPTION 'TEST FAIL - una asignacion vencida siguio cubriendo (OT/posiciones %)', pg_temp.cov(v_agg);
   END IF;
   RAISE NOTICE 'PASS - la asignacion vencida deja de cubrir, aunque no tenga marca de estado';
 
@@ -3654,9 +3783,9 @@ BEGIN
 
   PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-000000000002');
   v_agg := public.get_my_notification_aggregates();
-  IF (v_agg->'scheduler.coverage_gap'->>'count')::int <> 2 THEN
-    RAISE EXCEPTION 'TEST FAIL - el staffing planificado a futuro no conto como cobertura (gap %)',
-      v_agg->'scheduler.coverage_gap'->>'count';
+  IF pg_temp.cov(v_agg) <> '1/2' THEN
+    RAISE EXCEPTION 'TEST FAIL - el staffing planificado a futuro no conto como cobertura (OT/posiciones %)',
+      pg_temp.cov(v_agg);
   END IF;
   RAISE NOTICE 'PASS - el staffing planificado a futuro si cubre la posicion';
 
@@ -3667,14 +3796,15 @@ BEGIN
   -- 15.c Los tres alcances. El ADM lo tiene por `firm` y ve el mismo gap sin estar asignado.
   PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-000000000006');  -- ADM
   v_agg := public.get_my_notification_aggregates();
-  IF (v_agg->'scheduler.coverage_gap'->>'count')::int < 3 THEN
-    RAISE EXCEPTION 'TEST FAIL - el ADM no ve el gap de un encargo ajeno (alcance firm)';
+  IF (v_agg->'scheduler.coverage_gap'->>'count')::int < 1 THEN
+    RAISE EXCEPTION 'TEST FAIL - el ADM no ve las OT sin cubrir de un encargo ajeno (alcance firm)';
   END IF;
-  -- En `firm` no viajan items: la lista puede ser de cientos y el numero manda a la pantalla.
-  IF jsonb_array_length(v_agg->'scheduler.coverage_gap'->'items') <> 0 THEN
-    RAISE EXCEPTION 'TEST FAIL - el alcance firm devolvio items, que pueden ser cientos';
+  -- En `firm` TAMBIEN viajan los items (08/12/2026, prueba manual: el admin quiere ver cuales OT estan sin cubrir). El tope de
+  -- chips lo pone la pantalla (5 + "+N"), no el RPC.
+  IF jsonb_array_length(v_agg->'scheduler.coverage_gap'->'items') <> (v_agg->'scheduler.coverage_gap'->>'count')::int THEN
+    RAISE EXCEPTION 'TEST FAIL - el alcance firm debe traer un item por OT sin cubrir: %', v_agg->'scheduler.coverage_gap';
   END IF;
-  RAISE NOTICE 'PASS - `firm` ve toda la firma y sin lista de encargos';
+  RAISE NOTICE 'PASS - `firm` ve toda la firma, con un item por OT';
 
   -- Y el porton sigue mandando: Contabilidad no tiene el contador en la matriz.
   PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-000000000003');  -- accounting_manager
@@ -3683,6 +3813,75 @@ BEGIN
     RAISE EXCEPTION 'TEST FAIL - el contador de cobertura llego a un rol fuera de la matriz';
   END IF;
   RAISE NOTICE 'PASS - el contador de cobertura esta gateado por la matriz';
+
+  -- 15.c.2 O5 (R6): lo ven quienes asignan personal, por CARGO. El SQR y el Encargado/Senior del encargo ya no.
+  PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-00000000000b');  -- S_SENIOR (SQR del encargo, rol senior)
+  v_agg := public.get_my_notification_aggregates();
+  IF v_agg ? 'scheduler.coverage_gap' THEN
+    RAISE EXCEPTION 'TEST FAIL - el SQR/senior del encargo sigue viendo la cobertura (O5)';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.notification_role_types
+              WHERE type_key = 'scheduler.coverage_gap' AND role_key IN ('sqr', 'senior')) THEN
+    RAISE EXCEPTION 'TEST FAIL - sqr/senior siguen en la matriz de cobertura (O5)';
+  END IF;
+  -- Matriz final de R6: admin y senior_partner firm; partner, director, manager, ita_manager, tax_manager assigned.
+  IF (SELECT string_agg(role_key || ':' || scope_key, ',' ORDER BY role_key) FROM public.notification_role_types
+       WHERE type_key = 'scheduler.coverage_gap')
+     IS DISTINCT FROM 'admin:firm,director:assigned,ita_manager:assigned,manager:assigned,partner:assigned,senior_partner:firm,tax_manager:assigned' THEN
+    RAISE EXCEPTION 'TEST FAIL - la matriz de cobertura no es la de R6: %',
+      (SELECT string_agg(role_key || ':' || scope_key, ',' ORDER BY role_key) FROM public.notification_role_types
+        WHERE type_key = 'scheduler.coverage_gap');
+  END IF;
+
+  -- El Socio (partner) lo ve solo por los encargos donde es partner_id (el alcance ya no es la sociedad).
+  PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-000000000004');  -- S_PARTNER (partner_id de 9F09)
+  v_agg := public.get_my_notification_aggregates();
+  IF pg_temp.cov(v_agg) <> '1/3' THEN
+    RAISE EXCEPTION 'TEST FAIL - el Socio del encargo ve % (OT/posiciones), se esperaba 1/3', pg_temp.cov(v_agg);
+  END IF;
+  -- Un manager que NO es socio ni gerente del encargo no lo ve (aunque sea del mismo staff/sociedad).
+  PERFORM set_config('request.jwt.claims', '', true);
+  UPDATE public.engagements SET partner_id = c_mgr, manager_id = c_part WHERE engagement_id = v_eng;
+  UPDATE public.engagements SET partner_id = c_part, manager_id = c_mgr WHERE engagement_id = v_eng;
+  PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-000000000001');  -- S_ASSIST: no esta en la matriz
+  v_agg := public.get_my_notification_aggregates();
+  IF v_agg ? 'scheduler.coverage_gap' THEN
+    RAISE EXCEPTION 'TEST FAIL - un rol fuera de la matriz ve la cobertura';
+  END IF;
+  RAISE NOTICE 'PASS - la cobertura la ven socio y gerente del encargo (y el admin con el numero); SQR y senior ya no';
+
+  -- 15.c.3 Un gerente especialista (tax_manager) que es manager_id de OTRO encargo ve el suyo y no el ajeno (R6).
+  PERFORM set_config('request.jwt.claims', '', true);
+  INSERT INTO public.engagements (engagement_id, client_id, engagement_name, engagement_code,
+                                  partner_id, manager_id, created_by_staff_id, fecha_cierre, society_id)
+  VALUES ('e9f00000-0000-4000-8000-0000000000f9', 'c9f00000-0000-4000-8000-000000000001', 'NOTIF Encargo Cobertura TAX', '9F99',
+          c_part, '59f00000-0000-4000-8000-0000000000c2', c_mgr, '2026-12-31',
+          (SELECT society_id FROM public.society ORDER BY name LIMIT 1));
+  INSERT INTO public.work_orders (engagement_id, currency, season_mode, approval_status)
+  VALUES ('e9f00000-0000-4000-8000-0000000000f9', 'BOB', 'High', 'Approved') RETURNING wo_id INTO v_wo;
+  INSERT INTO public.wo_staffing_requirements (wo_id, category_id, staff_count) VALUES (v_wo, v_cat, 5);
+  PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-0000000000c2');  -- tax_manager, manager_id de 9F99
+  v_agg := public.get_my_notification_aggregates();
+  IF pg_temp.cov(v_agg) <> '1/5' OR (v_agg->'scheduler.coverage_gap'->'items'->0->>'engagement_code') <> '9F99' THEN
+    RAISE EXCEPTION 'TEST FAIL - el tax_manager no ve su encargo con 5 posiciones por cubrir: %', pg_temp.cov(v_agg);
+  END IF;
+  -- Con el cupo cubierto, la OT deja de aparecer (count 0, sin items).
+  PERFORM set_config('request.jwt.claims', '', true);
+  INSERT INTO public.engagement_assignments (engagement_id, staff_id, category_id, start_date, end_date, status)
+  SELECT 'e9f00000-0000-4000-8000-0000000000f9', s.staff_id, v_cat, CURRENT_DATE, CURRENT_DATE + 30, 'CONFIRMED'
+    FROM (SELECT staff_id FROM public.staff WHERE first_name = 'NOTIF' ORDER BY staff_id LIMIT 5) s;
+  PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-0000000000c2');
+  v_agg := public.get_my_notification_aggregates();
+  IF (v_agg->'scheduler.coverage_gap'->>'count')::int <> 0
+     OR jsonb_array_length(v_agg->'scheduler.coverage_gap'->'items') <> 0 THEN
+    RAISE EXCEPTION 'TEST FAIL - una OT completamente cubierta sigue apareciendo: %', v_agg->'scheduler.coverage_gap';
+  END IF;
+  RAISE NOTICE 'PASS - el gerente especialista ve su encargo por el cargo; una OT cubierta no aparece';
+  -- Se limpia el encargo extra para no afectar al resto del grupo (el ADM y el finalizado de 15.d).
+  PERFORM set_config('request.jwt.claims', '', true);
+  DELETE FROM public.engagement_assignments WHERE engagement_id = 'e9f00000-0000-4000-8000-0000000000f9';
+  DELETE FROM public.work_orders WHERE engagement_id = 'e9f00000-0000-4000-8000-0000000000f9';
+  DELETE FROM public.engagements WHERE engagement_id = 'e9f00000-0000-4000-8000-0000000000f9';
 
   -- 15.d Un encargo finalizado deja de reclamar cobertura.
   PERFORM set_config('request.jwt.claims', '', true);
@@ -3895,6 +4094,16 @@ BEGIN
   UPDATE public.staff SET email = 'notif-hr@ruizmier.com'     WHERE staff_id = c_hr;
   UPDATE public.staff SET email = 'notif-assist@ruizmier.com' WHERE staff_id = c_assist;
 
+  -- notif (D-15): approval.reminder.weekly quedo dormido (sin concesiones y sin correo). El codigo del gateo
+  -- por contador sigue vivo para cuando se reactive, asi que el recorrido de punta a punta lo reactiva solo
+  -- aqui y lo devuelve al final de 18.b.
+  UPDATE public.notification_types SET email_enabled = true WHERE type_key = 'approval.reminder.weekly';
+  INSERT INTO public.notification_role_types (role_key, type_key, scope_key)
+  SELECT r.role_key, 'approval.reminder.weekly', 'own'
+    FROM (SELECT ur.role_key FROM public.user_roles ur
+           WHERE ur.user_id IN (SELECT auth_user_id FROM public.staff WHERE staff_id IN (c_hr, c_assist))) r
+  ON CONFLICT DO NOTHING;
+
   PERFORM public.notify_staff('approval.reminder.weekly', c_hr, NULL,
             '{"dedupe": "g18-hr", "total": 3, "lineas": null, "encargos": null,
               "capacitacion": {"count": 3}}'::jsonb);
@@ -3933,6 +4142,8 @@ BEGIN
 
   DELETE FROM public.notification_emails WHERE dedupe_key LIKE 'approval.reminder.weekly|%|g18-%';
   UPDATE public.staff SET email = NULL WHERE staff_id IN (c_hr, c_assist);
+  DELETE FROM public.notification_role_types WHERE type_key = 'approval.reminder.weekly';
+  UPDATE public.notification_types SET email_enabled = false WHERE type_key = 'approval.reminder.weekly';
 
   -- 18.c Un GERENTE que pide fondos contra una OT de SU PROPIO encargo esta en las dos listas:
   --      es el solicitante y es el `manager_staff_id` que resuelve `fr_wo_set_manager()` desde
@@ -4018,10 +4229,13 @@ BEGIN
    WHERE entity_id = 'f9f00000-0000-4000-8000-000000000009'
      AND type_key = 'fund.disbursement.done'
      AND recipient_staff_id IN (c_assist, c_mgr);
-  IF v_n <> 2 THEN
-    RAISE EXCEPTION 'TEST FAIL - con solicitante y gerente distintos hubo % avisos de desembolso, se esperaban 2', v_n;
+  -- D-36b: UN aviso (campana y correo) al solicitante; el gerente de la OT va en copia de constancia, sin campana.
+  IF v_n <> 1 OR EXISTS (SELECT 1 FROM public.notifications
+                          WHERE entity_id = 'f9f00000-0000-4000-8000-000000000009'
+                            AND type_key = 'fund.disbursement.done' AND recipient_staff_id = c_mgr) THEN
+    RAISE EXCEPTION 'TEST FAIL - con solicitante y gerente distintos hubo % avisos de desembolso entre ambos, se esperaba 1 (solo el solicitante)', v_n;
   END IF;
-  RAISE NOTICE 'PASS - el UNION deduplica sin sacar al gerente que no es el solicitante';
+  RAISE NOTICE 'PASS - el desembolso es un solo aviso al solicitante; el gerente que no lo es queda en copia, sin campana';
 
   -- 18.d `is_assigned_to_client()` tiene que reconocer las MISMAS columnas que
   --      `notif_client_assigned()`. Si no, el aviso de cliente sale con enlace —los dos
@@ -4499,6 +4713,149 @@ BEGIN
     RAISE EXCEPTION 'TEST FAIL - pasada la semana, el dedupe siguio exento (sobreviven %)', v_n;
   END IF;
   RAISE NOTICE 'PASS - pasada la semana de facturacion, el registro caduca como cualquier otro';
+
+END $$;
+
+-- -- Grupo 19 -- 2026-11-27: los avisos de OT y plan de pagos son del Socio y el Gerente --------------
+-- El Gerente ESPECIALISTA ITA/TAX recibia la aprobacion/rechazo/reversion de la OT y los avisos del plan de
+-- pagos porque notif_engagement_managers() devolvia los tres gerentes. Ahora devuelve solo al general, y los
+-- dos avisos que si son de los tres (staffing y envio de boleta) usan notif_engagement_managers_all().
+-- La limpieza de avisos ya emitidos NO es migracion (politica from-zero): va en el script de pegado de
+-- bugs/notif-ot/ para los proyectos que ya tienen ledger, asi que aqui solo se prueba lo que se emite ahora.
+DO $$
+DECLARE
+  v_eng  uuid := 'e9f00000-0000-4000-8000-0000000000f1';
+  v_wo   uuid;
+  v_plan uuid;
+  v_inst uuid;
+  v_n    int;
+  v_hoy  date := (now() AT TIME ZONE 'America/La_Paz')::date;
+  c_part constant uuid := '59f00000-0000-4000-8000-000000000004';
+  c_mgr  constant uuid := '59f00000-0000-4000-8000-000000000002';
+  c_ita  constant uuid := '59f00000-0000-4000-8000-0000000000c1';
+  c_tax  constant uuid := '59f00000-0000-4000-8000-0000000000c2';
+BEGIN
+  PERFORM set_config('request.jwt.claims', '', true);
+  DELETE FROM public.notifications;
+
+  INSERT INTO public.engagements (engagement_id, client_id, engagement_name, engagement_code,
+                                  partner_id, manager_id, specialist_it_id, specialist_tax_id,
+                                  created_by_staff_id, fecha_cierre, society_id)
+  VALUES (v_eng, 'c9f00000-0000-4000-8000-000000000001', 'NOTIF Encargo OT Gerente', '9F19',
+          c_part, c_mgr, c_ita, c_tax, c_mgr, '2026-12-31',
+          (SELECT society_id FROM public.society ORDER BY name LIMIT 1));
+
+  -- 19.a Los resolutores.
+  IF (SELECT array_agg(staff_id ORDER BY staff_id) FROM public.notif_engagement_managers(v_eng))
+       IS DISTINCT FROM ARRAY[c_mgr] THEN
+    RAISE EXCEPTION 'TEST FAIL - notif_engagement_managers debe devolver solo al gerente general';
+  END IF;
+  IF (SELECT array_agg(staff_id ORDER BY staff_id) FROM public.notif_engagement_managers_all(v_eng))
+       IS DISTINCT FROM (SELECT array_agg(x ORDER BY x) FROM unnest(ARRAY[c_mgr, c_ita, c_tax]) x) THEN
+    RAISE EXCEPTION 'TEST FAIL - notif_engagement_managers_all debe devolver los tres gerentes';
+  END IF;
+  RAISE NOTICE 'PASS - el resolutor de OT es solo el gerente; el de los tres gerentes sigue existiendo';
+
+  -- 19.b La aprobacion de la OT llega al gerente y NO a los especialistas.
+  PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-000000000006');  -- S_ADMIN
+  INSERT INTO public.work_orders (engagement_id, currency, season_mode, approval_status)
+  VALUES (v_eng, 'BOB', 'High', 'Draft') RETURNING wo_id INTO v_wo;
+  PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-000000000002');  -- S_MGR: el guard de TC lo exige
+  INSERT INTO public.wo_payment_plan (wo_id, payment_days, exchange_rate)
+  VALUES (v_wo, 30, 6.96) RETURNING plan_id INTO v_plan;
+  PERFORM set_config('request.jwt.claims', '', true);
+
+  INSERT INTO public.wo_payment_installments (plan_id, wo_id, installment_number, percentage,
+                                              amount, status, agreed_invoice_date,
+                                              agreed_payment_date, invoice_exchange_rate,
+                                              payment_exchange_rate)
+  VALUES (v_plan, v_wo, 1, 60, 600, 'Pending', v_hoy - 14, v_hoy - 7, 6.96, 6.96)
+  RETURNING installment_id INTO v_inst;
+  INSERT INTO public.wo_payment_installments (plan_id, wo_id, installment_number, percentage,
+                                              amount, status, agreed_invoice_date,
+                                              agreed_payment_date, invoice_exchange_rate,
+                                              payment_exchange_rate)
+  VALUES (v_plan, v_wo, 2, 40, 400, 'Pending',
+          date_trunc('week', v_hoy)::date + 2, v_hoy + 30, 6.96, 6.96);
+  PERFORM pg_temp.impersonate('a9f00000-0000-4000-8000-000000000006');  -- de vuelta al ADMIN
+  UPDATE public.work_orders SET approval_status = 'Pending_Approval' WHERE wo_id = v_wo;
+  UPDATE public.work_orders SET approved_by = c_part, approved_at = now() WHERE wo_id = v_wo;
+  UPDATE public.work_orders SET risk_status = 'Rejected', risk_notes = 'faltan datos' WHERE wo_id = v_wo;
+
+  SELECT COUNT(*) INTO v_n FROM public.notifications
+   WHERE type_key IN ('wo.approved_partner', 'wo.rejected_risk') AND recipient_staff_id = c_mgr;
+  IF v_n <> 2 THEN
+    RAISE EXCEPTION 'TEST FAIL - el gerente general debia recibir la aprobacion y el rechazo de Riesgos (hubo %)', v_n;
+  END IF;
+  SELECT COUNT(*) INTO v_n FROM public.notifications
+   WHERE type_key LIKE 'wo.%' AND recipient_staff_id IN (c_ita, c_tax);
+  IF v_n <> 0 THEN
+    RAISE EXCEPTION 'TEST FAIL - un gerente especialista recibio % avisos de OT', v_n;
+  END IF;
+  RAISE NOTICE 'PASS - aprobacion y rechazo de la OT: gerente si, especialistas no';
+
+  -- 19.c Plan de pagos: la mora y la semana de facturacion son del gerente general.
+
+  -- Una cuota solo 'Pending' no es mora (es facturacion atrasada, Cobranzas Fase 1): se la pasa por las
+  -- transiciones legales Pending -> Invoiced -> Overdue, como hace el Grupo 9.
+  UPDATE public.wo_payment_installments
+     SET status = 'Invoiced',
+         collection_invoice_date = v_hoy - 37,
+         collection_payment_date = v_hoy - 7
+   WHERE installment_id = v_inst;
+  UPDATE public.wo_payment_installments SET status = 'Overdue'  WHERE installment_id = v_inst;
+
+  IF (public.notif_agg_wo_installment_overdue(c_mgr, 'assigned')->>'count')::int < 1 THEN
+    RAISE EXCEPTION 'TEST FAIL - el gerente general dejo de ver la mora de su encargo';
+  END IF;
+  IF (public.notif_agg_wo_installment_overdue(c_ita, 'assigned')->>'count')::int <> 0
+     OR (public.notif_agg_wo_installment_overdue(c_tax, 'assigned')->>'count')::int <> 0 THEN
+    RAISE EXCEPTION 'TEST FAIL - un gerente especialista cuenta la mora del encargo';
+  END IF;
+
+  PERFORM public.notif_wo_daily_scheduled();
+  SELECT COUNT(*) INTO v_n FROM public.notifications
+   WHERE type_key = 'wo.client.billing_week' AND entity_id = v_wo::text AND recipient_staff_id = c_mgr;
+  IF v_n <> 1 THEN
+    RAISE EXCEPTION 'TEST FAIL - el gerente general no recibio la semana de facturacion (hubo %)', v_n;
+  END IF;
+  SELECT COUNT(*) INTO v_n FROM public.notifications
+   WHERE type_key LIKE 'wo.%' AND entity_id = v_wo::text AND recipient_staff_id IN (c_ita, c_tax);
+  IF v_n <> 0 THEN
+    RAISE EXCEPTION 'TEST FAIL - un especialista recibio % avisos del plan de pagos', v_n;
+  END IF;
+  RAISE NOTICE 'PASS - mora y semana de facturacion: gerente si, especialistas no';
+
+  -- 19.d Lo que SI es de los tres gerentes no cambia: el cambio de staffing sigue llegando al especialista.
+  DELETE FROM public.notifications;
+  INSERT INTO public.engagement_assignments (engagement_id, staff_id, category_id, start_date, end_date,
+                                             hours_per_week, allocation_percent, status)
+  SELECT v_eng, '59f00000-0000-4000-8000-000000000001', 'c9f00000-0000-4000-8000-0000000000c1',
+         '2026-01-01', '2026-12-31', 10, 25, 'CONFIRMED';
+  SELECT COUNT(*) INTO v_n FROM public.notifications
+   WHERE type_key = 'engagement.staffing.changed' AND recipient_staff_id IN (c_mgr, c_ita, c_tax);
+  IF v_n <> 3 THEN
+    RAISE EXCEPTION 'TEST FAIL - el cambio de staffing debe llegar a los tres gerentes (llego a %)', v_n;
+  END IF;
+  RAISE NOTICE 'PASS - el aviso de staffing sigue llegando a los tres gerentes';
+
+  -- 19.e El informativo de envio de boleta (quien cargo horas en el encargo) es del socio y del gerente general:
+  -- los gerentes especialistas quedan fuera. Se escribe con triggers apagados, como en el Grupo 0.
+  EXECUTE 'SET LOCAL session_replication_role = replica';
+  INSERT INTO public.time_entries (staff_id, engagement_id, activity_id, date_worked, hours_logged, period_id, is_forecast)
+  VALUES ('59f00000-0000-4000-8000-000000000001', v_eng, '79f00000-0000-4000-8000-000000000001',
+          (date_trunc('week', CURRENT_DATE)::date - 14), 8, '79f00000-0000-4000-8000-0000000000f1', false);
+  EXECUTE 'SET LOCAL session_replication_role = origin';
+
+  IF NOT EXISTS (SELECT 1 FROM public.notif_timesheet_period_leads('79f00000-0000-4000-8000-0000000000f1') WHERE staff_id = c_mgr)
+     OR NOT EXISTS (SELECT 1 FROM public.notif_timesheet_period_leads('79f00000-0000-4000-8000-0000000000f1') WHERE staff_id = c_part) THEN
+    RAISE EXCEPTION 'TEST FAIL - el informativo de boleta debe llegar al gerente general y al socio';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.notif_timesheet_period_leads('79f00000-0000-4000-8000-0000000000f1')
+              WHERE staff_id IN (c_ita, c_tax)) THEN
+    RAISE EXCEPTION 'TEST FAIL - un gerente especialista recibe el informativo de quien cargo horas en el encargo';
+  END IF;
+  RAISE NOTICE 'PASS - el informativo de boleta es del socio y el gerente general, no de los especialistas';
 
   RAISE NOTICE 'NOTIFICACIONES FASE 1: ALL CHECKS PASSED (rolled back)';
 END $$;

@@ -1,5 +1,4 @@
 import { describe, it, expect } from "vitest";
-import { readFileSync } from "node:fs";
 import {
   renderizarCorreoNotificacion,
   tiposConPlantilla,
@@ -18,59 +17,108 @@ const base = (parche: Record<string, unknown> = {}) => ({
   ...parche,
 });
 
-describe("cobertura contra el seed", () => {
-  it("todo tipo marcado con correo en el seed tiene plantilla", () => {
-    // El seed lo genera el parser desde la matriz: si alguien marca un tipo nuevo con CORREO y
-    // no escribe el texto, el drenaje lo descubriria en produccion mandando nada.
-    const seed = readFileSync(
-      "supabase/migrations/20260911100100_notificaciones_02_seed.sql",
-      "utf-8",
-    );
-    const bloque = seed.slice(
-      seed.indexOf("insert into public.notification_types"),
-      seed.indexOf("on conflict (type_key)"),
-    );
+/**
+ * Los tipos con correo, tal como los fija la migración 20261209090000 (bugs/notif-ot/plan_v2.md
+ * §3.1): exactamente estos 23 tienen `email_enabled = true`. Es una lista EXPLÍCITA a propósito:
+ * antes se infería del seed 02, que ya no describe el catálogo final. Si la migración cambia qué
+ * tipos mandan correo, se cambia esta lista y las plantillas en el mismo commit.
+ */
+const TIPOS_CON_CORREO = [
+  "auth.role.changed",
+  "client.pending_activation",
+  "client.rejected",
+  "engagement.owners.changed",
+  "wo.submitted_partner",
+  "wo.submitted_risk",
+  "wo.risk.resubmitted",
+  "wo.rejected_partner",
+  "wo.rejected_risk",
+  "wo.approval_reverted",
+  "wo.emergency.deadline_near",
+  "wo.emergency.deadline_passed",
+  "wo.emergency.step1_done",
+  "fund.request.submitted_for_approval",
+  "fund.disbursement.done",
+  "fund.settlement.recorded",
+  "fund.settlement.confirmed",
+  "fund.expense.expired",
+  "wo.installment.confirmed",
+  "wo.installment.not_confirmed",
+  "wo.installment.billed",
+  "wo.installment.note_added",
+  "digest.daily",
+];
 
-    const marcados = [...bloque.matchAll(/\('([^']+)',[^)]*?,\s*true,\s*true\)/g)].map((m) => m[1]);
-    // 32 + 7 del calendario de gastos (Fase 3.9) + 1 de la confirmación del movimiento (Fase 4)
-    // + 2 de Cobranzas Fase 3 (confirmación pendiente y facturación atrasada)
-    // + 1 de Cobranzas Fase 7 (se facturaron gastos ejecutados)
-    // + 1 de Cobranzas Fase 9 (se registró un ajuste sobre una cuota).
-    // + 1 de 1028-211 (client.pending_activation).
-    // + 1 del rechazo de clientes (client.rejected).
-    expect(marcados.length).toBe(46);
+/** Los tipos que dejaron de mandar correo individual: sus textos se quitaron. */
+const TIPOS_SIN_CORREO = [
+  "timesheet.own_submit_confirmed",
+  "timesheet.team_submitted_for_approval",
+  "timesheet.reminder.daily",
+  "approval.reminder.weekly",
+  "fund.reminder.weekly",
+  "wo.installment.reminder.weekly",
+  "engagement.created",
+  "engagement.staffing.changed",
+  "engagement.ending_soon",
+  "engagement.sqr_assigned",
+  "engagement.encargado_assigned",
+  "engagement.specialist_assigned",
+  "wo.payment_plan.pending_approval",
+  "wo.installment.confirmation_pending",
+  "wo.installment.billing_late",
+  "wo.installment.expense_row_created",
+  "wo.installment.adjustment_added",
+  "fund.expenses.all_reviewed",
+  "fund.request.closed",
+  "fund.request.cancelled",
+  "fund.expense.returned_no_support",
+  "fund.expense.iva_penalty",
+  "fund.expense.deadline_reminder",
+  "fund.expense.approval_reminder",
+  "fund.expense.review_reminder",
+  "fund.expense.manager_auto_approved",
+  "fund.expense.review_auto_approved",
+  "fund.expense.rejected_by_accounting",
+];
 
-    const conPlantilla = new Set(tiposConPlantilla());
-    const faltantes = marcados.filter((t) => !conPlantilla.has(t));
-    expect(faltantes).toEqual([]);
+describe("cobertura contra el catálogo final", () => {
+  it("son 23 tipos y no hay repetidos", () => {
+    expect(TIPOS_CON_CORREO).toHaveLength(23);
+    expect(new Set(TIPOS_CON_CORREO).size).toBe(23);
   });
 
-  it("todo tipo marcado con correo en el seed llega a una pantalla", () => {
-    // El hermano del de arriba, para la OTRA mitad del correo: tener plantilla no sirve si el
-    // boton lleva a la portada.
-    //
-    // Hace falta un test y no alcanza con mirar la app porque los dos ruteadores despachan por
-    // criterios DISTINTOS sobre los mismos datos: `notificationRoute()` por `module_key` y este
-    // por prefijo del `type_key`. "Esta cubierto en la app" no implica "esta cubierto aca", y asi
-    // se colo `timesheet.own_submit_confirmed`: mandaba correo con el boton "Ver mi hoja de
-    // tiempo" y rutaDeNotificacion() no tenia ninguna rama `timesheet.`, asi que caia en el
-    // `return null` del final y urlAbsoluta() lo mandaba al inicio de la aplicacion.
-    const seed = readFileSync(
-      "supabase/migrations/20260911100100_notificaciones_02_seed.sql",
-      "utf-8",
-    );
-    const marcados = [...seed.matchAll(/\('([^']+)',[^)]*?,\s*true,\s*true\)/g)].map((m) => m[1]);
-    // 32 + 7 del calendario de gastos (Fase 3.9) + 1 de la confirmación del movimiento (Fase 4)
-    // + 4 de Cobranzas (Fases 3, 7 y 9).
-    // + 1 de 1028-211 (client.pending_activation).
-    // + 1 del rechazo de clientes (client.rejected).
-    expect(marcados.length).toBe(46);
+  it("todo tipo con correo tiene plantilla y no sobra ninguna", () => {
+    // Faltante: el drenaje lo descubriría en producción lanzando TipoSinPlantilla.
+    // Sobrante: texto muerto que alguien cree vigente.
+    expect([...tiposConPlantilla()].sort()).toEqual([...TIPOS_CON_CORREO].sort());
+  });
 
-    // Un payload con todo lo que las ramas pueden necesitar: los gastos rutean por
-    // `fund_request_id` y los eventos de cuenta por `staff_id`, porque su entity_id no es
-    // parametro de ninguna ruta. Sin `sin_ruta`, que es la unica forma legitima de no tener
-    // destino y depende del destinatario, no del tipo.
-    const sinRuta = marcados.filter(
+  it("los tipos que dejaron de mandar correo individual no tienen plantilla", () => {
+    const conPlantilla = new Set(tiposConPlantilla());
+    expect(TIPOS_SIN_CORREO.filter((t) => conPlantilla.has(t))).toEqual([]);
+    for (const typeKey of TIPOS_SIN_CORREO) {
+      expect(() => renderizarCorreoNotificacion(base({ typeKey })), typeKey).toThrow(TipoSinPlantilla);
+    }
+  });
+
+  it("todo tipo con correo rinde con un payload mínimo, con asunto y cuerpo", () => {
+    for (const typeKey of TIPOS_CON_CORREO) {
+      const correo = renderizarCorreoNotificacion(base({ typeKey, payload: {} }));
+      expect(correo.asunto.length, typeKey).toBeGreaterThan(0);
+      expect(correo.cuerpoTexto, typeKey).toContain("Estimado/a Ana:");
+      expect(correo.adjuntos, typeKey).toHaveLength(2);
+    }
+  });
+
+  it("todo tipo con correo llega a una pantalla", () => {
+    // El hermano del de arriba, para la OTRA mitad del correo: tener plantilla no sirve si el
+    // botón lleva a la portada. Los dos ruteadores despachan por criterios distintos sobre los
+    // mismos datos (`notificationRoute()` por `module_key`, este por prefijo del `type_key`), así
+    // que "está cubierto en la app" no implica "está cubierto acá".
+    //
+    // `digest.daily` queda fuera: no tiene una ruta única, cada bloque del resumen lleva a la suya
+    // (`rutaDeBloqueResumen`, probado en plantillas-resumen.test.ts).
+    const sinRuta = TIPOS_CON_CORREO.filter((t) => t !== "digest.daily").filter(
       (typeKey) =>
         rutaDeNotificacion({
           typeKey,
@@ -78,36 +126,30 @@ describe("cobertura contra el seed", () => {
           payload: { fund_request_id: "fr-1", staff_id: "staff-1" },
         }) === null,
     );
+    expect(sinRuta).toEqual([]);
+  });
 
-    // La lista es CERRADA y esta es la unica excepcion: `engagement.specialist_assigned` sale
-    // sin destino a proposito, porque `list_portfolio_engagements()` (BUG 0828-185) no reconoce
-    // al especialista y la ficha del encargo le queda cerrada al destinatario. Anotarla aca en
-    // vez de aflojar el test a "puede haber nulls" es lo que mantiene el valor del hermano: un
-    // tipo nuevo que se quede sin rama sigue reventando.
-    expect(sinRuta).toEqual(["engagement.specialist_assigned"]);
+  it("todo botón de un tipo con correo es un enlace absoluto a la aplicación", () => {
+    for (const typeKey of TIPOS_CON_CORREO.filter((t) => t !== "digest.daily")) {
+      const correo = renderizarCorreoNotificacion(
+        base({
+          typeKey,
+          entityId: "entidad-1",
+          payload: { fund_request_id: "fr-1", staff_id: "staff-1" },
+        }),
+      );
+      expect(correo.cuerpoHtml, typeKey).toContain(`href="${URL_APP}/`);
+    }
   });
 
   it("el acuse de la boleta propia lleva a la hoja de tiempo, no a la portada", () => {
-    // La regresion concreta, fijada aparte del barrido: el barrido solo exige "alguna ruta", y
-    // esta tiene que ser ESA — es la que el boton promete.
+    // El ruteador conserva la rama aunque el tipo ya no mande correo: espeja `notificationRoute`.
     for (const typeKey of ["timesheet.own_submit_confirmed"]) {
       expect(rutaDeNotificacion({ typeKey, entityId: "period-1" })).toBe("/timesheet");
       expect(
         urlAbsoluta(URL_APP, rutaDeNotificacion({ typeKey, entityId: "period-1" })),
       ).toBe("https://ems.ruizmier.com/timesheet");
     }
-  });
-
-  it("no sobran plantillas para tipos que nadie manda", () => {
-    const seed = readFileSync(
-      "supabase/migrations/20260911100100_notificaciones_02_seed.sql",
-      "utf-8",
-    );
-    const marcados = new Set(
-      [...seed.matchAll(/\('([^']+)',[^)]*?,\s*true,\s*true\)/g)].map((m) => m[1]),
-    );
-    const sobrantes = tiposConPlantilla().filter((t) => !marcados.has(t));
-    expect(sobrantes).toEqual([]);
   });
 });
 
@@ -125,33 +167,16 @@ describe("renderizarCorreoNotificacion — eventos", () => {
     // "Se cerro la solicitud FR-2026-2027 de BOB 1.500" obliga a redactar una frase por tipo.
     const correo = renderizarCorreoNotificacion(
       base({
-        typeKey: "fund.request.closed",
+        typeKey: "fund.settlement.recorded",
         entityId: "fr-9",
         payload: { request_number: "FR-2026-2027", amount: 1500, currency: "BOB" },
       }),
     );
 
-    expect(correo.asunto).toBe("Solicitud de fondos cerrada");
+    expect(correo.asunto).toBe("Liquidación registrada");
     expect(correo.cuerpoTexto).toContain("- Solicitud: FR-2026-2027");
     // El comentario de arriba ya decia "BOB 1.500"; la linea salia "1500" a secas.
     expect(correo.cuerpoTexto).toContain("- Monto: BOB 1.500");
-  });
-
-  it("la aprobacion automatica se redacta distinto para cada audiencia (calendario, Fase 3.9)", () => {
-    const para = (context: string) =>
-      renderizarCorreoNotificacion(
-        base({
-          typeKey: "fund.expense.manager_auto_approved",
-          entityId: "fr-9",
-          payload: { fund_request_id: "fr-9", request_number: "SF-1", expense_count: 2, context },
-        }),
-      );
-
-    expect(para("manager").asunto).toBe("No aprobó a tiempo: el sistema aprobó los gastos");
-    expect(para("requester").asunto).toBe("Sus gastos fueron aprobados por el sistema");
-    expect(para("accounting").asunto).toBe("El sistema aprobó gastos porque el gerente no lo hizo");
-    expect(para("manager").cuerpoTexto).toContain("- Gastos: 2");
-    expect(para("manager").cuerpoTexto).toContain("https://ems.ruizmier.com/fund-requests/fr-9/expenses");
   });
 
   it("la confirmacion del movimiento se redacta segun el tipo de movimiento (Fase 4)", () => {
@@ -174,22 +199,6 @@ describe("renderizarCorreoNotificacion — eventos", () => {
     expect(correo.cuerpoTexto).toContain("- Confirmado: 08/10/2026 14:32");
     expect(correo.cuerpoTexto).toContain("- Referencia: CH-123");
     expect(correo.cuerpoTexto).toContain("https://ems.ruizmier.com/fund-requests/fr-9");
-  });
-
-  it("el recordatorio de revision avisa el ultimo dia y lleva a la bandeja de Contabilidad", () => {
-    const correo = renderizarCorreoNotificacion(
-      base({
-        typeKey: "fund.expense.review_reminder",
-        entityId: null,
-        payload: { expense_count: 4, request_count: 2, deadline: "2026-12-05", context: "last_day" },
-      }),
-    );
-
-    expect(correo.asunto).toBe("Hoy vence la revisión de gastos");
-    expect(correo.cuerpoTexto).toContain("- Plazo: 05/12/2026");
-    expect(correo.cuerpoTexto).toContain(
-      "https://ems.ruizmier.com/fund-requests/disbursements?tab=expenses_review",
-    );
   });
 
   it("un cambio de rol derivado de la categoria tiene otra redaccion", () => {
@@ -270,7 +279,7 @@ describe("renderizarCorreoNotificacion — eventos", () => {
     // el boton: hasta 2026-09-16 la ruta null se convertia en el origen pelado y el mensaje
     // llevaba "Ver solicitud" a la portada, que es la misma mentira que un enlace roto.
     const correo = renderizarCorreoNotificacion(
-      base({ typeKey: "fund.request.closed", entityId: null, payload: {} }),
+      base({ typeKey: "fund.settlement.recorded", entityId: null, payload: {} }),
     );
 
     expect(correo.cuerpoTexto).not.toContain("https://ems.ruizmier.com");
@@ -282,80 +291,257 @@ describe("renderizarCorreoNotificacion — eventos", () => {
     expect(correo.cuerpoTexto).toContain("EMS 2.0 - Ruizmier");
   });
 
-  it("la asignacion de especialista sale sin boton y nombra cliente y encargo", () => {
-    // El aviso es informativo: `ita_manager` tiene `engagement.read`, pero el encargo no entra
-    // en su portafolio —`list_portfolio_engagements()` lo resuelve por `manager_id`— y
-    // /engagements/<id> le muestra "no disponible". Como no hay pantalla a la que mandarlo, el
-    // encargo tiene que quedar identificado EN EL TEXTO.
-    const correo = renderizarCorreoNotificacion(
+  it("la OT con plan de pagos le dice al Socio cuántas cuotas trae", () => {
+    const con = renderizarCorreoNotificacion(
       base({
-        typeKey: "engagement.specialist_assigned",
-        entityId: "eng-1",
-        payload: {
-          context: "it",
-          client_name: "ACME S.A.",
-          engagement_code: "12-06",
-          engagement_name: "Auditoria Externa 2026",
-        },
+        typeKey: "wo.submitted_partner",
+        entityId: "wo-1",
+        payload: { engagement_code: "12-06", has_installments: true, installment_count: 4 },
       }),
     );
+    expect(con.asunto).toBe("Orden de trabajo pendiente de su aprobación");
+    expect(con.cuerpoTexto).toContain("Incluye un plan de pagos");
+    expect(con.cuerpoTexto).toContain("- Cuotas del plan de pagos: 4");
+    expect(con.cuerpoTexto).toContain("https://ems.ruizmier.com/work-orders/wo-1");
 
-    expect(correo.asunto).toBe("Lo asignaron a un encargo");
-    expect(correo.cuerpoTexto).toContain("especialista ITA");
-    expect(correo.cuerpoTexto).toContain("- Cliente: ACME S.A.");
-    expect(correo.cuerpoTexto).toContain("- Encargo: 12-06 \u2014 Auditoria Externa 2026");
-    expect(correo.cuerpoTexto).toContain("no requiere ninguna accion");
-
-    // Sin boton y sin enlace: ni el texto plano ni el HTML mencionan una pantalla.
-    expect(correo.cuerpoTexto).not.toContain("Ver encargo");
-    expect(correo.cuerpoTexto).not.toContain("https://ems.ruizmier.com");
-    expect(correo.cuerpoHtml).not.toContain("<a href=");
+    const sin = renderizarCorreoNotificacion(
+      base({
+        typeKey: "wo.submitted_partner",
+        entityId: "wo-1",
+        payload: { engagement_code: "12-06", has_installments: false, installment_count: 0 },
+      }),
+    );
+    expect(sin.cuerpoTexto).not.toContain("plan de pagos");
+    expect(sin.cuerpoTexto).not.toContain("Cuotas del plan de pagos");
   });
 
-  it("con codigo vacio el encargo se identifica por su nombre", () => {
-    // `engagement_code` es nullable en la tabla y el disparador lo manda como cadena vacia.
+  it("el paso 1 de una emergencia le pide su firma al Socio de Riesgos y lleva a /risks", () => {
     const correo = renderizarCorreoNotificacion(
       base({
-        typeKey: "engagement.specialist_assigned",
-        entityId: "eng-1",
-        payload: {
-          context: "tax",
-          client_name: "ACME S.A.",
-          engagement_code: "",
-          engagement_name: "Auditoria Externa 2026",
-        },
+        typeKey: "wo.emergency.step1_done",
+        entityId: "wo-9",
+        payload: { engagement_code: "12-06", ruta: "risks" },
       }),
     );
+    expect(correo.asunto).toBe("Orden de emergencia pendiente de su firma");
+    expect(correo.cuerpoTexto).toContain("paso 2");
+    expect(correo.cuerpoTexto).toContain("https://ems.ruizmier.com/risks/wo-9");
+  });
 
+  describe("cuotas del plan de pagos", () => {
+    const cuota = (typeKey: string, payload: Record<string, unknown>) =>
+      renderizarCorreoNotificacion(
+        base({
+          typeKey,
+          entityId: "wo-3",
+          payload: {
+            engagement_code: "12-06",
+            installment_number: 2,
+            amount: 12500,
+            currency: "BOB",
+            ...payload,
+          },
+        }),
+      );
+
+    it("confirmada: encargo, cuota, fecha de facturación y quién confirmó", () => {
+      const correo = cuota("wo.installment.confirmed", {
+        invoice_date: "2026-12-15",
+        confirmed_by_name: "Luis Pérez",
+      });
+      expect(correo.asunto).toBe("Cuota confirmada por el cliente");
+      expect(correo.cuerpoTexto).toContain("- Encargo: 12-06");
+      expect(correo.cuerpoTexto).toContain("- Cuota: 2");
+      expect(correo.cuerpoTexto).toContain("- Monto: BOB 12.500");
+      expect(correo.cuerpoTexto).toContain("- Confirmada por: Luis Pérez");
+      expect(correo.cuerpoTexto).toContain("- Fecha de facturación: 15/12/2026");
+      expect(correo.cuerpoTexto).toContain("https://ems.ruizmier.com/work-orders/wo-3");
+    });
+
+    it("no confirmada: la fecha nueva y el motivo salen en el detalle", () => {
+      const correo = cuota("wo.installment.not_confirmed", {
+        old_date: "2026-12-01",
+        new_date: "2027-01-20",
+        reason: "El cliente pidió esperar al cierre de gestión",
+      });
+      expect(correo.asunto).toBe("Cuota no confirmada por el cliente");
+      expect(correo.cuerpoTexto).toContain("- Fecha anterior: 01/12/2026");
+      expect(correo.cuerpoTexto).toContain("- Nueva fecha de facturación: 20/01/2027");
+      expect(correo.cuerpoTexto).toContain("- Motivo: El cliente pidió esperar al cierre de gestión");
+      expect(correo.cuerpoTexto).not.toContain("2027-01-20");
+    });
+
+    it("facturada y cobrada tienen cada una su redacción; sin contexto sale la base", () => {
+      expect(cuota("wo.installment.billed", { context: "invoiced" }).asunto).toBe("Cuota facturada");
+      expect(cuota("wo.installment.billed", { context: "completed" }).asunto).toBe("Cuota cobrada");
+      expect(cuota("wo.installment.billed", {}).asunto).toBe("Cuota actualizada");
+      expect(cuota("wo.installment.billed", { context: "otro" }).asunto).toBe("Cuota actualizada");
+      expect(cuota("wo.installment.billed", { context: "invoiced" }).cuerpoTexto).toContain(
+        "Se facturó una cuota",
+      );
+      expect(cuota("wo.installment.billed", { context: "completed" }).cuerpoTexto).toContain(
+        "Se registró el cobro",
+      );
+    });
+
+    it("nota de cuota: correo inmediato con el extracto, la cuota y el enlace a la OT", () => {
+      const correo = cuota("wo.installment.note_added", {
+        amount: null,
+        excerpt: "El cliente pidió facturar a otra razón social antes del viernes",
+      });
+      expect(correo.asunto).toBe("Nota nueva en el plan de pagos");
+      expect(correo.cuerpoTexto).toContain("Se agregó una nota en el plan de pagos");
+      expect(correo.cuerpoTexto).toContain("- Cuota: 2");
+      expect(correo.cuerpoTexto).toContain("- Nota: El cliente pidió facturar a otra razón social antes del viernes");
+      expect(correo.cuerpoTexto).not.toContain("Monto");
+      expect(correo.cuerpoTexto).toContain("https://ems.ruizmier.com/work-orders/wo-3");
+    });
+
+    it("nota del plan (sin cuota): no inventa la línea de cuota", () => {
+      const correo = cuota("wo.installment.note_added", {
+        amount: null,
+        installment_number: null,
+        excerpt: "Pendiente de contrato firmado",
+      });
+      expect(correo.cuerpoTexto).not.toContain("- Cuota:");
+      expect(correo.cuerpoTexto).toContain("- Nota: Pendiente de contrato firmado");
+    });
+  });
+
+  describe("responsables del encargo (D-26)", () => {
+    const payloadBase = {
+      engagement_code: "12-06",
+      engagement_name: "Auditoría Externa 2026",
+      client_name: "ACME S.A.",
+    };
+
+    it("quien entra recibe el texto base, con botón y el cargo", () => {
+      const correo = renderizarCorreoNotificacion(
+        base({
+          typeKey: "engagement.owners.changed",
+          entityId: "eng-1",
+          payload: {
+            ...payloadBase,
+            role_label: "Gerente general",
+            changes: [{ role: "manager", direction: "in" }],
+          },
+        }),
+      );
+      expect(correo.asunto).toBe("Cambios en responsables del encargo");
+      expect(correo.cuerpoTexto).toContain("- Cargo: Gerente general");
+      expect(correo.cuerpoTexto).toContain("- Encargo: 12-06 \u2014 Auditoría Externa 2026");
+      expect(correo.cuerpoTexto).toContain("https://ems.ruizmier.com/engagements/eng-1");
+      // Un solo cambio no necesita la línea compuesta.
+      expect(correo.cuerpoTexto).not.toContain("- Cambios:");
+    });
+
+    it("quien solo sale (context out) recibe la variante de salida, sin botón", () => {
+      const correo = renderizarCorreoNotificacion(
+        base({
+          typeKey: "engagement.owners.changed",
+          entityId: "eng-1",
+          payload: {
+            ...payloadBase,
+            context: "out",
+            role_label: "Socio",
+            changes: [{ role: "partner", direction: "out" }],
+          },
+        }),
+      );
+      expect(correo.asunto).toBe("Dejó de ser responsable de un encargo");
+      expect(correo.cuerpoTexto).toContain("Ya no figura como responsable");
+      expect(correo.cuerpoTexto).toContain("- Cargo: Socio");
+      expect(correo.cuerpoTexto).not.toContain("https://ems.ruizmier.com");
+      expect(correo.cuerpoHtml).not.toContain("<a href=");
+    });
+
+    it("la variante de entrada explícita existe", () => {
+      const correo = renderizarCorreoNotificacion(
+        base({
+          typeKey: "engagement.owners.changed",
+          entityId: "eng-1",
+          payload: { ...payloadBase, context: "in", role_label: "Socio" },
+        }),
+      );
+      expect(correo.asunto).toBe("Lo designaron responsable de un encargo");
+    });
+
+    it("entrar a un cargo y salir de otro en el mismo guardado sale en una sola línea", () => {
+      const correo = renderizarCorreoNotificacion(
+        base({
+          typeKey: "engagement.owners.changed",
+          entityId: "eng-1",
+          payload: {
+            ...payloadBase,
+            role_label: "Socio",
+            changes: [
+              { role: "partner", direction: "in" },
+              { role: "manager", direction: "out" },
+            ],
+          },
+        }),
+      );
+      expect(correo.cuerpoTexto).toContain("- Cambios: Entra como Socio; sale como Gerente general");
+      // El cargo suelto sobra cuando la línea compuesta ya lo dice.
+      expect(correo.cuerpoTexto).not.toContain("- Cargo:");
+    });
+
+    it("con changes mal formado no lanza y cae al cargo ya resuelto", () => {
+      const correo = renderizarCorreoNotificacion(
+        base({
+          typeKey: "engagement.owners.changed",
+          entityId: "eng-1",
+          payload: { ...payloadBase, role_label: "SQR", changes: "roto" },
+        }),
+      );
+      expect(correo.cuerpoTexto).toContain("- Cargo: SQR");
+    });
+  });
+
+  it("los gastos vencidos llevan a la pantalla de gastos de su solicitud", () => {
+    const correo = renderizarCorreoNotificacion(
+      base({
+        typeKey: "fund.expense.expired",
+        entityId: "fre-1",
+        payload: { fund_request_id: "fr-9", request_number: "SF-1", expense_count: 2 },
+      }),
+    );
+    expect(correo.asunto).toBe("Gastos vencidos en su solicitud de fondos");
+    expect(correo.cuerpoTexto).toContain("- Gastos: 2");
+    expect(correo.cuerpoTexto).toContain("https://ems.ruizmier.com/fund-requests/fr-9/expenses");
+  });
+
+  it("con el encargo sin código se identifica por su nombre", () => {
+    // `engagement_code` es nullable en la tabla y el disparador lo manda como cadena vacía.
+    const correo = renderizarCorreoNotificacion(
+      base({
+        typeKey: "engagement.owners.changed",
+        entityId: "eng-1",
+        payload: { engagement_code: "", engagement_name: "Auditoria Externa 2026" },
+      }),
+    );
     expect(correo.cuerpoTexto).toContain("- Encargo: Auditoria Externa 2026");
   });
 
-
-  it("el envio de boleta arma la semana de dos claves del payload", () => {
-    // "Semana: 37" seguido de "Anio: 2026" son dos lineas para un solo dato.
-    const correo = renderizarCorreoNotificacion(
+  it("el rechazo de un cliente lleva el motivo y el digest se desvía al resumen", () => {
+    const rechazo = renderizarCorreoNotificacion(
       base({
-        typeKey: "timesheet.own_submit_confirmed",
-        entityId: "period-1",
-        payload: { context: "submitted", week_number: 37, year: 2026 },
+        typeKey: "client.rejected",
+        entityId: "cli-1",
+        payload: { client_legal_name: "ACME S.A.", rejection_reason: "NIT duplicado" },
       }),
     );
+    expect(rechazo.cuerpoTexto).toContain("- Motivo del rechazo: NIT duplicado");
+    expect(rechazo.cuerpoTexto).toContain("https://ems.ruizmier.com/clients/cli-1");
 
-    expect(correo.asunto).toBe("Boleta semanal enviada");
-    expect(correo.cuerpoTexto).toContain("- Semana: 37/2026");
-    expect(correo.cuerpoTexto).toContain("se le informará por este mismo medio");
-  });
-
-  it("el retiro de la boleta usa la variante del mismo tipo", () => {
-    const correo = renderizarCorreoNotificacion(
+    const resumen = renderizarCorreoNotificacion(
       base({
-        typeKey: "timesheet.own_submit_confirmed",
-        entityId: "period-1",
-        payload: { context: "withdrawn", week_number: 37, year: 2026 },
+        typeKey: "digest.daily",
+        entityId: null,
+        payload: { urgent: true, blocks: { congrats: {} } },
       }),
     );
-
-    expect(correo.asunto).toBe("Boleta semanal retirada");
+    expect(resumen.asunto).toBe("URGENTE — Resumen diario EMS");
   });
 
   it("un tipo sin texto falla ruidoso en vez de mandar un correo vacio", () => {
@@ -408,7 +594,7 @@ describe("renderizarCorreoNotificacion — eventos", () => {
     // calendario: reordenarla seria corromperla.
     const correo = renderizarCorreoNotificacion(
       base({
-        typeKey: "fund.request.decided",
+        typeKey: "fund.disbursement.done",
         entityId: "fr-1",
         payload: { notes: "2026-09-18" },
       }),
@@ -430,7 +616,7 @@ describe("renderizarCorreoNotificacion — eventos", () => {
     // AGENTS.md: miles separados, cero decimales.
     const correo = renderizarCorreoNotificacion(
       base({
-        typeKey: "fund.request.closed",
+        typeKey: "fund.settlement.recorded",
         entityId: "fr-9",
         payload: { amount: 1234567.89, currency: "USD" },
       }),
@@ -441,7 +627,7 @@ describe("renderizarCorreoNotificacion — eventos", () => {
 
   it("sin moneda en el payload el monto igual sale formateado", () => {
     const correo = renderizarCorreoNotificacion(
-      base({ typeKey: "fund.request.closed", entityId: "fr-9", payload: { amount: 9500 } }),
+      base({ typeKey: "fund.settlement.recorded", entityId: "fr-9", payload: { amount: 9500 } }),
     );
 
     expect(correo.cuerpoTexto).toContain("- Monto: 9.500");
@@ -451,7 +637,7 @@ describe("renderizarCorreoNotificacion — eventos", () => {
     // "Moneda: BOB" como detalle suelto no le dice nada a nadie: viaja pegada al monto.
     const correo = renderizarCorreoNotificacion(
       base({
-        typeKey: "fund.request.closed",
+        typeKey: "fund.settlement.recorded",
         entityId: "fr-9",
         payload: { amount: 100, currency: "BOB" },
       }),
@@ -464,7 +650,7 @@ describe("renderizarCorreoNotificacion — eventos", () => {
   it("un monto que no es numero sale tal cual en vez de perderse", () => {
     const correo = renderizarCorreoNotificacion(
       base({
-        typeKey: "fund.request.closed",
+        typeKey: "fund.settlement.recorded",
         entityId: "fr-9",
         payload: { amount: "por definir", currency: "BOB" },
       }),
@@ -475,213 +661,12 @@ describe("renderizarCorreoNotificacion — eventos", () => {
 
   it("escapa el payload: lo escriben los usuarios", () => {
     const correo = renderizarCorreoNotificacion(
-      base({ typeKey: "fund.request.decided", entityId: "fr-1", payload: { notes: "<script>x</script>" } }),
+      base({ typeKey: "fund.disbursement.done", entityId: "fr-1", payload: { notes: "<script>x</script>" } }),
     );
     expect(correo.cuerpoHtml).not.toContain("<script>");
     expect(correo.cuerpoHtml).toContain("&lt;script&gt;");
   });
 });
-
-describe("renderizarCorreoNotificacion — recordatorios", () => {
-  it("arma una linea por contador, con singular y plural", () => {
-    const correo = renderizarCorreoNotificacion(
-      base({
-        typeKey: "timesheet.reminder.daily",
-        entityId: null,
-        payload: { overdue: { count: 3 }, reverted: { count: 1 } },
-      }),
-    );
-
-    expect(correo.asunto).toBe("Horas pendientes de registro");
-    expect(correo.cuerpoTexto).toContain("- semanas sin registrar: 3");
-    expect(correo.cuerpoTexto).toContain("- semana devuelta: 1");
-    expect(correo.cuerpoTexto).toContain("https://ems.ruizmier.com/timesheet");
-  });
-
-  it("los contadores en cero no aparecen", () => {
-    // Un recordatorio que enumera ceros ensena a ignorarlo.
-    const correo = renderizarCorreoNotificacion(
-      base({
-        typeKey: "fund.reminder.weekly",
-        entityId: null,
-        payload: {
-          revision_gastos: { count: 2 },
-          desembolsos: { count: 0 },
-          liquidaciones: { count: 0 },
-          cierres: { count: 0 },
-        },
-      }),
-    );
-
-    expect(correo.cuerpoTexto).toContain("- gastos por revisar: 2");
-    expect(correo.cuerpoTexto).not.toContain("por desembolsar");
-    expect(correo.cuerpoTexto).not.toContain("por liquidar");
-  });
-
-  // El recordatorio de aprobaciones resume TRES contadores que la app rutea a tres pantallas
-  // distintas (TYPE_ROUTE_PERMISSION en src/lib/notifications.ts). Mandarlos a los tres a la cola
-  // del aprobador le daba "No access" a los ocho roles que reciben el recordatorio sin
-  // `timesheet_approval.read` — assistant, semisenior, senior, los ita_/tax_ y Seguridad TI.
-  describe("approval.reminder.weekly elige destino segun el contador que trae", () => {
-    const recordatorioDeAprobaciones = (payload: Record<string, unknown>) =>
-      renderizarCorreoNotificacion(
-        base({ typeKey: "approval.reminder.weekly", entityId: null, payload }),
-      );
-
-    it("la boleta propia esperando aprobacion lleva a MI hoja de tiempo", () => {
-      // `lineas` no es trabajo por aprobar: son las semanas que envio el destinatario y que
-      // siguen esperando a SU aprobador. Un senior no entra a /timesheet/approvals.
-      const correo = recordatorioDeAprobaciones({ lineas: { count: 2 } });
-
-      expect(correo.cuerpoTexto).toContain("https://ems.ruizmier.com/timesheet");
-      expect(correo.cuerpoTexto).not.toContain("/timesheet/approvals");
-      expect(correo.cuerpoTexto).toContain("semanas suyas esperando aprobación");
-    });
-
-    it("la cola de capacitacion si lleva a aprobaciones", () => {
-      const correo = recordatorioDeAprobaciones({ capacitacion: { count: 4 } });
-      expect(correo.cuerpoTexto).toContain("https://ems.ruizmier.com/timesheet/approvals");
-    });
-
-    it("los encargos esperando al Socio llevan a encargos", () => {
-      const correo = recordatorioDeAprobaciones({ encargos: { count: 1 } });
-      expect(correo.cuerpoTexto).toContain("https://ems.ruizmier.com/engagements");
-    });
-
-    it("con varios contadores gana lo que el destinatario tiene que resolver el", () => {
-      // La boleta propia espera a otro; la capacitacion espera al destinatario. El boton lleva
-      // a donde hay algo que hacer, no a donde hay algo que mirar.
-      const correo = recordatorioDeAprobaciones({
-        lineas: { count: 3 },
-        capacitacion: { count: 1 },
-      });
-
-      expect(correo.cuerpoTexto).toContain("https://ems.ruizmier.com/timesheet/approvals");
-      // Y las dos lineas siguen apareciendo: cambia el destino, no el resumen.
-      expect(correo.cuerpoTexto).toContain("semanas suyas esperando aprobación: 3");
-      expect(correo.cuerpoTexto).toContain("línea de capacitación por aprobar: 1");
-    });
-
-    // 1110-220 (D10): lo que el destinatario tiene que APROBAR, primero en el resumen y en el botón.
-    it("las lineas de horas por aprobar llevan a aprobaciones y ganan a todo lo demas", () => {
-      const solo = recordatorioDeAprobaciones({ por_aprobar: { count: 1 } });
-      expect(solo.cuerpoTexto).toContain("https://ems.ruizmier.com/timesheet/approvals");
-      expect(solo.cuerpoTexto).toContain("línea de horas por aprobar: 1");
-      expect(solo.cuerpoTexto).toContain("Tiene horas esperando su aprobación.");
-
-      const varios = recordatorioDeAprobaciones({
-        lineas: { count: 2 },
-        encargos: { count: 1 },
-        por_aprobar: { count: 5 },
-      });
-      expect(varios.cuerpoTexto).toContain("https://ems.ruizmier.com/timesheet/approvals");
-      expect(varios.cuerpoTexto).toContain("líneas de horas por aprobar: 5");
-      expect(varios.cuerpoTexto).toContain("semanas suyas esperando aprobación: 2");
-      expect(varios.cuerpoTexto.indexOf("líneas de horas por aprobar")).toBeLessThan(
-        varios.cuerpoTexto.indexOf("semanas suyas esperando aprobación"),
-      );
-    });
-
-    it("un por_aprobar en cero no decide el destino", () => {
-      const correo = recordatorioDeAprobaciones({ por_aprobar: { count: 0 }, lineas: { count: 1 } });
-      expect(correo.cuerpoTexto).not.toContain("/timesheet/approvals");
-      expect(correo.cuerpoTexto).not.toContain("por aprobar:");
-    });
-
-    it("el boton nombra la pantalla a la que lleva, no siempre 'aprobaciones'", () => {
-      // Un boton que dice "Ir a aprobaciones" sobre un enlace a la hoja de tiempo propia es la
-      // misma mentira que el enlace roto, solo que mas dificil de notar.
-      expect(recordatorioDeAprobaciones({ lineas: { count: 1 } }).cuerpoTexto)
-        .toContain("Ir a mi hoja de tiempo");
-      expect(recordatorioDeAprobaciones({ encargos: { count: 1 } }).cuerpoTexto)
-        .toContain("Ir a encargos");
-      expect(recordatorioDeAprobaciones({ capacitacion: { count: 1 } }).cuerpoTexto)
-        .toContain("Ir a aprobaciones");
-    });
-  });
-
-  it("el recordatorio de fondos NO lleva a la lista personal de solicitudes", () => {
-    // `/fund-requests` filtra por `requester_staff_id === staffRecord.staff_id`
-    // (FundRequests.tsx): es la lista PROPIA. El recordatorio cuenta las colas de Contabilidad de
-    // toda la firma, asi que ese destino le mostraba a un Gerente de Contabilidad sus propias
-    // solicitudes —probablemente cero— en vez del backlog que el correo acababa de resumir.
-    const correo = renderizarCorreoNotificacion(
-      base({
-        typeKey: "fund.reminder.weekly",
-        entityId: null,
-        payload: { desembolsos: { count: 12 } },
-      }),
-    );
-
-    expect(
-      rutaDeNotificacion({ typeKey: "fund.reminder.weekly", payload: { desembolsos: { count: 12 } } }),
-    ).toBe("/fund-requests/disbursements?tab=to_disburse");
-    expect(correo.cuerpoTexto).toContain(
-      "https://ems.ruizmier.com/fund-requests/disbursements?tab=to_disburse",
-    );
-    expect(correo.asunto).toBe("Solicitudes de fondos pendientes");
-  });
-
-  it.each([
-    ["desembolsos", "to_disburse"],
-    ["revision_gastos", "expenses_review"],
-    // Fase 4 (plan-contabilidad-gastos): "por liquidar" son las listas para liquidar; "cierres" son
-    // las liquidadas que esperan la confirmación del pago o el cobro.
-    ["liquidaciones", "ready_to_settle"],
-    ["cierres", "in_settlement"],
-  ])("el bucket %s manda a su pestaña (%s)", (clave, tab) => {
-    // El mapeo es el mismo de PENDING_ALARMS en src/lib/notifications.ts, tab por tab: la campana
-    // y el correo tienen que mandar al mismo lugar.
-    const correo = renderizarCorreoNotificacion(
-      base({ typeKey: "fund.reminder.weekly", entityId: null, payload: { [clave]: { count: 3 } } }),
-    );
-
-    expect(correo.cuerpoTexto).toContain(
-      `https://ems.ruizmier.com/fund-requests/disbursements?tab=${tab}`,
-    );
-  });
-
-  it("sin permiso sobre la pantalla, el recordatorio de fondos sale sin boton", () => {
-    // `accounting_analyst` recibe el recordatorio y no tiene `fund_disbursement.read`. Lo decide
-    // notify_staff al encolar, que es el unico momento con el rol a la vista, y marca el payload.
-    const correo = renderizarCorreoNotificacion(
-      base({
-        typeKey: "fund.reminder.weekly",
-        entityId: null,
-        payload: { revision_gastos: { count: 4 }, sin_ruta: true },
-      }),
-    );
-
-    expect(correo.cuerpoTexto).not.toContain("/fund-requests/disbursements");
-    // El correo igual sale: el dato le sirve aunque no pueda abrir la pantalla.
-    expect(correo.cuerpoTexto).toContain("- gastos por revisar: 4");
-    // Y NO HAY BOTON, ni el de la pestania ni el generico del tipo: sin ruta no hay a donde
-    // mandar al lector, y "Ir a solicitudes" sobre el origen pelado es la misma mentira que un
-    // enlace roto, solo que mas dificil de notar.
-    expect(correo.cuerpoTexto).not.toContain("Ir a revisión de gastos");
-    expect(correo.cuerpoTexto).not.toContain("Ir a solicitudes");
-    expect(correo.cuerpoHtml).not.toContain("<a href=");
-  });
-
-  it("los cuatro recordatorios rinden", () => {
-    // `fund.reminder.weekly` NO tiene ruta fija: sus cuatro contadores viven en pestanias
-    // distintas de la misma pantalla y el destino sale del contador que traiga el payload. Por
-    // eso va con uno, mientras que a los otros tres les alcanza el tipo.
-    const casos: [string, Record<string, unknown>][] = [
-      ["timesheet.reminder.daily", {}],
-      ["approval.reminder.weekly", {}],
-      ["fund.reminder.weekly", { revision_gastos: { count: 4 } }],
-      ["wo.installment.reminder.weekly", {}],
-    ];
-
-    for (const [tipo, payload] of casos) {
-      const correo = renderizarCorreoNotificacion(base({ typeKey: tipo, entityId: null, payload }));
-      expect(correo.asunto.length).toBeGreaterThan(0);
-      expect(correo.cuerpoHtml).toContain("<a href=");
-    }
-  });
-});
-
 describe("rutas", () => {
   it("la asignacion de especialista no lleva a ninguna pantalla", () => {
     // No es `sin_ruta` —`ita_manager` y `tax_manager` SI tienen `engagement.read`—: lo que les
@@ -696,6 +681,40 @@ describe("rutas", () => {
     expect(
       rutaDeNotificacion({ typeKey: "engagement.sqr_assigned", entityId: "eng-1" }),
     ).toBe("/engagements/eng-1");
+  });
+
+  it("R14: owners.changed de quien solo cambia en cargos de especialista sale sin enlace (D-62 lo dejo como unico aviso)", () => {
+    const ruta = (changes: unknown) =>
+      rutaDeNotificacion({ typeKey: "engagement.owners.changed", entityId: "eng-1", payload: { changes } });
+    expect(ruta([{ role: "specialist_it", direction: "in" }])).toBeNull();
+    expect(ruta([{ role: "specialist_tax", direction: "out" }])).toBeNull();
+    expect(ruta([{ role: "specialist_it", direction: "in" }, { role: "specialist_tax", direction: "in" }])).toBeNull();
+    // Con otro cargo de por medio, o sin cambios propios (admin) / sin `changes`, conserva el enlace.
+    expect(ruta([{ role: "specialist_it", direction: "in" }, { role: "manager", direction: "out" }]))
+      .toBe("/engagements/eng-1");
+    expect(ruta([])).toBe("/engagements/eng-1");
+    expect(rutaDeNotificacion({ typeKey: "engagement.owners.changed", entityId: "eng-1" })).toBe("/engagements/eng-1");
+    expect(ruta([{ role: "partner", direction: "in" }])).toBe("/engagements/eng-1");
+  });
+
+  it("R14: el correo de quien solo entra como especialista sale sin botón ni enlace", () => {
+    const correo = renderizarCorreoNotificacion(
+      base({
+        typeKey: "engagement.owners.changed",
+        entityId: "eng-1",
+        payload: {
+          engagement_code: "12-06",
+          engagement_name: "Auditoría Externa 2026",
+          client_name: "ACME S.A.",
+          role_label: "Gerente especialista ITA",
+          changes: [{ role: "specialist_it", direction: "in" }],
+        },
+      }),
+    );
+    expect(correo.asunto).toBe("Cambios en responsables del encargo");
+    expect(correo.cuerpoTexto).toContain("- Cargo: Gerente especialista ITA");
+    expect(correo.cuerpoTexto).not.toContain("https://ems.ruizmier.com");
+    expect(correo.cuerpoHtml).not.toContain("<a href=");
   });
 
   it("un gasto lleva a la pantalla de gastos de SU solicitud", () => {
@@ -757,11 +776,11 @@ describe("rutas", () => {
         .toBeNull();
     });
 
-    it("gana sobre cualquier destino, incluido el de los recordatorios", () => {
+    it("gana sobre cualquier destino", () => {
       const ruta = rutaDeNotificacion({
-        typeKey: "approval.reminder.weekly",
-        entityId: null,
-        payload: { sin_ruta: true, capacitacion: { count: 3 } },
+        typeKey: "wo.rejected_partner",
+        entityId: "wo-1",
+        payload: { sin_ruta: true },
       });
       expect(ruta).toBeNull();
     });

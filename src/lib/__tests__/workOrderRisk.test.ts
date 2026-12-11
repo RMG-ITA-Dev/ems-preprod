@@ -193,9 +193,9 @@ describe("workOrderRisk — grupos de la lista /risks (D-10…D-12, D-46)", () =
     expect(groupsOf(emergencyRow({ risk_status: null }))).toEqual(["emergency", "pending"]);
   });
 
-  it("un risk_status nulo hace que el filtro por defecto sea Emergencia si hay una emergencia (R7-1)", () => {
+  it("un risk_status nulo hace que el filtro por defecto sea Pendiente, tambien si es emergencia (R7-1, O1)", () => {
     expect(defaultRiskFilter([row({ risk_status: "Approved" }), emergencyRow({ risk_status: null })])).toBe(
-      "emergency",
+      "pending",
     );
     expect(defaultRiskFilter([row({ risk_status: null })])).toBe("pending");
   });
@@ -205,16 +205,39 @@ describe("workOrderRisk — grupos de la lista /risks (D-10…D-12, D-46)", () =
   });
 });
 
-describe("workOrderRisk — filtro por defecto (D-11, AC-09)", () => {
-  it("Emergencia si existe al menos una OT de emergencia", () => {
-    expect(defaultRiskFilter([row(), emergencyRow({ wo_id: "wo-2" })])).toBe("emergency");
+// O1 (notif, 07/12/2026) enmienda D-11 / AC-09: la pista Emergencia ya NO decide el filtro inicial.
+// Una emergencia ya aprobada (Emergency_Approved) dejaba la pantalla en una lista sin nada por aprobar;
+// ahora la cadena es Pendiente > Aprobado > Todas. El filtro Emergencia sigue existiendo en el selector.
+describe("workOrderRisk — filtro por defecto (O1, enmienda D-11/AC-09)", () => {
+  it("Emergency_Approved + una OT pendiente abre en Pendiente (CA-O1-01)", () => {
+    expect(
+      defaultRiskFilter([
+        row({ wo_id: "wo-1", risk_status: "Emergency_Approved" }),
+        row({ wo_id: "wo-2", risk_status: "Pending" }),
+      ]),
+    ).toBe("pending");
   });
 
-  it("una OT con Emergency_Approved también basta para abrir en Emergencia", () => {
-    expect(defaultRiskFilter([row({ risk_status: "Emergency_Approved" })])).toBe("emergency");
+  it("una emergencia con risk_status Pending y paso 1 firmado aparece en Pendiente (CA-O1-03)", () => {
+    const waitingStep2 = emergencyRow({
+      wo_id: "wo-e",
+      risk_status: "Pending",
+      emergency_review_at: "2026-12-01T10:00:00Z",
+    });
+    expect(riskListGroups(waitingStep2).has("pending")).toBe(true);
+    expect(filterRiskRows([waitingStep2], "pending")).toHaveLength(1);
+    expect(defaultRiskFilter([row({ risk_status: "Approved" }), waitingStep2])).toBe("pending");
   });
 
-  it("Pendiente de aprobación si no hay ninguna emergencia", () => {
+  it("una emergencia recien enviada (pista Pendiente) tambien abre en Pendiente", () => {
+    expect(defaultRiskFilter([row(), emergencyRow({ wo_id: "wo-2" })])).toBe("pending");
+  });
+
+  it("solo Emergency_Approved (ya resuelta) abre en Todas, no en Emergencia (Q1)", () => {
+    expect(defaultRiskFilter([row({ risk_status: "Emergency_Approved" })])).toBe("all");
+  });
+
+  it("Pendiente si hay pendientes; una lista vacia abre en Pendiente", () => {
     expect(defaultRiskFilter([row(), row({ wo_id: "wo-2", risk_status: "Rejected" })])).toBe("pending");
     expect(defaultRiskFilter([])).toBe("pending");
   });
@@ -226,7 +249,7 @@ describe("workOrderRisk — filtro por defecto (D-11, AC-09)", () => {
     ).toBe("approved");
   });
 
-  it("sin emergencia ni pendiente abre en Aprobado por Riesgos", () => {
+  it("sin pendiente abre en Aprobado por Riesgos", () => {
     expect(defaultRiskFilter([row({ risk_status: "Approved" })])).toBe("approved");
     expect(
       defaultRiskFilter([
@@ -236,11 +259,11 @@ describe("workOrderRisk — filtro por defecto (D-11, AC-09)", () => {
     ).toBe("approved");
   });
 
-  it("sin emergencia, pendiente ni aprobada abre en Todas (no en una lista vacía)", () => {
+  it("sin pendiente ni aprobada abre en Todas (no en una lista vacia)", () => {
     expect(defaultRiskFilter([row({ risk_status: "Rejected" })])).toBe("all");
   });
 
-  it("la prioridad es Emergencia > Pendiente > Aprobado", () => {
+  it("la prioridad es Pendiente > Aprobado > Todas", () => {
     expect(
       defaultRiskFilter([row({ wo_id: "wo-1", risk_status: "Approved" }), row({ wo_id: "wo-2", risk_status: "Pending" })]),
     ).toBe("pending");

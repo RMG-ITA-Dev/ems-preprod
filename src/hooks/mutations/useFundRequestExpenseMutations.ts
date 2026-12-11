@@ -3,6 +3,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { createMutationErrorHandler } from "@/lib/error-handler";
 import i18n from "@/i18n";
+import { congratsWhenAllClear } from "@/hooks/useCongratsWhenAllClear";
 
 // NOTE: fund_request_expenses is NOT yet in the generated Supabase types.
 // Cast the client to `any` until Lovable regenerates types after the migration.
@@ -308,6 +309,11 @@ export function useDecideAllFundRequestExpenses() {
             ? "fundRequestExpense.messages.allObservedSuccess"
             : "fundRequestExpense.messages.allRejectedSuccess";
       toast.success(i18n.t(key, { count }));
+      // D-51: al aprobar o rechazar los gastos de una solicitud, felicitar si al gerente ya no
+      // le queda nada por aprobar (boletas ni gastos). Observar los devuelve, no los resuelve.
+      if (decision !== "observado" && count > 0) {
+        void congratsWhenAllClear(queryClient, "approver");
+      }
     },
     onError: createMutationErrorHandler("deciding fund request expenses"),
   });
@@ -421,6 +427,8 @@ export function useReviewFundRequestExpense() {
       invalidate(queryClient, undefined, id);
       queryClient.invalidateQueries({ queryKey: ["fund_request_expenses"] });
       toast.success(i18n.t("fundRequestExpense.messages.reviewedSuccess"));
+      // D-66: Contabilidad sin colas de Fondos pendientes -> felicitación (solo en el sistema).
+      void congratsWhenAllClear(queryClient, "accounting");
     },
     onError: createMutationErrorHandler("reviewing fund request expense"),
   });

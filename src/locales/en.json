@@ -2895,6 +2895,7 @@
         },
         "expense": {
           "submitted_for_approval": "Expense of {{currency}} {{amount}} sent for your approval",
+          "submitted_for_approval_batch": "Request {{request_number}}: expenses sent for your approval ({{n}})",
           "decided": "Your expense of {{currency}} {{amount}}",
           "returned_no_support": "Expense returned for missing support",
           "iva_penalty": "VAT penalty of {{penalty}} applied to your expense",
@@ -2902,6 +2903,8 @@
           "resubmitted": "Corrected expense resubmitted",
           "reviewed": "Accounting approved your expense of {{currency}} {{amount}}",
           "review_pending": "Expenses to review",
+          "batch_approved": "In engagement {{engagement_code}}, {{n}} of {{m}} expenses were approved",
+          "batch_sent_to_review": "In engagement {{engagement_code}}, {{n}} manager-approved expenses are ready for review",
           "deadline_reminder": "{{expense_count}} expenses not sent or to fix · due {{deadline_label}}",
           "approval_reminder": "{{expense_count}} expenses to approve · due {{deadline_label}}",
           "review_reminder": "{{expense_count}} expenses to review · due {{deadline_label}}",
@@ -2936,7 +2939,8 @@
       "engagement": {
         "created": "New engagement under your responsibility: {{engagement_name}}",
         "owners": {
-          "changed": "The engagement leads changed"
+          "changed": "The engagement leads changed",
+          "changed_out": "You are no longer {{role_label}} on {{engagement_code}}"
         },
         "finalized": "The engagement was finalized",
         "deleted": "Engagement {{engagement_name}} was deleted",
@@ -2987,9 +2991,16 @@
           "status_changed": "Installment {{installment_number}} changed status",
           "due_this_week": "Installments due this week",
           "confirmation_pending": "Installment {{installment_number}} of {{engagement_code}}: confirmation with the client is still pending",
+          "confirmation_pending_confirmed": "Installment {{installment_number}} of {{engagement_code}}: confirmed with the client, billing is due soon",
           "billing_late": "Installment {{installment_number}} of {{engagement_code}}: billing overdue",
           "rescheduled": "Installment {{installment_number}} of {{engagement_code}} was rescheduled to {{new_date}}",
+          "confirmed": "Installment {{installment_number}} of {{engagement_code}} was confirmed",
+          "not_confirmed": "Installment {{installment_number}} of engagement {{engagement_code}} was not confirmed and was rescheduled to {{new_date}}",
+          "billed": "Installment {{installment_number}} of {{engagement_code}} changed status",
+          "billed_invoiced": "Installment {{installment_number}} of {{engagement_code}} was invoiced",
+          "billed_completed": "Installment {{installment_number}} of {{engagement_code}} was collected",
           "note_added": "New note on installment {{installment_number}} of {{engagement_code}}",
+          "note_added_plan": "New note on the payment plan of {{engagement_code}}",
           "expense_row_created": "Executed expenses billed for {{engagement_code}}: {{currency}} {{amount}}",
           "expense_row_amount_changed": "The billed expense amount for {{engagement_code}} changed to {{currency}} {{amount}}",
           "overdue": "Overdue installments",
@@ -3066,6 +3077,10 @@
     "dismissAllError": "Could not dismiss the notifications.",
     "news": "What's new",
     "allClear": "All caught up",
+    "urgent": "URGENT",
+    "congrats": {
+      "allClear": "All caught up! You have reviewed everything pending your approval"
+    },
     "allClearDescription": "You have nothing pending right now.",
     "sections": {
       "time_control": "Time Control",
@@ -3073,7 +3088,8 @@
       "fund_request": "Fund Requests",
       "payment_plan": "Payment Plan",
       "training": "Training",
-      "coverage": "Coverage"
+      "coverage": "Coverage",
+      "risk": "Risk"
     },
     "alarms": {
       "timesheet": {
@@ -3096,16 +3112,21 @@
           "closure_pending": "Requests pending closure"
         },
         "expense": {
-          "review_pending": "Expenses to review"
+          "review_pending": "Expenses to review",
+          "approval_pending": "Expenses awaiting approval"
         }
       },
       "wo": {
         "installment": {
           "overdue": "Overdue Installments",
           "due_this_week": "Installments Due This Week"
+        },
+        "risk": {
+          "review_pending": "Work orders to review"
         }
       },
       "approval": {
+        "lines_to_approve": "Hours awaiting your approval",
         "training_pending": "Training Approvals"
       },
       "scheduler": {
@@ -3113,6 +3134,15 @@
       }
     },
     "missingHours": "{{hours}} h missing",
+    "moreItems": "+{{count}} more",
+    "roles": {
+      "partner": "Partner",
+      "manager": "General Manager",
+      "sqr": "SQR",
+      "encargado": "Engagement Lead",
+      "specialist_it": "ITA Specialist Manager",
+      "specialist_tax": "TAX Specialist Manager"
+    },
     "genericEvent": "System update",
     "markAllRead": "Mark all as read",
     "modules": {

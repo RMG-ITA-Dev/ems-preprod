@@ -12,6 +12,7 @@
 -- 2026-10-27 (D-50 de docs/matriz-notificaciones.md): hr_manager recibe 22 avisos de gerente con alcance
 -- 'assigned' (encargo, fondos, envíos de horas, Socio en OT); desde 0817-180 es Gerente de encargos y no
 -- recibía, p. ej., fund.request.submitted_for_approval. Quedan fuera Riesgos, cuotas/cobranza y clientes.
+-- 2026-11-27: senior pierde wo.submitted_partner y wo.payment_plan.pending_approval (-2 concesiones, la matriz real queda en 797).
 -- 1028-213 (D-22): el SQR deja de recibir wo.submitted_partner y wo.payment_plan.pending_approval (-2 concesiones);
 -- conserva engagement.sqr_assigned y los demás avisos de encargo.
 -- 2026-12-01 (seguimiento de horas): it_security_manager no carga horas; sale de timesheet.overdue, timesheet.reverted,
@@ -332,7 +333,6 @@ insert into public.notification_role_types (role_key, type_key, scope_key) value
   ('senior_partner', 'wo.submitted_partner', 'assigned'),
   ('partner', 'wo.submitted_partner', 'assigned'),
   ('director', 'wo.submitted_partner', 'assigned'),
-  ('senior', 'wo.submitted_partner', 'assigned'),
   ('risk_partner', 'wo.submitted_risk', 'department'),
   ('risk_supervisor', 'wo.submitted_risk', 'department'),
   ('manager', 'wo.approved_partner', 'assigned'),
@@ -372,7 +372,6 @@ insert into public.notification_role_types (role_key, type_key, scope_key) value
   ('senior_partner', 'wo.payment_plan.pending_approval', 'assigned'),
   ('partner', 'wo.payment_plan.pending_approval', 'assigned'),
   ('director', 'wo.payment_plan.pending_approval', 'assigned'),
-  ('senior', 'wo.payment_plan.pending_approval', 'assigned'),
   ('collections_analyst', 'wo.payment_plan.pending_approval', 'department'),
   -- Cobranzas Fase 2 (decision del operador Q14/Q46): los cuatro avisos de CUOTAS son del
   -- circuito de cobranza, que llevan el Gerente de Contabilidad y el Analista de Cobranzas.
@@ -1141,7 +1140,6 @@ delete from public.notification_role_types
    ('senior_partner', 'wo.submitted_partner'),
    ('partner', 'wo.submitted_partner'),
    ('director', 'wo.submitted_partner'),
-   ('senior', 'wo.submitted_partner'),
    ('risk_partner', 'wo.submitted_risk'),
    ('risk_supervisor', 'wo.submitted_risk'),
    ('manager', 'wo.approved_partner'),
@@ -1181,7 +1179,6 @@ delete from public.notification_role_types
    ('senior_partner', 'wo.payment_plan.pending_approval'),
    ('partner', 'wo.payment_plan.pending_approval'),
    ('director', 'wo.payment_plan.pending_approval'),
-   ('senior', 'wo.payment_plan.pending_approval'),
    ('collections_analyst', 'wo.payment_plan.pending_approval'),
    ('accounting_manager', 'wo.installment.status_changed'),
    ('collections_analyst', 'wo.installment.status_changed'),

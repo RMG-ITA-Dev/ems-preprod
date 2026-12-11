@@ -48,6 +48,8 @@ const COLORES = {
   borde: "#c9d4e9",
   boton: "#0f3c73",
   botonTexto: "#ffffff",
+  /** Alerta, sobre blanco. Sólo marca lo URGENTE de las secciones del resumen. */
+  urgente: "#b42318",
 } as const;
 
 /** Lo que define cada plantilla. El resto del mensaje es común. */
@@ -99,6 +101,27 @@ export type OpcionesCuerpo = {
   detalles?: { etiqueta: string; valor: string }[];
   /** Los enlaces con token vencen; los que apuntan a una pantalla, no. */
   mencionarVencimiento?: boolean;
+  /**
+   * Secciones con listas, después de los detalles y antes del botón. Las usa el resumen diario,
+   * que junta varios bloques en un solo correo. Opcional: sin ellas el cuerpo es el de siempre.
+   */
+  secciones?: SeccionCuerpo[];
+};
+
+/** Un renglón de una sección, con renglones secundarios opcionales. Todo texto plano: el layout escapa. */
+export type ItemSeccion = {
+  texto: string;
+  /** Marca el renglón como urgente (texto: "(URGENTE)"; HTML: en negrita y color de alerta). */
+  urgente?: boolean;
+  detalle?: string[];
+};
+
+export type SeccionCuerpo = {
+  titulo: string;
+  urgente?: boolean;
+  items: ItemSeccion[];
+  /** Enlace a la pantalla de la sección. */
+  enlace?: { texto: string; url: string };
 };
 
 /**
@@ -157,6 +180,43 @@ function saludo(nombre?: string | null): string {
   return limpio ? `Estimado/a ${limpio}:` : "Estimado/a:";
 }
 
+function seccionTexto(seccion: SeccionCuerpo): string[] {
+  return [
+    "",
+    `${seccion.urgente ? "[URGENTE] " : ""}${seccion.titulo}`,
+    ...seccion.items.flatMap((item) => [
+      `- ${item.texto}${item.urgente ? " (URGENTE)" : ""}`,
+      ...(item.detalle ?? []).map((d) => `    - ${d}`),
+    ]),
+    ...(seccion.enlace ? [`  ${seccion.enlace.texto}: ${seccion.enlace.url}`] : []),
+  ];
+}
+
+function seccionHtml(seccion: SeccionCuerpo): string {
+  const etiquetaUrgente = (marca: boolean) =>
+    marca
+      ? ` <strong style="color:${COLORES.urgente};font-size:12px;letter-spacing:0.5px;">URGENTE</strong>`
+      : "";
+  const items = seccion.items
+    .map((item) => {
+      const detalle = item.detalle && item.detalle.length > 0
+        ? `<ul style="margin:4px 0 0;padding-left:18px;font-size:14px;color:${COLORES.textoTenue};">${item.detalle
+            .map((d) => `<li>${escaparHtml(d)}</li>`)
+            .join("")}</ul>`
+        : "";
+      return `<li style="margin:0 0 6px;">${escaparHtml(item.texto)}${etiquetaUrgente(item.urgente === true)}${detalle}</li>`;
+    })
+    .join("\n          ");
+  const enlace = seccion.enlace
+    ? `<p style="margin:0 0 20px;font-size:13px;"><a href="${escaparHtml(seccion.enlace.url)}" style="color:${COLORES.texto};">${escaparHtml(seccion.enlace.texto)}</a></p>`
+    : "";
+  return `<h3 style="margin:0 0 8px;font-size:16px;color:${COLORES.texto};">${escaparHtml(seccion.titulo)}${etiquetaUrgente(seccion.urgente === true)}</h3>
+      <ul style="margin:0 0 ${seccion.enlace ? "8" : "20"}px;padding-left:20px;font-size:15px;line-height:1.5;color:${COLORES.texto};">
+          ${items}
+      </ul>
+      ${enlace}`;
+}
+
 const VENCIMIENTO = "El enlace vence en una hora y admite un solo uso.";
 
 /**
@@ -172,6 +232,7 @@ export function construirCuerpos(
 ): { cuerpoTexto: string; cuerpoHtml: string } {
   const encabezado = saludo(opciones.nombre);
   const detalles = opciones.detalles ?? [];
+  const secciones = (opciones.secciones ?? []).filter((s) => s.items.length > 0);
   const vence = opciones.mencionarVencimiento === true;
 
   // Sin destino no hay botón, y tampoco la línea "copie esta dirección": las dos hablan de una
@@ -186,6 +247,7 @@ export function construirCuerpos(
     ...(detalles.length > 0
       ? ["", ...detalles.map((d) => `- ${d.etiqueta}: ${d.valor}`)]
       : []),
+    ...secciones.flatMap(seccionTexto),
     "",
     ...(destino ? [`${destino.boton}: ${destino.enlace}`, ""] : []),
     ...(vence ? [VENCIMIENTO] : []),
@@ -206,6 +268,8 @@ export function construirCuerpos(
       </ul>`
     : "";
 
+  const seccionesHtml = secciones.map(seccionHtml).join("\n      ");
+
   const notaFinal = [vence ? escaparHtml(VENCIMIENTO) : "", copia.cierre ? escaparHtml(copia.cierre) : ""]
     .filter(Boolean)
     .join("<br />");
@@ -218,6 +282,7 @@ export function construirCuerpos(
       <p style="margin:0 0 16px;font-size:15px;">${escaparHtml(encabezado)}</p>
       <p style="margin:0 0 24px;font-size:15px;line-height:1.5;">${escaparHtml(copia.intro)}</p>
       ${detallesHtml}
+      ${seccionesHtml}
       ${destino
         ? `<p style="margin:0 0 24px;">
         <a href="${escaparHtml(destino.enlace)}"

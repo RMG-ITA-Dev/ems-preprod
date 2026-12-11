@@ -360,10 +360,15 @@ BEGIN
     (SELECT string_agg(full_name, ',' ORDER BY full_name) FROM public.client_contacts
       WHERE client_id = pg_temp.c(1) AND is_active), 'Cob Nuevo,Gen Nuevo');
   PERFORM pg_temp.expect('bandera apagada', COALESCE(current_setting('app.client_rejection', true), ''), 'off');
-  PERFORM pg_temp.expect('aviso a quienes activan (admin, Cobranzas y Contabilidad de A)',
+  -- notif (D-28): sin admin (el creador tiene sociedad); el creador va en copia del correo.
+  PERFORM pg_temp.expect('aviso a quienes activan (Cobranzas y Contabilidad de A, sin admin)',
     (SELECT count(DISTINCT recipient_staff_id)::text FROM public.notifications
       WHERE entity_id = pg_temp.c(1)::text AND type_key = 'client.pending_activation'
-        AND recipient_staff_id IN (pg_temp.s(1), pg_temp.s(2), pg_temp.s(6))), '3');
+        AND recipient_staff_id IN (pg_temp.s(1), pg_temp.s(2), pg_temp.s(6))), '2');
+  PERFORM pg_temp.expect('el admin no recibe el reenvío del creador con sociedad',
+    (SELECT count(*)::text FROM public.notifications
+      WHERE entity_id = pg_temp.c(1)::text AND type_key = 'client.pending_activation'
+        AND recipient_staff_id = pg_temp.s(1)), '0');
   PERFORM pg_temp.expect('no a Cobranzas de B ni a los managers',
     (SELECT count(*)::text FROM public.notifications
       WHERE entity_id = pg_temp.c(1)::text AND type_key = 'client.pending_activation'
@@ -388,7 +393,7 @@ BEGIN
   PERFORM pg_temp.expect('Pendiente otra vez', pg_temp.st(1), 'false|false|-');
   PERFORM pg_temp.expect('el segundo reenvío trae el segundo motivo',
     (SELECT count(*)::text FROM public.notifications
-      WHERE entity_id = pg_temp.c(1)::text AND type_key = 'client.pending_activation' AND recipient_staff_id = pg_temp.s(1)
+      WHERE entity_id = pg_temp.c(1)::text AND type_key = 'client.pending_activation' AND recipient_staff_id = pg_temp.s(2)
         AND payload->>'previous_rejection_reason' = 'Falta la dirección'), '1');
   RAISE NOTICE 'PASS 5 — reenvío del creador';
 END $$;

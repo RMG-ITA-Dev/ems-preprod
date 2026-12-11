@@ -103,6 +103,203 @@ beforeEach(() => {
   dismissAllState.isPending = false;
 });
 
+describe("NotificationsPanel — contadores por OT (notif D-08)", () => {
+  it("pinta una ficha por OT con su cuenta y marca URGENTE solo cuando el backend lo manda", async () => {
+    setup({
+      aggregates: {
+        "approval.lines_to_approve": {
+          count: 7,
+          items: [
+            { engagement_code: "COT-1", wo_id: "wo-1", count: 2, urgent: false },
+            { engagement_code: "COT-2", count: 5, urgent: true },
+          ],
+        },
+      },
+    });
+    await openPanel();
+
+    expect(screen.getByText("notifications.alarms.approval.lines_to_approve")).toBeInTheDocument();
+    const chips = screen.getByTestId("alarm-ot-items");
+    expect(chips).toHaveTextContent("COT-2 · 5");
+    expect(chips).toHaveTextContent("COT-1 · 2");
+    // Marca de la fila (solo hay una urgente).
+    expect(screen.getAllByText("notifications.urgent")).toHaveLength(1);
+  });
+
+  it("O4: un encargo con count y engagement_id sale UNA vez, como `codigo · N` (CA-O4-01)", async () => {
+    setup({
+      aggregates: {
+        "approval.lines_to_approve": {
+          count: 3,
+          items: [
+            { engagement_id: "e-26", engagement_code: "2027.111.026", count: 1 },
+            { engagement_id: "e-27", engagement_code: "2027.111.027", count: 2 },
+          ],
+        },
+      },
+    });
+    await openPanel();
+
+    const chips = screen.getByTestId("alarm-ot-items");
+    expect(chips).toHaveTextContent("2027.111.026 · 1");
+    expect(chips).toHaveTextContent("2027.111.027 · 2");
+    // Ni un chip pelado con el mismo codigo.
+    expect(screen.queryByText("2027.111.026")).not.toBeInTheDocument();
+    expect(screen.queryByText("2027.111.027")).not.toBeInTheDocument();
+  });
+
+  it("O4: 'Aprobaciones Pendientes de Timesheets' conserva su ruta y sus chips de COT (CA-O4-02/03)", async () => {
+    setup({
+      aggregates: {
+        "timesheet.pending_approval": { count: 1, items: [{ cots: ["COT-7"] }] },
+        "approval.lines_to_approve": { count: 1, items: [{ engagement_id: "e-1", engagement_code: "COT-1", count: 1 }] },
+      },
+    });
+    await openPanel();
+
+    expect(screen.getByText("COT-7")).toBeInTheDocument();
+    expect(
+      screen.getByText("notifications.alarms.timesheet.pending_approval").closest("a"),
+    ).toHaveAttribute("href", "/timesheet");
+    expect(
+      screen.getByText("notifications.alarms.approval.lines_to_approve").closest("a"),
+    ).toHaveAttribute("href", "/timesheet/approvals?tab=pending");
+  });
+
+  it("O5: cobertura cuenta OT y pinta `codigo · N` por OT; con 2 ficha lleva al listado (CA-O5-01)", async () => {
+    setup({
+      aggregates: {
+        "scheduler.coverage_gap": {
+          count: 2,
+          items: [
+            { wo_id: "w-26", engagement_id: "e-26", engagement_code: "2027.111.026", count: 15 },
+            { wo_id: "w-27", engagement_id: "e-27", engagement_code: "2027.111.027", count: 14 },
+          ],
+        },
+      },
+    });
+    await openPanel();
+
+    const chips = screen.getByTestId("alarm-ot-items");
+    expect(chips).toHaveTextContent("2027.111.026 · 15");
+    expect(chips).toHaveTextContent("2027.111.027 · 14");
+    expect(
+      screen.getByText("notifications.alarms.scheduler.coverage_gap").closest("a"),
+    ).toHaveAttribute("href", "/engagements");
+  });
+
+  it("cobertura: cada chip de OT lleva a las asignaciones de SU encargo y el N va en rojo", async () => {
+    setup({
+      aggregates: {
+        "scheduler.coverage_gap": {
+          count: 2,
+          items: [
+            { wo_id: "w-26", engagement_id: "e-26", engagement_code: "2027.111.026", count: 15 },
+            { wo_id: "w-27", engagement_id: "e-27", engagement_code: "2027.111.027", count: 14 },
+          ],
+        },
+      },
+    });
+    await openPanel();
+
+    const links = screen.getAllByTestId("coverage-chip-link");
+    expect(links.map((a) => a.getAttribute("href"))).toEqual([
+      "/engagements/e-26#asignaciones",
+      "/engagements/e-27#asignaciones",
+    ]);
+    // La cabecera sigue yendo al listado, y no hay <a> dentro de <a>.
+    expect(screen.getByText("notifications.alarms.scheduler.coverage_gap").closest("a")).toHaveAttribute(
+      "href",
+      "/engagements",
+    );
+    links.forEach((a) => expect(a.parentElement?.closest("a")).toBeNull());
+    // El numero de posiciones que faltan, en rojo.
+    expect(screen.getByText("15")).toHaveClass("text-destructive");
+    expect(screen.getByText("14")).toHaveClass("text-destructive");
+  });
+
+  it("cobertura (admin): ve los chips por OT, con tope de 5 y un '+N' para el resto", async () => {
+    const items = Array.from({ length: 7 }, (_, i) => ({
+      wo_id: `w-${i}`,
+      engagement_id: `e-${i}`,
+      engagement_code: `2027.111.0${10 + i}`,
+      count: 2,
+    }));
+    setup({ aggregates: { "scheduler.coverage_gap": { count: 7, items } } });
+    await openPanel();
+
+    expect(screen.getAllByTestId("coverage-chip-link")).toHaveLength(5);
+    expect(screen.getByText("notifications.moreItems(count=2)")).toBeInTheDocument();
+  });
+
+  it("'OT enviada a tu aprobacion' y 'WO pendiente de aprobacion' de la misma OT salen UNA vez", async () => {
+    setup(
+      {
+        events: [
+          {
+            notification_id: "n-1",
+            type_key: "wo.submitted_partner",
+            module_key: "work_order",
+            label_key: "notifications.types.wo.submitted_partner",
+            entity_id: "wo-1",
+            payload: { engagement_code: "2027.111.028" },
+            created_at: "2026-12-08T12:00:00Z",
+            read_at: null,
+          },
+        ],
+      },
+      [
+        {
+          alert_id: "a-1",
+          alert_type: "work_order_pending_approval",
+          entity_id: "wo-1",
+          engagement_id: "e-28",
+          engagement_name: "AUD Creacion Notif Obs",
+          detected_at: "2026-12-08T12:00:00Z",
+        },
+      ],
+    );
+    await openPanel();
+
+    expect(screen.getByText("notifications.types.wo.submitted_partner")).toBeInTheDocument();
+    expect(screen.queryByText(/work_order_pending_approval/)).not.toBeInTheDocument();
+  });
+
+  it("sin urgentes no aparece la marca, y sin items la fila sigue mostrando el total", async () => {
+    setup({
+      aggregates: {
+        "fund.expense.approval_pending": { count: 4 },
+        "approval.lines_to_approve": { count: 1, items: [{ engagement_code: "COT-9", count: 1 }] },
+      },
+    });
+    await openPanel();
+
+    expect(screen.queryByText("notifications.urgent")).not.toBeInTheDocument();
+    expect(screen.getByText("notifications.alarms.fund.expense.approval_pending")).toBeInTheDocument();
+    expect(screen.getAllByText("4").length).toBeGreaterThan(0); // fila + subtotal de la sección
+  });
+
+  it("Riesgos arma su propia seccion y enlaza a /risks con work_order.risk.read", async () => {
+    setup({ aggregates: { "wo.risk.review_pending": { count: 2, items: [{ engagement_code: "COT-5", count: 2 }] } } });
+    await openPanel();
+
+    expect(screen.getByText("notifications.sections.risk")).toBeInTheDocument();
+    expect(
+      screen.getByText("notifications.alarms.wo.risk.review_pending").closest("a"),
+    ).toHaveAttribute("href", "/risks");
+  });
+
+  it("sin permiso sobre la ruta, la fila informa pero no navega", async () => {
+    mockCan.mockImplementation((p: string) => p !== "work_order.risk.read");
+    setup({ aggregates: { "wo.risk.review_pending": { count: 2 } } });
+    await openPanel();
+
+    expect(
+      screen.getByText("notifications.alarms.wo.risk.review_pending").closest("a"),
+    ).toBeNull();
+  });
+});
+
 describe("NotificationsPanel — gateo de secciones", () => {
   it("muestra Control de Tiempo y NO Encargos cuando solo llegan contadores de timesheet", async () => {
     setup({ aggregates: { "timesheet.overdue": { count: 3 } } });

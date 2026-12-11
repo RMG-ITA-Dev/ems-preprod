@@ -163,6 +163,8 @@ interface WorkOrderFormProps {
   isAdminViewer?: boolean;
   canEditPaymentPlan?: boolean;
   isPaymentPlanDirty?: boolean;
+  /** Hay un borrador de nota del plan de pagos sin enviar (lo suma la pagina a su proteccion de salida). */
+  onNotesDirtyChange?: (dirty: boolean) => void;
   onPaymentPlanChange?: (plan: import("@/types/workOrderPaymentPlan").PaymentPlanInput) => void;
   onPaymentInstallmentsChange?: (rows: import("@/types/workOrderPaymentPlan").PaymentInstallmentInput[]) => void;
   // Staffing Requirements (Fase 4). Undefined onStaffingRequirementsChange (e.g. WorkOrderNew)
@@ -486,6 +488,7 @@ export function WorkOrderForm({
   isAdminViewer = false,
   canEditPaymentPlan = false,
   isPaymentPlanDirty = false,
+  onNotesDirtyChange,
   onPaymentPlanChange,
   onPaymentInstallmentsChange,
   staffingRequirements = [],
@@ -1483,6 +1486,7 @@ export function WorkOrderForm({
           canEditPaymentPlan={canEditPaymentPlan}
           isPaymentPlanDirty={isPaymentPlanDirty}
           onPlanRateLookupChange={setPaymentRateLookupPending}
+          onNotesDirtyChange={onNotesDirtyChange}
           onPlanChange={onPaymentPlanChange}
           onInstallmentsChange={onPaymentInstallmentsChange}
         />

@@ -931,14 +931,15 @@ CREATE FUNCTION public.notif_agg_wo_installment_overdue(p_staff_id uuid, p_scope
                i.status, i.agreed_invoice_date, i.current_invoice_date,
                i.agreed_payment_date, i.collection_payment_date) = 'overdue'
          AND (p_scope <> 'assigned'
-              OR p_staff_id IN (e.manager_id, e.specialist_it_id, e.specialist_tax_id))
+              -- 2026-11-27: solo el gerente general; los especialistas ITA/TAX ya no cuentan la mora del encargo.
+              OR p_staff_id = e.manager_id)
          -- Alcance por sociedad (2026-10-28): p_society_id NULL = sin limite; con valor, solo esa sociedad.
          AND (p_society_id IS NULL OR e.society_id = p_society_id)
     ) q;
 $BODY$;
 
 COMMENT ON FUNCTION public.notif_agg_wo_installment_overdue(uuid, text, uuid) IS
-  'Contador "Cuotas vencidas" (mora segun wo_installment_calendar_state: manual, o facturada y pasada su fecha de vencimiento vigente). Respeta el scope_key de la matriz: `assigned` limita a los encargos donde el staff es gerente (general o especialista); cualquier otro alcance cuenta toda la firma.';
+  'Contador "Cuotas vencidas" (mora segun wo_installment_calendar_state: manual, o facturada y pasada su fecha de vencimiento vigente). Respeta el scope_key de la matriz: `assigned` limita a los encargos donde el staff es el gerente general (los especialistas ITA/TAX ya no cuentan, 2026-11-27); cualquier otro alcance cuenta toda la firma.';
 
 -- =====================================================================
 -- G.3) Contador de capacitación (módulo Aprobaciones de Timesheet)

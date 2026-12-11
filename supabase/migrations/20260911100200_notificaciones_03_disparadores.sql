@@ -437,12 +437,31 @@ CREATE FUNCTION public.notif_engagement_managers(p_engagement_id uuid)
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'public'
     AS $BODY$
-  -- Los tres gerentes del encargo: el general y los dos especialistas. En la matriz las
-  -- columnas Gerente / Gerente ESPECIALISTA ITA / Gerente ESPECIALISTA TAX se mueven siempre
-  -- juntas, así que se resuelven juntas.
+  -- 2026-11-27: SOLO el gerente general. Los Gerentes ESPECIALISTA ITA/TAX no reciben los avisos de aprobación de
+  -- OT ni los del plan de pagos (decisión del operador: solo le deben llegar al gerente y al socio del encargo).
+  -- El aviso que sí es de los tres gerentes (staffing del encargo) usa notif_engagement_managers_all().
   -- 1110-220 (plan_v5 §6.7): en un no-Cliente manager_id es el "Aprobador de horas", no el Gerente: no recibe los avisos
-  -- gerenciales (OT, plan de pagos, staffing). Sus avisos son los de horas (get_timesheet_approvers) y los de Fondos
+  -- gerenciales (OT, plan de pagos). Sus avisos son los de horas (get_timesheet_approvers) y los de Fondos
   -- (fund_request_work_orders.manager_staff_id). La gestión es del Talento Humano que lo creó, que ocupa ese lugar aquí.
+  SELECT CASE WHEN COALESCE(e.funcion, 1) <> 1 THEN e.created_by_staff_id ELSE e.manager_id END
+    FROM public.engagements e
+   WHERE e.engagement_id = p_engagement_id
+     AND CASE WHEN COALESCE(e.funcion, 1) <> 1 THEN e.created_by_staff_id ELSE e.manager_id END IS NOT NULL
+$BODY$;
+
+COMMENT ON FUNCTION public.notif_engagement_managers(uuid) IS
+  'Alcance `assigned` de la banda gerencial de un encargo para los avisos de OT y plan de pagos: SOLO el gerente general (manager_id; en no-Cliente, el creador). Los especialistas ITA/TAX quedan fuera (2026-11-27); para el aviso que sí es de los tres gerentes (staffing) existe notif_engagement_managers_all(). Lo usan los disparadores de notificación del módulo Órdenes de Trabajo.';
+
+DROP FUNCTION IF EXISTS public.notif_engagement_managers_all(uuid);
+
+CREATE FUNCTION public.notif_engagement_managers_all(p_engagement_id uuid)
+    RETURNS TABLE (staff_id uuid)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $BODY$
+  -- Los tres gerentes del encargo: el general y los dos especialistas. Solo para el aviso que de verdad es de los tres:
+  -- el cambio de staffing del encargo (notify_engagement_staffing_events). Mismo criterio de no-Cliente que
+  -- notif_engagement_managers().
   SELECT s FROM (
     SELECT CASE WHEN COALESCE(e.funcion, 1) <> 1 THEN e.created_by_staff_id ELSE e.manager_id END AS s
       FROM public.engagements e WHERE e.engagement_id = p_engagement_id
@@ -453,8 +472,8 @@ CREATE FUNCTION public.notif_engagement_managers(p_engagement_id uuid)
   ) q WHERE s IS NOT NULL
 $BODY$;
 
-COMMENT ON FUNCTION public.notif_engagement_managers(uuid) IS
-  'Alcance `assigned` de la banda gerencial de un encargo: manager_id (en no-Cliente, 1110-220 plan_v5: el creador, no el Aprobador de horas) + specialist_it_id + specialist_tax_id. Lo usan los disparadores de notificación del módulo Órdenes de Trabajo.';
+COMMENT ON FUNCTION public.notif_engagement_managers_all(uuid) IS
+  'Los tres gerentes de un encargo (general + especialistas ITA/TAX). Solo para el aviso que de verdad es de los tres: el cambio de staffing del encargo. Los avisos de OT, plan de pagos y envío de boleta usan notif_engagement_managers() (solo el general).';
 
 -- ── Cobranzas Fase 3 (issue #352): aviso de reprogramación ───────────────────
 -- Lo llama reschedule_installment() en vez de un trigger, por una razón concreta: hay que
@@ -1667,7 +1686,7 @@ BEGIN
               v_base || jsonb_build_object('context',
                 CASE WHEN v_es_alta THEN 'assigned' ELSE 'unassigned' END));
 
-    FOR v_rec IN SELECT staff_id FROM public.notif_engagement_managers(v_eng)
+    FOR v_rec IN SELECT staff_id FROM public.notif_engagement_managers_all(v_eng)
     LOOP
       -- Al propio afectado no se le manda dos veces si además es gerente del encargo.
       IF v_rec.staff_id IS DISTINCT FROM v_staff THEN
@@ -1781,13 +1800,15 @@ CREATE FUNCTION public.notif_timesheet_period_leads(p_period_id uuid)
       -- 1028-213: notif_engagement_partners ya no incluye al SQR; el aviso de envío de la boleta sí lo conserva.
       SELECT e.sqr_id FROM public.engagements e WHERE e.engagement_id = g.engagement_id
       UNION
+      -- 2026-11-27: solo el gerente general. Los gerentes especialistas ITA/TAX no reciben el informativo de quien
+      -- cargó horas en el encargo (decisión del operador: solo al gerente y al socio).
       SELECT staff_id FROM public.notif_engagement_managers(g.engagement_id)
     ) r
    WHERE r.staff_id IS NOT NULL
 $BODY$;
 
 COMMENT ON FUNCTION public.notif_timesheet_period_leads(uuid) IS
-  'Conduccion (socio/SQR/gerentes) de los encargos con horas reales en un periodo de timesheet. Alcance `assigned` del aviso informativo de envio; excluye encargado_id, que la matriz no incluye en ese tipo.';
+  'Conduccion (socio/SQR/gerente general; los gerentes especialistas quedan fuera, 2026-11-27) de los encargos con horas reales en un periodo de timesheet. Alcance `assigned` del aviso informativo de envio; excluye encargado_id, que la matriz no incluye en ese tipo.';
 
 -- =====================================================================
 -- B) timesheet_periods — envío y retiro de la boleta
@@ -3461,6 +3482,7 @@ REVOKE ALL ON FUNCTION public.notif_staff_by_practice(uuid, text[])       FROM P
 REVOKE ALL ON FUNCTION public.notif_fund_request_managers(uuid)           FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.notif_engagement_partners(uuid)             FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.notif_engagement_managers(uuid)             FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.notif_engagement_managers_all(uuid)         FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.notif_engagement_owners(uuid)               FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.notif_engagement_staffed(uuid)              FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.notif_timesheet_period_leads(uuid)          FROM PUBLIC, anon, authenticated;
@@ -3474,6 +3496,7 @@ GRANT EXECUTE ON FUNCTION public.notif_staff_by_practice(uuid, text[])    TO ser
 GRANT EXECUTE ON FUNCTION public.notif_fund_request_managers(uuid)        TO service_role;
 GRANT EXECUTE ON FUNCTION public.notif_engagement_partners(uuid)          TO service_role;
 GRANT EXECUTE ON FUNCTION public.notif_engagement_managers(uuid)          TO service_role;
+GRANT EXECUTE ON FUNCTION public.notif_engagement_managers_all(uuid)      TO service_role;
 GRANT EXECUTE ON FUNCTION public.notif_engagement_owners(uuid)            TO service_role;
 GRANT EXECUTE ON FUNCTION public.notif_engagement_staffed(uuid)           TO service_role;
 GRANT EXECUTE ON FUNCTION public.notif_timesheet_period_leads(uuid)       TO service_role;

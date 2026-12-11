@@ -164,9 +164,17 @@ describe("Risks — columnas (D-08, AC-08)", () => {
   });
 });
 
-describe("Risks — filtro por defecto (D-11, AC-09)", () => {
-  it("abre en Emergencia si existe al menos una OT de emergencia", () => {
+// O1 (notif, 07/12/2026) enmienda D-11 / AC-09: ya no abre en Emergencia aunque haya una OT de emergencia.
+describe("Risks — filtro por defecto (O1, enmienda D-11/AC-09)", () => {
+  it("abre en Pendiente aunque exista una emergencia ya aprobada (CA-O1-01)", () => {
     render(<Risks />);
+    expect(filterSelect().value).toBe("pending");
+    expect(shownCodes()).toEqual(["2027.100.001", "2027.100.002"]);
+  });
+
+  it("el selector sigue permitiendo elegir Emergencia a mano (CA-O1-04)", () => {
+    render(<Risks />);
+    fireEvent.change(filterSelect(), { target: { value: "emergency" } });
     expect(filterSelect().value).toBe("emergency");
     expect(shownCodes()).toEqual(["2027.100.002", "2027.100.003"]);
   });
@@ -199,13 +207,13 @@ describe("Risks — filtro por defecto (D-11, AC-09)", () => {
 
     hookState = loaded(ROWS);
     rerender(<Risks />);
-    expect(filterSelect().value).toBe("emergency");
-    expect(shownCodes()).toEqual(["2027.100.002", "2027.100.003"]);
+    expect(filterSelect().value).toBe("pending");
+    expect(shownCodes()).toEqual(["2027.100.001", "2027.100.002"]);
   });
 
   it("un refetch conserva la selección de la persona aunque el filtro por defecto cambie", () => {
     const { rerender } = render(<Risks />);
-    expect(filterSelect().value).toBe("emergency");
+    expect(filterSelect().value).toBe("pending");
 
     fireEvent.change(filterSelect(), { target: { value: "approved" } });
     expect(shownCodes()).toEqual(["2027.100.004"]);
@@ -294,6 +302,8 @@ describe("Risks — etiqueta de emergencia (D-11, AC-13)", () => {
 
   it("una OT con los dos pasos firmados sigue en Emergencia y muestra 'vence dd/mm/aaaa'", () => {
     render(<Risks />);
+    // O1: la pantalla abre en Pendiente; la emergencia ya aprobada se ve en el filtro Emergencia.
+    fireEvent.change(filterSelect(), { target: { value: "emergency" } });
     const row = rowOf("2027.100.003");
     expect(within(row).getByText(/risks\.emergency/)).toBeInTheDocument();
     expect(within(row).getByText(/risks\.dueOn\(12\/11\/2026\)/)).toBeInTheDocument();

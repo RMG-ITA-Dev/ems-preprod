@@ -15,6 +15,13 @@
 
 import { encode as base64Encode } from "https://deno.land/std@0.168.0/encoding/base64.ts";
 import { correoHabilitado } from "./mail-config.ts";
+import {
+  construirMensajeGraph,
+  resolverDestinatarios,
+  type AdjuntoGraph,
+  type Importancia,
+  type MensajeGraph,
+} from "./mail-mensaje.ts";
 
 /* ------------------------------------------------------------------ */
 /* API pública                                                         */
@@ -41,11 +48,19 @@ export type EnviarCorreoInput = {
   cuerpoTexto: string;
   cuerpoHtml?: string;
   adjuntos?: AdjuntoCorreo[];
+  /**
+   * Copias (`ccRecipients`): constancia, sin campana. Se deduplican y se excluye a los
+   * destinatarios principales. Con `MAIL_TEST_RECIPIENT` se DESCARTAN (el log registra las originales).
+   */
+  copias?: string[];
+  /** `"high"` marca el mensaje con importancia alta de Outlook. Omitido = mensaje normal, sin el campo. */
+  importancia?: Importancia;
 };
 
 export type ResultadoCorreo = {
   estado: "enviado" | "simulado";
   destinatarios: string[]; // los realmente usados (ya redirigidos)
+  copias: string[]; // las copias realmente usadas (vacío si se redirigió)
   redirigido: boolean;
 };
 
@@ -97,24 +112,6 @@ type RespuestaToken = {
 
 type RespuestaError = { error?: { code?: string; message?: string } };
 
-type AdjuntoGraph = {
-  "@odata.type": "#microsoft.graph.fileAttachment";
-  name: string;
-  contentType: string;
-  contentBytes: string;
-  /** Las dos viajan juntas: `contentId` sin `isInline` deja el adjunto visible en la lista. */
-  contentId?: string;
-  isInline?: boolean;
-};
-
-type MensajeGraph = {
-  subject: string;
-  body: { contentType: "Text" | "HTML"; content: string };
-  toRecipients: { emailAddress: { address: string } }[];
-  attachments?: AdjuntoGraph[];
-  from?: { emailAddress: { address: string; name: string } };
-};
-
 /* ------------------------------------------------------------------ */
 /* Caché de token                                                       */
 /* ------------------------------------------------------------------ */
@@ -148,35 +145,6 @@ function leerConfig(): ConfigGraph {
     remitente: remitente!,
     remitenteNombre,
   };
-}
-
-function normalizarDestinatarios(destinatarios: string[]): string[] {
-  const vistos = new Set<string>();
-  const normalizados: string[] = [];
-  for (const raw of destinatarios) {
-    const valor = raw.trim();
-    if (!valor) continue;
-    const clave = valor.toLowerCase();
-    if (vistos.has(clave)) continue;
-    vistos.add(clave);
-    normalizados.push(valor);
-  }
-  return normalizados;
-}
-
-/** Si `MAIL_TEST_RECIPIENT` está seteado, reemplaza a TODOS los destinatarios. */
-function resolverDestinatarios(destinatarios: string[]): {
-  efectivos: string[];
-  redirigido: boolean;
-} {
-  const testRecipient = Deno.env.get("MAIL_TEST_RECIPIENT")?.trim();
-  if (testRecipient) {
-    console.log(
-      `[mail-graph] Redirigiendo correo: destinatarios originales [${destinatarios.join(", ")}] → ${testRecipient} (MAIL_TEST_RECIPIENT).`,
-    );
-    return { efectivos: [testRecipient], redirigido: true };
-  }
-  return { efectivos: destinatarios, redirigido: false };
 }
 
 function construirAdjuntos(adjuntos: AdjuntoCorreo[]): AdjuntoGraph[] {
@@ -384,47 +352,55 @@ export async function enviarCorreo(input: EnviarCorreoInput): Promise<ResultadoC
   const asunto = input.asunto.trim();
   if (!asunto) throw new Error("El asunto del correo no puede estar vacío.");
 
-  const destinatariosNormalizados = normalizarDestinatarios(input.destinatarios);
-  if (destinatariosNormalizados.length === 0) {
-    throw new Error("El correo debe tener al menos un destinatario válido.");
-  }
-
   const adjuntosGraph =
     input.adjuntos && input.adjuntos.length > 0 ? construirAdjuntos(input.adjuntos) : [];
 
-  const { efectivos, redirigido } = resolverDestinatarios(destinatariosNormalizados);
+  const { efectivos, copiasEfectivas, redirigido, originales } = resolverDestinatarios(
+    input.destinatarios,
+    input.copias,
+    Deno.env.get("MAIL_TEST_RECIPIENT"),
+  );
+  if (originales.to.length === 0) {
+    throw new Error("El correo debe tener al menos un destinatario válido.");
+  }
+  if (redirigido) {
+    console.log(
+      `[mail-graph] Redirigiendo correo: destinatarios originales [${originales.to.join(", ")}], ` +
+        `copias originales [${originales.cc.join(", ") || "ninguna"}] → ${efectivos[0]} (MAIL_TEST_RECIPIENT; las copias se descartan).`,
+    );
+  }
 
   if (!correoHabilitado()) {
     console.log(
       `[mail-graph] MAIL_ENABLED no está en "true": se simula el envío. Asunto: "${asunto}". ` +
-        `Destinatarios: [${efectivos.join(", ")}].`,
+        `Destinatarios: [${efectivos.join(", ")}]. Copias: [${copiasEfectivas.join(", ") || "ninguna"}].`,
     );
-    return { estado: "simulado", destinatarios: efectivos, redirigido };
+    return { estado: "simulado", destinatarios: efectivos, copias: copiasEfectivas, redirigido };
   }
 
   const config = leerConfig();
 
-  const mensaje: MensajeGraph = {
-    subject: asunto,
-    body: input.cuerpoHtml?.trim()
-      ? { contentType: "HTML", content: input.cuerpoHtml }
-      : { contentType: "Text", content: input.cuerpoTexto },
-    toRecipients: efectivos.map((direccion) => ({ emailAddress: { address: direccion } })),
-    ...(adjuntosGraph.length > 0 ? { attachments: adjuntosGraph } : {}),
-    // Exchange suele sobreescribir el display name; siempre con la dirección del propio buzón autorizado.
-    ...(config.remitenteNombre
-      ? { from: { emailAddress: { address: config.remitente, name: config.remitenteNombre } } }
-      : {}),
-  };
+  const mensaje: MensajeGraph = construirMensajeGraph({
+    asunto,
+    cuerpoTexto: input.cuerpoTexto,
+    cuerpoHtml: input.cuerpoHtml,
+    efectivos,
+    copiasEfectivas,
+    importancia: input.importancia,
+    adjuntos: adjuntosGraph,
+    remitente: config.remitente,
+    remitenteNombre: config.remitenteNombre,
+  });
 
   await enviarAGraph(config, mensaje);
 
   console.log(
     `[mail-graph] Correo enviado. Asunto: "${asunto}". Destinatarios: [${efectivos.join(", ")}]. ` +
+      `Copias: [${copiasEfectivas.join(", ") || "ninguna"}]. ` +
       `Adjuntos: [${(input.adjuntos ?? []).map((a) => a.nombre).join(", ") || "ninguno"}].`,
   );
 
-  return { estado: "enviado", destinatarios: efectivos, redirigido };
+  return { estado: "enviado", destinatarios: efectivos, copias: copiasEfectivas, redirigido };
 }
 
 export const mailGraphService = { enviarCorreo };

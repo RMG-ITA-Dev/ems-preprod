@@ -3,6 +3,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryCache, QueryClient, QueryClientProvider, MutationCache } from "@tanstack/react-query";
 import { createBrowserRouter, RouterProvider, Outlet } from "react-router-dom";
+import { useNotificationRefreshKey } from "@/hooks/useNotificationRefresh";
 import { AuthProvider } from "@/hooks/useAuth";
 import { ProtectedRoute } from "@/components/ProtectedRoute";
 import { PermissionRoute } from "@/components/authz/PermissionRoute";
@@ -103,10 +104,12 @@ const PageLoader = () => {
 
 // Root layout rendered inside the data router
 function RootLayout() {
+  // O6 (notif): un clic de aviso hacia la pantalla actual invalida la cache y remonta el Outlet.
+  const refreshKey = useNotificationRefreshKey();
   return (
     <>
       <Suspense fallback={<PageLoader />}>
-        <Outlet />
+        <Outlet key={refreshKey} />
       </Suspense>
     </>
   );

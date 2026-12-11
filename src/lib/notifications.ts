@@ -158,7 +158,8 @@ export type PendingSectionKey =
   | "fund_request"
   | "payment_plan"
   | "training"
-  | "coverage";
+  | "coverage"
+  | "risk";
 
 export interface AlarmSpec {
   typeKey: string;
@@ -188,6 +189,10 @@ export const PENDING_ALARMS: readonly AlarmSpec[] = [
   { typeKey: "timesheet.overdue", section: "time_control", route: "/timesheet", permission: "timesheet.read" },
   { typeKey: "timesheet.reverted", section: "time_control", route: "/timesheet", permission: "timesheet.read" },
   { typeKey: "timesheet.pending_approval", section: "time_control", route: "/timesheet", permission: "timesheet.read" },
+  // D-08 (notif): horas que le toca aprobar al aprobador efectivo, contadas POR OT. Reemplaza al
+  // aviso por boleta/persona: el backend manda `items = [{ engagement_code, wo_id?, count, urgent }]`.
+  // `urgent` = enviada antes del miercoles de la semana pasada y aun pendiente (D-23).
+  { typeKey: "approval.lines_to_approve", section: "time_control", route: "/timesheet/approvals?tab=pending", permission: "timesheet_approval.read" },
   { typeKey: "engagement.rejected_by_partner", section: "engagement_status", route: "/engagements", permission: "engagement.read" },
   { typeKey: "engagement.pending_partner_approval", section: "engagement_status", route: "/engagements", permission: "engagement.read" },
   // FASE 3.a — Fondos. Alcance `department`: son la cola de trabajo del area de
@@ -196,6 +201,9 @@ export const PENDING_ALARMS: readonly AlarmSpec[] = [
   // aprobado_gerente -> to_disburse, listas para liquidar -> ready_to_settle, en_liquidacion
   // (pago/cobro pendiente) -> in_settlement (mapeo de FundRequestDisbursements.tsx).
   { typeKey: "fund.disbursement.pending", section: "fund_request", route: "/fund-requests/disbursements?tab=to_disburse", permission: "fund_disbursement.read" },
+  // D-08/D-51: gastos que el gerente registrado tiene por aprobar, por OT. La cola donde se
+  // aprueban es la pantalla de Aprobaciones de fondos.
+  { typeKey: "fund.expense.approval_pending", section: "fund_request", route: "/fund-requests/approvals?tab=expenses", permission: "fund_approval.read" },
   { typeKey: "fund.expense.review_pending", section: "fund_request", route: "/fund-requests/disbursements?tab=expenses_review", permission: "fund_disbursement.read" },
   { typeKey: "fund.settlement.pending", section: "fund_request", route: "/fund-requests/disbursements?tab=ready_to_settle", permission: "fund_disbursement.read" },
   { typeKey: "fund.request.closure_pending", section: "fund_request", route: "/fund-requests/disbursements?tab=in_settlement", permission: "fund_disbursement.read" },
@@ -234,7 +242,15 @@ export const PENDING_ALARMS: readonly AlarmSpec[] = [
   // resuelve como "el modulo esta habilitado Y el usuario puede ver encargos". Con
   // VITE_SCHEDULER_ENABLED apagado la ruta /scheduler no existe en App.tsx, asi que la fila
   // se pinta sin enlace en vez de mandar a un 404.
-  { typeKey: "scheduler.coverage_gap", section: "coverage", route: "/scheduler", permission: "scheduler.view" },
+  //
+  // O5 + §19 A6/A7 (notif): el contador cuenta OT con posiciones sin cubrir y trae `items` para los tres alcances
+  // (el panel pinta hasta 5 chips y un "+N mas"). Cada chip enlaza a `/engagements/<id>#asignaciones` (la ficha baja a
+  // esa seccion); la cabecera de la fila va al listado `/engagements`. Por eso el permiso es `engagement.read` y ya
+  // no el sintetico `scheduler.view`.
+  { typeKey: "scheduler.coverage_gap", section: "coverage", route: "/engagements", permission: "engagement.read" },
+  // D-66 (notif): OT que Riesgos tiene por revisar (supervisor: paso 1; socio de Riesgos: paso 2).
+  // Lleva a la bandeja de Riesgos, no a la OT: el permiso es el de la propia ruta /risks.
+  { typeKey: "wo.risk.review_pending", section: "risk", route: "/risks", permission: "work_order.risk.read" },
 ];
 
 /**
@@ -324,9 +340,11 @@ export function buildPendingSections(
     // 1110-220: "Estado de encargos generados" con UN solo encargo lleva directo a ese encargo; con varios, al listado
     // que corresponde a quien mira (Encargos o Encargos Administrativos).
     let route = spec.route;
-    if (spec.section === "engagement_status") {
+    if (spec.section === "engagement_status" || spec.section === "coverage") {
       const single = items.length === 1 ? (items[0] as { engagement_id?: unknown }).engagement_id : null;
-      route = typeof single === "string" && single ? `/engagements/${single}` : engagementListRoute;
+      // Cobertura: la ficha abre en la seccion de asignaciones, que es donde se cubre la posicion.
+      const hash = spec.section === "coverage" ? COVERAGE_ASSIGNMENTS_HASH : "";
+      route = typeof single === "string" && single ? `/engagements/${single}${hash}` : engagementListRoute;
     }
     const alarm: PendingAlarm = {
       ...spec,
@@ -369,6 +387,68 @@ export function pendingApprovalCots(alarm: PendingAlarm): string[] {
   return [...seen];
 }
 
+/**
+ * Ancla de la seccion de asignaciones dentro de la ficha del encargo (`EngagementForm`). Los avisos de
+ * cobertura la usan para abrir la ficha ya posicionada donde se cubren las posiciones.
+ */
+export const COVERAGE_ASSIGNMENTS_HASH = "#asignaciones";
+
+/** Cuantos chips de OT pinta "Posiciones por cubrir": el admin puede tener decenas; el resto va como "+N". */
+export const COVERAGE_CHIP_LIMIT = 5;
+
+/** Una fila de un contador por OT (D-08): el código del encargo, cuántos pendientes y si urge. */
+export interface AlarmOtItem {
+  code: string;
+  woId: string | null;
+  /** Solo los contadores que traen `engagement_id` en el item (cobertura, lineas por aprobar). */
+  engagementId: string | null;
+  count: number;
+  urgent: boolean;
+}
+
+/**
+ * Destino del chip de una OT en "Posiciones por cubrir": la seccion de asignaciones de ese encargo.
+ * `null` si el item no trae encargo (el chip queda como texto dentro de la fila).
+ */
+export function coverageChipRoute(item: AlarmOtItem): string | null {
+  return item.engagementId ? `/engagements/${item.engagementId}${COVERAGE_ASSIGNMENTS_HASH}` : null;
+}
+
+/**
+ * Los contadores por OT de `approval.lines_to_approve`, `fund.expense.approval_pending` y
+ * `wo.risk.review_pending`: `items = [{ engagement_code, wo_id?, count, urgent }]`. Tolera
+ * `items` ausente o mal formado (RPC a medias) devolviendo `[]`; las filas sin código o con
+ * `count` no positivo se omiten, y las urgentes van primero (D-07: urgencia por antigüedad).
+ */
+export function alarmOtItems(alarm: PendingAlarm): AlarmOtItem[] {
+  const out: AlarmOtItem[] = [];
+  for (const item of alarm.items) {
+    const row = item as {
+      engagement_code?: unknown;
+      engagement_id?: unknown;
+      wo_id?: unknown;
+      count?: unknown;
+      urgent?: unknown;
+    };
+    const count = typeof row.count === "number" ? row.count : 0;
+    if (typeof row.engagement_code !== "string" || !row.engagement_code || count <= 0) continue;
+    out.push({
+      code: row.engagement_code,
+      woId: typeof row.wo_id === "string" && row.wo_id ? row.wo_id : null,
+      engagementId: typeof row.engagement_id === "string" && row.engagement_id ? row.engagement_id : null,
+      count,
+      urgent: row.urgent === true,
+    });
+  }
+  // Orden estable: las urgentes primero, el resto conserva el orden del backend.
+  return [...out.filter((i) => i.urgent), ...out.filter((i) => !i.urgent)];
+}
+
+/** ¿Alguna fila del contador es urgente? (marca de la fila completa). */
+export function alarmHasUrgent(alarm: PendingAlarm): boolean {
+  return alarmOtItems(alarm).some((i) => i.urgent);
+}
+
 /** Encargos que la alarma reporta, para linkear cada uno a su detalle (mejora A/C). */
 export function alarmEngagements(
   alarm: PendingAlarm,
@@ -387,6 +467,19 @@ export function alarmEngagements(
     }
   }
   return out;
+}
+
+/**
+ * Chips de encargo que de verdad hay que pintar (O4, notif): los de `alarmEngagements` MENOS
+ * los encargos cuyo codigo ya sale como ficha `codigo · N` en `alarmOtItems`. Un item que trae
+ * `engagement_id` y tambien `count` (p. ej. `approval.lines_to_approve`) se pintaba dos veces:
+ * `2027.111.027 · 2` y `2027.111.027`.
+ */
+export function alarmEngagementChips(
+  alarm: PendingAlarm,
+): Array<{ id: string; code: string }> {
+  const counted = new Set(alarmOtItems(alarm).map((i) => i.code));
+  return alarmEngagements(alarm).filter((e) => !counted.has(e.code));
 }
 
 /* ------------------------------------------------------------------------- *
@@ -431,6 +524,76 @@ export function visibleLegacyAlerts<T extends LegacyAlertLike>(
   return alerts.filter(
     (a) => !SUPERSEDED_LEGACY_ALERTS.includes(a.alert_type ?? ""),
   );
+}
+
+/**
+ * ¿La alerta legacy "WO pendiente de aprobacion" repite un aviso nuevo que el Socio ya tiene en pantalla?
+ *
+ * "OT enviada a tu aprobacion" (`wo.submitted_partner`, con el codigo del encargo) y la alerta legacy llevan a la misma
+ * OT: eran dos filas para un mismo hecho. Mientras el aviso nuevo siga en la campana se oculta la legacy; si el Socio
+ * descarta el aviso y la OT sigue pendiente, la legacy vuelve a aparecer (es el recordatorio persistente). El cruce es por
+ * `entity_id`, que en ambas es el `wo_id`.
+ */
+export function isLegacyWoPendingDuplicated(
+  alert: { alert_type?: unknown; entity_id?: unknown },
+  events: Array<Pick<NotificationEvent, "type_key" | "entity_id">>,
+): boolean {
+  if (alert.alert_type !== "work_order_pending_approval") return false;
+  const id = typeof alert.entity_id === "string" ? alert.entity_id : "";
+  if (!id) return false;
+  return events.some((e) => e.type_key === "wo.submitted_partner" && e.entity_id === id);
+}
+
+/**
+ * Parametros con los que se interpola el texto de un evento en la campana.
+ *
+ * El payload viaja tal como lo escribio el servidor (fechas ISO, cargo en espanol, que es el idioma del correo), asi
+ * que aqui se adapta a quien lo mira: toda `*_date` ISO pasa a DD/MM/YYYY (reordenando el texto, sin construir un
+ * `Date` que desplace el dia por la zona horaria) y, si el payload trae `role_code`, el cargo se traduce con
+ * `notifications.roles.<code>`; sin codigo se conserva `role_label`.
+ */
+export function notificationLabelParams(
+  payload: Record<string, unknown> | null | undefined,
+  t: (key: string) => string,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...(payload ?? {}) };
+  for (const [key, value] of Object.entries(out)) {
+    if (!key.endsWith("_date") || typeof value !== "string") continue;
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
+    if (m) out[key] = `${m[3]}/${m[2]}/${m[1]}`;
+  }
+  const code = out.role_code;
+  if (typeof code === "string" && code) {
+    const key = `notifications.roles.${code}`;
+    const label = t(key);
+    if (label && label !== key) out.role_label = label;
+  }
+  return out;
+}
+
+/**
+ * Clave i18n del texto de un evento. Casi siempre es `label_key`; la nota de un plan de pagos entero (sin cuota) usa
+ * `<label_key>_plan` porque no tiene numero de cuota que interpolar ("Nota nueva en la cuota {{installment_number}}"
+ * salia con la llave sin resolver).
+ */
+export function notificationLabelKey(
+  event: Pick<NotificationEvent, "type_key" | "label_key" | "payload">,
+): string {
+  if (event.type_key === "wo.installment.note_added") {
+    const n = event.payload?.installment_number;
+    if (n === undefined || n === null || n === "") return `${event.label_key}_plan`;
+  }
+  // D-56b: los gastos enviados a aprobación salen agrupados por solicitud y llevan `n`. Las filas anteriores (un gasto,
+  // con monto y sin `n`) conservan su texto.
+  if (event.type_key === "fund.expense.submitted_for_approval"
+      && event.payload?.n !== undefined && event.payload?.n !== null) {
+    return `${event.label_key}_batch`;
+  }
+  // M7b: el aviso de cuota próxima también sale si ya estaba confirmada; ese texto no pide confirmar de nuevo.
+  if (event.type_key === "wo.installment.confirmation_pending" && event.payload?.context === "confirmed") {
+    return `${event.label_key}_confirmed`;
+  }
+  return event.label_key;
 }
 
 /**
@@ -570,6 +733,8 @@ const TYPE_ROUTE_PERMISSION: Record<string, string> = {
   "approval.reversal_executed": "timesheet_approval.read",
   // Calendario de gastos (Fase 3.9): el recordatorio de revisión va a la bandeja de Contabilidad.
   "fund.expense.review_reminder": "fund_disbursement.read",
+  // D-56: el aviso agrupado a Contabilidad lleva a la misma bandeja de revision.
+  "fund.expense.batch_sent_to_review": "fund_disbursement.read",
 };
 
 /**
@@ -585,6 +750,20 @@ const RISK_NOTIFICATION_TYPES = new Set([
   "wo.emergency.step1_done",
   "wo.emergency.deadline_passed",
 ]);
+
+/**
+ * `engagement.owners.changed` trae `payload.changes = [{role, direction}]`. `true` si la persona tiene cambios y TODOS
+ * son de cargos de especialista (ITA/TAX); el admin trae `changes = []` y da `false`. Espejo de
+ * `soloCargosDeEspecialista` (supabase/functions/_shared/plantillas/rutas.ts).
+ */
+export function isSpecialistOnlyOwnersChange(payload: Record<string, unknown> | null | undefined): boolean {
+  const changes = payload?.changes;
+  if (!Array.isArray(changes) || changes.length === 0) return false;
+  return changes.every(
+    (c) => typeof c === "object" && c !== null
+      && ["specialist_it", "specialist_tax"].includes(String((c as { role?: unknown }).role)),
+  );
+}
 
 /**
  * A donde lleva un evento al hacer click, o `null` si todavia no hay destino para su modulo
@@ -641,6 +820,19 @@ export function notificationRoute(
 
   switch (event.module_key) {
     case "fund_request": {
+      // D-56: los avisos agrupados (n/m gastos) se emiten sobre la SOLICITUD
+      // (el id va en el payload o, si falta, en entity_id) y no sobre un gasto. El de
+      // Contabilidad (batch_sent_to_review) lleva a la bandeja de revision; el del solicitante, a
+      // los gastos de su solicitud.
+      if (event.type_key === "fund.expense.batch_sent_to_review") {
+        return "/fund-requests/disbursements?tab=expenses_review";
+      }
+      if (event.type_key === "fund.expense.batch_approved") {
+        const requestId = event.payload?.fund_request_id ?? event.entity_id;
+        return typeof requestId === "string" && requestId
+          ? `/fund-requests/${requestId}/expenses`
+          : null;
+      }
       // Los eventos de GASTO llevan fre_id en entity_id, que no es parametro de ninguna
       // ruta: el destino es la pantalla de gastos de su solicitud, cuyo id viaja en el
       // payload. Los de SOLICITUD si llevan el fund_request_id directo.
@@ -664,7 +856,9 @@ export function notificationRoute(
       return event.entity_id ? `/fund-requests/${event.entity_id}` : null;
     }
     case "work_order": {
-      // Todos los eventos del modulo llevan wo_id en entity_id, incluidos los de cuota: la
+      // Los de cuota (confirmed / not_confirmed / billed) y los de OT llevan wo_id en entity_id;
+      // el aviso de cuota no confirmada trae ademas la fecha nueva en el payload, pero el destino
+      // es el mismo: la OT. Todos los eventos del modulo llevan wo_id en entity_id, incluidos los de cuota: la
       // cuota no tiene pantalla propia, se edita en la pestania "Plan de pagos" de su OT.
       // Las pestanias no viajan por URL (WorkOrderForm las abre por estado), asi que el
       // destino es la OT y punto.
@@ -695,6 +889,18 @@ export function notificationRoute(
       // `engagement.read`; lo que les falta es la FILA. La fila de la campana queda como texto,
       // con su chip de codigo y su boton de descartar.
       if (event.type_key === "engagement.specialist_assigned") return null;
+
+      // R14 (notif, 10/12/2026): D-62 suprime `specialist_assigned` para quien ENTRA en el mismo guardado, asi que
+      // `engagement.owners.changed` es su unico aviso y con el enlace generico de abajo caeria en el mismo
+      // `engagement.unavailable`. Si TODOS sus cambios son de cargos de especialista se pinta como texto; si ademas
+      // cambia otro cargo se conserva el enlace. Misma salvedad del creador que arriba.
+      if (event.type_key === "engagement.owners.changed" && isSpecialistOnlyOwnersChange(event.payload)) return null;
+
+      // R17 (notif, 10/12/2026): el aviso de SOLO salida (`context: "out"`) tampoco enlaza. Quien deja el cargo de gerente
+      // sale de su bucket `own_management` en `list_portfolio_engagements()` y, salvo que lo haya creado o su rol lo cubra por
+      // otra via, `/engagements/<id>` le muestra `engagement.unavailable`. El correo ya lo omite (la plantilla
+      // `engagement.owners.changed:out` no tiene boton): la campana se alinea. Un cambio mixto (entra a otro cargo) conserva el enlace.
+      if (event.type_key === "engagement.owners.changed" && event.payload?.context === "out") return null;
 
       // El resto lleva engagement_id en entity_id, incluidos los team_assigned/team_unassigned
       // de staffing: la asignacion no tiene pantalla propia, se edita en el equipo del encargo.
