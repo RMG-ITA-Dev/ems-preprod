@@ -315,6 +315,120 @@ describe("renderizarResumenDiario — fechas y moneda", () => {
     expect(cuerpoTexto).toContain("Próxima: 12-07, cuota 1, USD 3.000");
   });
 
+  it("las cuotas vencidas salen de MÁS a MENOS días de atraso; luego las próximas por fecha (Cobranzas, 11/12)", () => {
+    const { cuerpoTexto } = resumen({
+      blocks: {
+        installments: {
+          urgent: true,
+          // En desorden a propósito (como las manda la base: por COT): la plantilla las ordena.
+          items: [
+            { bucket: "upcoming", engagement_code: "05", installment_number: 2, amount: 600, currency: "USD", invoice_date: "2026-12-17" },
+            { bucket: "overdue", engagement_code: "01", installment_number: 1, amount: 100, currency: "BOB", invoice_date: "2026-12-08", days_late: 6 },
+            { bucket: "overdue", engagement_code: "02", installment_number: 1, amount: 200, currency: "BOB", invoice_date: "2026-06-22", days_late: 175 },
+            { bucket: "upcoming", engagement_code: "04", installment_number: 1, amount: 500, currency: "USD", invoice_date: "2026-12-15" },
+            { bucket: "overdue", engagement_code: "03", installment_number: 2, amount: 300, currency: "BOB", invoice_date: "2026-11-15", days_late: 29 },
+            { bucket: "overdue", engagement_code: "03", installment_number: 1, amount: 301, currency: "BOB", invoice_date: "2026-11-15", days_late: 29 },
+          ],
+        },
+      },
+    });
+    const orden = ["02, cuota 1", "03, cuota 1", "03, cuota 2", "01, cuota 1", "04, cuota 1", "05, cuota 2"].map((c) =>
+      cuerpoTexto.indexOf(c),
+    );
+    expect(orden.every((i) => i >= 0)).toBe(true);
+    // 175 d, luego 29 d (desempate por COT y cuota), luego 6 d; después las próximas: 15/12 antes que 17/12.
+    expect(orden).toEqual([...orden].sort((a, b) => a - b));
+  });
+
+  it("una sección de más de 15 renglones se corta en 15 y resume el resto con \"y N más\" (Cobranzas, 11/12)", () => {
+    const cuotas = Array.from({ length: 20 }, (_, i) => ({
+      bucket: "overdue",
+      engagement_code: `OT-${String(i + 1).padStart(2, "0")}`,
+      installment_number: 1,
+      amount: 100,
+      currency: "BOB",
+      invoice_date: "2026-11-01",
+      days_late: 100 - i, // OT-01 la más atrasada (100 días) … OT-20 la menos (81)
+    }));
+    const { cuerpoTexto } = resumen({ blocks: { installments: { urgent: true, items: cuotas } } });
+    expect(cuerpoTexto).toContain("OT-01, cuota 1");
+    expect(cuerpoTexto).toContain("OT-15, cuota 1");
+    expect(cuerpoTexto).not.toContain("OT-16, cuota 1");
+    expect(cuerpoTexto).not.toContain("OT-20, cuota 1");
+    expect(cuerpoTexto).toContain("… y 5 más, 5 urgentes. El detalle completo está en EMS.");
+  });
+
+  it("hasta 15 renglones salen completos y sin el renglón de resumen", () => {
+    const cuotas = Array.from({ length: 15 }, (_, i) => ({
+      bucket: "overdue",
+      engagement_code: `OT-${String(i + 1).padStart(2, "0")}`,
+      installment_number: 1,
+      amount: 100,
+      currency: "BOB",
+      days_late: 50 - i,
+    }));
+    const { cuerpoTexto } = resumen({ blocks: { installments: { urgent: true, items: cuotas } } });
+    expect(cuerpoTexto).toContain("OT-15, cuota 1");
+    expect(cuerpoTexto).not.toContain("más.");
+    expect(cuerpoTexto).not.toContain("El detalle completo está en EMS");
+  });
+
+  it("el tope vale para cualquier sección (p. ej. horas por aprobar) y recorta primero lo menos urgente", () => {
+    const horas = Array.from({ length: 18 }, (_, i) => ({
+      engagement_code: `H-${String(i + 1).padStart(2, "0")}`,
+      boletas: 1,
+      urgent: i >= 16, // las 2 últimas son urgentes: deben quedar visibles aunque vengan al final
+      people: [],
+    }));
+    const { cuerpoTexto } = resumen({ blocks: { hours_to_approve: { urgent: true, items: horas } } });
+    expect(cuerpoTexto).toContain("H-17");
+    expect(cuerpoTexto).toContain("H-18");
+    expect(cuerpoTexto).toContain("… y 3 más.");
+    expect(cuerpoTexto).not.toContain("H-15");
+  });
+
+  it("un renglón con muchas boletas muestra 10 líneas de detalle y resume el resto, urgentes primero", () => {
+    const gente = Array.from({ length: 25 }, (_, i) => ({
+      name: `Persona ${String(i + 1).padStart(2, "0")}`,
+      week_number: 40,
+      lines: 1,
+      urgent: i === 24, // la última es urgente: debe verse aunque venga al final
+    }));
+    const { cuerpoTexto } = resumen({
+      blocks: { hours_to_approve: { urgent: false, items: [{ engagement_code: "H-01", count: 25, urgent: false, people: gente }] } },
+    });
+    expect(cuerpoTexto).toContain("Persona 25");
+    expect(cuerpoTexto).toContain("Persona 09");
+    expect(cuerpoTexto).not.toContain("Persona 12");
+    expect(cuerpoTexto).toContain("… y 15 más");
+  });
+
+  it("las boletas de una misma persona se agrupan en UNA línea; con una sola boleta sale como siempre", () => {
+    const { cuerpoTexto } = resumen({
+      blocks: {
+        hours_to_approve: {
+          urgent: true,
+          items: [
+            {
+              engagement_code: "H-01",
+              count: 4,
+              urgent: true,
+              people: [
+                { name: "Ana", week_number: 9, week_start: "2026-11-23", sent_date: "2026-12-04", lines: 1, urgent: false },
+                { name: "Ana", week_number: 8, week_start: "2026-11-16", sent_date: "2026-11-30", lines: 2, urgent: true },
+                { name: "Ana", week_number: 10, week_start: "2026-11-30", sent_date: "2026-12-07", lines: 1, urgent: false },
+                { name: "Beto", week_number: 9, week_start: "2026-11-23", sent_date: "2026-12-02", lines: 1, urgent: false },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    expect(cuerpoTexto).toContain("Ana: 3 boletas (semanas 8, 9 y 10), la más antigua enviada el 30/11/2026, 4 líneas, URGENTE");
+    expect(cuerpoTexto).toContain("Beto: semana 9 del 23/11/2026, enviada el 02/12/2026, 1 línea");
+    expect(cuerpoTexto.match(/- Ana:/g)?.length).toBe(1);
+  });
+
   it("la penalidad de una devolución sale con moneda y la multa en cero no", () => {
     const con = resumen({
       blocks: {

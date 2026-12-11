@@ -134,6 +134,63 @@ function codigoDeEncargo(item: Obj): string {
 
 // ── Bloques ────────────────────────────────────────────────────────────────────────────────────
 
+/** "8, 9 y 10": lista en español, sin repetidos y en orden numérico. */
+function unirConY(valores: string[]): string {
+  const unicos = [...new Set(valores)].sort((a, b) => Number(a) - Number(b) || a.localeCompare(b));
+  return unicos.length <= 1 ? unicos.join("") : `${unicos.slice(0, -1).join(", ")} y ${unicos[unicos.length - 1]}`;
+}
+
+/**
+ * Una línea de detalle por PERSONA. Con una sola boleta sale como siempre (semana, envío, líneas); con varias se agrupan ("3 boletas
+ * (semanas 8, 9 y 10), la más antigua enviada el …") para que un gerente con muchas boletas no reciba una línea por cada una.
+ */
+function detalleDeBoletas(personas: Obj[]): string[] {
+  const grupos = new Map<string, Obj[]>();
+  for (const p of personas) {
+    const nombre = texto(p.name) || "Colaborador";
+    grupos.set(nombre, [...(grupos.get(nombre) ?? []), p]);
+  }
+  return [...grupos].map(([nombre, boletas]) => {
+    const urgente = boletas.some((p) => p.urgent === true);
+    if (boletas.length === 1) {
+      const p = boletas[0];
+      return unir(
+        [
+          nombre,
+          unir(
+            [
+              unir([texto(p.week_number) && `semana ${texto(p.week_number)}`, fecha(p.week_start) && `del ${fecha(p.week_start)}`], " "),
+              fecha(p.sent_date) && `enviada el ${fecha(p.sent_date)}`,
+              entero(p.lines) !== null && cantidad(entero(p.lines) ?? 0, "línea", "líneas"),
+              p.urgent === true && "URGENTE",
+            ],
+            ", ",
+          ),
+        ],
+        ": ",
+      );
+    }
+    const semanas = boletas.map((p) => texto(p.week_number)).filter((w) => w !== "");
+    const enviadas = boletas.map((p) => texto(p.sent_date)).filter((d) => d !== "").sort();
+    const lineas = boletas.reduce((total, p) => total + (entero(p.lines) ?? 0), 0);
+    return unir(
+      [
+        nombre,
+        unir(
+          [
+            cantidad(boletas.length, "boleta", "boletas") + (semanas.length > 0 ? ` (semanas ${unirConY(semanas)})` : ""),
+            enviadas.length > 0 && `la más antigua enviada el ${fecha(enviadas[0])}`,
+            lineas > 0 && cantidad(lineas, "línea", "líneas"),
+            urgente && "URGENTE",
+          ],
+          ", ",
+        ),
+      ],
+      ": ",
+    );
+  });
+}
+
 function seccionHoras(bloque: Obj): ItemSeccion[] {
   return lista(bloque.items).map((item) => {
     const personas = lista(item.people);
@@ -141,29 +198,7 @@ function seccionHoras(bloque: Obj): ItemSeccion[] {
     return {
       texto: `${codigoDeEncargo(item)}: ${cantidad(n, "boleta", "boletas")} por aprobar`,
       urgente: item.urgent === true,
-      detalle: personas.map((p) =>
-        unir(
-          [
-            texto(p.name) || "Colaborador",
-            unir(
-              [
-                unir(
-                  [
-                    texto(p.week_number) && `semana ${texto(p.week_number)}`,
-                    fecha(p.week_start) && `del ${fecha(p.week_start)}`,
-                  ],
-                  " ",
-                ),
-                fecha(p.sent_date) && `enviada el ${fecha(p.sent_date)}`,
-                entero(p.lines) !== null && cantidad(entero(p.lines) ?? 0, "línea", "líneas"),
-                p.urgent === true && "URGENTE",
-              ],
-              ", ",
-            ),
-          ],
-          ": ",
-        )
-      ),
+      detalle: detalleDeBoletas(personas),
     };
   });
 }
@@ -366,9 +401,39 @@ const ETIQUETA_CUOTA: Record<string, string> = {
   confirmed: "Confirmada por el cliente, sin facturar",
 };
 
+const PESO_BUCKET_CUOTA: Record<string, number> = { overdue: 1, upcoming: 2, confirmed: 3 };
+
+/**
+ * Orden del bloque de cuotas (pedido de Cobranzas, 11/12/2026): primero las vencidas y, dentro de ellas, de MÁS a MENOS días de
+ * atraso; después las próximas y las confirmadas por fecha de facturación (la más cercana primero). Desempate: COT y número de cuota.
+ * El payload no se toca: el orden lo decide la plantilla, igual que el de los bloques.
+ */
+function ordenarCuotas(items: Obj[]): Obj[] {
+  const numero = (valor: unknown): number => Number(texto(valor)) || 0;
+  return [...items].sort((a, b) => {
+    const ba = texto(a.bucket);
+    const bb = texto(b.bucket);
+    const pesoA = PESO_BUCKET_CUOTA[ba] ?? 9;
+    const pesoB = PESO_BUCKET_CUOTA[bb] ?? 9;
+    if (pesoA !== pesoB) return pesoA - pesoB;
+    if (ba === "overdue") {
+      const dif = (entero(b.days_late) ?? 0) - (entero(a.days_late) ?? 0);
+      if (dif !== 0) return dif;
+    } else {
+      const fa = texto(a.invoice_date);
+      const fb = texto(b.invoice_date);
+      if (fa !== fb) return fa < fb ? -1 : 1;
+    }
+    const codigoA = codigoDeEncargo(a);
+    const codigoB = codigoDeEncargo(b);
+    if (codigoA !== codigoB) return codigoA < codigoB ? -1 : 1;
+    return numero(a.installment_number) - numero(b.installment_number);
+  });
+}
+
 /** Cuotas (D-39): cada una en su bloque más grave; las vencidas son urgentes. */
 function seccionCuotas(bloque: Obj): ItemSeccion[] {
-  return lista(bloque.items).map((item) => {
+  return ordenarCuotas(lista(bloque.items)).map((item) => {
     const bucket = texto(item.bucket);
     const atraso = entero(item.days_late);
     return {
@@ -462,6 +527,40 @@ function seccionOtAprobadas(bloque: Obj): ItemSeccion[] {
   });
 }
 
+/** Tope de renglones por sección (Cobranzas, 11/12/2026): una lista más larga se corta y se resume con "y N más". */
+const MAX_RENGLONES_POR_SECCION = 15;
+/** Tope de líneas de detalle dentro de un renglón (p. ej. las boletas de una OT); mismo criterio. */
+const MAX_DETALLE_POR_RENGLON = 10;
+
+/**
+ * Acota una sección larga a sus MAX_RENGLONES más graves y agrega un renglón final con lo que quedó fuera. Los urgentes van primero
+ * (partición estable: respeta el orden que ya traía cada sección), así que lo que se recorta es siempre lo menos urgente.
+ * Una sección de hasta MAX_RENGLONES renglones sale igual que antes.
+ */
+function acotarDetalle(item: ItemSeccion): ItemSeccion {
+  const detalle = item.detalle;
+  if (!detalle || detalle.length <= MAX_DETALLE_POR_RENGLON) return item;
+  // Las líneas urgentes terminan en "URGENTE" (ver seccionHoras): se muestran primero.
+  const ordenado = [...detalle.filter((d) => d.endsWith("URGENTE")), ...detalle.filter((d) => !d.endsWith("URGENTE"))];
+  return {
+    ...item,
+    detalle: [...ordenado.slice(0, MAX_DETALLE_POR_RENGLON), `… y ${ordenado.length - MAX_DETALLE_POR_RENGLON} más`],
+  };
+}
+
+function acotarRenglones(items: ItemSeccion[]): ItemSeccion[] {
+  if (items.length <= MAX_RENGLONES_POR_SECCION) return items.map(acotarDetalle);
+  const ordenados = [...items.filter((i) => i.urgente === true), ...items.filter((i) => i.urgente !== true)];
+  const visibles = ordenados.slice(0, MAX_RENGLONES_POR_SECCION).map(acotarDetalle);
+  const ocultos = ordenados.slice(MAX_RENGLONES_POR_SECCION);
+  const urgentesOcultos = ocultos.filter((i) => i.urgente === true).length;
+  const resto = unir(
+    [`… y ${ocultos.length} más`, urgentesOcultos > 0 && cantidad(urgentesOcultos, "urgente", "urgentes")],
+    ", ",
+  );
+  return [...visibles, { texto: `${resto}. El detalle completo está en EMS.` }];
+}
+
 const BLOQUES: Record<string, { titulo: string; items: (bloque: Obj, hoy: string) => ItemSeccion[] }> = {
   hours_to_approve: { titulo: "Horas que le toca aprobar", items: seccionHoras },
   own_hours: { titulo: "Sus horas pendientes", items: seccionHorasPropias },
@@ -502,8 +601,9 @@ export function renderizarResumenDiario(datos: DatosResumen): CorreoRenderizado 
     if (!definicion) continue;
     const bloque = obj(bloques[clave]);
     try {
-      const items = definicion.items(bloque, hoy);
-      if (items.length === 0) continue;
+      const todos = definicion.items(bloque, hoy);
+      if (todos.length === 0) continue;
+      const items = acotarRenglones(todos);
       secciones.push({
         titulo: definicion.titulo,
         urgente: bloque.urgent === true,
