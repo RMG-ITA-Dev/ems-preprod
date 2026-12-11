@@ -42,7 +42,7 @@ type Obj = Record<string, unknown>;
  * por aprobar, cuotas vencidas, plazos de fondos del último día y encargos que finalizan mañana.
  * Un bloque entra en este grupo solo si el payload lo marca `urgent: true`.
  */
-const ORDEN_URGENTES = ["hours_to_approve", "installments", "fund_deadlines", "ending_soon"];
+const ORDEN_URGENTES = ["hours_to_approve", "installments_overdue", "fund_deadlines", "ending_soon"];
 
 /** El orden fijo del resto (§3.7). La felicitación no está: no es una sección, es el cierre. */
 const ORDEN_BLOQUES = [
@@ -53,7 +53,8 @@ const ORDEN_BLOQUES = [
   "expenses_to_approve",
   "expenses_approved_by_manager",
   "fund_queues",
-  "installments",
+  "installments_overdue",
+  "installments_upcoming",
   "assignments",
   "ending_soon",
   "approved_wo",
@@ -567,7 +568,7 @@ const MAX_DETALLE_POR_RENGLON = 5;
 /** Horas por aprobar: solo las OT más urgentes llevan detalle por persona; el resto sale como UNA línea de resumen. */
 const MAX_OT_CON_DETALLE = 3;
 /** Tope por sección cuando no es el general (Cobranzas pidió 10 para las cuotas). */
-const MAX_RENGLONES_POR_BLOQUE: Record<string, number> = { installments: 10 };
+const MAX_RENGLONES_POR_BLOQUE: Record<string, number> = { installments_overdue: 10, installments_upcoming: 10 };
 
 /**
  * Acota una sección larga a sus MAX_RENGLONES más graves y agrega un renglón final con lo que quedó fuera. Los urgentes van primero
@@ -609,11 +610,33 @@ const BLOQUES: Record<string, { titulo: string; items: (bloque: Obj, hoy: string
     items: seccionGastosAprobados,
   },
   fund_queues: { titulo: "Fondos pendientes de atender", items: seccionColasFondos },
-  installments: { titulo: "Cuotas del plan de pagos", items: seccionCuotas },
+  installments_overdue: { titulo: "Cuotas vencidas", items: seccionCuotas },
+  installments_upcoming: { titulo: "Cuotas por facturar", items: seccionCuotas },
   assignments: { titulo: "Nuevas asignaciones", items: seccionAsignaciones },
   ending_soon: { titulo: "Encargos por finalizar", items: seccionPorFinalizar },
   approved_wo: { titulo: "Órdenes de trabajo aprobadas", items: seccionOtAprobadas },
 };
+
+/** Las dos secciones de cuotas salen del MISMO bloque del payload (`installments`) y comparten pantalla y enlace. */
+const BLOQUE_DEL_PAYLOAD: Record<string, string> = { installments_overdue: "installments", installments_upcoming: "installments" };
+
+/**
+ * Cuotas en DOS secciones (pedido del operador, 11/12/2026), tanto para el gerente del encargo como para Cobranzas:
+ * "Cuotas vencidas" (urgentes) y "Cuotas por facturar" (próximas a facturar y confirmadas sin facturar). Cada una con su tope,
+ * así que las próximas no quedan tapadas cuando hay muchas vencidas. El payload no cambia: se separa aquí.
+ */
+function separarCuotas(bloques: Obj): Obj {
+  if (!("installments" in bloques)) return bloques;
+  const { installments, ...resto } = bloques;
+  const original = obj(installments);
+  const items = lista(original.items);
+  const vencidas = items.filter((i) => texto(i.bucket) === "overdue");
+  const porFacturar = items.filter((i) => texto(i.bucket) !== "overdue");
+  const salida: Obj = { ...resto };
+  if (vencidas.length > 0) salida.installments_overdue = { ...original, urgent: true, items: vencidas };
+  if (porFacturar.length > 0) salida.installments_upcoming = { ...original, urgent: false, items: porFacturar };
+  return salida;
+}
 
 /** El orden en que salen los bloques presentes: primero los urgentes, luego el resto. */
 function ordenDeBloques(bloques: Obj): string[] {
@@ -625,7 +648,7 @@ function ordenDeBloques(bloques: Obj): string[] {
 /** Arma el correo del resumen diario. Nunca lanza por un bloque o un campo ausente. */
 export function renderizarResumenDiario(datos: DatosResumen): CorreoRenderizado {
   const payload = obj(datos.payload);
-  const bloques = obj(payload.blocks);
+  const bloques = separarCuotas(obj(payload.blocks));
   const urgente = payload.urgent === true;
   // Los enlaces se deciden POR BLOQUE (R6/M6): notif_emit_daily_digest marca `sin_ruta` en el bloque cuyo destino el
   // rol no puede abrir. El `sin_ruta` global del payload NO se mira: notify_staff lo calcula con el permiso del módulo
@@ -646,7 +669,11 @@ export function renderizarResumenDiario(datos: DatosResumen): CorreoRenderizado 
         urgente: bloque.urgent === true,
         items,
         enlace: undefined,
-        ruta: bloque.sin_ruta === true ? null : rutaDeBloqueResumen(clave, lista(bloque.items)),
+        // "Cuotas por facturar" comparte pantalla con "Cuotas vencidas": si esa sección está, el enlace va una sola vez (en ella o en el botón).
+        ruta:
+          bloque.sin_ruta === true || (clave === "installments_upcoming" && "installments_overdue" in bloques)
+            ? null
+            : rutaDeBloqueResumen(BLOQUE_DEL_PAYLOAD[clave] ?? clave, lista(bloque.items)),
       });
     } catch {
       // Un bloque con forma inesperada se omite: el resto del resumen sale igual.

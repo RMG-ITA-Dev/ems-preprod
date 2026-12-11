@@ -141,13 +141,14 @@ describe("renderizarResumenDiario — asunto", () => {
 describe("renderizarResumenDiario — orden de bloques", () => {
   const titulos = [
     "Horas que le toca aprobar",
-    "Cuotas del plan de pagos",
+    "Cuotas vencidas",
     "Plazos de fondos",
     "Encargos por finalizar",
     "Sus horas pendientes",
     "Devoluciones y rechazos",
     "Gastos por aprobar",
     "Gastos aprobados por el gerente",
+    "Cuotas por facturar",
     "Nuevas asignaciones",
     "Órdenes de trabajo aprobadas",
   ];
@@ -157,9 +158,9 @@ describe("renderizarResumenDiario — orden de bloques", () => {
     const p = posiciones(cuerpoTexto, titulos);
     expect(p.every((n) => n >= 0)).toBe(true);
 
-    // Urgentes: horas, cuotas, plazos de fondos, encargos por finalizar. Luego: horas propias,
-    // devoluciones, gastos por aprobar, gastos aprobados, asignaciones, OT aprobadas.
-    const esperado = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+    // Urgentes: horas, cuotas vencidas, plazos de fondos, encargos por finalizar. Luego: horas propias,
+    // devoluciones, gastos por aprobar, gastos aprobados, cuotas por facturar, asignaciones, OT aprobadas.
+    const esperado = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
     const orden = [...p.keys()].sort((a, b) => p[a] - p[b]);
     expect(orden).toEqual(esperado);
   });
@@ -180,7 +181,7 @@ describe("renderizarResumenDiario — orden de bloques", () => {
       },
     };
     const { cuerpoTexto } = resumen(payload);
-    const orden = ["Plazos de fondos", "Sus horas pendientes", "Cuotas del plan de pagos"].map((t) => cuerpoTexto.indexOf(t));
+    const orden = ["Plazos de fondos", "Sus horas pendientes", "Cuotas por facturar"].map((t) => cuerpoTexto.indexOf(t));
     expect(orden[0]).toBeGreaterThan(-1);
     expect(orden[0]).toBeLessThan(orden[1]);
     expect(orden[1]).toBeLessThan(orden[2]);
@@ -464,6 +465,37 @@ describe("renderizarResumenDiario — fechas y moneda", () => {
     const orden = ["A-01:", "B-02:", "C-03:", "E-05:", "D-04:"].map((c) => cuerpoTexto.indexOf(c));
     expect(orden.every((i) => i >= 0)).toBe(true);
     expect(orden).toEqual([...orden].sort((a, b) => a - b));
+  });
+
+  it("las cuotas van en DOS secciones: vencidas (urgentes) y por facturar, cada una con su tope de 10", () => {
+    const vencidas = Array.from({ length: 12 }, (_, i) => ({
+      bucket: "overdue", engagement_code: `V-${String(i + 1).padStart(2, "0")}`, installment_number: 1, amount: 10, currency: "BOB", days_late: 50 - i,
+    }));
+    const proximas = [
+      { bucket: "upcoming", engagement_code: "P-02", installment_number: 1, amount: 20, currency: "USD", invoice_date: "2026-12-16" },
+      { bucket: "upcoming", engagement_code: "P-01", installment_number: 1, amount: 30, currency: "USD", invoice_date: "2026-12-15" },
+      { bucket: "confirmed", engagement_code: "C-01", installment_number: 2, amount: 40, currency: "USD", invoice_date: "2026-12-20", confirmed: true },
+    ];
+    const { cuerpoTexto } = resumen({ blocks: { installments: { urgent: true, items: [...proximas, ...vencidas] } } });
+    const iVencidas = cuerpoTexto.indexOf("Cuotas vencidas");
+    const iPorFacturar = cuerpoTexto.indexOf("Cuotas por facturar");
+    expect(iVencidas).toBeGreaterThan(-1);
+    expect(iPorFacturar).toBeGreaterThan(iVencidas);
+    expect(cuerpoTexto).not.toContain("Cuotas del plan de pagos");
+    // Vencidas: 10 visibles y "… y 2 más, 2 urgentes".
+    expect(cuerpoTexto).toContain("V-10, cuota 1");
+    expect(cuerpoTexto).not.toContain("V-11, cuota 1");
+    expect(cuerpoTexto).toContain("… y 2 más, 2 urgentes.");
+    // Por facturar: TODAS (3 < 10), aunque haya muchas vencidas, y por fecha de facturación; las próximas antes que las confirmadas.
+    const orden = ["Próxima: P-01", "Próxima: P-02", "Confirmada por el cliente, sin facturar: C-01"].map((x) => cuerpoTexto.indexOf(x));
+    expect(orden.every((i) => i > iPorFacturar)).toBe(true);
+    expect(orden).toEqual([...orden].sort((a, b) => a - b));
+    // Las dos comparten pantalla: el enlace a órdenes de trabajo sale UNA sola vez.
+    expect(cuerpoTexto.match(/\/work-orders/g)?.length).toBe(1);
+    // Solo "por facturar" (sin vencidas): no aparece la sección de vencidas.
+    const soloProximas = resumen({ blocks: { installments: { urgent: false, items: proximas } } }).cuerpoTexto;
+    expect(soloProximas).toContain("Cuotas por facturar");
+    expect(soloProximas).not.toContain("Cuotas vencidas");
   });
 
   it("la penalidad de una devolución sale con moneda y la multa en cero no", () => {
