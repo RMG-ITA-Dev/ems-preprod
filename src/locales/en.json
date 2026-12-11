@@ -2129,7 +2129,6 @@
       "periodLocked": "The period is closed and does not accept changes.",
       "outOfWindow": "This week can no longer be corrected: more than {{days}} days have passed. If you need a change, contact the administrator.",
       "alreadyRequested": "You already requested a reversal of this row. The administrator is reviewing it; you will be notified when it is resolved.",
-      "notSubmitted": "To request a reversal of an approved row, submit the week first.",
       "checking": "Checking pending requests…",
       "checkFailed": "Pending requests could not be checked. Use Retry in the notice above the timesheet.",
       "checkFailedBanner": "Pending reversal requests for this week could not be checked.",

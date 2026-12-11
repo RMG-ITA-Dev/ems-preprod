@@ -26,6 +26,7 @@
 --   encargo (pedido o directo) ← fila pendiente del mismo encargo (REVERSAL_LINE_PENDING)
 -- La convivencia semana–encargo previa NO cambia. Ejecutar una fila NO exige `submitted_at`
 -- (D11): tras un "Retirar envío" parcial, otra fila pendiente sigue siendo ejecutable.
+-- Pedir una fila tampoco lo exige (docs/plan-reversion-fila-en-borrador.md, opción A).
 --
 -- Los 3 `type_key` de notificación viven en `approval.*` (no `timesheet.*`): el módulo
 -- `timesheet_approval` del catálogo usa ese prefijo (approval.line_approved,
@@ -190,7 +191,11 @@ BEGIN
    WHERE tp.period_id = p_period_id
      FOR UPDATE;
 
-  IF NOT FOUND OR v_period.submitted_at IS NULL THEN
+  -- Alcance FILA no exige el envío (docs/plan-reversion-fila-en-borrador.md, opción A): tras un
+  -- "Retirar envío" parcial la semana queda en borrador con filas aprobadas y bloqueadas; si el
+  -- dueño necesita cambiar una, no puede reenviar sin editarla ni pedirla sin reenviar.
+  -- Semana y encargo siguen exigiendo `submitted_at`.
+  IF NOT FOUND OR (v_period.submitted_at IS NULL AND p_scope <> 'line') THEN
     RAISE EXCEPTION 'REVERSAL_NOT_SUBMITTED';
   END IF;
 

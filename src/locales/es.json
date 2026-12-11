@@ -2129,7 +2129,6 @@
       "periodLocked": "El período está cerrado y no admite cambios.",
       "outOfWindow": "Esta semana ya no se puede corregir: pasaron más de {{days}} días. Si necesita un cambio, comuníquese con el administrador.",
       "alreadyRequested": "Ya solicitó la reversión de esta fila. El administrador la está revisando; recibirá un aviso cuando la resuelva.",
-      "notSubmitted": "Para solicitar la reversión de una fila aprobada, primero envíe la semana.",
       "checking": "Verificando solicitudes pendientes…",
       "checkFailed": "No se pudo verificar si hay solicitudes pendientes. Use Reintentar en el aviso sobre la hoja.",
       "checkFailedBanner": "No se pudo verificar si hay solicitudes de reversión pendientes en esta semana.",

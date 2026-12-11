@@ -48,6 +48,8 @@ const refs = vi.hoisted(() => ({
   pendingWeekLoading: false,
   pendingError: false,
   retroDays: undefined as number | undefined,
+  // NULL = semana en borrador (tras un "Retirar envío" parcial que conserva las aprobaciones).
+  submittedAt: "2026-05-14T10:00:00Z" as string | null,
 }));
 
 vi.mock("@/lib/timesheetUtils", async (importOriginal) => {
@@ -94,7 +96,7 @@ vi.mock("@/hooks/useTimesheetWeek", () => ({
   useTimesheetWeek: () => ({
     period: {
       period_id: "p1",
-      submitted_at: "2026-05-14T10:00:00Z",
+      submitted_at: refs.submittedAt,
       is_period_locked: refs.isPeriodLocked,
       week_start_date: "2026-05-11",
     },
@@ -222,6 +224,7 @@ describe("TimeSheet request-reversal (BUG 0923-209)", () => {
     refs.pendingWeekLoading = false;
     refs.pendingError = false;
     refs.retroDays = undefined;
+    refs.submittedAt = "2026-05-14T10:00:00Z";
     refs.lineApprovals = [
       { approval_id: "a1", status: "approved", engagement_id: "eng-1", activity_id: "act-1", period_id: "p1" },
       { approval_id: "a2", status: "approved", engagement_id: "eng-2", activity_id: "act-2", period_id: "p1" },
@@ -415,5 +418,32 @@ describe("TimeSheet request-reversal (BUG 0923-209)", () => {
     setPastWeek();
     renderWithRouter(<TimeSheet />);
     expect(screen.queryByTestId("line-reversal-menu")).not.toBeInTheDocument();
+  });
+
+  // RL6 (plan-reversion-fila-en-borrador, opción A): con la semana en borrador y una fila aprobada
+  // (tras un "Retirar envío" parcial), la opción de fila está habilitada y pide la reversión.
+  it("RL6: requests a line reversal with the week in draft", async () => {
+    refs.submittedAt = null;
+    refs.lineApprovals = [
+      { approval_id: "a1", status: "approved", engagement_id: "eng-1", activity_id: "act-1", period_id: "p1" },
+      { approval_id: "a2", status: "rejected", engagement_id: "eng-2", activity_id: "act-2", period_id: "p1" },
+    ];
+    setPastWeek();
+    renderWithRouter(<TimeSheet />);
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+    const [menu] = screen.getAllByTestId("line-reversal-menu");
+    await user.click(menu);
+    const item = await screen.findByRole("menuitem", { name: /timesheet\.lineReversal\.request/ });
+    expect(item).not.toHaveAttribute("aria-disabled", "true");
+    await user.click(item);
+
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByPlaceholderText("approval.notesPlaceholder"), "subo horas");
+    await user.click(within(dialog).getByRole("button", { name: "timesheet.requestReversal" }));
+
+    expect(refs.requestReversalMutate).toHaveBeenCalledWith(
+      { periodId: "p1", scope: "line", engagementId: "eng-1", activityId: "act-1", reason: "subo horas" },
+      expect.anything(),
+    );
   });
 });

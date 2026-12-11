@@ -618,6 +618,7 @@ DECLARE
   v_ln     uuid;
   v_n1     uuid;
   v_n2     uuid;
+  v_n3     uuid;
   v_m      uuid;
   v_status text;
   v_rec    record;
@@ -751,12 +752,27 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 27: la fila B no quedó rejected al ejecutarla con la semana en borrador';
   END IF;
-  -- Pedir una fila sí exige la semana enviada.
+  -- Pedir una fila con la semana en borrador también se puede (plan-reversion-fila-en-borrador,
+  -- opción A); semana y encargo siguen exigiendo el envío.
   UPDATE public.timesheet_line_approvals SET status = 'approved' WHERE approval_id = '1a923209-0000-4000-8000-000000000027';
   PERFORM pg_temp.impersonate(c_owner);
-  PERFORM pg_temp.expect_err('check 27 (pedir en borrador)',
-    format('SELECT public.request_timesheet_reversal(%L, ''line'', %L, ''m'', %L)', 'b0923209-0000-4000-8000-000000000014', c_e1, c_a2), 'REVERSAL_NOT_SUBMITTED');
-  RAISE NOTICE 'PASS — check 27: D11 — el admin ejecuta una fila con la semana en borrador; pedirla sí exige la semana enviada';
+  SELECT public.request_timesheet_reversal('b0923209-0000-4000-8000-000000000014', 'line', c_e1::uuid, 'pido en borrador', c_a2::uuid) INTO v_n3;
+  PERFORM 1 FROM public.timesheet_reversal_requests
+   WHERE request_id = v_n3 AND scope = 'line' AND status = 'pending';
+  IF NOT FOUND THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 27: el dueño no pudo pedir una fila con la semana en borrador';
+  END IF;
+  PERFORM pg_temp.expect_err('check 27 (semana en borrador)',
+    format('SELECT public.request_timesheet_reversal(%L, ''week'', NULL, ''m'')', 'b0923209-0000-4000-8000-000000000014'), 'REVERSAL_NOT_SUBMITTED');
+  PERFORM pg_temp.impersonate(c_admin);
+  PERFORM public.execute_timesheet_reversal(NULL, NULL, NULL, 'ejecuto n3 en borrador', v_n3);
+  PERFORM 1 FROM public.timesheet_line_approvals
+   WHERE approval_id = '1a923209-0000-4000-8000-000000000027' AND status = 'rejected';
+  IF NOT FOUND THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 27: la fila pedida en borrador no quedó rejected al ejecutarla';
+  END IF;
+  PERFORM pg_temp.impersonate(c_owner);
+  RAISE NOTICE 'PASS — check 27: D11 — el admin ejecuta una fila con la semana en borrador; el dueño también puede pedirla en borrador, la semana no';
 
   -- ── Check 28: semana pendiente bloquea la fila; semana directa cierra las filas ──
   SELECT public.request_timesheet_reversal('b0923209-0000-4000-8000-000000000012', 'week', NULL, 'semana PL') INTO v_wk;
