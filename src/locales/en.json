@@ -2122,6 +2122,10 @@
     "lineReversal": {
       "badge": "Reversal requested",
       "badgeTooltip": "You requested a reversal of this row. The hours stay approved until an administrator resolves it.",
+      "approvedBadge": "Reversal approved",
+      "approvedBadgeTooltip": "An administrator approved your request: the row is unlocked so you can correct it. Submitting the week sends it back for review.",
+      "approvedNote": "An administrator approved your reversal request: “{{notes}}”. Correct the hours and submit the week.",
+      "approvedNoteNoReason": "An administrator approved your reversal request. Correct the hours and submit the week.",
       "rowActions": "Row actions",
       "request": "Request row reversal",
       "dialogTitle": "Request a row reversal",
@@ -2129,7 +2133,6 @@
       "periodLocked": "The period is closed and does not accept changes.",
       "outOfWindow": "This week can no longer be corrected: more than {{days}} days have passed. If you need a change, contact the administrator.",
       "alreadyRequested": "You already requested a reversal of this row. The administrator is reviewing it; you will be notified when it is resolved.",
-      "notSubmitted": "To request a reversal of an approved row, submit the week first.",
       "checking": "Checking pending requests…",
       "checkFailed": "Pending requests could not be checked. Use Retry in the notice above the timesheet.",
       "checkFailedBanner": "Pending reversal requests for this week could not be checked.",
@@ -3027,6 +3030,7 @@
       "approval": {
         "line_approved": "{{reviewer}} approved your time line",
         "line_rejected": "{{reviewer}} rejected your time line",
+        "line_rejected_reverted": "{{reviewer}} approved your reversal request; you can now correct the line",
         "revision_requested": "A revision was requested on your time line",
         "training_pending": "Training approvals pending",
         "reversal_requested": "A timesheet reversal was requested: {{reason}}",

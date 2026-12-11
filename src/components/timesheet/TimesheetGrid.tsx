@@ -63,6 +63,8 @@ interface LineApproval {
   activity_id: string;
   status: "pending" | "approved" | "rejected";
   review_notes: string | null;
+  /** Rechazada porque el admin aprobó la solicitud de reversión de la fila (no un rechazo de horas). */
+  is_reverted?: boolean;
 }
 
 /**
@@ -1086,6 +1088,35 @@ export function TimesheetGrid({
             <p className="max-w-xs">{t("timesheet.lineReversal.badgeTooltip")}</p>
           </TooltipContent>
         </Tooltip>
+      );
+    }
+
+    // Reversión aprobada: en la base es `rejected` (reutiliza el flujo de corrección), pero el
+    // dueño la pidió y el admin la aprobó; mostrarla como "Rechazado" se lee como un error.
+    if (approval.status === "rejected" && approval.is_reverted) {
+      return (
+        <>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Badge
+                variant="outline"
+                className="ml-2 text-xs py-0 bg-warning/20 text-warning-foreground border-warning/30"
+                data-testid="line-reverted-badge"
+              >
+                <RotateCcw className="h-3 w-3 mr-1" />
+                {t("timesheet.lineReversal.approvedBadge")}
+              </Badge>
+            </TooltipTrigger>
+            <TooltipContent>
+              <p className="max-w-xs">{t("timesheet.lineReversal.approvedBadgeTooltip")}</p>
+            </TooltipContent>
+          </Tooltip>
+          <p className="mt-1 text-xs text-warning-foreground italic leading-tight w-full">
+            {approval.review_notes?.trim()
+              ? t("timesheet.lineReversal.approvedNote", { notes: approval.review_notes.trim() })
+              : t("timesheet.lineReversal.approvedNoteNoReason")}
+          </p>
+        </>
       );
     }
 

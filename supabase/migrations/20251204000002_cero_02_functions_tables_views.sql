@@ -8556,6 +8556,63 @@ $$;
 
 --
 --
+-- Name: tla_mark_corrected_on_entry_delete(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.tla_mark_corrected_on_entry_delete() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+BEGIN
+  -- Borrar una celda de una fila RECHAZADA es corregirla, pero la celda borrada ya no aporta su
+  -- updated_at a la comparación de submit_timesheet_safe. Se deja constancia en la aprobación
+  -- (corrected_at) y submit la trata como corregida. No se tocan las demás celdas de la fila:
+  -- actualizarlas pasaría otra vez por las validaciones de carga (OT aprobada, fechas del
+  -- encargo...) y dos borrados en paralelo de la misma fila se bloquearían entre sí. Aquí cada
+  -- borrado solo toma la fila de la aprobación, siempre la misma, así que se encolan sin ciclo.
+  IF OLD.period_id IS NULL OR COALESCE(OLD.is_forecast, false) THEN
+    RETURN NULL;
+  END IF;
+
+  UPDATE public.timesheet_line_approvals
+     SET corrected_at = now()
+   WHERE period_id = OLD.period_id
+     AND engagement_id = OLD.engagement_id
+     AND activity_id = OLD.activity_id
+     AND status = 'rejected';
+
+  RETURN NULL;
+END;
+$$;
+
+
+--
+--
+-- Name: tla_clear_is_reverted(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- Las marcas del rechazo en curso se apagan solas, así ningún camino que cambie el estado tiene
+-- que acordarse de limpiarlas:
+--   * is_reverted ("Reversión aprobada") solo vale mientras la fila sigue rechazada;
+--   * corrected_at (celda borrada) vale para ESTE rechazo; al cambiar de estado se descarta.
+CREATE FUNCTION public.tla_clear_is_reverted() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'public'
+    AS $$
+BEGIN
+  IF NEW.status IS DISTINCT FROM 'rejected' THEN
+    NEW.is_reverted := false;
+  END IF;
+  IF NEW.status IS DISTINCT FROM OLD.status THEN
+    NEW.corrected_at := NULL;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+
+--
+--
 -- Name: validate_email_domain(); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -9646,6 +9703,15 @@ CREATE TABLE public.timesheet_line_approvals (
     created_at timestamp with time zone DEFAULT now(),
     updated_at timestamp with time zone DEFAULT now(),
     activity_id uuid NOT NULL,
+    -- true = rechazada porque el admin aprobó una solicitud de reversión de la fila
+    -- (execute_timesheet_reversal, alcance line), no porque un Aprobador rechazó horas. La Hoja
+    -- muestra "Reversión aprobada". tla_clear_is_reverted la apaga cuando la fila deja de
+    -- estar rechazada.
+    is_reverted boolean DEFAULT false NOT NULL,
+    -- Momento en que el dueño borró una celda de esta fila mientras estaba rechazada
+    -- (tla_mark_corrected_on_entry_delete). submit_timesheet_safe lo cuenta como corrección.
+    -- tla_clear_is_reverted lo limpia cuando cambia el estado.
+    corrected_at timestamp with time zone,
     CONSTRAINT timesheet_line_approvals_status_check CHECK (status IN ('pending', 'approved', 'rejected'))
 );
 

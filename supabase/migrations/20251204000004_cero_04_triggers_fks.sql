@@ -536,7 +536,19 @@ CREATE TRIGGER update_staff_updated_at BEFORE UPDATE ON public.staff FOR EACH RO
 -- Name: time_entries update_time_entries_updated_at; Type: TRIGGER; Schema: public; Owner: -
 --
 
-CREATE TRIGGER update_time_entries_updated_at BEFORE UPDATE ON public.time_entries FOR EACH ROW EXECUTE FUNCTION public.update_updated_at_column();
+-- Solo si la fila cambia de verdad: el guardado en lote de la Hoja reescribe cada celda con su
+-- mismo valor, y submit_timesheet_safe usa updated_at para saber si una fila rechazada se
+-- corrigió. Sin el WHEN, una fila rechazada sin tocar volvía a pending al reenviar.
+CREATE TRIGGER update_time_entries_updated_at BEFORE UPDATE ON public.time_entries FOR EACH ROW WHEN (OLD.* IS DISTINCT FROM NEW.*) EXECUTE FUNCTION public.update_updated_at_column();
+
+
+--
+--
+-- Name: time_entries tla_mark_corrected_on_entry_delete; Type: TRIGGER; Schema: public; Owner: -
+--
+
+-- Complemento del WHEN de arriba: borrar una celda de una fila rechazada cuenta como corrección.
+CREATE TRIGGER tla_mark_corrected_on_entry_delete AFTER DELETE ON public.time_entries FOR EACH ROW EXECUTE FUNCTION public.tla_mark_corrected_on_entry_delete();
 
 
 --
@@ -545,6 +557,14 @@ CREATE TRIGGER update_time_entries_updated_at BEFORE UPDATE ON public.time_entri
 --
 
 CREATE TRIGGER update_timesheet_line_approvals_updated_at BEFORE UPDATE ON public.timesheet_line_approvals FOR EACH ROW EXECUTE FUNCTION public.update_updated_at_column();
+
+
+--
+--
+-- Name: timesheet_line_approvals tla_clear_is_reverted; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER tla_clear_is_reverted BEFORE UPDATE ON public.timesheet_line_approvals FOR EACH ROW EXECUTE FUNCTION public.tla_clear_is_reverted();
 
 
 --

@@ -2603,6 +2603,8 @@ export type Database = {
           approved_by: string | null
           created_at: string | null
           engagement_id: string
+          corrected_at: string | null
+          is_reverted: boolean
           period_id: string
           review_notes: string | null
           status: string
@@ -2615,6 +2617,8 @@ export type Database = {
           approved_by?: string | null
           created_at?: string | null
           engagement_id: string
+          corrected_at?: string | null
+          is_reverted?: boolean
           period_id: string
           review_notes?: string | null
           status?: string
@@ -2627,6 +2631,8 @@ export type Database = {
           approved_by?: string | null
           created_at?: string | null
           engagement_id?: string
+          corrected_at?: string | null
+          is_reverted?: boolean
           period_id?: string
           review_notes?: string | null
           status?: string

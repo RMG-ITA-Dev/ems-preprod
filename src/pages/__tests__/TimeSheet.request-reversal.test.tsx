@@ -35,7 +35,7 @@ const refs = vi.hoisted(() => ({
   lineApprovals: [
     { approval_id: "a1", status: "approved", engagement_id: "eng-1", activity_id: "act-1", period_id: "p1" },
     { approval_id: "a2", status: "approved", engagement_id: "eng-2", activity_id: "act-2", period_id: "p1" },
-  ] as Array<{ approval_id: string; status: string; engagement_id: string; activity_id?: string; period_id: string }>,
+  ] as Array<{ approval_id: string; status: string; engagement_id: string; activity_id?: string; period_id: string; review_notes?: string; is_reverted?: boolean }>,
   isPeriodLocked: false,
   // Solicitudes pendientes del período (usePendingPeriodReversals), de los tres alcances.
   pendingReversals: [] as Array<{
@@ -48,6 +48,8 @@ const refs = vi.hoisted(() => ({
   pendingWeekLoading: false,
   pendingError: false,
   retroDays: undefined as number | undefined,
+  // NULL = semana en borrador (tras un "Retirar envío" parcial que conserva las aprobaciones).
+  submittedAt: "2026-05-14T10:00:00Z" as string | null,
 }));
 
 vi.mock("@/lib/timesheetUtils", async (importOriginal) => {
@@ -94,7 +96,7 @@ vi.mock("@/hooks/useTimesheetWeek", () => ({
   useTimesheetWeek: () => ({
     period: {
       period_id: "p1",
-      submitted_at: "2026-05-14T10:00:00Z",
+      submitted_at: refs.submittedAt,
       is_period_locked: refs.isPeriodLocked,
       week_start_date: "2026-05-11",
     },
@@ -222,6 +224,7 @@ describe("TimeSheet request-reversal (BUG 0923-209)", () => {
     refs.pendingWeekLoading = false;
     refs.pendingError = false;
     refs.retroDays = undefined;
+    refs.submittedAt = "2026-05-14T10:00:00Z";
     refs.lineApprovals = [
       { approval_id: "a1", status: "approved", engagement_id: "eng-1", activity_id: "act-1", period_id: "p1" },
       { approval_id: "a2", status: "approved", engagement_id: "eng-2", activity_id: "act-2", period_id: "p1" },
@@ -415,5 +418,60 @@ describe("TimeSheet request-reversal (BUG 0923-209)", () => {
     setPastWeek();
     renderWithRouter(<TimeSheet />);
     expect(screen.queryByTestId("line-reversal-menu")).not.toBeInTheDocument();
+  });
+
+  // RL7: una fila rechazada por una reversión aprobada (is_reverted) se muestra como "Reversión
+  // aprobada" con el motivo del admin, no como "Rechazado"; un rechazo normal sigue igual.
+  it("RL7: shows reversal approved (not rejected) on a row reverted at the owner's request", () => {
+    refs.submittedAt = null;
+    refs.lineApprovals = [
+      { approval_id: "a1", status: "rejected", engagement_id: "eng-1", activity_id: "act-1", period_id: "p1",
+        review_notes: "corrige el viernes", is_reverted: true },
+    ];
+    setPastWeek();
+    renderWithRouter(<TimeSheet />);
+    expect(screen.getByTestId("line-reverted-badge")).toHaveTextContent("timesheet.lineReversal.approvedBadge");
+    expect(screen.getByText("timesheet.lineReversal.approvedNote")).toBeInTheDocument();
+    expect(screen.queryByText("approval.status.rejected")).not.toBeInTheDocument();
+    expect(screen.queryByText(/approval\.rejectionNote/)).not.toBeInTheDocument();
+  });
+
+  it("RL8: keeps the rejected badge for a normal rejection", () => {
+    refs.submittedAt = null;
+    refs.lineApprovals = [
+      { approval_id: "a1", status: "rejected", engagement_id: "eng-1", activity_id: "act-1", period_id: "p1",
+        review_notes: "faltan horas", is_reverted: false },
+    ];
+    setPastWeek();
+    renderWithRouter(<TimeSheet />);
+    expect(screen.queryByTestId("line-reverted-badge")).not.toBeInTheDocument();
+    expect(screen.getByText("approval.status.rejected")).toBeInTheDocument();
+  });
+
+  // RL6 (plan-reversion-fila-en-borrador, opción A): con la semana en borrador y una fila aprobada
+  // (tras un "Retirar envío" parcial), la opción de fila está habilitada y pide la reversión.
+  it("RL6: requests a line reversal with the week in draft", async () => {
+    refs.submittedAt = null;
+    refs.lineApprovals = [
+      { approval_id: "a1", status: "approved", engagement_id: "eng-1", activity_id: "act-1", period_id: "p1" },
+      { approval_id: "a2", status: "rejected", engagement_id: "eng-2", activity_id: "act-2", period_id: "p1" },
+    ];
+    setPastWeek();
+    renderWithRouter(<TimeSheet />);
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+    const [menu] = screen.getAllByTestId("line-reversal-menu");
+    await user.click(menu);
+    const item = await screen.findByRole("menuitem", { name: /timesheet\.lineReversal\.request/ });
+    expect(item).not.toHaveAttribute("aria-disabled", "true");
+    await user.click(item);
+
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByPlaceholderText("approval.notesPlaceholder"), "subo horas");
+    await user.click(within(dialog).getByRole("button", { name: "timesheet.requestReversal" }));
+
+    expect(refs.requestReversalMutate).toHaveBeenCalledWith(
+      { periodId: "p1", scope: "line", engagementId: "eng-1", activityId: "act-1", reason: "subo horas" },
+      expect.anything(),
+    );
   });
 });

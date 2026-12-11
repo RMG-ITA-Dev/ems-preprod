@@ -511,8 +511,8 @@ const TimeSheet = () => {
   const canRequestReversal = canOfferReversal && !hasPendingWeekReversal && pendingLineCount === 0;
 
   // Reversión por fila (D8: sólo el dueño; esta pantalla es siempre la hoja propia). La opción no
-  // depende de que toda la semana esté aprobada. Orden de las causas: docs/plan-reversion-por-fila-
-  // consolidado.md §5.7.
+  // depende de que toda la semana esté aprobada ni de que esté enviada (docs/plan-reversion-fila-en-
+  // borrador.md, opción A). Orden de las causas: docs/plan-reversion-por-fila-consolidado.md §5.7.
   const getLineReversalState = useCallback(
     (engagementId: string, activityId: string): LineReversalState => {
       if (period?.is_period_locked) {
@@ -527,7 +527,6 @@ const TimeSheet = () => {
       if (pendingByScope.lineKeys.has(`${engagementId}:${activityId}`)) {
         return { status: "requested", reason: t("timesheet.lineReversal.alreadyRequested") };
       }
-      if (!isSubmitted) return { status: "blocked", reason: t("timesheet.lineReversal.notSubmitted") };
       if (isCheckingPendingReversal) return { status: "blocked", reason: t("timesheet.lineReversal.checking") };
       if (isPendingReversalsError) return { status: "blocked", reason: t("timesheet.lineReversal.checkFailed") };
       if (pendingByScope.week) return { status: "blocked", reason: t("timesheet.lineReversal.weekPending") };
@@ -541,7 +540,6 @@ const TimeSheet = () => {
       isWithinEditableWindow,
       policies?.employeeRetroDays,
       pendingByScope,
-      isSubmitted,
       isCheckingPendingReversal,
       isPendingReversalsError,
       t,
