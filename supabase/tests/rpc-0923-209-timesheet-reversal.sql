@@ -930,7 +930,7 @@ END $$;
 --   PS  dueño S_OWNER, borrador, 16 h: E1/A1 lunes 8 + martes 4 (rechazada), E2/A1 martes 4
 --   (aprobada). El dueño borra el martes de E1/A1, el guardado reescribe el lunes con su mismo
 --   valor y mueve las 4 h a una fila nueva E2/A2. Al reenviar, E1/A1 debe volver a pending: sin
---   touch_rejected_line_on_entry_delete la única fecha que queda (lunes) es anterior al rechazo.
+--   tla_mark_corrected_on_entry_delete la única fecha que queda (lunes) es anterior al rechazo.
 INSERT INTO public.timesheet_periods (period_id, staff_id, week_start_date, week_number, year, submitted_at, is_period_locked) VALUES
   ('b0923209-0000-4000-8000-000000000016', '50923209-0000-4000-8000-000000000004', '2021-03-08', 10, 2021, NULL, false); -- PS
 
@@ -948,6 +948,7 @@ DECLARE
   c_ps  constant uuid := 'b0923209-0000-4000-8000-000000000016';
   c_own constant uuid := '50923209-0000-4000-8000-000000000004';
   v_st  text;
+  v_end date;
 BEGIN
   -- Cronología: horas cargadas hace 2 h, rechazo hace 1 h (sin disparar los triggers de updated_at).
   PERFORM set_config('session_replication_role', 'replica', true);
@@ -956,8 +957,31 @@ BEGIN
   PERFORM set_config('session_replication_role', 'origin', true);
 
   PERFORM pg_temp.impersonate('a0923209-0000-4000-8000-000000000004');
+  -- El encargo E1 "terminó" antes de la semana: la celda del lunes ya no pasaría
+  -- check_time_entry_engagement_dates si se la volviera a escribir. Borrar el martes igual debe
+  -- poder hacerse (revisión del PR: el arreglo anterior actualizaba las celdas hermanas y el
+  -- borrado fallaba). Se fija sin disparadores y se restaura después del borrado.
+  SELECT end_date INTO v_end FROM public.engagements WHERE engagement_id = 'e0923209-0000-4000-8000-000000000001';
+  PERFORM set_config('session_replication_role', 'replica', true);
+  UPDATE public.engagements SET end_date = '2021-03-05' WHERE engagement_id = 'e0923209-0000-4000-8000-000000000001';
+  PERFORM set_config('session_replication_role', 'origin', true);
   -- Corrección: borra el martes de E1/A1, el guardado reescribe el lunes igual, y las 4 h van a E2/A2.
   DELETE FROM public.time_entries WHERE time_id = '7e923209-0000-4000-8000-000000000012';
+  PERFORM set_config('session_replication_role', 'replica', true);
+  UPDATE public.engagements SET end_date = v_end WHERE engagement_id = 'e0923209-0000-4000-8000-000000000001';
+  PERFORM set_config('session_replication_role', 'origin', true);
+  -- El borrado queda en la aprobación (corrected_at) y NO toca la celda que queda: actualizarla
+  -- volvería a pasar las validaciones de carga y cruzaría bloqueos con otro borrado en paralelo.
+  PERFORM 1 FROM public.timesheet_line_approvals
+   WHERE approval_id = '1a923209-0000-4000-8000-000000000041' AND corrected_at IS NOT NULL;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 33: borrar la celda no marcó corrected_at en la aprobación';
+  END IF;
+  PERFORM 1 FROM public.time_entries
+   WHERE time_id = '7e923209-0000-4000-8000-000000000011' AND updated_at < now() - interval '90 minutes';
+  IF NOT FOUND THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 33: borrar una celda tocó updated_at de otra celda de la fila';
+  END IF;
   UPDATE public.time_entries SET hours_logged = hours_logged WHERE time_id = '7e923209-0000-4000-8000-000000000011';
   INSERT INTO public.time_entries (time_id, staff_id, engagement_id, activity_id, date_worked, hours_logged, period_id, is_forecast)
   VALUES ('7e923209-0000-4000-8000-000000000014', c_own, 'e0923209-0000-4000-8000-000000000002', 'ac923209-0000-4000-8000-000000000002', '2021-03-09', 4, c_ps, false);
@@ -970,6 +994,11 @@ BEGIN
   SELECT status INTO v_st FROM public.timesheet_line_approvals WHERE approval_id = '1a923209-0000-4000-8000-000000000041';
   IF v_st IS DISTINCT FROM 'pending' THEN
     RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 33: borrar una celda de la fila rechazada no la devolvió a pending (%)', v_st;
+  END IF;
+  PERFORM 1 FROM public.timesheet_line_approvals
+   WHERE approval_id = '1a923209-0000-4000-8000-000000000041' AND corrected_at IS NULL;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 33: corrected_at siguió marcado después de pasar a pending';
   END IF;
   SELECT status INTO v_st FROM public.timesheet_line_approvals WHERE approval_id = '1a923209-0000-4000-8000-000000000042';
   IF v_st IS DISTINCT FROM 'approved' THEN

@@ -229,7 +229,7 @@ BEGIN
     END IF;
 
     -- 4. Fetch existing line approval for this (period, engagement, activity)
-    SELECT approval_id, status, updated_at
+    SELECT approval_id, status, updated_at, corrected_at
     INTO v_existing
     FROM timesheet_line_approvals
     WHERE period_id     = p_period_id
@@ -291,7 +291,11 @@ BEGIN
             AND te.activity_id   = v_act_id
             AND te.is_forecast   = false;
 
-          IF v_max_te_updated IS NOT NULL AND v_max_te_updated > v_existing.updated_at THEN
+          -- Corregida = alguna celda cambió después del rechazo, o se borró una celda mientras
+          -- estaba rechazada (corrected_at, tla_mark_corrected_on_entry_delete): la celda
+          -- borrada ya no aporta su updated_at.
+          IF v_existing.corrected_at IS NOT NULL
+             OR (v_max_te_updated IS NOT NULL AND v_max_te_updated > v_existing.updated_at) THEN
             v_affected := 0;
             UPDATE timesheet_line_approvals
             SET status       = 'pending',

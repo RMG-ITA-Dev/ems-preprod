@@ -1182,14 +1182,14 @@ GRANT ALL ON FUNCTION public.update_updated_at_column() TO service_role;
 
 --
 --
--- Name: FUNCTION touch_rejected_line_on_entry_delete(); Type: ACL; Schema: public; Owner: -
+-- Name: FUNCTION tla_mark_corrected_on_entry_delete(); Type: ACL; Schema: public; Owner: -
 --
 
 -- Función de disparador (SECURITY DEFINER): nadie la llama directo.
-REVOKE ALL ON FUNCTION public.touch_rejected_line_on_entry_delete() FROM PUBLIC;
-REVOKE ALL ON FUNCTION public.touch_rejected_line_on_entry_delete() FROM anon;
-REVOKE ALL ON FUNCTION public.touch_rejected_line_on_entry_delete() FROM authenticated;
-GRANT ALL ON FUNCTION public.touch_rejected_line_on_entry_delete() TO service_role;
+REVOKE ALL ON FUNCTION public.tla_mark_corrected_on_entry_delete() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.tla_mark_corrected_on_entry_delete() FROM anon;
+REVOKE ALL ON FUNCTION public.tla_mark_corrected_on_entry_delete() FROM authenticated;
+GRANT ALL ON FUNCTION public.tla_mark_corrected_on_entry_delete() TO service_role;
 
 
 --
