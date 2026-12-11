@@ -552,6 +552,14 @@ CREATE TRIGGER update_timesheet_line_approvals_updated_at BEFORE UPDATE ON publi
 
 --
 --
+-- Name: timesheet_line_approvals tla_clear_is_reverted; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER tla_clear_is_reverted BEFORE UPDATE ON public.timesheet_line_approvals FOR EACH ROW EXECUTE FUNCTION public.tla_clear_is_reverted();
+
+
+--
+--
 -- Name: timesheet_periods update_timesheet_periods_updated_at; Type: TRIGGER; Schema: public; Owner: -
 --
 

@@ -1182,6 +1182,19 @@ GRANT ALL ON FUNCTION public.update_updated_at_column() TO service_role;
 
 --
 --
+-- Name: FUNCTION tla_clear_is_reverted(); Type: ACL; Schema: public; Owner: -
+--
+
+-- Función de disparador: nadie la llama directo. Supabase concede EXECUTE a anon y
+-- authenticated en cada función nueva; se quita explícito.
+REVOKE ALL ON FUNCTION public.tla_clear_is_reverted() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.tla_clear_is_reverted() FROM anon;
+REVOKE ALL ON FUNCTION public.tla_clear_is_reverted() FROM authenticated;
+GRANT ALL ON FUNCTION public.tla_clear_is_reverted() TO service_role;
+
+
+--
+--
 -- Name: FUNCTION validate_email_domain(); Type: ACL; Schema: public; Owner: -
 --
 

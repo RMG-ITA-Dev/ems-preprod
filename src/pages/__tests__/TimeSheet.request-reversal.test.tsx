@@ -35,7 +35,7 @@ const refs = vi.hoisted(() => ({
   lineApprovals: [
     { approval_id: "a1", status: "approved", engagement_id: "eng-1", activity_id: "act-1", period_id: "p1" },
     { approval_id: "a2", status: "approved", engagement_id: "eng-2", activity_id: "act-2", period_id: "p1" },
-  ] as Array<{ approval_id: string; status: string; engagement_id: string; activity_id?: string; period_id: string }>,
+  ] as Array<{ approval_id: string; status: string; engagement_id: string; activity_id?: string; period_id: string; review_notes?: string; is_reverted?: boolean }>,
   isPeriodLocked: false,
   // Solicitudes pendientes del período (usePendingPeriodReversals), de los tres alcances.
   pendingReversals: [] as Array<{
@@ -418,6 +418,34 @@ describe("TimeSheet request-reversal (BUG 0923-209)", () => {
     setPastWeek();
     renderWithRouter(<TimeSheet />);
     expect(screen.queryByTestId("line-reversal-menu")).not.toBeInTheDocument();
+  });
+
+  // RL7: una fila rechazada por una reversión aprobada (is_reverted) se muestra como "Reversión
+  // aprobada" con el motivo del admin, no como "Rechazado"; un rechazo normal sigue igual.
+  it("RL7: shows reversal approved (not rejected) on a row reverted at the owner's request", () => {
+    refs.submittedAt = null;
+    refs.lineApprovals = [
+      { approval_id: "a1", status: "rejected", engagement_id: "eng-1", activity_id: "act-1", period_id: "p1",
+        review_notes: "corrige el viernes", is_reverted: true },
+    ];
+    setPastWeek();
+    renderWithRouter(<TimeSheet />);
+    expect(screen.getByTestId("line-reverted-badge")).toHaveTextContent("timesheet.lineReversal.approvedBadge");
+    expect(screen.getByText("timesheet.lineReversal.approvedNote")).toBeInTheDocument();
+    expect(screen.queryByText("approval.status.rejected")).not.toBeInTheDocument();
+    expect(screen.queryByText(/approval\.rejectionNote/)).not.toBeInTheDocument();
+  });
+
+  it("RL8: keeps the rejected badge for a normal rejection", () => {
+    refs.submittedAt = null;
+    refs.lineApprovals = [
+      { approval_id: "a1", status: "rejected", engagement_id: "eng-1", activity_id: "act-1", period_id: "p1",
+        review_notes: "faltan horas", is_reverted: false },
+    ];
+    setPastWeek();
+    renderWithRouter(<TimeSheet />);
+    expect(screen.queryByTestId("line-reverted-badge")).not.toBeInTheDocument();
+    expect(screen.getByText("approval.status.rejected")).toBeInTheDocument();
   });
 
   // RL6 (plan-reversion-fila-en-borrador, opción A): con la semana en borrador y una fila aprobada

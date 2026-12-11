@@ -1956,8 +1956,14 @@ BEGIN
   -- siempre es la decisión de una persona.
   IF NEW.status = 'rejected'
      AND v_prev IS DISTINCT FROM 'rejected' THEN
+    -- Rechazo por una reversión aprobada (execute_timesheet_reversal, alcance line): mismo
+    -- tipo, con context 'reverted' -> i18next usa line_rejected_reverted ("se aprobó tu
+    -- solicitud de reversión"). No es un rechazo de horas sino el desbloqueo que pidió el dueño.
     PERFORM public.notify_staff('approval.line_rejected', v_owner,
-                                NEW.approval_id::text, v_base);
+                                NEW.approval_id::text,
+                                CASE WHEN NEW.is_reverted
+                                     THEN v_base || jsonb_build_object('context', 'reverted')
+                                     ELSE v_base END);
   END IF;
 
   -- ── Solicitud de revisión (D-33) ──

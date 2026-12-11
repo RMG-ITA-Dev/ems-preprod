@@ -2122,6 +2122,10 @@
     "lineReversal": {
       "badge": "Reversión solicitada",
       "badgeTooltip": "Solicitó la reversión de esta fila. Las horas siguen aprobadas hasta que el administrador la resuelva.",
+      "approvedBadge": "Reversión aprobada",
+      "approvedBadgeTooltip": "El administrador aprobó su solicitud: la fila quedó desbloqueada para que la corrija. Al enviar la semana vuelve a revisión.",
+      "approvedNote": "El administrador aprobó su solicitud de reversión: «{{notes}}». Corrija las horas y envíe la semana.",
+      "approvedNoteNoReason": "El administrador aprobó su solicitud de reversión. Corrija las horas y envíe la semana.",
       "rowActions": "Acciones de la fila",
       "request": "Solicitar reversión de la fila",
       "dialogTitle": "Solicitar reversión de una fila",
@@ -3015,6 +3019,7 @@
       "approval": {
         "line_approved": "{{reviewer}} aprobó tu línea de tiempo",
         "line_rejected": "{{reviewer}} rechazó tu línea de tiempo",
+        "line_rejected_reverted": "{{reviewer}} aprobó tu solicitud de reversión; ya puedes corregir la línea",
         "revision_requested": "Te pidieron revisar tu línea de tiempo",
         "training_pending": "Capacitaciones por aprobar",
         "reversal_requested": "Se solicitó la reversión de una boleta: {{reason}}",

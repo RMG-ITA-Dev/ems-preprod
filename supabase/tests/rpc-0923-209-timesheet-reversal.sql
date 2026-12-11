@@ -854,6 +854,20 @@ BEGIN
   PERFORM pg_temp.impersonate('a0923209-0000-4000-8000-000000000001');
   PERFORM public.execute_timesheet_reversal(NULL, NULL, NULL, 'corrige el día', v_req);
 
+  -- "Reversión aprobada": la fila queda rejected con is_reverted, y el aviso al dueño lleva
+  -- context 'reverted' (i18next: line_rejected_reverted).
+  PERFORM 1 FROM public.timesheet_line_approvals
+   WHERE approval_id = '1a923209-0000-4000-8000-000000000031' AND status = 'rejected' AND is_reverted;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 32: ejecutar la fila no la marcó is_reverted';
+  END IF;
+  PERFORM 1 FROM public.notifications
+   WHERE recipient_staff_id = c_own AND type_key = 'approval.line_rejected'
+     AND entity_id = '1a923209-0000-4000-8000-000000000031' AND payload->>'context' = 'reverted';
+  IF NOT FOUND THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 32: el aviso al dueño no llevó context reverted';
+  END IF;
+
   -- now() es constante en la transacción: el rechazo y la edición posterior quedarían con el mismo
   -- updated_at y submit_timesheet_safe exige que la edición sea POSTERIOR. Se fija la cronología
   -- sin disparar los triggers de updated_at: horas cargadas hace 2 h, rechazo hace 1 h.
@@ -898,6 +912,12 @@ BEGIN
   SELECT status INTO v_st FROM public.timesheet_line_approvals WHERE approval_id = '1a923209-0000-4000-8000-000000000031';
   IF v_st <> 'pending' THEN
     RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 32: reenviar con la fila modificada no la devolvió a pending (%)', v_st;
+  END IF;
+  -- Al dejar de estar rechazada, tla_clear_is_reverted apaga la marca.
+  PERFORM 1 FROM public.timesheet_line_approvals
+   WHERE approval_id = '1a923209-0000-4000-8000-000000000031' AND NOT is_reverted;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 32: la fila reenviada conservó is_reverted';
   END IF;
   SELECT status INTO v_st FROM public.timesheet_line_approvals WHERE approval_id = '1a923209-0000-4000-8000-000000000032';
   IF v_st <> 'approved' THEN

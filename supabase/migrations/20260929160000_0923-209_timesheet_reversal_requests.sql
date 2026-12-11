@@ -418,7 +418,10 @@ BEGIN
     -- la fecha, igual que un rechazo normal (useTimesheetApprovals): el disparador toma de
     -- approved_by el nombre de quien rechazó; con NULL el aviso quedaría sin firma.
     UPDATE public.timesheet_line_approvals
-       SET status = 'rejected', approved_by = v_admin_staff, approved_at = now(), review_notes = v_reason
+       SET status = 'rejected', approved_by = v_admin_staff, approved_at = now(), review_notes = v_reason,
+           -- La Hoja muestra "Reversión aprobada" en vez de "Rechazado" y el aviso al dueño
+           -- dice que su solicitud se aprobó (context 'reverted').
+           is_reverted = true
      WHERE period_id = v_period_id AND engagement_id = v_engagement_id
        AND activity_id = v_activity_id AND status = 'approved';
 

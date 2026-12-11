@@ -8556,6 +8556,27 @@ $$;
 
 --
 --
+-- Name: tla_clear_is_reverted(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- La marca "Reversión aprobada" solo vale mientras la fila sigue rechazada: al reenviarla
+-- (pending), aprobarla o volver a rechazarla por otro camino, se apaga sola. Así ningún camino
+-- que cambie el estado tiene que acordarse de limpiarla.
+CREATE FUNCTION public.tla_clear_is_reverted() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'public'
+    AS $$
+BEGIN
+  IF NEW.status IS DISTINCT FROM 'rejected' THEN
+    NEW.is_reverted := false;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+
+--
+--
 -- Name: validate_email_domain(); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -9646,6 +9667,11 @@ CREATE TABLE public.timesheet_line_approvals (
     created_at timestamp with time zone DEFAULT now(),
     updated_at timestamp with time zone DEFAULT now(),
     activity_id uuid NOT NULL,
+    -- true = rechazada porque el admin aprobó una solicitud de reversión de la fila
+    -- (execute_timesheet_reversal, alcance line), no porque un Aprobador rechazó horas. La Hoja
+    -- muestra "Reversión aprobada". tla_clear_is_reverted la apaga cuando la fila deja de
+    -- estar rechazada.
+    is_reverted boolean DEFAULT false NOT NULL,
     CONSTRAINT timesheet_line_approvals_status_check CHECK (status IN ('pending', 'approved', 'rejected'))
 );
 
