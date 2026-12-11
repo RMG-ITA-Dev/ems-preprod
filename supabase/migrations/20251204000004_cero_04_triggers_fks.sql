@@ -544,6 +544,15 @@ CREATE TRIGGER update_time_entries_updated_at BEFORE UPDATE ON public.time_entri
 
 --
 --
+-- Name: time_entries touch_rejected_line_on_entry_delete; Type: TRIGGER; Schema: public; Owner: -
+--
+
+-- Complemento del WHEN de arriba: borrar una celda de una fila rechazada cuenta como corrección.
+CREATE TRIGGER touch_rejected_line_on_entry_delete AFTER DELETE ON public.time_entries FOR EACH ROW EXECUTE FUNCTION public.touch_rejected_line_on_entry_delete();
+
+
+--
+--
 -- Name: timesheet_line_approvals update_timesheet_line_approvals_updated_at; Type: TRIGGER; Schema: public; Owner: -
 --
 

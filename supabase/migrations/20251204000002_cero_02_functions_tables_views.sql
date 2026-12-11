@@ -8556,6 +8556,44 @@ $$;
 
 --
 --
+-- Name: touch_rejected_line_on_entry_delete(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.touch_rejected_line_on_entry_delete() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+BEGIN
+  -- Borrar una celda de una fila RECHAZADA es corregirla. submit_timesheet_safe detecta la
+  -- corrección con MAX(time_entries.updated_at) > timesheet_line_approvals.updated_at, y la
+  -- celda borrada ya no aporta su fecha; update_time_entries_updated_at solo corre si la fila
+  -- cambia, así que reescribir las celdas que quedan con su mismo valor tampoco la mueve. Se
+  -- mueve aquí, en las celdas que quedan de la misma fila. Si no queda ninguna, submit borra la
+  -- aprobación huérfana (paso 3b) y no hace falta nada.
+  IF OLD.period_id IS NULL OR COALESCE(OLD.is_forecast, false) THEN
+    RETURN NULL;
+  END IF;
+
+  IF EXISTS (SELECT 1 FROM public.timesheet_line_approvals tla
+              WHERE tla.period_id = OLD.period_id
+                AND tla.engagement_id = OLD.engagement_id
+                AND tla.activity_id = OLD.activity_id
+                AND tla.status = 'rejected') THEN
+    UPDATE public.time_entries
+       SET updated_at = now()
+     WHERE period_id = OLD.period_id
+       AND engagement_id = OLD.engagement_id
+       AND activity_id = OLD.activity_id
+       AND is_forecast = false;
+  END IF;
+
+  RETURN NULL;
+END;
+$$;
+
+
+--
+--
 -- Name: tla_clear_is_reverted(); Type: FUNCTION; Schema: public; Owner: -
 --
 

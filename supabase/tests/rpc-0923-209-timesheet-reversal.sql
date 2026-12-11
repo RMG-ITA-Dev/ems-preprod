@@ -926,6 +926,58 @@ BEGIN
   RAISE NOTICE 'PASS — check 32: flujo completo -- ejecutar, reescribir sin cambios (no mueve updated_at), reenviar sin cambios (sigue rejected), modificar y reenviar (pending); la otra fila conserva su aprobación';
 END $$;
 
+-- ── Check 33: borrar una celda de una fila rechazada cuenta como corrección ──
+--   PS  dueño S_OWNER, borrador, 16 h: E1/A1 lunes 8 + martes 4 (rechazada), E2/A1 martes 4
+--   (aprobada). El dueño borra el martes de E1/A1, el guardado reescribe el lunes con su mismo
+--   valor y mueve las 4 h a una fila nueva E2/A2. Al reenviar, E1/A1 debe volver a pending: sin
+--   touch_rejected_line_on_entry_delete la única fecha que queda (lunes) es anterior al rechazo.
+INSERT INTO public.timesheet_periods (period_id, staff_id, week_start_date, week_number, year, submitted_at, is_period_locked) VALUES
+  ('b0923209-0000-4000-8000-000000000016', '50923209-0000-4000-8000-000000000004', '2021-03-08', 10, 2021, NULL, false); -- PS
+
+INSERT INTO public.time_entries (time_id, staff_id, engagement_id, activity_id, date_worked, hours_logged, period_id, is_forecast) VALUES
+  ('7e923209-0000-4000-8000-000000000011', '50923209-0000-4000-8000-000000000004', 'e0923209-0000-4000-8000-000000000001', 'ac923209-0000-4000-8000-000000000001', '2021-03-08', 8, 'b0923209-0000-4000-8000-000000000016', false),
+  ('7e923209-0000-4000-8000-000000000012', '50923209-0000-4000-8000-000000000004', 'e0923209-0000-4000-8000-000000000001', 'ac923209-0000-4000-8000-000000000001', '2021-03-09', 4, 'b0923209-0000-4000-8000-000000000016', false),
+  ('7e923209-0000-4000-8000-000000000013', '50923209-0000-4000-8000-000000000004', 'e0923209-0000-4000-8000-000000000002', 'ac923209-0000-4000-8000-000000000001', '2021-03-09', 4, 'b0923209-0000-4000-8000-000000000016', false);
+
+INSERT INTO public.timesheet_line_approvals (approval_id, period_id, engagement_id, activity_id, status, approved_by, approved_at, review_notes) VALUES
+  ('1a923209-0000-4000-8000-000000000041', 'b0923209-0000-4000-8000-000000000016', 'e0923209-0000-4000-8000-000000000001', 'ac923209-0000-4000-8000-000000000001', 'rejected', '50923209-0000-4000-8000-000000000002', now(), 'el martes no corresponde'),
+  ('1a923209-0000-4000-8000-000000000042', 'b0923209-0000-4000-8000-000000000016', 'e0923209-0000-4000-8000-000000000002', 'ac923209-0000-4000-8000-000000000001', 'approved', '50923209-0000-4000-8000-000000000002', now(), NULL);
+
+DO $$
+DECLARE
+  c_ps  constant uuid := 'b0923209-0000-4000-8000-000000000016';
+  c_own constant uuid := '50923209-0000-4000-8000-000000000004';
+  v_st  text;
+BEGIN
+  -- Cronología: horas cargadas hace 2 h, rechazo hace 1 h (sin disparar los triggers de updated_at).
+  PERFORM set_config('session_replication_role', 'replica', true);
+  UPDATE public.time_entries SET updated_at = now() - interval '2 hours' WHERE period_id = c_ps;
+  UPDATE public.timesheet_line_approvals SET updated_at = now() - interval '1 hour' WHERE period_id = c_ps;
+  PERFORM set_config('session_replication_role', 'origin', true);
+
+  PERFORM pg_temp.impersonate('a0923209-0000-4000-8000-000000000004');
+  -- Corrección: borra el martes de E1/A1, el guardado reescribe el lunes igual, y las 4 h van a E2/A2.
+  DELETE FROM public.time_entries WHERE time_id = '7e923209-0000-4000-8000-000000000012';
+  UPDATE public.time_entries SET hours_logged = hours_logged WHERE time_id = '7e923209-0000-4000-8000-000000000011';
+  INSERT INTO public.time_entries (time_id, staff_id, engagement_id, activity_id, date_worked, hours_logged, period_id, is_forecast)
+  VALUES ('7e923209-0000-4000-8000-000000000014', c_own, 'e0923209-0000-4000-8000-000000000002', 'ac923209-0000-4000-8000-000000000002', '2021-03-09', 4, c_ps, false);
+
+  PERFORM public.submit_timesheet_safe(c_ps, c_own,
+    ARRAY['e0923209-0000-4000-8000-000000000001', 'e0923209-0000-4000-8000-000000000002', 'e0923209-0000-4000-8000-000000000002']::uuid[],
+    ARRAY['ac923209-0000-4000-8000-000000000001', 'ac923209-0000-4000-8000-000000000001', 'ac923209-0000-4000-8000-000000000002']::uuid[],
+    false);
+
+  SELECT status INTO v_st FROM public.timesheet_line_approvals WHERE approval_id = '1a923209-0000-4000-8000-000000000041';
+  IF v_st IS DISTINCT FROM 'pending' THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 33: borrar una celda de la fila rechazada no la devolvió a pending (%)', v_st;
+  END IF;
+  SELECT status INTO v_st FROM public.timesheet_line_approvals WHERE approval_id = '1a923209-0000-4000-8000-000000000042';
+  IF v_st IS DISTINCT FROM 'approved' THEN
+    RAISE EXCEPTION '0923-209 REVERSAL FAIL — check 33: la fila aprobada cambió de estado (%)', v_st;
+  END IF;
+  RAISE NOTICE 'PASS — check 33: borrar una celda de una fila rechazada (sin tocar las demás) la devuelve a pending al reenviar';
+END $$;
+
 -- ── Check 10: RLS -- el solicitante ve su fila, el admin ve todas, un tercero ninguna ──
 -- Único paso que necesita el rol `authenticated` de verdad: RLS se salta para el owner.
 SET LOCAL ROLE authenticated;
