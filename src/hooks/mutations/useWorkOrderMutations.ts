@@ -3,6 +3,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { createMutationErrorHandler } from "@/lib/error-handler";
 import i18n from "@/i18n";
+import { congratsWhenAllClear } from "@/hooks/useCongratsWhenAllClear";
 
 // 1028-216: tr_sync_worksheet_status_from_wo mueve activity_worksheets.status cuando cambian las
 // pistas de aprobación de la OT. Va en onSettled (no onSuccess): estas acciones escriben en dos
@@ -253,6 +254,8 @@ export function useApproveRisk() {
       queryClient.invalidateQueries({ queryKey: ["work_order"] });
       invalidateRiskViews(queryClient, woId);
       toast.success(i18n.t("workOrders.approved"));
+      // D-51/D-66: Riesgos sin OT por revisar -> felicitación (solo en el sistema).
+      void congratsWhenAllClear(queryClient, "risk");
     },
     onError: createMutationErrorHandler("approving risk"),
     onSettled: () => invalidateWorksheetQueries(queryClient),
@@ -279,6 +282,7 @@ export function useApproveEmergencyReview() {
       queryClient.invalidateQueries({ queryKey: ["work_order"] });
       invalidateRiskViews(queryClient, woId);
       toast.success(i18n.t("workOrders.riskReviewApproved"));
+      void congratsWhenAllClear(queryClient, "risk");
     },
     onError: createMutationErrorHandler("approving emergency risk review"),
   });
@@ -306,6 +310,7 @@ export function useApproveEmergencyPartner() {
       queryClient.invalidateQueries({ queryKey: ["work_order"] });
       invalidateRiskViews(queryClient, woId);
       toast.success(i18n.t("workOrders.approved"));
+      void congratsWhenAllClear(queryClient, "risk");
     },
     onError: createMutationErrorHandler("approving emergency risk"),
     onSettled: () => invalidateWorksheetQueries(queryClient),
@@ -343,6 +348,7 @@ export function useRejectRisk() {
       queryClient.invalidateQueries({ queryKey: ["work_order"] });
       invalidateRiskViews(queryClient, woId);
       toast.success(i18n.t("workOrders.rejected"));
+      void congratsWhenAllClear(queryClient, "risk");
     },
     onError: createMutationErrorHandler("rejecting risk"),
     onSettled: () => invalidateWorksheetQueries(queryClient),

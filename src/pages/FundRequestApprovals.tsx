@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { DataTable, Column } from "@/components/data-table/DataTable";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -30,6 +30,12 @@ const staffName = (s?: { first_name?: string; last_name?: string; short_name?: s
 type Tab = "pending" | "approved" | "returned" | "expenses";
 type DecisionTab = "pending" | "approved" | "returned";
 
+const APPROVAL_TABS: readonly Tab[] = ["pending", "approved", "returned", "expenses"];
+
+/** Pestana inicial desde `?tab=`; un valor ausente o invalido cae a "pending". */
+export const parseApprovalTab = (v: string | null): Tab =>
+  (APPROVAL_TABS as readonly string[]).includes(v ?? "") ? (v as Tab) : "pending";
+
 const FundRequestApprovals = () => {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -47,7 +53,10 @@ const FundRequestApprovals = () => {
   const hasRolePermission = can("fund_approval.read");
   const accessByRelationOnly = !hasRolePermission && !!managesAnyOt;
   const gatesLoading = authzLoading || managesLoading;
-  const [tab, setTab] = useState<Tab>("pending");
+  // O7 (notif): el aviso "Gastos por aprobar" aterriza con `?tab=expenses`. Solo se lee al
+  // montar; cambiar de pestana a mano no toca la URL (plan_v2 Q8).
+  const [searchParams] = useSearchParams();
+  const [tab, setTab] = useState<Tab>(() => parseApprovalTab(searchParams.get("tab")));
 
   // Solicitudes donde gestiono al menos una OT (modelo de aprobación por OT).
   const myAssigned = useMemo(() => {

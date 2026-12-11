@@ -2599,24 +2599,18 @@ COMMENT ON FUNCTION public.claim_auth_email_slot(p_email text, p_max_por_hora in
 -- Name: claim_notification_emails(integer); Type: FUNCTION; Schema: public; Owner: -
 --
 
-CREATE FUNCTION public.claim_notification_emails(p_limit integer DEFAULT 50) RETURNS TABLE(email_id uuid, to_email text, to_name text, type_key text, entity_id text, payload jsonb, attempts integer)
+CREATE FUNCTION public.claim_notification_emails(p_limit integer DEFAULT 50) RETURNS TABLE(email_id uuid, to_email text, to_name text, type_key text, entity_id text, payload jsonb, attempts integer, cc_emails text[])
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'public'
     AS $$
 DECLARE
   c_arriendo constant interval := interval '15 minutes';
 BEGIN
-  -- Primero los arriendos vencidos que ya gastaron los tres intentos. Van a `failed` y no
-  -- vuelven a la cola: sin este barrido, una fila cuyo envío mata al proceso cada vez se
-  -- reclamaría para siempre, porque el tope de intentos lo aplica
-  -- mark_notification_email_result() y a esa fila nadie llega a marcarla nunca.
   UPDATE public.notification_emails e
      SET status     = 'failed',
          last_error = COALESCE(e.last_error,
                         'El drenaje no cerro el envio: arriendo vencido tras 3 intentos.')
    WHERE e.status = 'sending'
-     -- COALESCE y no `claimed_at < ...` a secas: un `sending` SIN estampa daria NULL, o sea
-     -- FALSE, y la fila quedaria enterrada — que es justo el bug que esto arregla.
      AND COALESCE(e.claimed_at, e.created_at) < now() - c_arriendo
      AND e.attempts >= 3;
 
@@ -2631,20 +2625,11 @@ BEGIN
      LIMIT GREATEST(COALESCE(p_limit, 50), 0)
        FOR UPDATE SKIP LOCKED
   )
-  -- Reclamar NO gasta intento. Un claim toma hasta 50 filas y el drenaje las manda de a una:
-  -- cobrarle el intento al lote entero se lo cobra también a las que la invocación nunca llegó a
-  -- tocar, y una corrida cortada a mitad de lote se las lleva puestas. Tres cortes y el barrido
-  -- de arriba las manda a `failed` sin que Graph las haya visto nunca.
-  --
-  -- El intento lo gasta `begin_notification_email_attempt()`, fila por fila y justo antes de
-  -- llamar a Graph. Eso conserva lo que el conteo en el claim protegía —una fila cuyo envío mata
-  -- al proceso SÍ pasa por ahí, así que sigue gastando intentos y no da vueltas para siempre— y
-  -- deja fuera a las que sólo estuvieron en la cola.
   UPDATE public.notification_emails e
      SET status = 'sending', claimed_at = now()
     FROM tomadas t
    WHERE e.email_id = t.email_id
-  RETURNING e.email_id, e.to_email, e.to_name, e.type_key, e.entity_id, e.payload, e.attempts;
+  RETURNING e.email_id, e.to_email, e.to_name, e.type_key, e.entity_id, e.payload, e.attempts, e.cc_emails;
 END;
 $$;
 
@@ -2653,7 +2638,7 @@ $$;
 -- Name: FUNCTION claim_notification_emails(p_limit integer); Type: COMMENT; Schema: public; Owner: -
 --
 
-COMMENT ON FUNCTION public.claim_notification_emails(p_limit integer) IS 'Reclama hasta p_limit correos y los marca sending con claimed_at, SIN gastar intento (eso lo hace begin_notification_email_attempt() por fila). Toma lo pending y tambien lo sending con arriendo vencido (15 min), que es una invocacion que murio sin cerrar; con 3 intentos gastados eso pasa a failed. FOR UPDATE SKIP LOCKED: dos drenajes simultaneos no toman la misma fila.';
+COMMENT ON FUNCTION public.claim_notification_emails(p_limit integer) IS 'Reclama hasta p_limit correos y los marca sending con claimed_at, SIN gastar intento (eso lo hace begin_notification_email_attempt() por fila). Toma lo pending y tambien lo sending con arriendo vencido (15 min); con 3 intentos gastados eso pasa a failed. Devuelve cc_emails (copias de constancia). FOR UPDATE SKIP LOCKED: dos drenajes simultaneos no toman la misma fila.';
 
 
 --
@@ -9108,6 +9093,20 @@ BEGIN
                         public.notif_agg_scheduler_coverage_gap(v_staff, v_scope_gap));
   END IF;
 
+  -- ── Pendientes por OT (D-08) ──
+  IF 'approval.lines_to_approve' = ANY (v_types) THEN
+    v_out := v_out || jsonb_build_object('approval.lines_to_approve',
+                        public.notif_agg_timesheet_lines_to_approve_by_wo(v_staff, v_from));
+  END IF;
+  IF 'fund.expense.approval_pending' = ANY (v_types) THEN
+    v_out := v_out || jsonb_build_object('fund.expense.approval_pending',
+                        public.notif_agg_fund_expense_approval_pending(v_staff));
+  END IF;
+  IF 'wo.risk.review_pending' = ANY (v_types) THEN
+    v_out := v_out || jsonb_build_object('wo.risk.review_pending',
+                        public.notif_agg_wo_risk_review_pending(v_staff));
+  END IF;
+
   RETURN v_out;
 END;
 $$;
@@ -12493,6 +12492,48 @@ $$;
 
 
 --
+-- Name: notif_agg_fund_expense_approval_pending(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.notif_agg_fund_expense_approval_pending(p_staff_id uuid) RETURNS jsonb
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+  -- Gastos subidos por colaboradores que este gerente (registrado en la solicitud, fund_request_work_orders)
+  -- todavía no decide, por OT. Urgente nunca por cantidad (D-07): el plazo lo avisa el bloque de plazos.
+  SELECT jsonb_build_object(
+           'count', COALESCE(SUM(q.n), 0)::integer,
+           'items', COALESCE(jsonb_agg(jsonb_build_object(
+                      'engagement_code', q.engagement_code,
+                      'wo_id',           q.wo_id,
+                      'count',           q.n,
+                      -- CA-34: fecha límite para aprobar (día 3 del mes siguiente); la más próxima de las solicitudes.
+                      'deadline',        q.deadline,
+                      'urgent',          false) ORDER BY q.engagement_code), '[]'::jsonb))
+    FROM (
+      SELECT w.wo_id, COALESCE(e.engagement_code, '—') AS engagement_code, COUNT(*) AS n,
+             MIN(public.fund_request_deadline(fr.expense_period_month)) AS deadline
+        FROM public.fund_request_expenses x
+        JOIN public.fund_requests fr ON fr.fund_request_id = x.fund_request_id
+        JOIN public.fund_request_work_orders frw
+          ON frw.fund_request_id = x.fund_request_id AND frw.wo_id = x.wo_id
+        JOIN public.work_orders w ON w.wo_id = x.wo_id
+        JOIN public.engagements e ON e.engagement_id = w.engagement_id
+       WHERE x.status = 'pendiente_aprobacion'
+         AND frw.manager_staff_id = p_staff_id
+       GROUP BY w.wo_id, e.engagement_code
+    ) q;
+$$;
+
+
+--
+-- Name: FUNCTION notif_agg_fund_expense_approval_pending(p_staff_id uuid); Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON FUNCTION public.notif_agg_fund_expense_approval_pending(p_staff_id uuid) IS 'D-51/D-66: gastos en pendiente_aprobacion cuyo gerente registrado es p_staff_id, por OT. Alimenta "Gastos por aprobar" y la felicitación del aprobador.';
+
+
+--
 -- Name: notif_agg_fund_expense_review_pending(uuid); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -12569,26 +12610,29 @@ CREATE FUNCTION public.notif_agg_scheduler_coverage_gap(p_staff_id uuid, p_scope
     SET search_path TO 'public'
     AS $$
   WITH req AS (
-    SELECT w.engagement_id,
+    SELECT w.wo_id,
+           w.engagement_id,
            r.category_id,
+           COALESCE(w.approved_at, w.created_at) AS orden,
            SUM(r.staff_count) AS required
       FROM public.wo_staffing_requirements r
       JOIN public.work_orders w ON w.wo_id = r.wo_id
       JOIN public.engagements e ON e.engagement_id = w.engagement_id
      WHERE w.approval_status = 'Approved'
-       -- Encargo vivo: sin override, o en los dos estados que permiten trabajar (4 Aprobado,
-       -- 5 Aprobado Emergencia). Cancelado/Finalizado/Rechazado no tienen cobertura que
-       -- reclamar.
        AND (e.engagement_state_override IS NULL
             OR e.engagement_state_override IN (4, 5))
        AND (p_scope = 'firm'
             OR (p_scope = 'society'
                 AND e.society_id = (SELECT s.society_id FROM public.staff s
                                      WHERE s.staff_id = p_staff_id))
-            OR (p_scope NOT IN ('firm', 'society')
-                AND p_staff_id IN (e.partner_id, e.manager_id, e.sqr_id, e.encargado_id,
-                                   e.specialist_it_id, e.specialist_tax_id)))
-     GROUP BY w.engagement_id, r.category_id
+            OR (p_scope = 'assigned'
+                AND p_staff_id IN (e.partner_id, e.manager_id)))
+     GROUP BY w.wo_id, w.engagement_id, r.category_id, COALESCE(w.approved_at, w.created_at)
+  ), acum AS (
+    SELECT q.*,
+           SUM(q.required) OVER (PARTITION BY q.engagement_id, q.category_id
+                                     ORDER BY q.orden, q.wo_id) AS req_acum
+      FROM req q
   ), asignados AS (
     SELECT a.engagement_id,
            a.category_id,
@@ -12596,45 +12640,32 @@ CREATE FUNCTION public.notif_agg_scheduler_coverage_gap(p_staff_id uuid, p_scope
       FROM public.engagement_assignments a
      WHERE a.deleted_at IS NULL
        AND a.status <> 'CANCELLED'
-       -- Y con vida por delante. Hay una TERCERA forma de que una asignación deje de cubrir, y
-       -- no deja marca: que llegue a su `end_date`. Nadie escribe 'COMPLETED' (el estado existe
-       -- en el CHECK y ninguna vía lo asigna), así que una asignación vencida se queda en
-       -- CONFIRMED con deleted_at NULL para siempre — y este contador la contaba como cobertura.
-       -- Resultado: decía "0 gaps" sobre un encargo VIVO cuyo equipo ya se fue.
-       --
-       -- Es el mismo predicado que usa el Scheduler (scheduler-gaps/handler.ts: `.lte(start_date,
-       -- endDate).gte(end_date, startDate)`), que es un SOLAPAMIENTO contra la ventana que el
-       -- usuario elige en pantalla. Este contador no tiene ventana elegible: la suya es "de hoy
-       -- en adelante", y solapar con [hoy, ∞) se reduce a esto.
-       --
-       -- NO se agrega `a.start_date <= hoy`. Eso cerraría la ventana a [hoy, hoy] —un punto, que
-       -- el Scheduler no usa en ningún lado— y contradiría la definición del contador: segun D-40
-       -- el gap son POSICIONES COMPROMETIDAS sin cubrir, y una asignación que arranca el mes que
-       -- viene SÍ cubre una posición comprometida. Excluirla convertiría cada encargo por empezar
-       -- en un gap completo aunque el equipo ya esté armado.
        AND a.end_date >= (now() AT TIME ZONE 'America/La_Paz')::date
      GROUP BY a.engagement_id, a.category_id
   ), gap AS (
-    SELECT r.engagement_id,
-           GREATEST(r.required - COALESCE(a.cubiertas, 0), 0) AS faltan
-      FROM req r
+    SELECT c.wo_id,
+           c.engagement_id,
+           GREATEST(LEAST(c.required, c.req_acum - COALESCE(a.cubiertas, 0)), 0) AS faltan
+      FROM acum c
       LEFT JOIN asignados a
-             ON a.engagement_id = r.engagement_id
-            AND a.category_id   = r.category_id
+             ON a.engagement_id = c.engagement_id
+            AND a.category_id   = c.category_id
+  ), por_ot AS (
+    SELECT g.wo_id, g.engagement_id, SUM(g.faltan)::integer AS faltan
+      FROM gap g
+     GROUP BY g.wo_id, g.engagement_id
+    HAVING SUM(g.faltan) > 0
   )
   SELECT jsonb_build_object(
-           'count', COALESCE(SUM(g.faltan), 0),
-           -- `items` sólo en el alcance `assigned`, mismo criterio que wo.installment.overdue:
-           -- son pocos encargos y se pintan como chips de COT. En `firm`/`society` la lista
-           -- puede ser de cientos y el número ya manda a la pantalla, que tiene filtros.
-           'items', CASE WHEN p_scope NOT IN ('firm', 'society')
-                    THEN COALESCE(jsonb_agg(DISTINCT jsonb_build_object(
-                           'engagement_id',   g.engagement_id,
-                           'engagement_code', COALESCE(e.engagement_code, '—'))
-                         ) FILTER (WHERE g.faltan > 0), '[]'::jsonb)
-                    ELSE '[]'::jsonb END)
-    FROM gap g
-    JOIN public.engagements e ON e.engagement_id = g.engagement_id;
+           'count', COUNT(*)::integer,
+           'items', COALESCE(jsonb_agg(jsonb_build_object(
+                           'wo_id',           p.wo_id,
+                           'engagement_id',   p.engagement_id,
+                           'engagement_code', COALESCE(e.engagement_code, '—'),
+                           'count',           p.faltan)
+                         ORDER BY COALESCE(e.engagement_code, '—'), p.wo_id), '[]'::jsonb))
+    FROM por_ot p
+    JOIN public.engagements e ON e.engagement_id = p.engagement_id;
 $$;
 
 
@@ -12642,7 +12673,7 @@ $$;
 -- Name: FUNCTION notif_agg_scheduler_coverage_gap(p_staff_id uuid, p_scope text); Type: COMMENT; Schema: public; Owner: -
 --
 
-COMMENT ON FUNCTION public.notif_agg_scheduler_coverage_gap(p_staff_id uuid, p_scope text) IS 'Contador "Gap de cobertura" (D-40): posiciones que la OT aprobada pidio (wo_staffing_requirements.staff_count) y que el staffing no cubre, por encargo y categoria. Cuenta como cobertura la asignacion que todavia tiene vida por delante (end_date >= hoy), no la que ya vencio: vencer no deja marca de estado y esas filas hacian que el contador dijera 0 sobre un encargo vivo sin equipo. Una asignacion que arranca en el futuro SI cuenta, porque la posicion esta comprometida. Respeta el scope_key de la matriz: firm / society / assigned. No son los 4 gaps analiticos de la edge function scheduler-gaps.';
+COMMENT ON FUNCTION public.notif_agg_scheduler_coverage_gap(p_staff_id uuid, p_scope text) IS 'O5: contador "Posiciones por cubrir". count = OT aprobadas con al menos una posición sin cubrir (no la suma de posiciones); items (con cualquier alcance, el admin también los ve) = [{wo_id, engagement_id, engagement_code, count = posiciones que faltan a esa OT}]; el alcance assigned filtra por partner_id/manager_id. Lo cubierto por (encargo, categoría) se reparte entre las OT del encargo en orden de aprobación. Cobertura = asignación con vida por delante (end_date >= hoy en La Paz); una que arranca en el futuro SÍ cuenta. No son los 4 gaps analíticos de la edge function scheduler-gaps.';
 
 
 --
@@ -12680,6 +12711,77 @@ $$;
 --
 
 COMMENT ON FUNCTION public.notif_agg_timesheet_lines_to_approve(p_staff_id uuid, p_from date) IS '1110-220 (plan_v5): lineas en pending de semanas enviadas desde p_from, en encargos cuyas horas decide hoy p_staff_id (is_hours_approver_of). No usa approved_by (registra al decisor). Contador "por aprobar" del recordatorio semanal.';
+
+
+--
+-- Name: notif_agg_timesheet_lines_to_approve_by_wo(uuid, date, date, boolean); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.notif_agg_timesheet_lines_to_approve_by_wo(p_staff_id uuid, p_from date, p_today date DEFAULT NULL::date, p_only_urgent boolean DEFAULT false) RETURNS jsonb
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+  WITH hoy AS (
+    SELECT COALESCE(p_today, (now() AT TIME ZONE 'America/La_Paz')::date) AS d
+  ), boletas AS (
+    SELECT e.engagement_id,
+           COALESCE(e.engagement_code, '—') AS engagement_code,
+           tp.period_id,
+           tp.staff_id AS owner_id,
+           tp.week_start_date,
+           tp.week_number,
+           (tp.submitted_at AT TIME ZONE 'America/La_Paz')::date AS sent_date,
+           COUNT(*) AS lineas
+      FROM public.timesheet_line_approvals tla
+      JOIN public.timesheet_periods tp ON tp.period_id = tla.period_id
+      JOIN public.engagements e ON e.engagement_id = tla.engagement_id
+     WHERE tla.status = 'pending'
+       AND tp.submitted_at IS NOT NULL
+       AND tp.week_start_date >= p_from
+       AND public.is_hours_approver_of(p_staff_id, tla.engagement_id)
+     GROUP BY e.engagement_id, e.engagement_code, tp.period_id, tp.staff_id,
+              tp.week_start_date, tp.week_number, tp.submitted_at
+  ), marcadas AS (
+    SELECT b.*,
+           (SELECT h.d FROM hoy h) >= (date_trunc('week', b.sent_date)::date + 9) AS urgent,
+           COALESCE(NULLIF(btrim(s.short_name), ''),
+                    NULLIF(btrim(concat_ws(' ', s.first_name, s.last_name)), ''), '') AS owner_name
+      FROM boletas b
+      LEFT JOIN public.staff s ON s.staff_id = b.owner_id
+  ), filtradas AS (
+    SELECT m.* FROM marcadas m WHERE NOT p_only_urgent OR m.urgent
+  ), por_encargo AS (
+    SELECT f.engagement_id, f.engagement_code,
+           COUNT(*) AS boletas,
+           bool_or(f.urgent) AS urgent,
+           jsonb_agg(jsonb_build_object(
+             'name',        f.owner_name,
+             'week_number', f.week_number,
+             'week_start',  f.week_start_date,
+             'sent_date',   f.sent_date,
+             'lines',       f.lineas,
+             'urgent',      f.urgent) ORDER BY f.week_start_date, f.owner_name) AS people
+      FROM filtradas f
+     GROUP BY f.engagement_id, f.engagement_code
+  )
+  SELECT jsonb_build_object(
+           'count',  COALESCE(SUM(boletas), 0)::integer,
+           'urgent', COALESCE(bool_or(urgent), false),
+           'items',  COALESCE(jsonb_agg(jsonb_build_object(
+                       'engagement_id',   engagement_id,
+                       'engagement_code', engagement_code,
+                       'count',           boletas,
+                       'urgent',          urgent,
+                       'people',          people) ORDER BY engagement_code), '[]'::jsonb))
+    FROM por_encargo;
+$$;
+
+
+--
+-- Name: FUNCTION notif_agg_timesheet_lines_to_approve_by_wo(p_staff_id uuid, p_from date, p_today date, p_only_urgent boolean); Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON FUNCTION public.notif_agg_timesheet_lines_to_approve_by_wo(p_staff_id uuid, p_from date, p_today date, p_only_urgent boolean) IS 'D-08/D-21/D-23: horas pendientes que decide p_staff_id (is_hours_approver_of) agrupadas por encargo; cada boleta = persona + semana + encargo. urgent = hoy >= miercoles de la semana siguiente al envio (hora de La Paz). p_only_urgent recorta a lo urgente (resumen de martes a viernes). Sin GRANT a authenticated: lo expone get_my_notification_aggregates().';
 
 
 --
@@ -12860,7 +12962,8 @@ CREATE FUNCTION public.notif_agg_wo_installment_overdue(p_staff_id uuid, p_scope
                i.status, i.agreed_invoice_date, i.current_invoice_date,
                i.agreed_payment_date, i.collection_payment_date) = 'overdue'
          AND (p_scope <> 'assigned'
-              OR p_staff_id IN (e.manager_id, e.specialist_it_id, e.specialist_tax_id))
+              -- 2026-11-27: solo el gerente general; los especialistas ITA/TAX ya no cuentan la mora del encargo.
+              OR p_staff_id = e.manager_id)
          -- Alcance por sociedad (2026-10-28): p_society_id NULL = sin limite; con valor, solo esa sociedad.
          AND (p_society_id IS NULL OR e.society_id = p_society_id)
     ) q;
@@ -12871,7 +12974,114 @@ $$;
 -- Name: FUNCTION notif_agg_wo_installment_overdue(p_staff_id uuid, p_scope text, p_society_id uuid); Type: COMMENT; Schema: public; Owner: -
 --
 
-COMMENT ON FUNCTION public.notif_agg_wo_installment_overdue(p_staff_id uuid, p_scope text, p_society_id uuid) IS 'Contador "Cuotas vencidas" (mora segun wo_installment_calendar_state: manual, o facturada y pasada su fecha de vencimiento vigente). Respeta el scope_key de la matriz: `assigned` limita a los encargos donde el staff es gerente (general o especialista); cualquier otro alcance cuenta toda la firma.';
+COMMENT ON FUNCTION public.notif_agg_wo_installment_overdue(p_staff_id uuid, p_scope text, p_society_id uuid) IS 'Contador "Cuotas vencidas" (mora segun wo_installment_calendar_state: manual, o facturada y pasada su fecha de vencimiento vigente). Respeta el scope_key de la matriz: `assigned` limita a los encargos donde el staff es el gerente general (los especialistas ITA/TAX ya no cuentan, 2026-11-27); cualquier otro alcance cuenta toda la firma.';
+
+
+--
+-- Name: notif_agg_wo_risk_review_pending(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.notif_agg_wo_risk_review_pending(p_staff_id uuid) RETURNS jsonb
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+  -- Cola de Riesgos de la persona: el supervisor ve las OT de Cliente enviadas que esperan su veredicto o la firma
+  -- del paso 1; el Socio de Riesgos, solo las de emergencia con el paso 1 firmado que esperan el paso 2 (D-30, D-52).
+  SELECT jsonb_build_object(
+           'count', COUNT(*)::integer,
+           'items', COALESCE(jsonb_agg(jsonb_build_object(
+                      'engagement_code', q.engagement_code,
+                      'wo_id',           q.wo_id,
+                      'count',           1,
+                      'urgent',          false) ORDER BY q.engagement_code), '[]'::jsonb))
+    FROM (
+      SELECT w.wo_id, COALESCE(e.engagement_code, '—') AS engagement_code
+        FROM public.work_orders w
+        JOIN public.engagements e ON e.engagement_id = w.engagement_id
+        JOIN public.staff s ON s.staff_id = p_staff_id
+        JOIN public.user_roles ur ON ur.user_id = s.auth_user_id
+       WHERE COALESCE(e.funcion, 1) = 1
+         AND (e.engagement_state_override IS NULL OR e.engagement_state_override NOT IN (6, 7, 8))
+         AND (
+              (ur.role_key = 'risk_supervisor'
+               AND w.approval_status = 'Pending_Approval'
+               AND w.risk_status = 'Pending'
+               AND w.emergency_review_at IS NULL)
+           -- Regularización de una emergencia: el gerente completó los datos (useCompleteRiskAssessment deja la OT
+           -- 'Approved' con las dos firmas de emergencia y devuelve risk_status a 'Pending'). approve_wo_risk exige
+           -- justo ese estado, así que es una revisión normal pendiente del supervisor (review R1/R4, M10).
+           OR (ur.role_key = 'risk_supervisor'
+               AND w.approval_status = 'Approved'
+               AND w.risk_status = 'Pending'
+               AND w.emergency_partner_at IS NOT NULL)
+           OR (ur.role_key = 'risk_partner'
+               AND w.risk_status = 'Pending'
+               AND w.emergency_review_at IS NOT NULL
+               AND w.emergency_partner_at IS NULL)
+         )
+    ) q;
+$$;
+
+
+--
+-- Name: FUNCTION notif_agg_wo_risk_review_pending(p_staff_id uuid); Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON FUNCTION public.notif_agg_wo_risk_review_pending(p_staff_id uuid) IS 'D-66: OT por revisar de la cola de Riesgos de p_staff_id (risk_supervisor: pendientes de veredicto, del paso 1 o de la regularización de una emergencia; risk_partner: paso 2 de la emergencia). Alimenta el contador y la felicitación de Riesgos.';
+
+
+--
+-- Name: notif_attach_cc(uuid, uuid[]); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.notif_attach_cc(p_notification_id uuid, p_cc_staff_ids uuid[]) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_ids    uuid[];
+  v_emails text[];
+  v_updated integer;
+BEGIN
+  IF p_notification_id IS NULL OR p_cc_staff_ids IS NULL OR cardinality(p_cc_staff_ids) = 0 THEN
+    RETURN false;
+  END IF;
+
+  -- Activos y con correo; sin el principal ni su dirección; una sola fila por dirección (lower + btrim).
+  SELECT COALESCE(array_agg(q.staff_id ORDER BY q.staff_id), '{}'::uuid[]),
+         COALESCE(array_agg(q.email    ORDER BY q.staff_id), '{}'::text[])
+    INTO v_ids, v_emails
+    FROM (
+      SELECT DISTINCT ON (lower(btrim(s.email))) s.staff_id, lower(btrim(s.email)) AS email
+        FROM public.staff s
+        JOIN public.notification_emails e ON e.dedupe_key = p_notification_id::text
+       WHERE s.staff_id = ANY (p_cc_staff_ids)
+         AND s.is_active
+         AND s.deleted_at IS NULL
+         AND s.email IS NOT NULL
+         AND btrim(s.email) <> ''
+         AND s.staff_id <> e.recipient_staff_id
+         AND lower(btrim(s.email)) <> lower(btrim(e.to_email))
+       ORDER BY lower(btrim(s.email)), s.staff_id
+    ) q;
+
+  UPDATE public.notification_emails e
+     SET cc_staff_ids = v_ids,
+         cc_emails    = v_emails
+   WHERE e.dedupe_key = p_notification_id::text
+     AND e.status = 'pending';
+  GET DIAGNOSTICS v_updated = ROW_COUNT;
+
+  RETURN v_updated > 0 AND cardinality(v_ids) > 0;
+END;
+$$;
+
+
+--
+-- Name: FUNCTION notif_attach_cc(p_notification_id uuid, p_cc_staff_ids uuid[]); Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON FUNCTION public.notif_attach_cc(p_notification_id uuid, p_cc_staff_ids uuid[]) IS 'Adjunta copias de constancia (cc_staff_ids / cc_emails) a la fila de correo que notify_staff() encoló para un aviso. Sin campana. Descarta inactivos, sin correo, al propio principal y repetidos. true si quedó al menos una copia.';
 
 
 --
@@ -12908,6 +13118,44 @@ COMMENT ON FUNCTION public.notif_client_assigned(p_client_id uuid) IS 'Staff asi
 
 
 --
+-- Name: notif_client_pending_activation(uuid, uuid, jsonb); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.notif_client_pending_activation(p_creator uuid, p_client_id uuid, p_payload jsonb) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_society uuid;
+  v_who     text;
+BEGIN
+  SELECT s.society_id, NULLIF(btrim(concat_ws(' ', s.first_name, s.last_name)), '')
+    INTO v_society, v_who
+    FROM public.staff s
+   WHERE s.staff_id = p_creator;
+
+  RETURN public.notif_notify_with_cc(
+    'client.pending_activation',
+    ARRAY(SELECT a.staff_id
+            FROM public.notif_staff_by_roles_in_society(
+                   CASE WHEN v_society IS NULL THEN ARRAY['admin']
+                        ELSE ARRAY['accounting_manager', 'collections_analyst'] END,
+                   v_society) a),
+    p_client_id::text,
+    COALESCE(p_payload, '{}'::jsonb) || jsonb_build_object('creator_name', v_who),
+    CASE WHEN p_creator IS NULL THEN '{}'::uuid[] ELSE ARRAY[p_creator] END);
+END;
+$$;
+
+
+--
+-- Name: FUNCTION notif_client_pending_activation(p_creator uuid, p_client_id uuid, p_payload jsonb); Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON FUNCTION public.notif_client_pending_activation(p_creator uuid, p_client_id uuid, p_payload jsonb) IS 'D-28: client.pending_activation a quienes activan en la sociedad del creador (admin solo si el creador no tiene sociedad), con copia de constancia al creador efectivo.';
+
+
+--
 -- Name: notif_contador(jsonb, text); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -12933,6 +13181,36 @@ $$;
 --
 
 COMMENT ON FUNCTION public.notif_contador(p_payload jsonb, p_clave text) IS 'Lee el contador de un bucket de recordatorio (`{"count": n}`) del payload. Cero si el bucket falta o no trae numero. Espejo de conteoDeConcepto en plantillas/constants/recordatorios.ts.';
+
+
+--
+-- Name: notif_digest_block_permission(text, jsonb); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.notif_digest_block_permission(p_block text, p_items jsonb) RETURNS text
+    LANGUAGE sql IMMUTABLE
+    SET search_path TO 'public'
+    AS $$
+  SELECT CASE p_block
+    WHEN 'hours_to_approve'            THEN 'timesheet_approval.read'
+    WHEN 'own_hours'                   THEN 'timesheet.read'
+    -- Devoluciones de horas viven en la hoja de tiempo; las de gastos, en las solicitudes.
+    WHEN 'returns'                     THEN CASE WHEN COALESCE(p_items->0->>'type', '') LIKE 'approval.%'
+                                                 THEN 'timesheet.read' ELSE 'fund_request.read' END
+    WHEN 'fund_deadlines'              THEN CASE COALESCE(p_items->0->>'kind', '')
+                                                 WHEN 'manager' THEN 'fund_approval.read'
+                                                 WHEN 'review'  THEN 'fund_disbursement.read'
+                                                 ELSE 'fund_request.read' END
+    WHEN 'expenses_to_approve'         THEN 'fund_approval.read'
+    WHEN 'expenses_approved_by_manager' THEN 'fund_disbursement.read'
+    WHEN 'fund_queues'                 THEN 'fund_disbursement.read'
+    WHEN 'installments'                THEN 'work_order.read'
+    WHEN 'approved_wo'                 THEN 'work_order.read'
+    WHEN 'assignments'                 THEN 'engagement.read'
+    WHEN 'ending_soon'                 THEN 'engagement.read'
+    ELSE NULL
+  END;
+$$;
 
 
 --
@@ -13014,6 +13292,471 @@ COMMENT ON FUNCTION public.notif_emit_approval_reminder_weekly() IS 'Recordatori
 
 
 --
+-- Name: notif_emit_daily_digest(date, boolean); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.notif_emit_daily_digest(p_today date DEFAULT NULL::date, p_dry_run boolean DEFAULT false) RETURNS TABLE(staff_id uuid, email text, is_monday boolean, urgent boolean, blocks jsonb)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_today       date := COALESCE(p_today, (now() AT TIME ZONE 'America/La_Paz')::date);
+  v_dow         integer := extract(isodow FROM COALESCE(p_today, (now() AT TIME ZONE 'America/La_Paz')::date))::integer;
+  v_monday      boolean;
+  v_prev        date;
+  v_until       timestamptz;
+  v_since_day   timestamptz;
+  v_since_week  timestamptz;
+  v_from        date := public.notif_timesheet_window_start();
+
+  -- Cadencia por bloque (P-1): true = solo el lunes. Cambiarla es cambiar una constante.
+  c_asignaciones_solo_lunes   constant boolean := true;
+  c_gastos_por_aprobar_lunes  constant boolean := true;
+  c_gastos_aprobados_lunes    constant boolean := true;
+  c_colas_fondos_lunes        constant boolean := true;
+
+  -- D-17: roles que no cargan horas propias.
+  c_sin_horas constant text[] := ARRAY['accounting_manager', 'accounting_analyst', 'collections_analyst',
+    'hr_manager', 'hr_analyst', 'admin', 'it_security_manager', 'risk_supervisor', 'secretariat_head'];
+
+  v_r        record;
+  v_blocks   jsonb;
+  v_urgent   boolean;
+  v_items    jsonb;
+  v_u        boolean;
+  v_h        jsonb;
+  v_exp      jsonb;
+  v_weeks    jsonb;
+  v_overdue  jsonb;
+  v_reverted jsonb;
+  v_since    timestamptz;
+  v_payload  jsonb;
+  v_soc      uuid;
+  v_hay_fondos_pend boolean;
+BEGIN
+  v_monday     := v_dow = 1;
+  v_prev       := v_today - CASE v_dow WHEN 1 THEN 3 WHEN 7 THEN 2 ELSE 1 END;
+  v_until      := (v_today::timestamp + time '09:00') AT TIME ZONE 'America/La_Paz';
+  v_since_day  := (v_prev::timestamp  + time '09:00') AT TIME ZONE 'America/La_Paz';
+  v_since_week := ((v_today - 7)::timestamp + time '09:00') AT TIME ZONE 'America/La_Paz';
+
+  FOR v_r IN
+    SELECT s.staff_id AS sid, lower(btrim(s.email)) AS mail, ur.role_key, s.society_id
+      FROM public.staff s
+      JOIN public.user_roles ur ON ur.user_id = s.auth_user_id
+      JOIN public.notification_role_types nrt
+        ON nrt.role_key = ur.role_key AND nrt.type_key = 'digest.daily'
+     WHERE s.is_active
+       AND s.deleted_at IS NULL
+       AND s.email IS NOT NULL
+       AND btrim(s.email) <> ''
+     ORDER BY s.staff_id
+  LOOP
+    v_blocks := '{}'::jsonb;
+    v_urgent := false;
+
+    -- ── Horas que te toca aprobar (D-21, D-23): urgentes a diario; el resto, el lunes ──
+    v_h := public.notif_agg_timesheet_lines_to_approve_by_wo(v_r.sid, v_from, v_today, NOT v_monday);
+    IF COALESCE((v_h->>'count')::integer, 0) > 0 THEN
+      v_u := COALESCE((v_h->>'urgent')::boolean, false);
+      v_blocks := v_blocks || jsonb_build_object('hours_to_approve',
+                    jsonb_build_object('urgent', v_u, 'items', v_h->'items'));
+      v_urgent := v_urgent OR v_u;
+    END IF;
+
+    -- Para la felicitación: horas por aprobar sin recortar por urgencia.
+    v_exp := public.notif_agg_fund_expense_approval_pending(v_r.sid);
+
+    -- ── Horas propias atrasadas y semanas devueltas (lunes; D-17 no las recibe) ──
+    IF v_monday AND NOT (v_r.role_key = ANY (c_sin_horas)) THEN
+      v_weeks    := public.get_week_statuses(v_r.sid, v_from, v_today);
+      v_overdue  := public.notif_agg_timesheet_overdue(v_weeks);
+      v_reverted := public.notif_agg_timesheet_reverted(v_weeks);
+      IF COALESCE((v_overdue->>'count')::integer, 0) + COALESCE((v_reverted->>'count')::integer, 0) > 0 THEN
+        v_blocks := v_blocks || jsonb_build_object('own_hours', jsonb_build_object(
+                      'urgent', false,
+                      'overdue',  v_overdue,
+                      'reverted', v_reverted));
+      END IF;
+    END IF;
+
+    -- ── Devoluciones y rechazos (D-18, D-42): a diario, agrupados por solicitud en la plantilla ──
+    SELECT COALESCE(jsonb_agg(jsonb_build_object(
+             'type',            n.type_key,
+             'engagement_code', n.payload->>'engagement_code',
+             'week_start',      n.payload->>'week_start',
+             'request_number',  n.payload->>'request_number',
+             'fund_request_id', n.payload->>'fund_request_id',
+             'reason',          COALESCE(NULLIF(n.payload->>'reason', ''), NULLIF(n.payload->>'notes', '')),
+             'description',     n.payload->>'description',
+             'amount',          n.payload->'amount',
+             'currency',        n.payload->>'currency',
+             'penalty',         n.payload->'penalty') ORDER BY n.created_at), '[]'::jsonb)
+      INTO v_items
+      FROM public.notifications n
+     WHERE n.recipient_staff_id = v_r.sid
+       AND n.type_key IN ('approval.line_rejected', 'approval.revision_requested',
+                          'fund.expense.returned_no_support', 'fund.expense.rejected_by_accounting',
+                          'fund.expense.iva_penalty')
+       AND n.created_at >= v_since_day AND n.created_at < v_until;
+    IF jsonb_array_length(v_items) > 0 THEN
+      v_blocks := v_blocks || jsonb_build_object('returns', jsonb_build_object('urgent', false, 'items', v_items));
+    END IF;
+
+    -- ── Plazos de fondos (D-54): solo los días que corresponden; el último día es urgente ──
+    v_items := '[]'::jsonb;
+    v_u := false;
+
+    -- Solicitante: 7 días antes del día 3 y el último día (fecha límite = día 3 del mes siguiente).
+    SELECT COALESCE(jsonb_agg(jsonb_build_object(
+             'kind',            'requester',
+             'fund_request_id', q.fund_request_id,
+             'request_number',  q.request_number,
+             'deadline',        q.deadline,
+             'last_day',        public.notif_hito_habil(q.deadline) = v_today,
+             'expense_count',   q.n) ORDER BY q.request_number), '[]'::jsonb)
+      INTO v_exp
+      FROM (
+        SELECT fr.fund_request_id, COALESCE(fr.request_number, '') AS request_number,
+               public.fund_request_deadline(fr.expense_period_month) AS deadline,
+               (SELECT COUNT(*) FROM public.fund_request_expenses e
+                 WHERE e.fund_request_id = fr.fund_request_id
+                   AND e.status IN ('borrador', 'observado', 'rechazado')) AS n
+          FROM public.fund_requests fr
+         WHERE fr.requester_staff_id = v_r.sid
+           AND fr.status = 'fondos_entregados'
+           AND v_today IN (public.notif_hito_habil(public.fund_request_deadline(fr.expense_period_month) - 7),
+                           public.notif_hito_habil(public.fund_request_deadline(fr.expense_period_month)))
+      ) q
+     WHERE q.n > 0;
+    v_items := v_items || v_exp;
+
+    -- Gerente: sus gastos por aprobar, los mismos días.
+    SELECT COALESCE(jsonb_agg(jsonb_build_object(
+             'kind',            'manager',
+             'fund_request_id', q.fund_request_id,
+             'request_number',  q.request_number,
+             'deadline',        q.deadline,
+             'last_day',        public.notif_hito_habil(q.deadline) = v_today,
+             'expense_count',   q.n) ORDER BY q.request_number), '[]'::jsonb)
+      INTO v_exp
+      FROM (
+        SELECT fr.fund_request_id, COALESCE(fr.request_number, '') AS request_number,
+               public.fund_request_deadline(fr.expense_period_month) AS deadline,
+               COUNT(*) AS n
+          FROM public.fund_request_expenses e
+          JOIN public.fund_request_work_orders frw
+            ON frw.fund_request_id = e.fund_request_id AND frw.wo_id = e.wo_id
+          JOIN public.fund_requests fr ON fr.fund_request_id = e.fund_request_id
+         WHERE e.status = 'pendiente_aprobacion'
+           AND frw.manager_staff_id = v_r.sid
+           AND fr.status = 'fondos_entregados'
+           AND v_today IN (public.notif_hito_habil(public.fund_request_deadline(fr.expense_period_month) - 7),
+                           public.notif_hito_habil(public.fund_request_deadline(fr.expense_period_month)))
+         GROUP BY fr.fund_request_id, fr.request_number, fr.expense_period_month
+      ) q;
+    v_items := v_items || v_exp;
+
+    -- Contabilidad: primer día de revisión (día 3) y último (día 5).
+    IF v_r.role_key IN ('accounting_analyst', 'accounting_manager') THEN
+      v_soc := public.staff_society_scope(v_r.sid);
+      SELECT jsonb_build_array(jsonb_build_object(
+               'kind',          'review',
+               'expense_count', q.n,
+               'request_count', q.reqs,
+               'deadline',      q.review,
+               'last_day',      public.notif_hito_habil(q.review) = v_today))
+        INTO v_exp
+        FROM (
+          SELECT COUNT(*) AS n, COUNT(DISTINCT e.fund_request_id) AS reqs,
+                 MIN(public.fund_request_review_deadline(fr.expense_period_month)) AS review
+            FROM public.fund_request_expenses e
+            JOIN public.fund_requests fr ON fr.fund_request_id = e.fund_request_id
+           WHERE fr.status = 'fondos_entregados'
+             AND e.status = 'aprobado_gerente'
+             AND v_today IN (public.notif_hito_habil(public.fund_request_deadline(fr.expense_period_month)),
+                             public.notif_hito_habil(public.fund_request_review_deadline(fr.expense_period_month)))
+             AND (v_soc IS NULL OR public.fund_request_society_id(fr.fund_request_id) = v_soc)
+        ) q
+       WHERE q.n > 0;
+      IF v_exp IS NOT NULL THEN
+        v_items := v_items || v_exp;
+      END IF;
+    END IF;
+
+    IF jsonb_array_length(v_items) > 0 THEN
+      SELECT COALESCE(bool_or((i->>'last_day')::boolean), false)
+        INTO v_u FROM jsonb_array_elements(v_items) i;
+      v_blocks := v_blocks || jsonb_build_object('fund_deadlines', jsonb_build_object('urgent', v_u, 'items', v_items));
+      v_urgent := v_urgent OR v_u;
+    END IF;
+
+    -- ── Gastos por aprobar (lunes): el gerente registrado ──
+    v_exp := public.notif_agg_fund_expense_approval_pending(v_r.sid);
+    IF COALESCE((v_exp->>'count')::integer, 0) > 0 AND (v_monday OR NOT c_gastos_por_aprobar_lunes) THEN
+      v_blocks := v_blocks || jsonb_build_object('expenses_to_approve',
+                    jsonb_build_object('urgent', false, 'items', v_exp->'items'));
+    END IF;
+
+    -- ── Gastos aprobados por el gerente (D-56b): Contabilidad ──
+    IF v_monday OR NOT c_gastos_aprobados_lunes THEN
+      v_since := CASE WHEN c_gastos_aprobados_lunes THEN v_since_week ELSE v_since_day END;
+      SELECT COALESCE(jsonb_agg(jsonb_build_object('engagement_code', q.code, 'request_number', q.req, 'n', q.n,
+                                                   'deadline', q.review)
+                                ORDER BY q.code, q.req), '[]'::jsonb)
+        INTO v_items
+        FROM (
+          SELECT n.payload->>'engagement_code' AS code, n.payload->>'request_number' AS req,
+                 SUM(COALESCE((n.payload->>'n')::integer, 0)) AS n,
+                 -- CA-34: el correo sobre fondos sin cerrar dice cuándo vence la revisión (día 5 del mes siguiente).
+                 MIN(public.fund_request_review_deadline(fr.expense_period_month)) AS review
+            FROM public.notifications n
+            LEFT JOIN public.fund_requests fr ON fr.fund_request_id = (n.payload->>'fund_request_id')::uuid
+           WHERE n.recipient_staff_id = v_r.sid
+             AND n.type_key = 'fund.expense.batch_sent_to_review'
+             AND n.created_at >= v_since AND n.created_at < v_until
+           GROUP BY 1, 2
+        ) q;
+      IF jsonb_array_length(v_items) > 0 THEN
+        v_blocks := v_blocks || jsonb_build_object('expenses_approved_by_manager',
+                      jsonb_build_object('urgent', false, 'items', v_items));
+      END IF;
+    END IF;
+
+    -- ── Colas de fondos de Contabilidad (R15, D-15): lo que cubría el semanal `fund.reminder.weekly` ──
+    -- Estado vivo de SU sociedad (staff_society_scope; NULL = toda la firma): solicitudes con gastos por revisar, aprobadas
+    -- por desembolsar, listas para liquidar y liquidadas por cerrar. Mismos contadores y mismo alcance que la campana. Solo el
+    -- lunes (la cadencia del semanal, D-16) y solo con lo que tenga algo: una cola en 0 no aparece y, si ninguna tiene nada ni
+    -- hay otro bloque, no se manda correo (CONTINUE WHEN v_blocks = '{}'). Cada cola respeta la concesión del rol, como el semanal.
+    IF (v_monday OR NOT c_colas_fondos_lunes) AND v_r.role_key IN ('accounting_manager', 'accounting_analyst') THEN
+      v_soc := public.staff_society_scope(v_r.sid);
+      SELECT COALESCE(jsonb_agg(jsonb_build_object('kind', k.kind, 'count', (k.agg->>'count')::integer) ORDER BY k.ord),
+                      '[]'::jsonb)
+        INTO v_items
+        FROM (VALUES
+                (1, 'review',       'fund.expense.review_pending',  public.notif_agg_fund_expense_review_pending(v_soc)),
+                (2, 'disbursement', 'fund.disbursement.pending',    public.notif_agg_fund_disbursement_pending(v_soc)),
+                (3, 'settlement',   'fund.settlement.pending',      public.notif_agg_fund_settlement_pending(v_soc)),
+                (4, 'closure',      'fund.request.closure_pending', public.notif_agg_fund_closure_pending(v_soc))
+             ) AS k(ord, kind, type_key, agg)
+       WHERE public.notif_role_tiene(v_r.role_key, k.type_key)
+         AND COALESCE((k.agg->>'count')::integer, 0) > 0;
+      IF jsonb_array_length(v_items) > 0 THEN
+        v_blocks := v_blocks || jsonb_build_object('fund_queues', jsonb_build_object('urgent', false, 'items', v_items));
+      END IF;
+    END IF;
+
+    -- ── Cuotas (D-39): cada cuota UNA vez, en su bloque más grave ──
+    --   overdue (URGENTE, a diario) > upcoming (<= 7 días) > confirmed (confirmada sin facturar); estos dos, el lunes.
+    SELECT COALESCE(jsonb_agg(jsonb_build_object(
+             'bucket',             k.bucket,
+             'engagement_code',    k.code,
+             'installment_number', k.installment_number,
+             'amount',             k.amount,
+             'currency',           k.currency,
+             'invoice_date',       k.invoice_date,
+             'confirmed',          k.confirmed,
+             'days_late',          CASE WHEN k.bucket = 'overdue' THEN GREATEST(v_today - k.due_ref, 0) END)
+             ORDER BY CASE k.bucket WHEN 'overdue' THEN 1 WHEN 'upcoming' THEN 2 ELSE 3 END,
+                      k.code, k.installment_number), '[]'::jsonb)
+      INTO v_items
+      FROM (
+        SELECT c.*,
+               CASE WHEN c.st IN ('billing_late', 'overdue') THEN 'overdue'
+                    WHEN c.st = 'billing_due_soon'           THEN 'upcoming'
+                    WHEN c.st = 'on_track' AND c.status = 'Pending' AND c.confirmed THEN 'confirmed'
+               END AS bucket
+          FROM (
+            SELECT i.installment_number, i.amount, w.currency, i.status,
+                   COALESCE(e.engagement_code, '—') AS code,
+                   e.manager_id, e.society_id,
+                   COALESCE(i.current_invoice_date, i.agreed_invoice_date) AS invoice_date,
+                   -- Fecha contra la que se mide el atraso (review R7/M7): una cuota Pending está tarde contra su fecha de
+                   -- FACTURACIÓN (billing_late); una Invoiced/Overdue, contra su vencimiento de PAGO. Misma regla que
+                   -- installment_calendar_state, para que "días de atraso" y el bloque URGENTE hablen de la misma fecha.
+                   CASE WHEN i.status = 'Pending'
+                        THEN COALESCE(i.current_invoice_date, i.agreed_invoice_date)
+                        ELSE COALESCE(i.collection_payment_date, i.agreed_payment_date,
+                                      COALESCE(i.current_invoice_date, i.agreed_invoice_date))
+                   END AS due_ref,
+                   (i.confirmation_status = 'confirmada') AS confirmed,
+                   public.wo_installment_calendar_state(
+                     i.status, i.agreed_invoice_date, i.current_invoice_date,
+                     i.agreed_payment_date, i.collection_payment_date, v_today) AS st
+              FROM public.wo_payment_installments i
+              JOIN public.work_orders w ON w.wo_id = i.wo_id
+              JOIN public.engagements e ON e.engagement_id = w.engagement_id
+             WHERE w.approval_status = 'Approved'
+               AND i.status IN ('Pending', 'Invoiced', 'Overdue')
+          ) c
+      ) k
+     WHERE k.bucket IS NOT NULL
+       AND (v_monday OR k.bucket = 'overdue')
+       AND (
+            (v_r.role_key = 'collections_analyst' AND k.society_id IS NOT DISTINCT FROM v_r.society_id)
+         OR (v_r.role_key = 'accounting_manager' AND k.bucket = 'overdue'
+             AND k.society_id IS NOT DISTINCT FROM v_r.society_id)
+         OR k.manager_id = v_r.sid
+       );
+    IF jsonb_array_length(v_items) > 0 THEN
+      v_u := EXISTS (SELECT 1 FROM jsonb_array_elements(v_items) i WHERE i->>'bucket' = 'overdue');
+      v_blocks := v_blocks || jsonb_build_object('installments', jsonb_build_object('urgent', v_u, 'items', v_items));
+      v_urgent := v_urgent OR v_u;
+    END IF;
+
+    -- ── Asignaciones (D-27): a la persona asignada ──
+    IF v_monday OR NOT c_asignaciones_solo_lunes THEN
+      v_since := CASE WHEN c_asignaciones_solo_lunes THEN v_since_week ELSE v_since_day END;
+      SELECT COALESCE(jsonb_agg(jsonb_build_object(
+               'type',            n.type_key,
+               'context',         n.payload->>'context',
+               'engagement_code', n.payload->>'engagement_code',
+               'engagement_name', n.payload->>'engagement_name') ORDER BY n.created_at), '[]'::jsonb)
+        INTO v_items
+        FROM public.notifications n
+       WHERE n.recipient_staff_id = v_r.sid
+         AND (n.type_key IN ('engagement.sqr_assigned', 'engagement.encargado_assigned', 'engagement.specialist_assigned')
+              -- Una linea por encargo (10/12/2026): si la persona ya tiene su designacion de cargo (SQR, encargado o
+              -- especialista) en este encargo dentro de la ventana, no se repite como "al equipo de trabajo".
+              OR (n.type_key = 'engagement.staffing.changed' AND n.payload->>'context' = 'assigned'
+                  AND NOT EXISTS (SELECT 1 FROM public.notifications d
+                                   WHERE d.recipient_staff_id = n.recipient_staff_id
+                                     AND d.type_key IN ('engagement.sqr_assigned', 'engagement.encargado_assigned', 'engagement.specialist_assigned')
+                                     AND d.payload->>'engagement_id' IS NOT DISTINCT FROM n.payload->>'engagement_id'
+                                     AND d.created_at >= v_since AND d.created_at < v_until)))
+         AND n.created_at >= v_since AND n.created_at < v_until;
+      IF jsonb_array_length(v_items) > 0 THEN
+        v_blocks := v_blocks || jsonb_build_object('assignments', jsonb_build_object('urgent', false, 'items', v_items));
+      END IF;
+    END IF;
+
+    -- ── Encargos por finalizar (D-55): a 1 día (urgente, a diario); a 7 días, el lunes. Gerente general y Socio ──
+    -- El aviso solo decide QUÉ encargos entran (ventana por `created_at` y el `days_left` con que se emitió). Los días que
+    -- faltan, la fecha de fin y el nombre se toman del encargo VIVO (review R10): un aviso de 7 días emitido el martes
+    -- sale el lunes con 1 día, el de 1 día emitido el fin de semana sale con 0 o ya no sale si el encargo terminó, y una
+    -- prórroga o una finalización posterior se respetan. Un encargo con dos avisos en la ventana (7 d y 1 d) sale una vez.
+    SELECT COALESCE(jsonb_agg(jsonb_build_object(
+             'engagement_code', q.code,
+             'engagement_name', q.name,
+             'end_date',        q.end_date,
+             'days_left',       q.days_left) ORDER BY q.days_left, q.code), '[]'::jsonb)
+      INTO v_items
+      FROM (
+        SELECT DISTINCT ON (e.engagement_id)
+               e.engagement_id,
+               COALESCE(e.engagement_code, '') AS code,
+               COALESCE(e.engagement_name, '') AS name,
+               e.end_date,
+               (e.end_date - v_today) AS days_left
+          FROM public.notifications n
+          JOIN public.engagements e ON e.engagement_id = (n.payload->>'engagement_id')::uuid
+         WHERE n.recipient_staff_id = v_r.sid
+           AND n.type_key = 'engagement.ending_soon'
+           AND v_r.sid IN (e.manager_id, e.partner_id)
+           AND e.end_date IS NOT NULL
+           AND (e.end_date - v_today) BETWEEN 0 AND 7
+           AND (e.engagement_state_override IS NULL OR e.engagement_state_override NOT IN (6, 7, 8))
+           AND (
+                ((n.payload->>'days_left')::integer = 1 AND n.created_at >= v_since_day AND n.created_at < v_until)
+             OR ((n.payload->>'days_left')::integer <> 1 AND v_monday AND n.created_at >= v_since_week AND n.created_at < v_until)
+           )
+         ORDER BY e.engagement_id
+      ) q;
+    IF jsonb_array_length(v_items) > 0 THEN
+      v_u := EXISTS (SELECT 1 FROM jsonb_array_elements(v_items) i WHERE (i->>'days_left')::integer <= 1);
+      v_blocks := v_blocks || jsonb_build_object('ending_soon', jsonb_build_object('urgent', v_u, 'items', v_items));
+      v_urgent := v_urgent OR v_u;
+    END IF;
+
+    -- ── OT aprobadas (D-57): el gerente general, los días en que hubo aprobaciones nuevas ──
+    SELECT COALESCE(jsonb_agg(jsonb_build_object(
+             'engagement_code',  q.code,
+             'wo_id',            q.wo_id,
+             'partner_approved', q.partner_at IS NOT NULL,
+             'partner_by',       q.partner_by,
+             'partner_date',     (q.partner_at AT TIME ZONE 'America/La_Paz')::date,
+             'risk_applies',     q.risk_applies,
+             'risk_approved',    q.risk_approved,
+             'risk_by',          q.risk_by,
+             'risk_date',        (q.risk_at AT TIME ZONE 'America/La_Paz')::date) ORDER BY q.code), '[]'::jsonb)
+      INTO v_items
+      FROM (
+        SELECT w.wo_id, COALESCE(e.engagement_code, '') AS code,
+               w.approved_at AS partner_at,
+               COALESCE(NULLIF(btrim(sp.short_name), ''), NULLIF(btrim(concat_ws(' ', sp.first_name, sp.last_name)), '')) AS partner_by,
+               (COALESCE(e.funcion, 1) = 1) AS risk_applies,
+               (w.risk_status IN ('Approved', 'Emergency_Approved')) AS risk_approved,
+               COALESCE(w.risk_approved_at, w.emergency_partner_at) AS risk_at,
+               COALESCE(NULLIF(btrim(sr.short_name), ''), NULLIF(btrim(concat_ws(' ', sr.first_name, sr.last_name)), '')) AS risk_by
+          FROM (SELECT DISTINCT n.entity_id::uuid AS wo_id
+                  FROM public.notifications n
+                 WHERE n.recipient_staff_id = v_r.sid
+                   AND n.type_key IN ('wo.approved_partner', 'wo.approved_risk')
+                   AND n.created_at >= v_since_day AND n.created_at < v_until) x
+          JOIN public.work_orders w ON w.wo_id = x.wo_id
+          JOIN public.engagements e ON e.engagement_id = w.engagement_id
+          LEFT JOIN public.staff sp ON sp.staff_id = w.approved_by
+          LEFT JOIN public.staff sr ON sr.staff_id = COALESCE(w.risk_approved_by, w.emergency_partner_by)
+      ) q;
+    IF jsonb_array_length(v_items) > 0 THEN
+      v_blocks := v_blocks || jsonb_build_object('approved_wo', jsonb_build_object('urgent', false, 'items', v_items));
+    END IF;
+
+    -- ── Felicitación del lunes (D-65): quien no tiene horas ni gastos por aprobar ──
+    IF v_monday
+       AND public.notif_role_tiene(v_r.role_key, 'approval.lines_to_approve')
+       AND COALESCE((v_h->>'count')::integer, 0) = 0
+       AND COALESCE((v_exp->>'count')::integer, 0) = 0 THEN
+      v_blocks := v_blocks || jsonb_build_object('congrats', jsonb_build_object('urgent', false, 'items', '[]'::jsonb));
+    END IF;
+
+    CONTINUE WHEN v_blocks = '{}'::jsonb;
+
+    -- Enlaces por bloque (R6/M6): el bloque lleva `sin_ruta` si el rol no puede abrir SU pantalla. La plantilla omite
+    -- solo ese enlace y no mira el `sin_ruta` global que notify_staff calcula con el permiso del módulo del tipo.
+    SELECT COALESCE(jsonb_object_agg(x.k,
+             CASE WHEN x.perm IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM public.authorization_role_permissions arp
+                                        WHERE arp.role_key = v_r.role_key AND arp.permission_key = x.perm)
+                  THEN x.b || jsonb_build_object('sin_ruta', true)
+                  ELSE x.b END), '{}'::jsonb)
+      INTO v_blocks
+      FROM (SELECT e.key AS k, e.value AS b,
+                   public.notif_digest_block_permission(e.key, e.value->'items') AS perm
+              FROM jsonb_each(v_blocks) e) x;
+
+    staff_id  := v_r.sid;
+    email     := v_r.mail;
+    is_monday := v_monday;
+    urgent    := v_urgent;
+    blocks    := v_blocks;
+    RETURN NEXT;
+
+    IF NOT p_dry_run THEN
+      v_payload := jsonb_build_object(
+        'dedupe',    v_today::text,
+        'date',      v_today,
+        'is_monday', v_monday,
+        'urgent',    v_urgent,
+        'blocks',    v_blocks)
+        || CASE WHEN v_urgent THEN jsonb_build_object('importance', 'high') ELSE '{}'::jsonb END;
+      PERFORM public.notify_staff('digest.daily', v_r.sid, NULL, v_payload);
+    END IF;
+  END LOOP;
+
+  RETURN;
+END;
+$$;
+
+
+--
+-- Name: FUNCTION notif_emit_daily_digest(p_today date, p_dry_run boolean); Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON FUNCTION public.notif_emit_daily_digest(p_today date, p_dry_run boolean) IS 'Resumen diario unificado: un digest.daily por persona y dia habil (09:00 La Paz) con sus bloques; sin bloques no encola nada, salvo la felicitacion del lunes. Lunes: todos los bloques; martes a viernes: urgentes, devoluciones/rechazos, plazos del dia y OT aprobadas. p_dry_run=true devuelve quien recibiria que sin escribir. Idempotente por persona y dia (dedupe). payload.importance=high cuando hay algo urgente.';
+
+
+--
 -- Name: notif_emit_fund_auto_approval(text, uuid, integer, uuid[]); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -13092,14 +13835,16 @@ BEGIN
            public.fund_request_deadline(fr.expense_period_month) AS deadline
       FROM public.fund_requests fr
      WHERE fr.status = 'fondos_entregados'
-       AND v_today BETWEEN public.fund_request_deadline(fr.expense_period_month) - 2
-                       AND public.fund_request_deadline(fr.expense_period_month)
+       -- D-54: 7 dias antes del dia 3 y el ultimo dia (antes: todos los dias del 1 al 3).
+       AND v_today IN (public.fund_request_deadline(fr.expense_period_month) - 7,
+                       public.fund_request_deadline(fr.expense_period_month))
   LOOP
     v_payload := jsonb_build_object(
       'fund_request_id', v_rec.fund_request_id,
       'request_number',  v_rec.request_number,
       'deadline',        v_rec.deadline,
-      'deadline_label',  to_char(v_rec.deadline, 'DD/MM/YYYY'));
+      'deadline_label',  to_char(v_rec.deadline, 'DD/MM/YYYY'))
+      || CASE WHEN v_today = v_rec.deadline THEN jsonb_build_object('context', 'last_day') ELSE '{}'::jsonb END;
 
     SELECT count(*) INTO v_count
       FROM public.fund_request_expenses e
@@ -13144,8 +13889,9 @@ BEGIN
       JOIN public.fund_requests fr ON fr.fund_request_id = e.fund_request_id
      WHERE fr.status = 'fondos_entregados'
        AND e.status = 'aprobado_gerente'
-       AND v_today BETWEEN public.fund_request_deadline(fr.expense_period_month)
-                       AND public.fund_request_review_deadline(fr.expense_period_month)
+       -- D-54: Contabilidad, el primer dia de revision (dia 3) y el ultimo (dia 5).
+       AND v_today IN (public.fund_request_deadline(fr.expense_period_month),
+                       public.fund_request_review_deadline(fr.expense_period_month))
        AND (public.staff_society_scope(v_mgr.staff_id) IS NULL
             OR public.fund_request_society_id(fr.fund_request_id) = public.staff_society_scope(v_mgr.staff_id));
 
@@ -13424,6 +14170,83 @@ COMMENT ON FUNCTION public.notif_emit_wo_installment_reminder_weekly() IS 'Recor
 
 
 --
+-- Name: notif_engagement_assignment_release(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.notif_engagement_assignment_release(p_engagement_id uuid) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_eng     record;
+  v_cliente text;
+  v_base    jsonb;
+  v_rec     record;
+  v_ctx     text;
+  v_id      uuid;
+  v_count   integer := 0;
+BEGIN
+  SELECT e.engagement_id, e.engagement_code, e.engagement_name, e.client_id,
+         e.partner_id, e.manager_id, e.sqr_id, e.encargado_id,
+         e.specialist_it_id, e.specialist_tax_id
+    INTO v_eng
+    FROM public.engagements e
+   WHERE e.engagement_id = p_engagement_id;
+  IF NOT FOUND THEN
+    RETURN 0;
+  END IF;
+
+  SELECT c.client_legal_name INTO v_cliente
+    FROM public.clients c
+   WHERE c.client_id = v_eng.client_id;
+
+  v_base := jsonb_build_object(
+    'engagement_code', COALESCE(v_eng.engagement_code, ''),
+    'engagement_name', COALESCE(v_eng.engagement_name, ''),
+    'client_name',     COALESCE(v_cliente, ''),
+    'engagement_id',   v_eng.engagement_id);
+
+  FOR v_rec IN
+    SELECT t.sid, t.tipo, t.ctx
+      FROM (VALUES (1, v_eng.sqr_id,           'engagement.sqr_assigned',        NULL::text),
+                   (2, v_eng.encargado_id,     'engagement.encargado_assigned',  NULL::text),
+                   (3, v_eng.specialist_it_id, 'engagement.specialist_assigned', 'it'),
+                   (4, v_eng.specialist_tax_id,'engagement.specialist_assigned', 'tax')
+           ) AS t(orden, sid, tipo, ctx)
+     WHERE t.sid IS NOT NULL
+     ORDER BY t.orden
+  LOOP
+    CONTINUE WHEN v_rec.sid IS NOT DISTINCT FROM v_eng.partner_id
+               OR v_rec.sid IS NOT DISTINCT FROM v_eng.manager_id;
+    v_ctx := v_rec.ctx;
+    CONTINUE WHEN EXISTS (
+      SELECT 1 FROM public.notifications n
+       WHERE n.recipient_staff_id = v_rec.sid
+         AND n.type_key           = v_rec.tipo
+         AND n.entity_id          = p_engagement_id::text
+         AND COALESCE(n.payload->>'context', '') = COALESCE(v_ctx, ''));
+
+    v_id := public.notify_staff(v_rec.tipo, v_rec.sid, p_engagement_id::text,
+              v_base || CASE WHEN v_ctx IS NULL THEN '{}'::jsonb
+                             ELSE jsonb_build_object('context', v_ctx) END);
+    IF v_id IS NOT NULL THEN
+      v_count := v_count + 1;
+    END IF;
+  END LOOP;
+
+  RETURN v_count;
+END;
+$$;
+
+
+--
+-- Name: FUNCTION notif_engagement_assignment_release(p_engagement_id uuid); Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON FUNCTION public.notif_engagement_assignment_release(p_engagement_id uuid) IS 'O2/O3: emite una vez el aviso "Te asignaron como ..." de SQR, encargado y especialistas ITA/TAX cuando el encargo queda habilitado para trabajar. Omite cargos vacíos, a socio y gerente (ya reciben engagement.created) y a quien ya tiene la fila. Devuelve cuántos avisos salieron.';
+
+
+--
 -- Name: notif_engagement_daily_scheduled(); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -13492,6 +14315,34 @@ COMMENT ON FUNCTION public.notif_engagement_daily_scheduled() IS 'FASE 3.c (D-05
 
 
 --
+-- Name: notif_engagement_is_workable(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.notif_engagement_is_workable(p_engagement_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+  SELECT EXISTS (
+           SELECT 1 FROM public.work_orders wo
+            WHERE wo.engagement_id = p_engagement_id
+              AND wo.approval_status = 'Approved'
+              AND COALESCE(wo.risk_status, '') <> 'Rejected')
+      OR EXISTS (
+           SELECT 1 FROM public.engagements e
+            WHERE e.engagement_id = p_engagement_id
+              AND e.work_order_required IS FALSE
+              AND (COALESCE(e.funcion, 1) = 1 OR e.partner_approval_status = 'approved'));
+$$;
+
+
+--
+-- Name: FUNCTION notif_engagement_is_workable(p_engagement_id uuid); Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON FUNCTION public.notif_engagement_is_workable(p_engagement_id uuid) IS 'O2/O3: ¿el encargo ya se puede trabajar? OT aprobada (normal o de emergencia) y no rechazada por Riesgos, o encargo sin OT de Cliente / no-Cliente con la firma del Socio. Misma regla que los grupos A y B de list_loggable_engagements, sin el override manual 4/5.';
+
+
+--
 -- Name: notif_engagement_managers(uuid); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -13499,12 +14350,37 @@ CREATE FUNCTION public.notif_engagement_managers(p_engagement_id uuid) RETURNS T
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'public'
     AS $$
-  -- Los tres gerentes del encargo: el general y los dos especialistas. En la matriz las
-  -- columnas Gerente / Gerente ESPECIALISTA ITA / Gerente ESPECIALISTA TAX se mueven siempre
-  -- juntas, así que se resuelven juntas.
+  -- 2026-11-27: SOLO el gerente general. Los Gerentes ESPECIALISTA ITA/TAX no reciben los avisos de aprobación de
+  -- OT ni los del plan de pagos (decisión del operador: solo le deben llegar al gerente y al socio del encargo).
+  -- El aviso que sí es de los tres gerentes (staffing del encargo) usa notif_engagement_managers_all().
   -- 1110-220 (plan_v5 §6.7): en un no-Cliente manager_id es el "Aprobador de horas", no el Gerente: no recibe los avisos
-  -- gerenciales (OT, plan de pagos, staffing). Sus avisos son los de horas (get_timesheet_approvers) y los de Fondos
+  -- gerenciales (OT, plan de pagos). Sus avisos son los de horas (get_timesheet_approvers) y los de Fondos
   -- (fund_request_work_orders.manager_staff_id). La gestión es del Talento Humano que lo creó, que ocupa ese lugar aquí.
+  SELECT CASE WHEN COALESCE(e.funcion, 1) <> 1 THEN e.created_by_staff_id ELSE e.manager_id END
+    FROM public.engagements e
+   WHERE e.engagement_id = p_engagement_id
+     AND CASE WHEN COALESCE(e.funcion, 1) <> 1 THEN e.created_by_staff_id ELSE e.manager_id END IS NOT NULL
+$$;
+
+
+--
+-- Name: FUNCTION notif_engagement_managers(p_engagement_id uuid); Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON FUNCTION public.notif_engagement_managers(p_engagement_id uuid) IS 'Alcance `assigned` de la banda gerencial de un encargo para los avisos de OT y plan de pagos: SOLO el gerente general (manager_id; en no-Cliente, el creador). Los especialistas ITA/TAX quedan fuera (2026-11-27); para el aviso que sí es de los tres gerentes (staffing) existe notif_engagement_managers_all(). Lo usan los disparadores de notificación del módulo Órdenes de Trabajo.';
+
+
+--
+-- Name: notif_engagement_managers_all(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.notif_engagement_managers_all(p_engagement_id uuid) RETURNS TABLE(staff_id uuid)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+  -- Los tres gerentes del encargo: el general y los dos especialistas. Solo para el aviso que de verdad es de los tres:
+  -- el cambio de staffing del encargo (notify_engagement_staffing_events). Mismo criterio de no-Cliente que
+  -- notif_engagement_managers().
   SELECT s FROM (
     SELECT CASE WHEN COALESCE(e.funcion, 1) <> 1 THEN e.created_by_staff_id ELSE e.manager_id END AS s
       FROM public.engagements e WHERE e.engagement_id = p_engagement_id
@@ -13517,10 +14393,10 @@ $$;
 
 
 --
--- Name: FUNCTION notif_engagement_managers(p_engagement_id uuid); Type: COMMENT; Schema: public; Owner: -
+-- Name: FUNCTION notif_engagement_managers_all(p_engagement_id uuid); Type: COMMENT; Schema: public; Owner: -
 --
 
-COMMENT ON FUNCTION public.notif_engagement_managers(p_engagement_id uuid) IS 'Alcance `assigned` de la banda gerencial de un encargo: manager_id (en no-Cliente, 1110-220 plan_v5: el creador, no el Aprobador de horas) + specialist_it_id + specialist_tax_id. Lo usan los disparadores de notificación del módulo Órdenes de Trabajo.';
+COMMENT ON FUNCTION public.notif_engagement_managers_all(p_engagement_id uuid) IS 'Los tres gerentes de un encargo (general + especialistas ITA/TAX). Solo para el aviso que de verdad es de los tres: el cambio de staffing del encargo. Los avisos de OT, plan de pagos y envío de boleta usan notif_engagement_managers() (solo el general).';
 
 
 --
@@ -13621,6 +14497,122 @@ COMMENT ON FUNCTION public.notif_engagement_staffed(p_engagement_id uuid) IS 'St
 
 
 --
+-- Name: notif_fund_expense_batch_notify(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.notif_fund_expense_batch_notify() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_rec  record;
+  v_dest record;
+  v_job  constant boolean := COALESCE(current_setting('app.fund_deadlines', true), '') = 'on';
+BEGIN
+  -- El job de plazos aprueba en lote y manda su propio resumen por solicitud.
+  IF v_job THEN
+    RETURN NULL;
+  END IF;
+
+  FOR v_rec IN
+    SELECT fr.requester_staff_id,
+           fr.fund_request_id,
+           COALESCE(fr.request_number, '') AS request_number,
+           w.engagement_id,
+           COALESCE(e.engagement_code, '') AS engagement_code,
+           mv.stage,
+           COUNT(*) AS n,
+           (SELECT COUNT(*)
+              FROM public.fund_request_expenses x
+              JOIN public.work_orders w2 ON w2.wo_id = x.wo_id
+             WHERE x.fund_request_id = fr.fund_request_id
+               AND w2.engagement_id = w.engagement_id
+               AND x.status <> 'borrador') AS m
+      FROM (
+        SELECT nw.fre_id, nw.fund_request_id, nw.wo_id,
+               CASE WHEN nw.status = 'aprobado_gerente' THEN 'manager' ELSE 'accounting' END AS stage
+          FROM new_rows nw
+          JOIN old_rows od ON od.fre_id = nw.fre_id
+         WHERE (od.status = 'pendiente_aprobacion' AND nw.status = 'aprobado_gerente')
+            OR (od.status IS DISTINCT FROM 'revisado_asistente' AND nw.status = 'revisado_asistente')
+      ) mv
+      JOIN public.fund_requests fr ON fr.fund_request_id = mv.fund_request_id
+      JOIN public.work_orders w ON w.wo_id = mv.wo_id
+      JOIN public.engagements e ON e.engagement_id = w.engagement_id
+     GROUP BY fr.requester_staff_id, fr.fund_request_id, fr.request_number, w.engagement_id,
+              e.engagement_code, mv.stage
+  LOOP
+    IF v_rec.requester_staff_id IS NOT NULL THEN
+      PERFORM public.notify_staff('fund.expense.batch_approved', v_rec.requester_staff_id,
+                v_rec.fund_request_id::text,
+                jsonb_build_object('fund_request_id', v_rec.fund_request_id,
+                                   'request_number',  v_rec.request_number,
+                                   'engagement_id',   v_rec.engagement_id,
+                                   'engagement_code', v_rec.engagement_code,
+                                   'n',               v_rec.n,
+                                   'm',               v_rec.m,
+                                   'stage',           v_rec.stage));
+    END IF;
+
+    -- Cuando aprueba el gerente, Contabilidad conserva UNA campana agrupada (sus gastos por revisar).
+    IF v_rec.stage = 'manager' THEN
+      FOR v_dest IN
+        SELECT staff_id
+          FROM public.notif_staff_by_roles_in_society(ARRAY['accounting_analyst', 'accounting_manager'],
+                                                      public.fund_request_society_id(v_rec.fund_request_id))
+      LOOP
+        PERFORM public.notify_staff('fund.expense.batch_sent_to_review', v_dest.staff_id,
+                  v_rec.fund_request_id::text,
+                  jsonb_build_object('fund_request_id', v_rec.fund_request_id,
+                                     'request_number',  v_rec.request_number,
+                                     'engagement_id',   v_rec.engagement_id,
+                                     'engagement_code', v_rec.engagement_code,
+                                     'n',               v_rec.n));
+      END LOOP;
+    END IF;
+  END LOOP;
+
+  -- D-56b: gastos que ENTRAN a aprobacion (envio inicial y reenvios) -> UN aviso por solicitud y gerente de la OT, con
+  -- n = enviados en esta sentencia. El envio en lote del solicitante es una sola sentencia (.in(ids)); un gasto suelto
+  -- es el caso n = 1. Solo campana: el correo no cambia (el tipo no lo manda).
+  FOR v_rec IN
+    SELECT fr.fund_request_id,
+           COALESCE(fr.request_number, '') AS request_number,
+           frw.manager_staff_id            AS manager_staff_id,
+           COUNT(*)                        AS n
+      FROM new_rows nw
+      JOIN old_rows od ON od.fre_id = nw.fre_id
+      JOIN public.fund_requests fr ON fr.fund_request_id = nw.fund_request_id
+      JOIN public.fund_request_work_orders frw
+        ON frw.fund_request_id = nw.fund_request_id AND frw.wo_id = nw.wo_id
+     WHERE nw.status = 'pendiente_aprobacion'
+       AND od.status IS DISTINCT FROM 'pendiente_aprobacion'
+       AND frw.manager_staff_id IS NOT NULL
+     GROUP BY fr.fund_request_id, fr.request_number, frw.manager_staff_id
+  LOOP
+    PERFORM public.notify_staff('fund.expense.submitted_for_approval', v_rec.manager_staff_id,
+              v_rec.fund_request_id::text,
+              jsonb_build_object('fund_request_id', v_rec.fund_request_id,
+                                 'request_number',  v_rec.request_number,
+                                 'n',               v_rec.n));
+  END LOOP;
+
+  RETURN NULL;
+EXCEPTION WHEN OTHERS THEN
+  RAISE WARNING 'notif_fund_expense_batch_notify fallo: %', SQLERRM;
+  RETURN NULL;
+END;
+$$;
+
+
+--
+-- Name: FUNCTION notif_fund_expense_batch_notify(); Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON FUNCTION public.notif_fund_expense_batch_notify() IS 'D-56: aviso agrupado de gastos aprobados (por el gerente o por Contabilidad) por solicitud y encargo: "del encargo CODIGO se aprobaron n/m gastos". D-56b: tambien los gastos enviados a aprobacion, un aviso por solicitud y gerente con n. Solo campana. Degrada a WARNING.';
+
+
+--
 -- Name: notif_fund_request_managers(uuid); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -13659,6 +14651,18 @@ CREATE FUNCTION public.notif_fund_sent_today(p_type_key text, p_staff_id uuid, p
        AND n.entity_id IS NOT DISTINCT FROM p_entity_id
        AND (n.created_at AT TIME ZONE 'America/La_Paz')::date = (now() AT TIME ZONE 'America/La_Paz')::date
   );
+$$;
+
+
+--
+-- Name: notif_hito_habil(date); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.notif_hito_habil(p_fecha date) RETURNS date
+    LANGUAGE sql IMMUTABLE
+    SET search_path TO 'public'
+    AS $$
+  SELECT p_fecha - CASE extract(isodow FROM p_fecha)::integer WHEN 6 THEN 1 WHEN 7 THEN 2 ELSE 0 END;
 $$;
 
 
@@ -13735,6 +14739,54 @@ COMMENT ON FUNCTION public.notif_installment_adjustment(p_row public.wo_installm
 
 
 --
+-- Name: notif_installment_confirmed(public.wo_payment_installments); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.notif_installment_confirmed(p_row public.wo_payment_installments) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_actor uuid := public.get_my_staff_id();
+  v_code  text;
+  v_curr  text;
+  v_eng   uuid;
+  v_who   text;
+BEGIN
+  SELECT e.engagement_id, COALESCE(e.engagement_code, ''), w.currency
+    INTO v_eng, v_code, v_curr
+    FROM public.work_orders w
+    JOIN public.engagements e ON e.engagement_id = w.engagement_id
+   WHERE w.wo_id = p_row.wo_id;
+
+  SELECT NULLIF(btrim(concat_ws(' ', s.first_name, s.last_name)), '') INTO v_who
+    FROM public.staff s WHERE s.staff_id = v_actor;
+
+  RETURN public.notif_notify_with_cc(
+    'wo.installment.confirmed',
+    ARRAY(SELECT staff_id FROM public.notif_staff_by_roles_in_society(ARRAY['collections_analyst'], public.wo_society_id(p_row.wo_id))),
+    p_row.wo_id::text,
+    jsonb_build_object('engagement_code',    v_code,
+                       'engagement_id',      v_eng,
+                       'currency',           v_curr,
+                       'installment_id',     p_row.installment_id,
+                       'installment_number', p_row.installment_number,
+                       'amount',             p_row.amount,
+                       'invoice_date',       COALESCE(p_row.current_invoice_date, p_row.agreed_invoice_date),
+                       'confirmed_by_name',  v_who),
+    CASE WHEN v_actor IS NULL THEN '{}'::uuid[] ELSE ARRAY[v_actor] END);
+END;
+$$;
+
+
+--
+-- Name: FUNCTION notif_installment_confirmed(p_row public.wo_payment_installments); Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON FUNCTION public.notif_installment_confirmed(p_row public.wo_payment_installments) IS 'D-34: cuota confirmada por el gerente -> Cobranzas de la sociedad de la OT por campana y correo; el gerente va en copia (sin campana). Lo llama record_installment_confirmation() solo en la transicion a confirmada para esa fecha vigente.';
+
+
+--
 -- Name: notif_installment_expense_row(public.wo_payment_installments, text); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -13803,6 +14855,7 @@ DECLARE
   v_code  text;
   v_curr  text;
   v_eng   uuid;
+  v_num   integer;
   v_rec   record;
   v_sent  integer := 0;
 BEGIN
@@ -13811,6 +14864,12 @@ BEGIN
     FROM public.work_orders w
     JOIN public.engagements e ON e.engagement_id = w.engagement_id
    WHERE w.wo_id = p_note.wo_id;
+
+  IF p_note.installment_id IS NOT NULL THEN
+    SELECT i.installment_number INTO v_num
+      FROM public.wo_payment_installments i
+     WHERE i.installment_id = p_note.installment_id;
+  END IF;
 
   FOR v_rec IN
     SELECT staff_id FROM (
@@ -13828,14 +14887,16 @@ BEGIN
 
     IF public.notify_staff('wo.installment.note_added', v_rec.staff_id,
          p_note.wo_id::text,
-         jsonb_build_object('engagement_code',  v_code,
-                            'engagement_id',    v_eng,
-                            'currency',         v_curr,
-                            'note_id',          p_note.note_id,
-                            'installment_id',   p_note.installment_id,
+         jsonb_strip_nulls(jsonb_build_object(
+                            'engagement_code',    v_code,
+                            'engagement_id',      v_eng,
+                            'currency',           v_curr,
+                            'note_id',            p_note.note_id,
+                            'installment_id',     p_note.installment_id,
+                            'installment_number', v_num,
                             -- Un extracto, no la nota entera: la campana no es el lugar para
                             -- leerla, es el lugar para enterarse de que existe.
-                            'excerpt',          left(p_note.body, 140))) IS NOT NULL THEN
+                            'excerpt',            left(p_note.body, 140)))) IS NOT NULL THEN
       v_sent := v_sent + 1;
     END IF;
   END LOOP;
@@ -13867,12 +14928,33 @@ DECLARE
   v_eng   uuid;
   v_rec   record;
   v_sent  integer := 0;
+  -- record_installment_confirmation(false) lo enciende en su transaccion: la reprogramacion es del "no confirma".
+  v_nc    constant boolean := COALESCE(current_setting('app.installment_not_confirmed', true), '') = 'on';
 BEGIN
   SELECT e.engagement_id, COALESCE(e.engagement_code, ''), w.currency
     INTO v_eng, v_code, v_curr
     FROM public.work_orders w
     JOIN public.engagements e ON e.engagement_id = w.engagement_id
    WHERE w.wo_id = p_row.wo_id;
+
+  -- D-35: "cliente no confirma" = UN aviso con la fecha nueva, a Cobranzas, con copia al gerente. No se emite
+  -- ademas el aviso de reprogramacion.
+  IF v_nc THEN
+    RETURN public.notif_notify_with_cc(
+      'wo.installment.not_confirmed',
+      ARRAY(SELECT a.staff_id FROM public.notif_staff_by_roles_in_society(ARRAY['collections_analyst'], public.wo_society_id(p_row.wo_id)) a),
+      p_row.wo_id::text,
+      jsonb_build_object('engagement_code',    v_code,
+                         'engagement_id',      v_eng,
+                         'currency',           v_curr,
+                         'installment_id',     p_row.installment_id,
+                         'installment_number', p_row.installment_number,
+                         'amount',             p_row.amount,
+                         'old_date',           p_old_date,
+                         'new_date',           p_row.current_invoice_date,
+                         'reason',             p_reason),
+      CASE WHEN v_actor IS NULL THEN '{}'::uuid[] ELSE ARRAY[v_actor] END);
+  END IF;
 
   FOR v_rec IN
     SELECT staff_id FROM public.notif_engagement_partners(v_eng)
@@ -13906,6 +14988,48 @@ $$;
 --
 
 COMMENT ON FUNCTION public.notif_installment_rescheduled(p_row public.wo_payment_installments, p_old_date date, p_reason text) IS 'Cobranzas Fase 3: avisa por campana al socio del encargo y a Contabilidad que una cuota se reprogramo, excluyendo a quien la reprogramo. La llama reschedule_installment().';
+
+
+--
+-- Name: notif_notify_with_cc(text, uuid[], text, jsonb, uuid[]); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.notif_notify_with_cc(p_type_key text, p_recipients uuid[], p_entity_id text, p_payload jsonb, p_cc uuid[]) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_id       uuid;
+  v_nid      uuid;
+  v_sent     integer := 0;
+  v_cc_hecha boolean := false;
+  v_hay_cc   boolean := p_cc IS NOT NULL AND cardinality(p_cc) > 0;
+BEGIN
+  FOR v_id IN
+    SELECT DISTINCT r FROM unnest(COALESCE(p_recipients, '{}'::uuid[])) AS r WHERE r IS NOT NULL ORDER BY r
+  LOOP
+    v_nid := public.notify_staff(p_type_key, v_id, p_entity_id, p_payload);
+    IF v_nid IS NOT NULL THEN
+      v_sent := v_sent + 1;
+      IF v_hay_cc AND NOT v_cc_hecha THEN
+        v_cc_hecha := public.notif_attach_cc(v_nid, p_cc);
+      END IF;
+    END IF;
+  END LOOP;
+
+  IF v_hay_cc AND NOT v_cc_hecha AND v_sent > 0 THEN
+    RAISE WARNING 'notif_notify_with_cc: la copia de % no salio (ningun principal con correo o sin copias validas)', p_type_key;
+  END IF;
+  RETURN v_sent;
+END;
+$$;
+
+
+--
+-- Name: FUNCTION notif_notify_with_cc(p_type_key text, p_recipients uuid[], p_entity_id text, p_payload jsonb, p_cc uuid[]); Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON FUNCTION public.notif_notify_with_cc(p_type_key text, p_recipients uuid[], p_entity_id text, p_payload jsonb, p_cc uuid[]) IS 'notify_staff() para varios principales + copia de constancia en la fila del primero con correo (I-4). Devuelve cuántos avisos se emitieron.';
 
 
 --
@@ -14151,6 +15275,8 @@ CREATE FUNCTION public.notif_timesheet_period_leads(p_period_id uuid) RETURNS TA
       -- 1028-213: notif_engagement_partners ya no incluye al SQR; el aviso de envío de la boleta sí lo conserva.
       SELECT e.sqr_id FROM public.engagements e WHERE e.engagement_id = g.engagement_id
       UNION
+      -- 2026-11-27: solo el gerente general. Los gerentes especialistas ITA/TAX no reciben el informativo de quien
+      -- cargó horas en el encargo (decisión del operador: solo al gerente y al socio).
       SELECT staff_id FROM public.notif_engagement_managers(g.engagement_id)
     ) r
    WHERE r.staff_id IS NOT NULL
@@ -14161,7 +15287,7 @@ $$;
 -- Name: FUNCTION notif_timesheet_period_leads(p_period_id uuid); Type: COMMENT; Schema: public; Owner: -
 --
 
-COMMENT ON FUNCTION public.notif_timesheet_period_leads(p_period_id uuid) IS 'Conduccion (socio/SQR/gerentes) de los encargos con horas reales en un periodo de timesheet. Alcance `assigned` del aviso informativo de envio; excluye encargado_id, que la matriz no incluye en ese tipo.';
+COMMENT ON FUNCTION public.notif_timesheet_period_leads(p_period_id uuid) IS 'Conduccion (socio/SQR/gerente general; los gerentes especialistas quedan fuera, 2026-11-27) de los encargos con horas reales en un periodo de timesheet. Alcance `assigned` del aviso informativo de envio; excluye encargado_id, que la matriz no incluye en ese tipo.';
 
 
 --
@@ -14393,6 +15519,7 @@ BEGIN
   FOR v_rec IN
     SELECT i.installment_id, i.installment_number, i.amount,
            COALESCE(i.current_invoice_date, i.agreed_invoice_date) AS invoice_date,
+           (i.confirmation_status = 'confirmada') AS confirmed,
            public.wo_installment_calendar_state(
              i.status, i.agreed_invoice_date, i.current_invoice_date,
              i.agreed_payment_date, i.collection_payment_date, v_today) AS calendar_state,
@@ -14410,13 +15537,10 @@ BEGIN
              i.status, i.agreed_invoice_date, i.current_invoice_date,
              i.agreed_payment_date, i.collection_payment_date, v_today)
            IN ('billing_due_soon', 'billing_late')
-       -- "Confirmación pendiente" es solo mientras nadie gestionó el check. Una cuota ya
-       -- confirmada no necesita recordatorio; una reprogramada vuelve a 'sin_gestionar' y
-       -- por eso vuelve a entrar acá, con su fecha nueva.
-       AND (i.confirmation_status = 'sin_gestionar'
-            OR public.wo_installment_calendar_state(
-                 i.status, i.agreed_invoice_date, i.current_invoice_date,
-                 i.agreed_payment_date, i.collection_payment_date, v_today) = 'billing_late')
+       -- CA-22 / plan §3.5 (review M7b): el aviso de cuota PRÓXIMA sale una sola vez por (cuota, fecha vigente,
+       -- destinatario), esté sin gestionar o ya confirmada: Cobranzas y el gerente necesitan saber que se factura pronto.
+       -- Una reprogramada trae fecha nueva y vuelve a entrar acá. Si ya estaba confirmada, el payload lo marca
+       -- (`context = 'confirmed'`) para que el texto no pida confirmar de nuevo.
   LOOP
     -- El gerente del encargo es quien marca el check (decisión Q11/Q56), así que el
     -- recordatorio de confirmación le llega a él además de a Contabilidad. El de facturación
@@ -14424,7 +15548,11 @@ BEGIN
     FOR v_dest IN
       SELECT staff_id FROM public.notif_engagement_managers(v_rec.engagement_id)
       UNION
-      SELECT staff_id FROM public.notif_staff_by_roles_in_society(ARRAY['accounting_manager', 'collections_analyst'],
+      -- D-33/D-37: la cuota por confirmar (proxima) es del gerente y de Cobranzas; el Gerente de Contabilidad
+      -- solo recibe la facturacion atrasada (P-4).
+      SELECT staff_id FROM public.notif_staff_by_roles_in_society(
+               ARRAY['collections_analyst'] || CASE WHEN v_rec.calendar_state = 'billing_late'
+                                                    THEN ARRAY['accounting_manager'] ELSE '{}'::text[] END,
                (SELECT e2.society_id FROM public.engagements e2 WHERE e2.engagement_id = v_rec.engagement_id))
     LOOP
       v_type := CASE WHEN v_rec.calendar_state = 'billing_late'
@@ -14447,13 +15575,14 @@ BEGIN
                                 'installment_id',     v_rec.installment_id,
                                 'installment_number', v_rec.installment_number,
                                 'amount',             v_rec.amount,
-                                'invoice_date',       v_rec.invoice_date)) IS NOT NULL THEN
+                                'invoice_date',       v_rec.invoice_date)
+             || CASE WHEN v_type = 'wo.installment.confirmation_pending' AND v_rec.confirmed
+                     THEN jsonb_build_object('context', 'confirmed') ELSE '{}'::jsonb END) IS NOT NULL THEN
           v_sent := v_sent + 1;
         END IF;
       END IF;
     END LOOP;
   END LOOP;
-
 
   RETURN v_sent;
 END;
@@ -14509,15 +15638,7 @@ BEGIN
     -- espera a que la active Cobranzas o Contabilidad de la sociedad del creador, o admin. Creador sin
     -- sociedad: solo admin. El aviso nombra al creador para que sepan a quién preguntar.
     IF NOT COALESCE(NEW.is_active, true) THEN
-      SELECT s.society_id INTO v_society FROM public.staff s WHERE s.staff_id = NEW.created_by_staff_id;
-      FOR v_rec IN
-        SELECT staff_id FROM public.notif_staff_by_roles_in_society(c_activadores, v_society)
-      LOOP
-        PERFORM public.notify_staff('client.pending_activation', v_rec.staff_id, NEW.client_id::text,
-          v_base || jsonb_build_object('creator_name',
-            (SELECT NULLIF(btrim(concat_ws(' ', s.first_name, s.last_name)), '')
-               FROM public.staff s WHERE s.staff_id = NEW.created_by_staff_id)));
-      END LOOP;
+      PERFORM public.notif_client_pending_activation(NEW.created_by_staff_id, NEW.client_id, v_base);
     END IF;
     RETURN NULL;
   END IF;
@@ -14554,12 +15675,14 @@ BEGIN
   -- activadores no reciben aviso (reject_client ya les retiró client.pending_activation).
   IF OLD.rejected_at IS NULL AND NEW.rejected_at IS NOT NULL THEN
     IF NEW.created_by_staff_id IS NOT NULL THEN
-      PERFORM public.notify_staff('client.rejected', NEW.created_by_staff_id, NEW.client_id::text,
+      PERFORM public.notif_notify_with_cc('client.rejected', ARRAY[NEW.created_by_staff_id], NEW.client_id::text,
         v_base || jsonb_build_object(
           'rejection_reason', NEW.rejection_reason,
           'rejected_by_name',
             (SELECT NULLIF(btrim(concat_ws(' ', s.first_name, s.last_name)), '')
-               FROM public.staff s WHERE s.staff_id = NEW.rejected_by_staff_id)));
+               FROM public.staff s WHERE s.staff_id = NEW.rejected_by_staff_id)),
+        -- D-29: quien rechazó recibe la copia de constancia.
+        CASE WHEN NEW.rejected_by_staff_id IS NULL THEN '{}'::uuid[] ELSE ARRAY[NEW.rejected_by_staff_id] END);
     END IF;
     RETURN NULL;
   END IF;
@@ -14568,18 +15691,9 @@ BEGIN
   -- El creador corrigió su cliente Rechazado (save_client_with_contacts borró el rechazo) y sigue inactivo: vuelve a
   -- Pendiente y se avisa de nuevo a quienes activan, como en el alta, con el motivo anterior. No cuenta como edición.
   IF OLD.rejected_at IS NOT NULL AND NEW.rejected_at IS NULL AND NOT COALESCE(NEW.is_active, true) THEN
-    SELECT s.society_id INTO v_society FROM public.staff s WHERE s.staff_id = NEW.created_by_staff_id;
-    FOR v_rec IN
-      SELECT staff_id FROM public.notif_staff_by_roles_in_society(c_activadores, v_society)
-    LOOP
-      PERFORM public.notify_staff('client.pending_activation', v_rec.staff_id, NEW.client_id::text,
-        v_base || jsonb_build_object(
-          'creator_name',
-            (SELECT NULLIF(btrim(concat_ws(' ', s.first_name, s.last_name)), '')
-               FROM public.staff s WHERE s.staff_id = NEW.created_by_staff_id),
-          'context', 'resubmitted',
-          'previous_rejection_reason', OLD.rejection_reason));
-    END LOOP;
+    PERFORM public.notif_client_pending_activation(NEW.created_by_staff_id, NEW.client_id,
+      v_base || jsonb_build_object('context', 'resubmitted',
+                                   'previous_rejection_reason', OLD.rejection_reason));
     RETURN NULL;
   END IF;
 
@@ -14656,6 +15770,14 @@ DECLARE
   v_owners   boolean;
   v_finished boolean;
   v_cliente  text;
+  v_id       uuid;
+  v_cargo    text;
+  v_solo_sale boolean;
+  -- D-62: quien ya recibió el aviso de cambio de responsable no recibe además el de designación.
+  v_owner_notified uuid[] := '{}';
+  -- O2/O3: el aviso del cargo sale al habilitarse el encargo (notif_engagement_is_workable).
+  v_workable boolean := false;
+  v_released boolean := false;
 BEGIN
   -- OLD en el borrado, NEW en todo lo demás: así el resto del cuerpo no repite el CASE.
   IF TG_OP = 'DELETE' THEN v_row := OLD; ELSE v_row := NEW; END IF;
@@ -14686,12 +15808,21 @@ BEGIN
   END IF;
 
   -- ── Alta ──
+  -- O2/O3 (07/12/2026, R1): "Nuevo encargo a tu cargo" es solo del socio y del gerente. SQR, encargado y
+  -- especialistas reciben su aviso de cargo cuando el encargo se habilita (notif_engagement_assignment_release),
+  -- que en el alta ocurre solo si ya nace habilitado (sin OT de Cliente, o sin OT y ya firmado).
   IF TG_OP = 'INSERT' THEN
-    FOR v_rec IN SELECT staff_id FROM public.notif_engagement_owners(NEW.engagement_id)
+    FOR v_rec IN SELECT DISTINCT x AS staff_id
+                   FROM unnest(ARRAY[NEW.partner_id, NEW.manager_id]) AS x
+                  WHERE x IS NOT NULL
     LOOP
       PERFORM public.notify_staff('engagement.created', v_rec.staff_id,
                                   NEW.engagement_id::text, v_base);
     END LOOP;
+
+    IF public.notif_engagement_is_workable(NEW.engagement_id) THEN
+      PERFORM public.notif_engagement_assignment_release(NEW.engagement_id);
+    END IF;
   END IF;
 
   -- ── Cambio de responsables ──
@@ -14706,53 +15837,128 @@ BEGIN
              OR NEW.specialist_tax_id IS DISTINCT FROM OLD.specialist_tax_id;
 
     IF v_owners THEN
-      -- Admins por auditoría (firm) + la conducción nueva. Se notifica a la conducción
-      -- RESULTANTE, no a la anterior: al que sacaron ya no le corresponde el encargo.
+      -- D-26: UN aviso por persona y guardado, a quien ENTRA y a quien SALE de cada cargo, con
+      -- payload.changes = [{role, direction: in|out}]. Los admin reciben solo campana (alcance firm) y
+      -- sin cambios propios.
       FOR v_rec IN
-        SELECT staff_id FROM public.notif_staff_by_roles(ARRAY['admin'])
-        UNION
-        SELECT staff_id FROM public.notif_engagement_owners(NEW.engagement_id)
+        WITH cargos AS (
+          SELECT 'partner'::text AS cargo, OLD.partner_id AS antes, NEW.partner_id AS despues
+          UNION ALL SELECT 'manager',        OLD.manager_id,        NEW.manager_id
+          UNION ALL SELECT 'sqr',            OLD.sqr_id,            NEW.sqr_id
+          UNION ALL SELECT 'encargado',      OLD.encargado_id,      NEW.encargado_id
+          UNION ALL SELECT 'specialist_it',  OLD.specialist_it_id,  NEW.specialist_it_id
+          UNION ALL SELECT 'specialist_tax', OLD.specialist_tax_id, NEW.specialist_tax_id
+        ), mov AS (
+          SELECT c.despues AS sid, c.cargo, 'in'::text AS dir
+            FROM cargos c
+           WHERE c.despues IS NOT NULL AND c.despues IS DISTINCT FROM c.antes
+             -- R16: un rol con concesión `own` de este tipo recibe solo el aviso de SALIDA; su entrada la cubre `*_assigned`.
+             AND NOT EXISTS (SELECT 1
+                               FROM public.staff s2
+                               JOIN public.user_roles ur2 ON ur2.user_id = s2.auth_user_id
+                               JOIN public.notification_role_types nrt2 ON nrt2.role_key = ur2.role_key
+                              WHERE s2.staff_id = c.despues
+                                AND nrt2.type_key = 'engagement.owners.changed'
+                                AND nrt2.scope_key = 'own')
+          UNION ALL
+          SELECT c.antes, c.cargo, 'out'
+            FROM cargos c WHERE c.antes IS NOT NULL AND c.antes IS DISTINCT FROM c.despues
+        )
+        SELECT m.sid AS staff_id,
+               jsonb_agg(jsonb_build_object('role', m.cargo, 'direction', m.dir) ORDER BY m.cargo, m.dir) AS changes
+          FROM mov m
+         GROUP BY m.sid
+        UNION ALL
+        SELECT a.staff_id, '[]'::jsonb
+          FROM public.notif_staff_by_roles(ARRAY['admin']) a
+         WHERE NOT EXISTS (SELECT 1 FROM mov m2 WHERE m2.sid = a.staff_id)
       LOOP
-        PERFORM public.notify_staff('engagement.owners.changed', v_rec.staff_id,
-                                    NEW.engagement_id::text, v_base);
+        SELECT COALESCE((SELECT c->>'role' FROM jsonb_array_elements(v_rec.changes) c WHERE c->>'direction' = 'in' LIMIT 1),
+                        (SELECT c->>'role' FROM jsonb_array_elements(v_rec.changes) c LIMIT 1)),
+               NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v_rec.changes) c WHERE c->>'direction' = 'in')
+          INTO v_cargo, v_solo_sale;
+        v_solo_sale := COALESCE(v_solo_sale, false) AND v_cargo IS NOT NULL;
+
+        v_id := public.notify_staff('engagement.owners.changed', v_rec.staff_id,
+                  NEW.engagement_id::text,
+                  v_base || jsonb_build_object('changes', v_rec.changes)
+                  || CASE WHEN v_cargo IS NULL THEN '{}'::jsonb
+                          ELSE jsonb_build_object('role_code', v_cargo, 'role_label', CASE v_cargo
+                                 WHEN 'partner'        THEN 'Socio'
+                                 WHEN 'manager'        THEN 'Gerente general'
+                                 WHEN 'sqr'            THEN 'SQR'
+                                 WHEN 'encargado'      THEN 'Encargado'
+                                 WHEN 'specialist_it'  THEN 'Gerente especialista ITA'
+                                 WHEN 'specialist_tax' THEN 'Gerente especialista TAX'
+                                 ELSE v_cargo END) END
+                  || CASE WHEN v_solo_sale THEN jsonb_build_object('context', 'out') ELSE '{}'::jsonb END);
+        -- R16: el aviso de SOLO salida no cubre ninguna designación: si esa persona entró a otro cargo en el mismo guardado
+        -- y su entrada se excluyó arriba (rol `own`), su `*_assigned` no debe suprimirse por D-62.
+        IF v_id IS NOT NULL AND NOT v_solo_sale THEN
+          v_owner_notified := array_append(v_owner_notified, v_rec.staff_id);
+        END IF;
       END LOOP;
     END IF;
   END IF;
 
-  -- ── "Te asignaron como SQR / Encargado" (alcance `own`) ──
-  -- Se emiten TAMBIÉN en el alta (decisión del operador 2026-09-10): el formulario pide las
-  -- dos personas al crear el encargo, y si sólo se emitieran al reasignar, un Encargado no se
-  -- enteraría nunca de su primer encargo — en `engagement.created` la columna Senior está en
-  -- `no`, así que ese aviso no le llega.
-  IF NEW.sqr_id IS NOT NULL
-     AND (TG_OP = 'INSERT' OR NEW.sqr_id IS DISTINCT FROM OLD.sqr_id) THEN
-    PERFORM public.notify_staff('engagement.sqr_assigned', NEW.sqr_id,
-                                NEW.engagement_id::text, v_base);
-  END IF;
+  -- ── "Te asignaron como SQR / Encargado / Especialista" (alcance `own`) ──
+  -- O2/O3 (07/12/2026, R1-R3): solo con el encargo YA habilitado para trabajar (notif_engagement_is_workable).
+  -- Antes de eso no sale ninguno, ni en el alta ni al reasignar: cuando el encargo se habilita los emite
+  -- notif_engagement_assignment_release con los titulares vigentes (decisión del operador del 10/09/2026, que los
+  -- emitía en el alta, queda reemplazada). Quien ya recibió el aviso de cambio de responsable no recibe además el
+  -- de designación (D-62).
+  IF TG_OP = 'UPDATE' THEN
+    v_workable := public.notif_engagement_is_workable(NEW.engagement_id);
 
-  IF NEW.encargado_id IS NOT NULL
-     AND (TG_OP = 'INSERT' OR NEW.encargado_id IS DISTINCT FROM OLD.encargado_id) THEN
-    PERFORM public.notify_staff('engagement.encargado_assigned', NEW.encargado_id,
-                                NEW.engagement_id::text, v_base);
-  END IF;
+    -- Habilitación por el propio encargo (sin OT): pasó a poder trabajarse con este guardado y no hay una OT
+    -- aprobada que ya la hubiera liberado. La habilitación por OT la libera notify_work_order_events.
+    IF v_workable
+       AND NOT (OLD.work_order_required IS FALSE
+                AND (COALESCE(OLD.funcion, 1) = 1 OR OLD.partner_approval_status = 'approved'))
+       AND NOT EXISTS (SELECT 1 FROM public.work_orders wo
+                        WHERE wo.engagement_id = NEW.engagement_id
+                          AND wo.approval_status = 'Approved'
+                          AND COALESCE(wo.risk_status, '') <> 'Rejected') THEN
+      PERFORM public.notif_engagement_assignment_release(NEW.engagement_id);
+      v_released := true;
+    END IF;
 
-  -- Y lo mismo para los dos gerentes ESPECIALISTAS (D-43). Sin esto, al Gerente ESPECIALISTA
-  -- ITA/TAX solo le llegaba `engagement.owners.changed` —"Cambiaron los responsables del
-  -- encargo"—, el mismo aviso generico que recibe cuando cambian al Socio o al SQR: tenia que
-  -- abrir el encargo para saber si el cambio era sobre el.
-  --
-  -- UN tipo y no dos, con la especialidad en `context`: el hecho es identico y lo unico que
-  -- cambia es la palabra. Mismo criterio que D-09 con `days_left`.
-  IF NEW.specialist_it_id IS NOT NULL
-     AND (TG_OP = 'INSERT' OR NEW.specialist_it_id IS DISTINCT FROM OLD.specialist_it_id) THEN
-    PERFORM public.notify_staff('engagement.specialist_assigned', NEW.specialist_it_id,
-              NEW.engagement_id::text, v_base || jsonb_build_object('context', 'it'));
-  END IF;
+    IF v_workable AND NOT v_released THEN
+      IF NEW.sqr_id IS NOT NULL
+         AND NEW.sqr_id IS DISTINCT FROM OLD.sqr_id
+         AND NOT (NEW.sqr_id = ANY (v_owner_notified)) THEN
+        PERFORM public.notify_staff('engagement.sqr_assigned', NEW.sqr_id,
+                                    NEW.engagement_id::text, v_base);
+      END IF;
 
-  IF NEW.specialist_tax_id IS NOT NULL
-     AND (TG_OP = 'INSERT' OR NEW.specialist_tax_id IS DISTINCT FROM OLD.specialist_tax_id) THEN
-    PERFORM public.notify_staff('engagement.specialist_assigned', NEW.specialist_tax_id,
-              NEW.engagement_id::text, v_base || jsonb_build_object('context', 'tax'));
+      IF NEW.encargado_id IS NOT NULL
+         AND NEW.encargado_id IS DISTINCT FROM OLD.encargado_id
+         AND NOT (NEW.encargado_id = ANY (v_owner_notified)) THEN
+        PERFORM public.notify_staff('engagement.encargado_assigned', NEW.encargado_id,
+                                    NEW.engagement_id::text, v_base);
+      END IF;
+
+      -- Y lo mismo para los dos gerentes ESPECIALISTAS (D-43). Sin esto, al Gerente ESPECIALISTA
+      -- ITA/TAX solo le llegaba `engagement.owners.changed` —"Cambiaron los responsables del
+      -- encargo"—, el mismo aviso generico que recibe cuando cambian al Socio o al SQR: tenia que
+      -- abrir el encargo para saber si el cambio era sobre el.
+      --
+      -- UN tipo y no dos, con la especialidad en `context`: el hecho es identico y lo unico que
+      -- cambia es la palabra. Mismo criterio que D-09 con `days_left`.
+      IF NEW.specialist_it_id IS NOT NULL
+         AND NEW.specialist_it_id IS DISTINCT FROM OLD.specialist_it_id
+         AND NOT (NEW.specialist_it_id = ANY (v_owner_notified)) THEN
+        PERFORM public.notify_staff('engagement.specialist_assigned', NEW.specialist_it_id,
+                  NEW.engagement_id::text, v_base || jsonb_build_object('context', 'it'));
+      END IF;
+
+      IF NEW.specialist_tax_id IS NOT NULL
+         AND NEW.specialist_tax_id IS DISTINCT FROM OLD.specialist_tax_id
+         AND NOT (NEW.specialist_tax_id = ANY (v_owner_notified)) THEN
+        PERFORM public.notify_staff('engagement.specialist_assigned', NEW.specialist_tax_id,
+                  NEW.engagement_id::text, v_base || jsonb_build_object('context', 'tax'));
+      END IF;
+    END IF;
   END IF;
 
   -- ── Finalización ──
@@ -14932,7 +16138,7 @@ BEGIN
               v_base || jsonb_build_object('context',
                 CASE WHEN v_es_alta THEN 'assigned' ELSE 'unassigned' END));
 
-    FOR v_rec IN SELECT staff_id FROM public.notif_engagement_managers(v_eng)
+    FOR v_rec IN SELECT staff_id FROM public.notif_engagement_managers_all(v_eng)
     LOOP
       -- Al propio afectado no se le manda dos veces si además es gerente del encargo.
       IF v_rec.staff_id IS DISTINCT FROM v_staff THEN
@@ -15002,31 +16208,20 @@ BEGIN
     'currency',        NEW.currency,
     'description',     COALESCE(NEW.description, ''));
 
-  -- Entro a aprobacion: al gerente de su OT (envio inicial y reenvios).
-  IF NEW.status = 'pendiente_aprobacion'
-     AND OLD.status IS DISTINCT FROM 'pendiente_aprobacion'
-     AND v_manager IS NOT NULL THEN
-    PERFORM public.notify_staff('fund.expense.submitted_for_approval',
-                                v_manager, NEW.fre_id::text, v_payload);
-  END IF;
+  -- D-56b (10/12/2026, a pedido del operador): los gastos enviados a aprobacion salen agrupados por solicitud y gerente
+  -- de la OT (trg_fund_expense_batch_notify), no gasto por gasto.
 
   -- Decision del gerente sobre el gasto: al solicitante.
   IF OLD.status = 'pendiente_aprobacion'
-     AND NEW.status IN ('aprobado_gerente', 'observado', 'rechazado')
+     AND NEW.status IN ('observado', 'rechazado')
      AND NOT v_job THEN
     PERFORM public.notify_staff('fund.expense.decided',
               v_requester, NEW.fre_id::text,
               v_payload || jsonb_build_object('decision', NEW.status::text));
   END IF;
 
-  -- El gerente aprobo: el gasto entra a la bandeja de revision de contabilidad.
-  IF OLD.status = 'pendiente_aprobacion' AND NEW.status = 'aprobado_gerente' AND NOT v_job THEN
-    FOR v_rec IN SELECT staff_id FROM public.notif_staff_by_roles_in_society(c_contabilidad, public.fund_request_society_id(NEW.fund_request_id))
-    LOOP
-      PERFORM public.notify_staff('fund.expense.sent_to_support_review',
-                                  v_rec.staff_id, NEW.fre_id::text, v_payload);
-    END LOOP;
-  END IF;
+  -- D-56: la aprobacion del gerente (fund.expense.decided / sent_to_support_review) sale agrupada por
+  -- trg_fund_expense_batch_notify (un aviso por solicitud y encargo), no gasto por gasto.
 
   -- Contabilidad devuelve por falta de respaldo: al solicitante. El flag solo lo puede
   -- encender quien tenga expense_settlement.update (fre_validate_transition), asi que este
@@ -15052,10 +16247,7 @@ BEGIN
   -- Contabilidad aprobo ESTE gasto: solo al solicitante (uno por gasto).
   IF NEW.status = 'revisado_asistente'
      AND OLD.status IS DISTINCT FROM 'revisado_asistente' THEN
-    IF NOT v_job THEN
-      PERFORM public.notify_staff('fund.expense.reviewed',
-                v_requester, NEW.fre_id::text, v_payload);
-    END IF;
+    -- D-56: la aprobacion de Contabilidad sale agrupada por trg_fund_expense_batch_notify.
 
     -- Y si con este quedaron TODOS revisados, el consolidado al gerente.
     --
@@ -15159,28 +16351,40 @@ BEGIN
   -- notify_staff() no deduplica --inserta una fila por llamada, y el dedupe_key del correo es
   -- el notification_id, distinto en cada INSERT-- recibia dos campanas y dos correos por hito.
   -- Es el mismo patron que ya usaba la cancelacion, mas abajo.
+  -- D-36b (10/12/2026, a pedido del operador): el desembolso sale en UN solo correo al solicitante, con copia de
+  -- constancia a los gerentes de las OT, a quien registro el desembolso en Contabilidad y al Gerente de Contabilidad
+  -- de la sociedad. Las copias no tienen campana (D-46). Si el solicitante es tambien gerente de la OT, la copia lo
+  -- excluye (notif_attach_cc descarta al propio principal), asi que recibe un solo aviso.
   IF OLD.disbursed_at IS NULL AND NEW.disbursed_at IS NOT NULL THEN
-    FOR v_rec IN
-      SELECT NEW.requester_staff_id AS staff_id
-      UNION
-      SELECT staff_id FROM public.notif_fund_request_managers(NEW.fund_request_id)
-    LOOP
-      PERFORM public.notify_staff('fund.disbursement.done',
-                v_rec.staff_id, NEW.fund_request_id::text,
-                v_payload || jsonb_build_object('disbursed', NEW.total_disbursed_amount));
-    END LOOP;
+    PERFORM public.notif_notify_with_cc(
+      'fund.disbursement.done',
+      ARRAY[NEW.requester_staff_id],
+      NEW.fund_request_id::text,
+      v_payload || jsonb_build_object('disbursed', NEW.total_disbursed_amount),
+      ARRAY(
+        SELECT m.staff_id FROM public.notif_fund_request_managers(NEW.fund_request_id) m
+        UNION
+        SELECT NEW.disbursed_by_staff_id WHERE NEW.disbursed_by_staff_id IS NOT NULL
+        UNION
+        SELECT a.staff_id FROM public.notif_staff_by_roles_in_society(
+                 ARRAY['accounting_manager'], public.fund_request_society_id(NEW.fund_request_id)) a));
   END IF;
 
+  -- D-36b: igual que el desembolso, la liquidacion registrada sale en UN correo al solicitante, con copia de constancia
+  -- a los gerentes de las OT, a quien la registro y al Gerente de Contabilidad de la sociedad (sin campana).
   IF OLD.settled_at IS NULL AND NEW.settled_at IS NOT NULL THEN
-    FOR v_rec IN
-      SELECT NEW.requester_staff_id AS staff_id
-      UNION
-      SELECT staff_id FROM public.notif_fund_request_managers(NEW.fund_request_id)
-    LOOP
-      PERFORM public.notify_staff('fund.settlement.recorded',
-                v_rec.staff_id, NEW.fund_request_id::text,
-                v_payload || jsonb_build_object('balance', NEW.settlement_balance));
-    END LOOP;
+    PERFORM public.notif_notify_with_cc(
+      'fund.settlement.recorded',
+      ARRAY[NEW.requester_staff_id],
+      NEW.fund_request_id::text,
+      v_payload || jsonb_build_object('balance', NEW.settlement_balance),
+      ARRAY(
+        SELECT m.staff_id FROM public.notif_fund_request_managers(NEW.fund_request_id) m
+        UNION
+        SELECT NEW.settled_by_staff_id WHERE NEW.settled_by_staff_id IS NOT NULL
+        UNION
+        SELECT a.staff_id FROM public.notif_staff_by_roles_in_society(
+                 ARRAY['accounting_manager'], public.fund_request_society_id(NEW.fund_request_id)) a));
   END IF;
 
   -- Fase 4 (plan-contabilidad-gastos): si el cierre es la confirmación del movimiento de dinero,
@@ -15719,14 +16923,8 @@ BEGIN
     'total_hours', NEW.total_hours,
     'staff_name',  v_who);
 
-  -- ── Acuse al dueño: el mismo tipo para el envío y para el retiro ──
-  -- Dos redacciones vía el `context` de i18next, mismo criterio que
-  -- `engagement.staffing.changed`: es el mismo hecho ("mi boleta cambió de estado") y
-  -- partirlo en dos tipos habría duplicado la fila de la matriz para siete roles.
-  PERFORM public.notify_staff('timesheet.own_submit_confirmed', NEW.staff_id,
-            NEW.period_id::text,
-            v_base || jsonb_build_object('context',
-              CASE WHEN v_submitted THEN 'submitted' ELSE 'withdrawn' END));
+  -- D-24: el acuse del envío y del retiro propios ya no es campana ni correo: lo reemplaza el aviso emergente
+  -- (toast) del frontend. timesheet.own_submit_confirmed queda dormido.
 
   IF v_withdrawn THEN
     RETURN NULL;
@@ -15747,25 +16945,8 @@ BEGIN
                                 NEW.period_id::text, v_base);
   END LOOP;
 
-  -- ── Informativo a la conducción que NO aprueba ──
-  FOR v_rec IN SELECT staff_id FROM public.notif_timesheet_period_leads(NEW.period_id)
-  LOOP
-    -- Nadie recibe dos filas por el mismo envío (D-12): el dueño ya tiene su acuse, y el
-    -- aprobador su aviso accionable, que es el más específico de los dos.
-    IF v_rec.staff_id = NEW.staff_id OR v_rec.staff_id = ANY (v_approvers) THEN
-      CONTINUE;
-    END IF;
-
-    -- Y el alcance de la matriz manda: este tipo sólo se entrega como `assigned`. Sin el
-    -- chequeo, un Senior que ocupe `manager_id` recibiría la boleta de un colega.
-    IF public.notif_scope_of('timesheet.weekly_submitted', v_rec.staff_id)
-       IS DISTINCT FROM 'assigned' THEN
-      CONTINUE;
-    END IF;
-
-    PERFORM public.notify_staff('timesheet.weekly_submitted', v_rec.staff_id,
-                                NEW.period_id::text, v_base);
-  END LOOP;
+  -- D-25: timesheet.weekly_submitted (informativo a la conducción que no aprueba) se quitó. El aprobador efectivo
+  -- (get_timesheet_approvers, D-22) es el único que recibe aviso del envío.
 
   RETURN NULL;
 EXCEPTION WHEN OTHERS THEN
@@ -15990,6 +17171,25 @@ BEGIN
                 'status',              NEW.status));
   END LOOP;
 
+  -- D-36: cuota facturada o realizada -> gerente general del encargo, con copia a Cobranzas y al Gerente de
+  -- Contabilidad. wo.installment.status_changed se mantiene (invariante: bitacora y avisos de Contabilidad).
+  IF NEW.status IN ('Invoiced', 'Completed') THEN
+    PERFORM public.notif_notify_with_cc(
+      'wo.installment.billed',
+      ARRAY(SELECT m.staff_id FROM public.notif_engagement_managers(
+              (SELECT w2.engagement_id FROM public.work_orders w2 WHERE w2.wo_id = NEW.wo_id)) m),
+      NEW.wo_id::text,
+      jsonb_build_object('engagement_code',    v_code,
+                         'currency',           v_curr,
+                         'installment_id',     NEW.installment_id,
+                         'installment_number', NEW.installment_number,
+                         'amount',             NEW.amount,
+                         'status',             NEW.status,
+                         'context',            CASE WHEN NEW.status = 'Invoiced' THEN 'invoiced' ELSE 'completed' END),
+      ARRAY(SELECT a.staff_id FROM public.notif_staff_by_roles_in_society(
+              ARRAY['collections_analyst', 'accounting_manager'], public.wo_society_id(NEW.wo_id)) a));
+  END IF;
+
   RETURN NULL;
 EXCEPTION WHEN OTHERS THEN
   RAISE WARNING 'notify_wo_installment_events fallo para % : %', NEW.installment_id, SQLERRM;
@@ -16025,9 +17225,10 @@ DECLARE
   v_resubmit   boolean;
   v_to_risk    boolean;
   v_emergency  boolean;
-  v_has_plan   boolean;
-  c_riesgos   constant text[] := ARRAY['risk_partner', 'risk_supervisor'];
-  c_cobranzas constant text[] := ARRAY['collections_analyst'];
+  v_inst_count integer;
+  -- D-30: el envío y el reenvío a Riesgos son del supervisor; el Socio de Riesgos solo recibe la firma del paso 2.
+  c_riesgos       constant text[] := ARRAY['risk_supervisor'];
+  c_socio_riesgos constant text[] := ARRAY['risk_partner'];
 BEGIN
   SELECT COALESCE(e.engagement_code, ''), e.funcion INTO v_code, v_funcion
     FROM public.engagements e
@@ -16086,8 +17287,12 @@ BEGIN
   -- de la pista de Riesgos llevan `v_is_client`, no solo este.
   v_to_risk := v_is_client
            AND NEW.risk_status = 'Pending'
-           AND (v_submitted OR v_rev_risk)
+           AND ((v_submitted AND OLD.approval_status = 'Draft') OR v_rev_risk)
            AND NOT COALESCE(v_resubmit, false);
+  -- 10/12/2026 (a pedido del operador): el reenvio tras un rechazo del SOCIO (Rejected -> Pending_Approval) no vuelve a
+  -- avisar a Riesgos. Riesgos no habia dictaminado (risk_status sigue en Pending) y ya tenia la OT en su cola desde el
+  -- envio inicial; un segundo "pendiente de revision" por la misma OT es ruido. El reenvio tras un rechazo de RIESGOS
+  -- sigue por v_resubmit (wo.risk.resubmitted).
 
   -- Emergencia = el gerente envió SIN datos de riesgo, justificando. Es la misma condición
   -- que habilita el flujo de dos firmas en el frontend.
@@ -16096,28 +17301,17 @@ BEGIN
 
   -- ── Envío a aprobación del Socio ──
   IF v_submitted THEN
+    -- D-32: el plan de pagos no tiene aviso propio hasta que exista su aprobación por Contabilidad
+    -- (wo.payment_plan.pending_approval queda dormido). El aviso de firma del Socio indica que la OT trae cuotas.
+    SELECT COUNT(*) INTO v_inst_count FROM public.wo_payment_installments i WHERE i.wo_id = NEW.wo_id;
+
     FOR v_rec IN SELECT staff_id FROM public.notif_engagement_partners(NEW.engagement_id)
     LOOP
       PERFORM public.notify_staff('wo.submitted_partner', v_rec.staff_id, NEW.wo_id::text,
-                v_base || jsonb_build_object('status', NEW.approval_status));
+                v_base || jsonb_build_object('status', NEW.approval_status,
+                                             'has_installments', v_inst_count > 0,
+                                             'installment_count', v_inst_count));
     END LOOP;
-
-    -- Plan de pagos (D-24): no tiene aprobación propia, viaja con la de la OT. Sólo se avisa
-    -- si hay cuotas cargadas — sin cuotas no hay nada que revisar y Cobranzas recibiría ruido.
-    SELECT EXISTS (SELECT 1 FROM public.wo_payment_installments i WHERE i.wo_id = NEW.wo_id)
-      INTO v_has_plan;
-
-    IF v_has_plan THEN
-      FOR v_rec IN
-        SELECT staff_id FROM public.notif_engagement_partners(NEW.engagement_id)
-        UNION
-        SELECT staff_id FROM public.notif_staff_by_roles_in_society(c_cobranzas,
-                 (SELECT e2.society_id FROM public.engagements e2 WHERE e2.engagement_id = NEW.engagement_id))
-      LOOP
-        PERFORM public.notify_staff('wo.payment_plan.pending_approval', v_rec.staff_id,
-                  NEW.wo_id::text, v_base);
-      END LOOP;
-    END IF;
   END IF;
 
   -- ── Entrada a la cola de Riesgos (absorbe assessment_assigned/emergency, D-10) ──
@@ -16186,12 +17380,25 @@ BEGIN
     END LOOP;
   END IF;
 
+  -- ── Liberación del aviso del cargo (O2/O3, 07/12/2026, R1/R2) ──
+  -- La OT pasa a 'Approved' (aprobación normal o de emergencia: la misma condición que habilita cargar horas) y
+  -- Riesgos no la rechazó: el encargo queda habilitado y SQR, encargado y especialistas reciben su "Te asignaron
+  -- como ...". La segunda OT o una reaprobación no reenvían (notif_engagement_assignment_release es idempotente).
+  -- Un fallo aquí no debe tumbar los avisos de la OT: se aísla en su propio bloque.
+  IF NEW.approval_status = 'Approved' AND OLD.approval_status IS DISTINCT FROM 'Approved'
+     AND COALESCE(NEW.risk_status, '') <> 'Rejected' THEN
+    BEGIN
+      PERFORM public.notif_engagement_assignment_release(NEW.engagement_id);
+    EXCEPTION WHEN OTHERS THEN
+      RAISE WARNING 'notif release fallo para encargo % (OT %): %', NEW.engagement_id, NEW.wo_id, SQLERRM;
+    END;
+  END IF;
+
   -- El rechazo de Riesgos sube más arriba que la aprobación: la matriz se lo manda también a
   -- socios y directores, porque frena la OT entera.
   IF NEW.risk_status = 'Rejected' AND OLD.risk_status IS DISTINCT FROM 'Rejected' THEN
     FOR v_rec IN
-      SELECT staff_id FROM public.notif_engagement_partners(NEW.engagement_id)
-      UNION
+      -- D-31/D-60: el rechazo de Riesgos es solo del gerente general, al instante.
       SELECT staff_id FROM public.notif_engagement_managers(NEW.engagement_id)
     LOOP
       PERFORM public.notify_staff('wo.rejected_risk', v_rec.staff_id, NEW.wo_id::text,
@@ -16220,7 +17427,8 @@ BEGIN
   -- ── Emergencia: paso 1 (firma de Riesgos) ──
   IF NEW.emergency_review_at IS NOT NULL
      AND OLD.emergency_review_at IS DISTINCT FROM NEW.emergency_review_at THEN
-    FOR v_rec IN SELECT staff_id FROM public.notif_staff_by_roles(c_riesgos)
+    -- D-40/D-52: el aviso es para quien firma el paso 2 (Socio de Riesgos), por campana y correo.
+    FOR v_rec IN SELECT staff_id FROM public.notif_staff_by_roles(c_socio_riesgos)
     LOOP
       PERFORM public.notify_staff('wo.emergency.step1_done', v_rec.staff_id, NEW.wo_id::text,
                 v_base);
@@ -19527,6 +20735,7 @@ CREATE FUNCTION public.record_installment_confirmation(p_installment_id uuid, p_
 DECLARE
   v_row public.wo_payment_installments;
   v_current date;
+  v_ya boolean;
 BEGIN
   v_row := public.wo_installment_assert_manager(p_installment_id);
   v_current := COALESCE(v_row.current_invoice_date, v_row.agreed_invoice_date);
@@ -19539,6 +20748,10 @@ BEGIN
     IF v_current IS NULL THEN
       RAISE EXCEPTION 'INSTALLMENT_DATE_REQUIRED: la cuota no tiene fecha de facturacion que confirmar';
     END IF;
+
+    -- La fila ya viene bloqueada (wo_installment_assert_manager: FOR UPDATE). Confirmar dos veces la misma fecha
+    -- vigente no repite el aviso.
+    v_ya := v_row.confirmation_status = 'confirmada' AND v_row.confirmed_for_date IS NOT DISTINCT FROM v_current;
 
     UPDATE public.wo_payment_installments
        SET confirmation_status = 'confirmada',
@@ -19554,6 +20767,16 @@ BEGIN
     -- traducido de la accion, y un literal guardado aca se mostraba tal cual en ingles.
     VALUES (v_row.installment_id, v_row.wo_id, 'confirmation', v_current,
             NULLIF(btrim(COALESCE(p_note, '')), ''), public.get_my_staff_id());
+
+    -- D-34: aviso a Cobranzas (campana y correo) con copia al gerente. Una falla del modulo de notificaciones no
+    -- revierte la confirmacion.
+    IF NOT COALESCE(v_ya, false) THEN
+      BEGIN
+        PERFORM public.notif_installment_confirmed(v_row);
+      EXCEPTION WHEN OTHERS THEN
+        RAISE WARNING 'record_installment_confirmation: fallo el aviso de confirmacion para % : %', p_installment_id, SQLERRM;
+      END;
+    END IF;
 
     RETURN v_row;
   END IF;
@@ -19575,7 +20798,10 @@ BEGIN
   -- Reprograma en la MISMA transaccion. reschedule_installment deja confirmation_status en
   -- 'sin_gestionar' (la fecha cambio), asi que despues se marca 'no_confirmada': lo que el
   -- gerente registro es que para la fecha ANTERIOR el cliente dijo que no.
+  -- D-35: la reprogramacion de "no confirma" emite UN solo aviso (not_confirmed); el GUC es local a la transaccion.
+  PERFORM set_config('app.installment_not_confirmed', 'on', true);
   v_row := public.reschedule_installment(p_installment_id, p_new_invoice_date, p_new_payment_due_date, p_note, v_current);
+  PERFORM set_config('app.installment_not_confirmed', '', true);
 
   UPDATE public.wo_payment_installments
      SET confirmation_status = 'no_confirmada',
@@ -27060,6 +28286,8 @@ CREATE TABLE public.notification_emails (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     sent_at timestamp with time zone,
     claimed_at timestamp with time zone,
+    cc_staff_ids uuid[] DEFAULT '{}'::uuid[] NOT NULL,
+    cc_emails text[] DEFAULT '{}'::text[] NOT NULL,
     CONSTRAINT notification_emails_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'sending'::text, 'failed'::text, 'sent'::text])))
 );
 
@@ -27090,6 +28318,20 @@ COMMENT ON COLUMN public.notification_emails.notification_id IS 'La fila de la c
 --
 
 COMMENT ON COLUMN public.notification_emails.claimed_at IS 'Cuando el drenaje reclamo la fila. Vence a los 15 minutos: un sending mas viejo que eso es una invocacion que murio sin cerrar, y el claim siguiente lo vuelve a tomar. NULL cuando la fila no esta en manos de nadie.';
+
+
+--
+-- Name: COLUMN notification_emails.cc_staff_ids; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.notification_emails.cc_staff_ids IS 'Quienes reciben copia de constancia (D-45/D-46): sin campana ni tarea. Se llena con notif_attach_cc(), solo en la fila del primer destinatario principal que tiene correo.';
+
+
+--
+-- Name: COLUMN notification_emails.cc_emails; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.notification_emails.cc_emails IS 'Direcciones de las copias, congeladas al encolar (minúsculas, sin repetidos y sin el principal). El envío las manda como ccRecipients; con MAIL_TEST_RECIPIENT se descartan.';
 
 
 --
@@ -31344,6 +32586,13 @@ CREATE TRIGGER trg_engagements_profile_scope BEFORE INSERT OR UPDATE ON public.e
 --
 
 CREATE TRIGGER trg_fr_wo_finalized_approval_lock BEFORE UPDATE OF approval_status ON public.fund_request_work_orders FOR EACH ROW WHEN (((new.approval_status = 'aprobado'::public.fr_wo_approval_status) AND (old.approval_status IS DISTINCT FROM new.approval_status))) EXECUTE FUNCTION public.block_writes_on_finalized_engagement('by_wo');
+
+
+--
+-- Name: fund_request_expenses trg_fund_expense_batch_notify; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_fund_expense_batch_notify AFTER UPDATE ON public.fund_request_expenses REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION public.notif_fund_expense_batch_notify();
 
 
 --

@@ -9,6 +9,7 @@ import {
   ClipboardList,
   Clock,
   GraduationCap,
+  ShieldAlert,
   Table2,
   Timer,
   UserCog,
@@ -30,6 +31,7 @@ import {
 import { useAuthorization } from "@/hooks/useAuthorization";
 import { showsClientEngagementsMenu } from "@/lib/engagementRoleAccess";
 import { isSchedulerEnabled } from "@/lib/schedulerFeature";
+import { useNotificationLinkClick } from "@/hooks/useNotificationLinkClick";
 import { useStaffingAlerts } from "@/hooks/useStaffingAlerts";
 import { useMarkAlertsSeen } from "@/hooks/useMarkAlertsSeen";
 import {
@@ -40,14 +42,22 @@ import {
 } from "@/hooks/useNotifications";
 import {
   EMPTY_PAYLOAD,
+  alarmEngagementChips,
   alarmEngagements,
+  alarmHasUrgent,
+  alarmOtItems,
+  COVERAGE_CHIP_LIMIT,
+  coverageChipRoute,
   bellCount,
   buildPendingSections,
   canOpenScheduler,
   canOpenTrainingApprovals,
   groupEventsByModule,
   isCodeMeta,
+  isLegacyWoPendingDuplicated,
   legacyAlertRoute,
+  notificationLabelKey,
+  notificationLabelParams,
   notificationMeta,
   notificationRoleChange,
   notificationRoute,
@@ -119,6 +129,7 @@ const SECTION_ICON: Partial<Record<PendingSectionKey, LucideIcon>> = {
   payment_plan: Wallet,
   training: GraduationCap,
   coverage: CalendarRange,
+  risk: ShieldAlert,
 };
 
 function SectionHeading({
@@ -159,18 +170,38 @@ function AlarmRow({
   onNavigate: () => void;
 }) {
   const { t } = useTranslation();
+  const onLinkClick = useNotificationLinkClick(onNavigate);
   const cots =
     alarm.typeKey === "timesheet.pending_approval"
       ? pendingApprovalCots(alarm)
       : [];
-  const engagements = alarmEngagements(alarm);
+  const engagements = alarmEngagementChips(alarm);
+  // D-08: los contadores por OT pintan una ficha por encargo con su cuenta; la urgente lleva la
+  // marca (D-07: urgencia por antigüedad, nunca por cantidad).
+  const otItems = alarmOtItems(alarm);
+  const hasUrgent = alarmHasUrgent(alarm);
 
-  const body = (
-    <>
+  // "Posiciones por cubrir": cada chip de OT lleva a la seccion de asignaciones de SU encargo, asi que
+  // la fila deja de ser un unico <Link> (un <a> dentro de otro <a> no es valido): la cabecera enlaza
+  // al destino de la fila y cada chip enlaza al suyo. Tope de chips: el admin puede tener decenas de OT.
+  const isCoverage = alarm.typeKey === "scheduler.coverage_gap";
+  const chipLinks = isCoverage && !!alarm.route;
+  const shownOtItems = isCoverage ? otItems.slice(0, COVERAGE_CHIP_LIMIT) : otItems;
+  const hiddenOtCount = otItems.length - shownOtItems.length;
+
+  const header = (
       <div className="flex items-center gap-2">
         <span className="min-w-0 flex-1 truncate text-sm leading-snug">
           {t(alarmLabelKey(alarm.typeKey))}
         </span>
+        {hasUrgent && (
+          <Badge
+            variant="outline"
+            className="border-destructive/30 bg-destructive px-1.5 py-0 text-[10px] font-semibold uppercase text-destructive-foreground"
+          >
+            {t("notifications.urgent")}
+          </Badge>
+        )}
         {/* Mejora B: las horas faltantes viajan junto al contador. */}
         {alarm.missingHours !== undefined && (
           <span className="whitespace-nowrap text-xs text-muted-foreground">
@@ -191,6 +222,52 @@ function AlarmRow({
           <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
         )}
       </div>
+  );
+
+  const otChips = otItems.length > 0 && (
+    <div className="mt-1.5 flex flex-wrap gap-1" data-testid="alarm-ot-items">
+      {shownOtItems.map((i) => {
+        const chipRoute = chipLinks ? coverageChipRoute(i) : null;
+        const chip = (
+          <Badge
+            key={chipRoute ? undefined : `${i.code}|${i.woId ?? ""}`}
+            variant={i.urgent ? "destructive" : "secondary"}
+            className={cn(
+              "px-1.5 py-0 font-mono text-[10px]",
+              chipRoute && "cursor-pointer transition-opacity hover:opacity-80",
+            )}
+            title={i.urgent ? t("notifications.urgent") : undefined}
+          >
+            {i.code} ·{" "}
+            {/* El N de posiciones que faltan va en rojo: es lo que hay que cubrir. */}
+            <span className={isCoverage ? "ml-0.5 font-bold text-destructive" : undefined}>{i.count}</span>
+          </Badge>
+        );
+        return chipRoute ? (
+          <Link
+            key={`${i.code}|${i.woId ?? ""}`}
+            to={chipRoute}
+            onClick={onLinkClick(chipRoute)}
+            data-testid="coverage-chip-link"
+          >
+            {chip}
+          </Link>
+        ) : (
+          chip
+        );
+      })}
+      {hiddenOtCount > 0 && (
+        <Badge variant="outline" className="px-1.5 py-0 font-mono text-[10px]">
+          {t("notifications.moreItems", { count: hiddenOtCount })}
+        </Badge>
+      )}
+    </div>
+  );
+
+  const body = (
+    <>
+      {header}
+      {!chipLinks && otChips}
 
       {/* Mejora C: los COT y los encargos como chips, no como texto corrido. */}
       {(cots.length > 0 || engagements.length > 0) && (
@@ -226,8 +303,23 @@ function AlarmRow({
       "transition-colors hover:bg-muted/50 focus-visible:bg-muted/50 focus-visible:outline-none",
   );
 
+  if (chipLinks && alarm.route) {
+    return (
+      <div className="border-b border-border/60 last:border-b-0">
+        <Link
+          to={alarm.route}
+          onClick={onLinkClick(alarm.route)}
+          className="block px-4 pb-1 pt-2.5 transition-colors hover:bg-muted/50 focus-visible:bg-muted/50 focus-visible:outline-none"
+        >
+          {header}
+        </Link>
+        <div className="px-4 pb-2.5">{otChips}</div>
+      </div>
+    );
+  }
+
   return alarm.route ? (
-    <Link to={alarm.route} onClick={onNavigate} className={className}>
+    <Link to={alarm.route} onClick={onLinkClick(alarm.route)} className={className}>
       {body}
     </Link>
   ) : (
@@ -262,6 +354,7 @@ function EventRow({
   can: (permission: string) => boolean;
 }) {
   const { t } = useTranslation();
+  const onLinkClick = useNotificationLinkClick(onNavigate);
   const state = notificationState(event);
   const route = notificationRoute(event, can);
 
@@ -292,8 +385,8 @@ function EventRow({
     <>
       <div className="flex items-baseline justify-between gap-2">
         <p className="min-w-0 flex-1 text-sm leading-snug">
-          {t(event.label_key, {
-            ...payload,
+          {t(notificationLabelKey(event), {
+            ...notificationLabelParams(payload, (k) => t(k)),
             defaultValue: t("notifications.genericEvent"),
           })}
         </p>
@@ -382,7 +475,7 @@ function EventRow({
       )}
     >
       {route ? (
-        <Link to={route} onClick={onNavigate} className={interior}>
+        <Link to={route} onClick={onLinkClick(route)} className={interior}>
           {body}
         </Link>
       ) : (
@@ -426,6 +519,7 @@ function LegacyAlertRow({
   onNavigate: () => void;
 }) {
   const { t } = useTranslation();
+  const onLinkClick = useNotificationLinkClick(onNavigate);
   const alertType = alert.alert_type as string | null;
   const detectedAt = alert.detected_at as string | null;
 
@@ -463,7 +557,7 @@ function LegacyAlertRow({
   );
 
   return route ? (
-    <Link to={route} onClick={onNavigate} className={className}>
+    <Link to={route} onClick={onLinkClick(route)} className={className}>
       {body}
     </Link>
   ) : (
@@ -558,9 +652,11 @@ export function NotificationsPanel() {
             a.alert_type === "work_order_pending_approval" &&
             a.engagement_id &&
             pendingEngagementIds.has(a.engagement_id)
-          ),
+          ) &&
+          // "OT enviada a tu aprobacion" (evento con el codigo) y esta alerta llevan a la misma OT: una sola fila.
+          !isLegacyWoPendingDuplicated(a, payload.events),
       ),
-    [rawAlerts, pendingEngagementIds],
+    [rawAlerts, pendingEngagementIds, payload.events],
   );
 
   // El badge mide lo que RECLAMA atencion, no el historico: una alerta ya vista deja de

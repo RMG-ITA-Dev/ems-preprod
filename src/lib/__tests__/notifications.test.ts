@@ -14,16 +14,28 @@ import {
   notificationState,
   notificationStateTone,
   notificationRoute,
+  isSpecialistOnlyOwnersChange,
   notificationMeta,
   notificationRoleChange,
   isCodeMeta,
   canOpenScheduler,
   canOpenTrainingApprovals,
+  alarmEngagementChips,
   alarmEngagements,
+  alarmOtItems,
+  alarmHasUrgent,
+  type PendingAlarm,
   type NotificationEvent,
   type NotificationModule,
+  isLegacyWoPendingDuplicated,
+  notificationLabelKey,
+  notificationLabelParams,
+  coverageChipRoute,
 } from "../notifications";
 import { canSeePlanning } from "@/lib/schedulerAccess";
+import i18next from "i18next";
+import es from "@/locales/es.json";
+import en from "@/locales/en.json";
 
 function event(
   id: string,
@@ -280,30 +292,65 @@ describe("buildPendingSections", () => {
     expect(result[0].alarms[0].route).toBe("/timesheet/approvals");
   });
 
-  it("arma la seccion Cobertura con su contador (FASE 3.h)", () => {
+  it("arma la seccion Cobertura con su contador; con 1 item lleva a la ficha del encargo (O5, CA-O5-07)", () => {
     const result = buildPendingSections({
       "scheduler.coverage_gap": {
-        count: 3,
-        items: [{ engagement_id: "eng-9", engagement_code: "9F09" }],
+        count: 1,
+        items: [{ engagement_id: "eng-9", engagement_code: "9F09", count: 4 }],
       },
     });
     expect(result).toHaveLength(1);
     expect(result[0].section).toBe("coverage");
-    expect(result[0].alarms[0].route).toBe("/scheduler");
+    expect(result[0].alarms[0].route).toBe("/engagements/eng-9#asignaciones");
     // El COT llega como item para pintarse de chip.
     expect(alarmEngagements(result[0].alarms[0])).toEqual([
       { id: "eng-9", code: "9F09" },
     ]);
+    // ...y como trae count, el chip `codigo · N` ya lo cubre: no se repite (O4).
+    expect(alarmEngagementChips(result[0].alarms[0])).toEqual([]);
   });
 
-  it("con el Scheduler apagado, el contador de cobertura no navega (FASE 3.h)", () => {
-    // /scheduler no esta montada en App.tsx si VITE_SCHEDULER_ENABLED no es "true".
+  it("cobertura con 0 o 2 items lleva al listado de encargos (O5)", () => {
+    const sinItems = buildPendingSections({ "scheduler.coverage_gap": { count: 5 } });
+    expect(sinItems[0].alarms[0].route).toBe("/engagements");
+    const dos = buildPendingSections({
+      "scheduler.coverage_gap": {
+        count: 2,
+        items: [
+          { engagement_id: "e1", engagement_code: "A", count: 1 },
+          { engagement_id: "e2", engagement_code: "B", count: 2 },
+        ],
+      },
+    });
+    expect(dos[0].alarms[0].route).toBe("/engagements");
+  });
+
+  it("sin engagement.read el contador de cobertura informa pero no navega (O5)", () => {
     const result = buildPendingSections(
       { "scheduler.coverage_gap": { count: 3 } },
-      (p) => (p === "scheduler.view" ? canOpenScheduler(false, "admin") : true),
+      (p) => p !== "engagement.read",
     );
     expect(result[0].alarms[0].count).toBe(3);
     expect(result[0].alarms[0].route).toBeNull();
+  });
+
+  it("alarmEngagementChips: un item con count no duplica el chip; sin count se conserva (O4)", () => {
+    const alarm = (items: Record<string, unknown>[]) =>
+      buildPendingSections({ "approval.lines_to_approve": { count: 3, items } })[0].alarms[0];
+    expect(
+      alarmEngagementChips(alarm([{ engagement_id: "e-1", engagement_code: "COT-1", count: 3 }])),
+    ).toEqual([]);
+    expect(
+      alarmEngagementChips(alarm([{ engagement_id: "e-1", engagement_code: "COT-1" }])),
+    ).toEqual([{ id: "e-1", code: "COT-1" }]);
+    expect(
+      alarmEngagementChips(
+        alarm([
+          { engagement_id: "e-1", engagement_code: "COT-1", count: 2 },
+          { engagement_id: "e-2", engagement_code: "COT-2" },
+        ]),
+      ),
+    ).toEqual([{ id: "e-2", code: "COT-2" }]);
   });
 
   it("el contador de capacitacion solo linkea con el permiso en alcance firm (D-42)", () => {
@@ -334,6 +381,68 @@ describe("buildPendingSections", () => {
     expect(result[0].section).toBe("training");
     expect(result[0].alarms[0].count).toBe(4);
     expect(result[0].alarms[0].route).toBeNull();
+  });
+
+  // notif (D-08, D-66): los tres contadores nuevos.
+  it("registra los contadores nuevos con su seccion, ruta y permiso", () => {
+    const byKey = Object.fromEntries(PENDING_ALARMS.map((a) => [a.typeKey, a]));
+    expect(byKey["approval.lines_to_approve"]).toMatchObject({
+      section: "time_control", route: "/timesheet/approvals?tab=pending", permission: "timesheet_approval.read",
+    });
+    expect(byKey["fund.expense.approval_pending"]).toMatchObject({
+      section: "fund_request", route: "/fund-requests/approvals?tab=expenses", permission: "fund_approval.read",
+    });
+    expect(byKey["wo.risk.review_pending"]).toMatchObject({
+      section: "risk", route: "/risks", permission: "work_order.risk.read",
+    });
+  });
+
+  it("los contadores nuevos arman sus secciones y respetan el permiso de la ruta", () => {
+    const aggregates = {
+      "approval.lines_to_approve": { count: 3, items: [{ engagement_code: "COT-1", count: 3, urgent: true }] },
+      "wo.risk.review_pending": { count: 1, items: [{ engagement_code: "COT-2", wo_id: "wo-2", count: 1, urgent: false }] },
+    };
+    const sections = buildPendingSections(aggregates, (p) => p !== "work_order.risk.read");
+    expect(sections.map((s) => s.section)).toEqual(["time_control", "risk"]);
+    expect(sections[0].alarms[0].route).toBe("/timesheet/approvals?tab=pending");
+    expect(sections[1].alarms[0].route).toBeNull();
+  });
+
+  describe("contadores por OT (D-08)", () => {
+    const alarmWith = (items: Array<Record<string, unknown>>): PendingAlarm => ({
+      ...PENDING_ALARMS[0],
+      count: items.length,
+      route: "/x",
+      items,
+    });
+
+    it("lee engagement_code, wo_id, count y urgent, con las urgentes primero", () => {
+      const alarm = alarmWith([
+        { engagement_code: "COT-1", wo_id: "wo-1", count: 2, urgent: false },
+        { engagement_code: "COT-2", count: 5, urgent: true },
+      ]);
+      expect(alarmOtItems(alarm)).toEqual([
+        { code: "COT-2", woId: null, engagementId: null, count: 5, urgent: true },
+        { code: "COT-1", woId: "wo-1", engagementId: null, count: 2, urgent: false },
+      ]);
+      expect(alarmHasUrgent(alarm)).toBe(true);
+    });
+
+    it("tolera items ausentes o mal formados y omite filas sin codigo o sin cuenta", () => {
+      expect(alarmOtItems(alarmWith([]))).toEqual([]);
+      expect(alarmHasUrgent(alarmWith([]))).toBe(false);
+      expect(alarmOtItems(alarmWith([
+        { engagement_code: "", count: 2 },
+        { count: 2 },
+        { engagement_code: "COT-3", count: 0 },
+        { engagement_code: "COT-4", count: "2" },
+      ]))).toEqual([]);
+    });
+
+    it("sin urgent=true la urgencia no se infiere de la cantidad (D-07)", () => {
+      const alarm = alarmWith([{ engagement_code: "COT-1", count: 99 }]);
+      expect(alarmHasUrgent(alarm)).toBe(false);
+    });
   });
 
   it("cada alarma del catalogo declara seccion, ruta y permiso", () => {
@@ -520,6 +629,49 @@ describe("notificationRoute", () => {
     expect(notificationRoute(e, () => true)).toBeNull();
   });
 
+  it("R14: owners.changed de quien SOLO cambia en cargos de especialista no rutea (D-62 dejo este como unico aviso)", () => {
+    const e = (changes: unknown) => ({ ...event("n1", "engagement"), type_key: "engagement.owners.changed",
+                                       entity_id: "eng-1", payload: { changes } });
+    // Entra, sale, ITA o TAX: todos sus cambios son de especialista -> sin enlace, aunque `can` diga que si.
+    expect(notificationRoute(e([{ role: "specialist_it", direction: "in" }]), () => true)).toBeNull();
+    expect(notificationRoute(e([{ role: "specialist_tax", direction: "out" }]), () => true)).toBeNull();
+    expect(notificationRoute(e([{ role: "specialist_it", direction: "in" },
+                                { role: "specialist_tax", direction: "in" }]), () => true)).toBeNull();
+    // Si ademas cambia otro cargo, el enlace se conserva (puede abrirlo como gerente).
+    expect(notificationRoute(e([{ role: "specialist_it", direction: "in" },
+                                { role: "manager", direction: "out" }]), () => true)).toBe("/engagements/eng-1");
+    // El admin (changes = []) y los avisos sin `changes` (filas anteriores) siguen enlazando.
+    expect(notificationRoute(e([]), () => true)).toBe("/engagements/eng-1");
+    expect(notificationRoute({ ...e([]), payload: {} }, () => true)).toBe("/engagements/eng-1");
+    expect(notificationRoute(e([{ role: "partner", direction: "in" }]), () => true)).toBe("/engagements/eng-1");
+  });
+
+  it("R17: owners.changed de SOLO salida (context out) no rutea; el cambio mixto y la entrada si", () => {
+    const e = (payload: Record<string, unknown>) => ({ ...event("n1", "engagement"), type_key: "engagement.owners.changed",
+                                                       entity_id: "eng-1", payload });
+    // Quien deja el cargo de gerente puede haber perdido el acceso al encargo: la campana lo pinta como texto, igual que el correo.
+    expect(notificationRoute(e({ context: "out", changes: [{ role: "manager", direction: "out" }] }), () => true)).toBeNull();
+    expect(notificationRoute(e({ context: "out", changes: [{ role: "partner", direction: "out" }] }), () => true)).toBeNull();
+    // Entra a otro cargo en el mismo guardado (sin context out): conserva el enlace.
+    expect(notificationRoute(e({ changes: [{ role: "manager", direction: "out" }, { role: "partner", direction: "in" }] }), () => true))
+      .toBe("/engagements/eng-1");
+    // Quien entra, y el admin (changes = []), siguen enlazando.
+    expect(notificationRoute(e({ changes: [{ role: "manager", direction: "in" }] }), () => true)).toBe("/engagements/eng-1");
+    expect(notificationRoute(e({ changes: [] }), () => true)).toBe("/engagements/eng-1");
+    // Otros tipos de encargo con un payload parecido no se ven afectados.
+    expect(notificationRoute({ ...e({ context: "out" }), type_key: "engagement.finalized" }, () => true)).toBe("/engagements/eng-1");
+  });
+
+  it("R14: isSpecialistOnlyOwnersChange exige cambios y que todos sean de especialista", () => {
+    expect(isSpecialistOnlyOwnersChange(null)).toBe(false);
+    expect(isSpecialistOnlyOwnersChange({})).toBe(false);
+    expect(isSpecialistOnlyOwnersChange({ changes: "specialist_it" })).toBe(false);
+    expect(isSpecialistOnlyOwnersChange({ changes: [] })).toBe(false);
+    expect(isSpecialistOnlyOwnersChange({ changes: [null] })).toBe(false);
+    expect(isSpecialistOnlyOwnersChange({ changes: [{ role: "specialist_it" }] })).toBe(true);
+    expect(isSpecialistOnlyOwnersChange({ changes: [{ role: "specialist_it" }, { role: "sqr" }] })).toBe(false);
+  });
+
   it("el resto de los eventos de encargo si rutea al detalle", () => {
     // Las excepciones son el borrado y la asignacion de especialista, y ninguna mas: nulear el
     // modulo entero se llevaria puestos los avisos de encargos que si existen.
@@ -589,6 +741,31 @@ describe("notificationRoute", () => {
     const e = { ...event("n1", "work_order"), type_key: "wo.installment.status_changed",
                 entity_id: "wo-7", payload: { installment_id: "i-3" } };
     expect(notificationRoute(e)).toBe("/work-orders/wo-7");
+  });
+
+  // notif (D-34/D-35/D-36): los avisos nuevos de cuota llevan a la OT, igual que el resto.
+  it.each(["wo.installment.confirmed", "wo.installment.not_confirmed", "wo.installment.billed"])(
+    "%s lleva a la OT",
+    (type_key) => {
+      const e = { ...event("n1", "work_order"), type_key, entity_id: "wo-9",
+                  payload: { installment_id: "i-1", new_date: "2026-12-20", context: "invoiced" } };
+      expect(notificationRoute(e)).toBe("/work-orders/wo-9");
+    },
+  );
+
+  // notif (D-56): el aviso agrupado "n/m gastos" no es de un gasto: lleva a los gastos de su solicitud.
+  it("fund.expense.batch_approved lleva a los gastos de la solicitud (payload o entity_id)", () => {
+    const base = { ...event("n1", "fund_request"), type_key: "fund.expense.batch_approved" };
+    expect(notificationRoute({ ...base, payload: { fund_request_id: "fr-3", n: 2, m: 3 } }))
+      .toBe("/fund-requests/fr-3/expenses");
+    expect(notificationRoute({ ...base, entity_id: "fr-4" })).toBe("/fund-requests/fr-4/expenses");
+    expect(notificationRoute(base)).toBeNull();
+  });
+
+  it("fund.expense.batch_sent_to_review lleva a la bandeja de revision y exige fund_disbursement.read", () => {
+    const e = { ...event("n1", "fund_request"), type_key: "fund.expense.batch_sent_to_review", entity_id: "fr-3" };
+    expect(notificationRoute(e, () => true)).toBe("/fund-requests/disbursements?tab=expenses_review");
+    expect(notificationRoute(e, (p) => p !== "fund_disbursement.read")).toBeNull();
   });
 
   it("una OT sin entity_id no rutea", () => {
@@ -969,5 +1146,131 @@ describe("legacyAlertRoute", () => {
 
   it("un tipo sin destino no navega", () => {
     expect(legacyAlertRoute({ alert_type: "new_user_registered", entity_id: "s-1" }, all)).toBeNull();
+  });
+});
+
+describe("isLegacyWoPendingDuplicated (OT enviada a tu aprobacion vs WO pendiente)", () => {
+  const legacy = { alert_type: "work_order_pending_approval", entity_id: "wo-1" };
+
+  it("oculta la alerta legacy mientras el aviso nuevo de la misma OT siga en la campana", () => {
+    expect(isLegacyWoPendingDuplicated(legacy, [{ type_key: "wo.submitted_partner", entity_id: "wo-1" }])).toBe(true);
+  });
+
+  it("la muestra si el aviso nuevo es de otra OT, de otro tipo, o ya no esta (descartado)", () => {
+    expect(isLegacyWoPendingDuplicated(legacy, [{ type_key: "wo.submitted_partner", entity_id: "wo-2" }])).toBe(false);
+    expect(isLegacyWoPendingDuplicated(legacy, [{ type_key: "wo.approved_partner", entity_id: "wo-1" }])).toBe(false);
+    expect(isLegacyWoPendingDuplicated(legacy, [])).toBe(false);
+  });
+
+  it("no toca otros tipos de alerta legacy", () => {
+    expect(
+      isLegacyWoPendingDuplicated({ alert_type: "timesheet_pending_approval", entity_id: "wo-1" }, [
+        { type_key: "wo.submitted_partner", entity_id: "wo-1" },
+      ]),
+    ).toBe(false);
+  });
+});
+
+describe("notificationLabelKey (gastos enviados a aprobación, agrupados)", () => {
+  const base = { type_key: "fund.expense.submitted_for_approval", label_key: "notifications.types.fund.expense.submitted_for_approval" };
+  it("con n usa el texto agrupado; sin n (fila anterior, un gasto) conserva el de siempre", () => {
+    expect(notificationLabelKey({ ...base, payload: { n: 2, request_number: "FR-1" } })).toBe(`${base.label_key}_batch`);
+    expect(notificationLabelKey({ ...base, payload: { amount: 200, currency: "BOB" } })).toBe(base.label_key);
+    expect(notificationLabelKey({ ...base, payload: null })).toBe(base.label_key);
+  });
+});
+
+describe("notificationLabelKey (nota de cuota vs nota del plan)", () => {
+  const base = { type_key: "wo.installment.note_added", label_key: "notifications.types.wo.installment.note_added" };
+
+  it("con numero de cuota usa el texto de la cuota", () => {
+    expect(notificationLabelKey({ ...base, payload: { installment_number: 3 } })).toBe(base.label_key);
+  });
+
+  it("sin numero de cuota (nota del plan entero) usa el texto del plan, sin llaves sin resolver", () => {
+    expect(notificationLabelKey({ ...base, payload: { installment_id: null } })).toBe(`${base.label_key}_plan`);
+    expect(notificationLabelKey({ ...base, payload: {} })).toBe(`${base.label_key}_plan`);
+  });
+
+  it("otros tipos conservan su label_key", () => {
+    expect(
+      notificationLabelKey({ type_key: "wo.approved_risk", label_key: "notifications.types.wo.approved_risk", payload: {} }),
+    ).toBe("notifications.types.wo.approved_risk");
+  });
+
+  it("cuota próxima ya confirmada usa el texto que no pide confirmar de nuevo (M7b)", () => {
+    const pend = { type_key: "wo.installment.confirmation_pending", label_key: "notifications.types.wo.installment.confirmation_pending" };
+    expect(notificationLabelKey({ ...pend, payload: { context: "confirmed" } })).toBe(`${pend.label_key}_confirmed`);
+    expect(notificationLabelKey({ ...pend, payload: {} })).toBe(pend.label_key);
+  });
+});
+
+describe("coverageChipRoute", () => {
+  it("lleva a la seccion de asignaciones de la ficha del encargo", () => {
+    expect(coverageChipRoute({ code: "X", woId: "w", engagementId: "e-1", count: 2, urgent: false })).toBe(
+      "/engagements/e-1#asignaciones",
+    );
+  });
+
+  it("sin encargo en el item no hay destino", () => {
+    expect(coverageChipRoute({ code: "X", woId: "w", engagementId: null, count: 2, urgent: false })).toBeNull();
+  });
+});
+
+describe("notificationLabelParams (M14: idioma y formato de la campana)", () => {
+  const make = async (lng: "es" | "en") => {
+    const i18n = i18next.createInstance();
+    await i18n.init({
+      lng,
+      resources: { [lng]: { translation: lng === "es" ? es : en } },
+      interpolation: { escapeValue: false },
+    });
+    return i18n;
+  };
+
+  it("fecha ISO a DD/MM/YYYY en el texto de la cuota reprogramada (ES y EN)", async () => {
+    const payload = { installment_number: 2, engagement_code: "COT-1", new_date: "2026-12-05" };
+    for (const lng of ["es", "en"] as const) {
+      const i18n = await make(lng);
+      const text = i18n.t("notifications.types.wo.installment.not_confirmed", {
+        ...notificationLabelParams(payload, (k) => i18n.t(k)),
+      });
+      expect(text).toContain("05/12/2026");
+      expect(text).not.toContain("2026-12-05");
+    }
+  });
+
+  it("el cargo saliente se traduce con role_code y el texto completo sale en cada idioma", async () => {
+    const payload = { engagement_code: "COT-7", role_code: "specialist_it", role_label: "Gerente especialista ITA" };
+    const es_ = await make("es");
+    const en_ = await make("en");
+    const key = "notifications.types.engagement.owners.changed_out";
+    expect(es_.t(key, notificationLabelParams(payload, (k) => es_.t(k)))).toBe(
+      "Dejaste de ser Gerente especialista ITA en COT-7",
+    );
+    expect(en_.t(key, notificationLabelParams(payload, (k) => en_.t(k)))).toBe(
+      "You are no longer ITA Specialist Manager on COT-7",
+    );
+  });
+
+  it("sin role_code conserva role_label del payload", async () => {
+    const en_ = await make("en");
+    const out = notificationLabelParams({ role_label: "Socio" }, (k) => en_.t(k));
+    expect(out.role_label).toBe("Socio");
+  });
+
+  it("un role_code desconocido no pisa role_label", async () => {
+    const en_ = await make("en");
+    const out = notificationLabelParams({ role_code: "otro", role_label: "Socio" }, (k) => en_.t(k));
+    expect(out.role_label).toBe("Socio");
+  });
+
+  it("no toca valores que no son fechas ISO ni muta el payload original", () => {
+    const payload = { new_date: "05/12/2026", other: "2026-12-05", end_date: "2026-01-31T00:00:00Z" };
+    const out = notificationLabelParams(payload, (k) => k);
+    expect(out.new_date).toBe("05/12/2026");
+    expect(out.other).toBe("2026-12-05");
+    expect(out.end_date).toBe("31/01/2026");
+    expect(payload.end_date).toBe("2026-01-31T00:00:00Z");
   });
 });

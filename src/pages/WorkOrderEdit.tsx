@@ -649,7 +649,10 @@ const WorkOrderEdit = () => {
     return false;
   }, [workOrder, adjustmentAmount, originalAdjustment, expenseBudget, originalExpenseData, paymentPlan, originalPaymentPlan, paymentInstallments, originalInstallments, staffingNeedsPersist]);
 
-  const { blocker, allowNextNavigation } = usePageLeaveLock({ locked: true, isDirty });
+  // Un borrador de nota del plan de pagos tambien es "sin guardar" para la salida y para el refresco por aviso (O6),
+  // pero NO habilita Guardar: por eso se suma solo aqui y no dentro de `isDirty`.
+  const [notesDraftDirty, setNotesDraftDirty] = useState(false);
+  const { blocker, allowNextNavigation } = usePageLeaveLock({ locked: true, isDirty: isDirty || notesDraftDirty });
 
   // 0819-181: extraído para reutilizarlo también en WorkOrderTrackStatus, fusionada
   // ahora en la tarjeta "Encargo" (antes solo se pasaba inline a WorkOrderForm).
@@ -1300,6 +1303,7 @@ const WorkOrderEdit = () => {
           isStatusEditable={(isAdmin || isCollectionsRole) && approvalStatus === "Approved"}
           collectionsOnly={collectionsOnlyView}
           canWriteNotes={canWriteNotes}
+          onNotesDirtyChange={setNotesDraftDirty}
           currentStaffId={staffRecord?.staff_id ?? null}
           isAdminViewer={isAdmin}
           canEditPaymentPlan={canEditPaymentPlan}

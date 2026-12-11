@@ -102,6 +102,8 @@ interface WorkOrderPaymentPlanSectionProps {
    * el TC anterior, y enviar a aprobación bloqueaba el plan antes de que llegara el elegido.
    */
   onPlanRateLookupChange?: (pending: boolean) => void;
+  /** Avisa si algun hilo de notas (plan, cuota o dialogo) tiene un borrador sin enviar (O6, CA-O6-04). */
+  onNotesDirtyChange?: (dirty: boolean) => void;
   /**
    * Cobranzas Fase 2 (decisión del operador Q19): Contabilidad SÍ puede abrir una OT que
    * todavía no está aprobada, pero no puede cobrar sobre ella. En vez de dejar los
@@ -195,6 +197,7 @@ export function WorkOrderPaymentPlanSection({
   isAdminDateEditable,
   canEditPaymentPlan,
   onPlanRateLookupChange,
+  onNotesDirtyChange,
   collectionsApprovalStatus = null,
   canWriteNotes = false,
   expenseRows = [],
@@ -208,6 +211,18 @@ export function WorkOrderPaymentPlanSection({
 }: WorkOrderPaymentPlanSectionProps) {
   const { t, i18n } = useTranslation();
   const numericLocale = i18n.language?.startsWith("es") ? "es" : "en";
+  // Borradores de los hilos de notas: hay hasta tres hilos montados a la vez (plan, aviso de facturar y dialogo de
+  // cuota); la pantalla recibe un solo "hay borrador" para su proteccion de salida.
+  const [notesDirtyBySlot, setNotesDirtyBySlot] = useState<Record<string, boolean>>({});
+  const notesSlotCallback = (slot: string) => (dirty: boolean) =>
+    setNotesDirtyBySlot((prev) => (prev[slot] === dirty ? prev : { ...prev, [slot]: dirty }));
+  const anyNotesDirty = Object.values(notesDirtyBySlot).some(Boolean);
+  const onNotesDirtyChangeRef = useRef(onNotesDirtyChange);
+  onNotesDirtyChangeRef.current = onNotesDirtyChange;
+  useEffect(() => {
+    onNotesDirtyChangeRef.current?.(anyNotesDirty);
+  }, [anyNotesDirty]);
+  useEffect(() => () => onNotesDirtyChangeRef.current?.(false), []);
   const updateStatus = useUpdateInstallmentStatus();
   const updateCollectionDate = useUpdateCollectionDate();
   // Cobranzas Fase 3: confirmación con el cliente y reprogramación. Las dos son del gerente
@@ -1705,7 +1720,7 @@ export function WorkOrderPaymentPlanSection({
                   Sin esto, este bloque decía "Sin notas" mientras una cuota mostraba "2 notas",
                   y quien escribía acá creía estar escribiendo en la cuota. */}
               {planNotes.length > 0 && (
-                <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-normal text-muted-foreground">
+                <span className="rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-xs font-medium text-warning">
                   {planNotes.length}
                 </span>
               )}
@@ -1720,6 +1735,7 @@ export function WorkOrderPaymentPlanSection({
               currentStaffId={currentStaffId}
               canWrite={canWriteNotes}
               isAdmin={isAdminViewer}
+              onDirtyChange={notesSlotCallback("plan")}
             />
           </div>
         )}
@@ -2598,6 +2614,7 @@ export function WorkOrderPaymentPlanSection({
               currentStaffId={currentStaffId}
               canWrite={false}
               isAdmin={isAdminViewer}
+              onDirtyChange={notesSlotCallback("invoice")}
             />
           </div>
         )}
@@ -2860,6 +2877,7 @@ export function WorkOrderPaymentPlanSection({
             currentStaffId={currentStaffId}
             canWrite={canWriteNotes}
             isAdmin={isAdminViewer}
+            onDirtyChange={notesSlotCallback("dialog")}
           />
         )}
         <DialogFooter>

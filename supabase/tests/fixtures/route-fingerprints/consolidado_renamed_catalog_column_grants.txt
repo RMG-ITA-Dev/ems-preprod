@@ -4264,6 +4264,22 @@
  service_role  | public       | notification_emails                            | attempts                         | REFERENCES
  service_role  | public       | notification_emails                            | attempts                         | SELECT
  service_role  | public       | notification_emails                            | attempts                         | UPDATE
+ postgres      | public       | notification_emails                            | cc_emails                        | INSERT
+ postgres      | public       | notification_emails                            | cc_emails                        | REFERENCES
+ postgres      | public       | notification_emails                            | cc_emails                        | SELECT
+ postgres      | public       | notification_emails                            | cc_emails                        | UPDATE
+ service_role  | public       | notification_emails                            | cc_emails                        | INSERT
+ service_role  | public       | notification_emails                            | cc_emails                        | REFERENCES
+ service_role  | public       | notification_emails                            | cc_emails                        | SELECT
+ service_role  | public       | notification_emails                            | cc_emails                        | UPDATE
+ postgres      | public       | notification_emails                            | cc_staff_ids                     | INSERT
+ postgres      | public       | notification_emails                            | cc_staff_ids                     | REFERENCES
+ postgres      | public       | notification_emails                            | cc_staff_ids                     | SELECT
+ postgres      | public       | notification_emails                            | cc_staff_ids                     | UPDATE
+ service_role  | public       | notification_emails                            | cc_staff_ids                     | INSERT
+ service_role  | public       | notification_emails                            | cc_staff_ids                     | REFERENCES
+ service_role  | public       | notification_emails                            | cc_staff_ids                     | SELECT
+ service_role  | public       | notification_emails                            | cc_staff_ids                     | UPDATE
  postgres      | public       | notification_emails                            | claimed_at                       | INSERT
  postgres      | public       | notification_emails                            | claimed_at                       | REFERENCES
  postgres      | public       | notification_emails                            | claimed_at                       | SELECT
@@ -9184,5 +9200,5 @@
  anon          | storage      | vector_indexes                                 | updated_at                       | SELECT
  authenticated | storage      | vector_indexes                                 | updated_at                       | SELECT
  service_role  | storage      | vector_indexes                                 | updated_at                       | SELECT
-(9184 rows)
+(9200 rows)
 

@@ -255,16 +255,22 @@ BEGIN
     pg_temp.seen(u4, format($q$SELECT client_id FROM public.clients WHERE client_id = %L$q$, c1)), c1);
 
   -- ═════ 5. Notificaciones ═════════════════════════════════════════════════════════════════════
-  PERFORM pg_temp.expect('alta pendiente: admin y los activadores de A, no los de B ni el creador',
+  -- notif (D-28): el aviso va a quienes activan en la sociedad del creador; el admin solo cuando el creador no
+  -- tiene sociedad; el creador recibe una COPIA de constancia en el correo, sin campana.
+  PERFORM pg_temp.expect('alta pendiente: los activadores de A, sin admin, sin los de B y sin campana al creador',
     (SELECT string_agg(right(n.recipient_staff_id::text, 1), ',' ORDER BY n.recipient_staff_id::text)
        FROM public.notifications n
       WHERE n.type_key = 'client.pending_activation' AND n.entity_id = c2),
-    '2,3,5');
+    '2,3');
   PERFORM pg_temp.expect('alta pendiente: correo solo a los de alcance society (Cobranzas y Contabilidad A)',
     (SELECT string_agg(right(e.recipient_staff_id::text, 1), ',' ORDER BY e.recipient_staff_id::text)
        FROM public.notification_emails e JOIN public.notifications n ON n.notification_id = e.notification_id
       WHERE n.type_key = 'client.pending_activation' AND n.entity_id = c2),
     '2,3');
+  PERFORM pg_temp.expect('alta pendiente: el creador va en copia de UNA sola fila del correo',
+    (SELECT count(*)::text FROM public.notification_emails e JOIN public.notifications n ON n.notification_id = e.notification_id
+      WHERE n.type_key = 'client.pending_activation' AND n.entity_id = c2
+        AND '50211000-0000-4000-8000-000000000001'::uuid = ANY (e.cc_staff_ids)), '1');
   PERFORM pg_temp.expect('el alta pendiente nombra a quien lo registró',
     (SELECT DISTINCT payload->>'creator_name' FROM public.notifications
       WHERE type_key = 'client.pending_activation' AND entity_id = c2), 'ACT0211 Staff1');
