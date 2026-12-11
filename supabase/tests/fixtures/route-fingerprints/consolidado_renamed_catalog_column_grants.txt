@@ -5830,6 +5830,17 @@
  service_role  | public       | timesheet_line_approvals                       | approved_by                      | REFERENCES
  service_role  | public       | timesheet_line_approvals                       | approved_by                      | SELECT
  service_role  | public       | timesheet_line_approvals                       | approved_by                      | UPDATE
+ authenticated | public       | timesheet_line_approvals                       | corrected_at                     | INSERT
+ authenticated | public       | timesheet_line_approvals                       | corrected_at                     | SELECT
+ authenticated | public       | timesheet_line_approvals                       | corrected_at                     | UPDATE
+ postgres      | public       | timesheet_line_approvals                       | corrected_at                     | INSERT
+ postgres      | public       | timesheet_line_approvals                       | corrected_at                     | REFERENCES
+ postgres      | public       | timesheet_line_approvals                       | corrected_at                     | SELECT
+ postgres      | public       | timesheet_line_approvals                       | corrected_at                     | UPDATE
+ service_role  | public       | timesheet_line_approvals                       | corrected_at                     | INSERT
+ service_role  | public       | timesheet_line_approvals                       | corrected_at                     | REFERENCES
+ service_role  | public       | timesheet_line_approvals                       | corrected_at                     | SELECT
+ service_role  | public       | timesheet_line_approvals                       | corrected_at                     | UPDATE
  authenticated | public       | timesheet_line_approvals                       | created_at                       | INSERT
  authenticated | public       | timesheet_line_approvals                       | created_at                       | SELECT
  authenticated | public       | timesheet_line_approvals                       | created_at                       | UPDATE
@@ -5852,6 +5863,17 @@
  service_role  | public       | timesheet_line_approvals                       | engagement_id                    | REFERENCES
  service_role  | public       | timesheet_line_approvals                       | engagement_id                    | SELECT
  service_role  | public       | timesheet_line_approvals                       | engagement_id                    | UPDATE
+ authenticated | public       | timesheet_line_approvals                       | is_reverted                      | INSERT
+ authenticated | public       | timesheet_line_approvals                       | is_reverted                      | SELECT
+ authenticated | public       | timesheet_line_approvals                       | is_reverted                      | UPDATE
+ postgres      | public       | timesheet_line_approvals                       | is_reverted                      | INSERT
+ postgres      | public       | timesheet_line_approvals                       | is_reverted                      | REFERENCES
+ postgres      | public       | timesheet_line_approvals                       | is_reverted                      | SELECT
+ postgres      | public       | timesheet_line_approvals                       | is_reverted                      | UPDATE
+ service_role  | public       | timesheet_line_approvals                       | is_reverted                      | INSERT
+ service_role  | public       | timesheet_line_approvals                       | is_reverted                      | REFERENCES
+ service_role  | public       | timesheet_line_approvals                       | is_reverted                      | SELECT
+ service_role  | public       | timesheet_line_approvals                       | is_reverted                      | UPDATE
  authenticated | public       | timesheet_line_approvals                       | period_id                        | INSERT
  authenticated | public       | timesheet_line_approvals                       | period_id                        | SELECT
  authenticated | public       | timesheet_line_approvals                       | period_id                        | UPDATE
@@ -9200,5 +9222,5 @@
  anon          | storage      | vector_indexes                                 | updated_at                       | SELECT
  authenticated | storage      | vector_indexes                                 | updated_at                       | SELECT
  service_role  | storage      | vector_indexes                                 | updated_at                       | SELECT
-(9200 rows)
+(9222 rows)
 

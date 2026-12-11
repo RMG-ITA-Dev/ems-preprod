@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict 1t4RGfN4gsz5JVhkVwnNuVS6xibyaY7lHlLd5LpjX4lU2hVIS2U8LiRMcUrTrsT
+\restrict 0nslAOiDOnAoQQtwlK6ZYUmkN4BOj3Evjo8W4acmguNQmbsCotDunCxuK3Dius8
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.12 (Ubuntu 17.12-1.pgdg26.04+1)
@@ -6531,7 +6531,10 @@ BEGIN
     -- la fecha, igual que un rechazo normal (useTimesheetApprovals): el disparador toma de
     -- approved_by el nombre de quien rechazó; con NULL el aviso quedaría sin firma.
     UPDATE public.timesheet_line_approvals
-       SET status = 'rejected', approved_by = v_admin_staff, approved_at = now(), review_notes = v_reason
+       SET status = 'rejected', approved_by = v_admin_staff, approved_at = now(), review_notes = v_reason,
+           -- La Hoja muestra "Reversión aprobada" en vez de "Rechazado" y el aviso al dueño
+           -- dice que su solicitud se aprobó (context 'reverted').
+           is_reverted = true
      WHERE period_id = v_period_id AND engagement_id = v_engagement_id
        AND activity_id = v_activity_id AND status = 'approved';
 
@@ -16853,8 +16856,14 @@ BEGIN
   -- siempre es la decisión de una persona.
   IF NEW.status = 'rejected'
      AND v_prev IS DISTINCT FROM 'rejected' THEN
+    -- Rechazo por una reversión aprobada (execute_timesheet_reversal, alcance line): mismo
+    -- tipo, con context 'reverted' -> i18next usa line_rejected_reverted ("se aprobó tu
+    -- solicitud de reversión"). No es un rechazo de horas sino el desbloqueo que pidió el dueño.
     PERFORM public.notify_staff('approval.line_rejected', v_owner,
-                                NEW.approval_id::text, v_base);
+                                NEW.approval_id::text,
+                                CASE WHEN NEW.is_reverted
+                                     THEN v_base || jsonb_build_object('context', 'reverted')
+                                     ELSE v_base END);
   END IF;
 
   -- ── Solicitud de revisión (D-33) ──
@@ -21233,7 +21242,11 @@ BEGIN
    WHERE tp.period_id = p_period_id
      FOR UPDATE;
 
-  IF NOT FOUND OR v_period.submitted_at IS NULL THEN
+  -- Alcance FILA no exige el envío (docs/plan-reversion-fila-en-borrador.md, opción A): tras un
+  -- "Retirar envío" parcial la semana queda en borrador con filas aprobadas y bloqueadas; si el
+  -- dueño necesita cambiar una, no puede reenviar sin editarla ni pedirla sin reenviar.
+  -- Semana y encargo siguen exigiendo `submitted_at`.
+  IF NOT FOUND OR (v_period.submitted_at IS NULL AND p_scope <> 'line') THEN
     RAISE EXCEPTION 'REVERSAL_NOT_SUBMITTED';
   END IF;
 
@@ -23000,7 +23013,7 @@ BEGIN
     END IF;
 
     -- 4. Fetch existing line approval for this (period, engagement, activity)
-    SELECT approval_id, status, updated_at
+    SELECT approval_id, status, updated_at, corrected_at
     INTO v_existing
     FROM timesheet_line_approvals
     WHERE period_id     = p_period_id
@@ -23062,7 +23075,11 @@ BEGIN
             AND te.activity_id   = v_act_id
             AND te.is_forecast   = false;
 
-          IF v_max_te_updated IS NOT NULL AND v_max_te_updated > v_existing.updated_at THEN
+          -- Corregida = alguna celda cambió después del rechazo, o se borró una celda mientras
+          -- estaba rechazada (corrected_at, tla_mark_corrected_on_entry_delete): la celda
+          -- borrada ya no aporta su updated_at.
+          IF v_existing.corrected_at IS NOT NULL
+             OR (v_max_te_updated IS NOT NULL AND v_max_te_updated > v_existing.updated_at) THEN
             v_affected := 0;
             UPDATE timesheet_line_approvals
             SET status       = 'pending',
@@ -23548,6 +23565,57 @@ BEGIN
     WHERE awc.worksheet_id = p_worksheet_id
       AND awc.budget_hours > 0
     GROUP BY awc.category_id, c.rate_high_usd, c.rate_low_usd, c.rate_high_bob, c.rate_low_bob;
+END;
+$$;
+
+
+--
+-- Name: tla_clear_is_reverted(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.tla_clear_is_reverted() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'public'
+    AS $$
+BEGIN
+  IF NEW.status IS DISTINCT FROM 'rejected' THEN
+    NEW.is_reverted := false;
+  END IF;
+  IF NEW.status IS DISTINCT FROM OLD.status THEN
+    NEW.corrected_at := NULL;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+
+--
+-- Name: tla_mark_corrected_on_entry_delete(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.tla_mark_corrected_on_entry_delete() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+BEGIN
+  -- Borrar una celda de una fila RECHAZADA es corregirla, pero la celda borrada ya no aporta su
+  -- updated_at a la comparación de submit_timesheet_safe. Se deja constancia en la aprobación
+  -- (corrected_at) y submit la trata como corregida. No se tocan las demás celdas de la fila:
+  -- actualizarlas pasaría otra vez por las validaciones de carga (OT aprobada, fechas del
+  -- encargo...) y dos borrados en paralelo de la misma fila se bloquearían entre sí. Aquí cada
+  -- borrado solo toma la fila de la aprobación, siempre la misma, así que se encolan sin ciclo.
+  IF OLD.period_id IS NULL OR COALESCE(OLD.is_forecast, false) THEN
+    RETURN NULL;
+  END IF;
+
+  UPDATE public.timesheet_line_approvals
+     SET corrected_at = now()
+   WHERE period_id = OLD.period_id
+     AND engagement_id = OLD.engagement_id
+     AND activity_id = OLD.activity_id
+     AND status = 'rejected';
+
+  RETURN NULL;
 END;
 $$;
 
@@ -28647,6 +28715,8 @@ CREATE TABLE public.timesheet_line_approvals (
     created_at timestamp with time zone DEFAULT now(),
     updated_at timestamp with time zone DEFAULT now(),
     activity_id uuid NOT NULL,
+    is_reverted boolean DEFAULT false NOT NULL,
+    corrected_at timestamp with time zone,
     CONSTRAINT timesheet_line_approvals_status_check CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'approved'::character varying, 'rejected'::character varying])::text[])))
 );
 
@@ -29215,22 +29285,6 @@ PARTITION BY RANGE (inserted_at);
 
 
 --
--- Name: messages_2026_12_09; Type: TABLE; Schema: realtime; Owner: -
---
-
-CREATE TABLE realtime.messages_2026_12_09 (
-    topic text NOT NULL,
-    extension text NOT NULL,
-    payload jsonb,
-    event text,
-    private boolean DEFAULT false,
-    updated_at timestamp without time zone DEFAULT now() NOT NULL,
-    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
-    id uuid DEFAULT gen_random_uuid() NOT NULL
-);
-
-
---
 -- Name: messages_2026_12_10; Type: TABLE; Schema: realtime; Owner: -
 --
 
@@ -29283,6 +29337,22 @@ CREATE TABLE realtime.messages_2026_12_12 (
 --
 
 CREATE TABLE realtime.messages_2026_12_13 (
+    topic text NOT NULL,
+    extension text NOT NULL,
+    payload jsonb,
+    event text,
+    private boolean DEFAULT false,
+    updated_at timestamp without time zone DEFAULT now() NOT NULL,
+    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL
+);
+
+
+--
+-- Name: messages_2026_12_14; Type: TABLE; Schema: realtime; Owner: -
+--
+
+CREATE TABLE realtime.messages_2026_12_14 (
     topic text NOT NULL,
     extension text NOT NULL,
     payload jsonb,
@@ -29575,13 +29645,6 @@ CREATE TABLE supabase_migrations.schema_migrations (
 
 
 --
--- Name: messages_2026_12_09; Type: TABLE ATTACH; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_09 FOR VALUES FROM ('2026-12-09 00:00:00') TO ('2026-12-10 00:00:00');
-
-
---
 -- Name: messages_2026_12_10; Type: TABLE ATTACH; Schema: realtime; Owner: -
 --
 
@@ -29607,6 +29670,13 @@ ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_12
 --
 
 ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_13 FOR VALUES FROM ('2026-12-13 00:00:00') TO ('2026-12-14 00:00:00');
+
+
+--
+-- Name: messages_2026_12_14; Type: TABLE ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_14 FOR VALUES FROM ('2026-12-14 00:00:00') TO ('2026-12-15 00:00:00');
 
 
 --
@@ -30592,14 +30662,6 @@ ALTER TABLE ONLY realtime.messages
 
 
 --
--- Name: messages_2026_12_09 messages_2026_12_09_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages_2026_12_09
-    ADD CONSTRAINT messages_2026_12_09_pkey PRIMARY KEY (id, inserted_at);
-
-
---
 -- Name: messages_2026_12_10 messages_2026_12_10_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
 --
 
@@ -30629,6 +30691,14 @@ ALTER TABLE ONLY realtime.messages_2026_12_12
 
 ALTER TABLE ONLY realtime.messages_2026_12_13
     ADD CONSTRAINT messages_2026_12_13_pkey PRIMARY KEY (id, inserted_at);
+
+
+--
+-- Name: messages_2026_12_14 messages_2026_12_14_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages_2026_12_14
+    ADD CONSTRAINT messages_2026_12_14_pkey PRIMARY KEY (id, inserted_at);
 
 
 --
@@ -31768,13 +31838,6 @@ CREATE INDEX messages_inserted_at_topic_index ON ONLY realtime.messages USING bt
 
 
 --
--- Name: messages_2026_12_09_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
---
-
-CREATE INDEX messages_2026_12_09_inserted_at_topic_idx ON realtime.messages_2026_12_09 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
-
-
---
 -- Name: messages_2026_12_10_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
 --
 
@@ -31800,6 +31863,13 @@ CREATE INDEX messages_2026_12_12_inserted_at_topic_idx ON realtime.messages_2026
 --
 
 CREATE INDEX messages_2026_12_13_inserted_at_topic_idx ON realtime.messages_2026_12_13 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
+
+
+--
+-- Name: messages_2026_12_14_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
+--
+
+CREATE INDEX messages_2026_12_14_inserted_at_topic_idx ON realtime.messages_2026_12_14 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
 
 
 --
@@ -31901,20 +31971,6 @@ CREATE INDEX supabase_functions_hooks_request_id_idx ON supabase_functions.hooks
 
 
 --
--- Name: messages_2026_12_09_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_09_inserted_at_topic_idx;
-
-
---
--- Name: messages_2026_12_09_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_09_pkey;
-
-
---
 -- Name: messages_2026_12_10_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
 --
 
@@ -31968,6 +32024,20 @@ ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.
 --
 
 ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_13_pkey;
+
+
+--
+-- Name: messages_2026_12_14_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_14_inserted_at_topic_idx;
+
+
+--
+-- Name: messages_2026_12_14_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_14_pkey;
 
 
 --
@@ -32033,6 +32103,20 @@ CREATE TRIGGER enforce_holiday_blocking BEFORE INSERT OR UPDATE ON public.time_e
 --
 
 CREATE TRIGGER engagements_fiscal_year_invariant BEFORE UPDATE ON public.engagements FOR EACH ROW EXECUTE FUNCTION public.enforce_engagement_fiscal_year_invariant();
+
+
+--
+-- Name: timesheet_line_approvals tla_clear_is_reverted; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER tla_clear_is_reverted BEFORE UPDATE ON public.timesheet_line_approvals FOR EACH ROW EXECUTE FUNCTION public.tla_clear_is_reverted();
+
+
+--
+-- Name: time_entries tla_mark_corrected_on_entry_delete; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER tla_mark_corrected_on_entry_delete AFTER DELETE ON public.time_entries FOR EACH ROW EXECUTE FUNCTION public.tla_mark_corrected_on_entry_delete();
 
 
 --
@@ -32851,7 +32935,7 @@ CREATE TRIGGER update_staff_updated_at BEFORE UPDATE ON public.staff FOR EACH RO
 -- Name: time_entries update_time_entries_updated_at; Type: TRIGGER; Schema: public; Owner: -
 --
 
-CREATE TRIGGER update_time_entries_updated_at BEFORE UPDATE ON public.time_entries FOR EACH ROW EXECUTE FUNCTION public.update_updated_at_column();
+CREATE TRIGGER update_time_entries_updated_at BEFORE UPDATE ON public.time_entries FOR EACH ROW WHEN ((old.* IS DISTINCT FROM new.*)) EXECUTE FUNCTION public.update_updated_at_column();
 
 
 --
@@ -36460,5 +36544,5 @@ CREATE EVENT TRIGGER pgrst_drop_watch ON sql_drop
 -- PostgreSQL database dump complete
 --
 
-\unrestrict 1t4RGfN4gsz5JVhkVwnNuVS6xibyaY7lHlLd5LpjX4lU2hVIS2U8LiRMcUrTrsT
+\unrestrict 0nslAOiDOnAoQQtwlK6ZYUmkN4BOj3Evjo8W4acmguNQmbsCotDunCxuK3Dius8
 
