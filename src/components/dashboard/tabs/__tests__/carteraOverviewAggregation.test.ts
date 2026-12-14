@@ -3,6 +3,8 @@ import {
   carteraFiscalYearParams,
   pctChange,
   buildActivityWaterfall,
+  truncateLabel,
+  axisLabelMaxChars,
   categoryBarRows,
   staffingRows,
   consumptionStatus,
@@ -339,5 +341,90 @@ describe("toCarteraViewModel", () => {
     });
     expect(withNulls.collections.avg_collection_days).toBeNull();
     expect(withNulls.milestones[0].weeks).toBeNull();
+  });
+});
+
+// 1214-act-cascada (bugs/EMS_implementado/dashboard/1214-act-cascada/plan_v2.md §9.2): rótulos
+// del eje X cortados con «…» (D19) y cascada con una actividad en cero entre dos con datos.
+describe("1214-act-cascada", () => {
+  describe("truncateLabel", () => {
+    it("un nombre que cabe se devuelve igual", () => {
+      expect(truncateLabel("Ejecución", 20)).toBe("Ejecución");
+      expect(truncateLabel("Ejecución", 9)).toBe("Ejecución");
+    });
+
+    it("«Actividades IT Audit» con 10 -> «Actividad…» (largo ≤ 10, termina en «…»)", () => {
+      const out = truncateLabel("Actividades IT Audit", 10);
+      expect(out).toBe("Actividad…");
+      expect(Array.from(out).length).toBeLessThanOrEqual(10);
+      expect(out.endsWith("…")).toBe(true);
+    });
+
+    it("maxChars=4 da 4 caracteres; el «…» cuenta dentro del límite", () => {
+      const out = truncateLabel("Planificación", 4);
+      expect(Array.from(out)).toHaveLength(4);
+      expect(out).toBe("Pla…");
+    });
+
+    it("cadena vacía -> cadena vacía", () => {
+      expect(truncateLabel("", 10)).toBe("");
+    });
+
+    it("no deja un espacio antes del «…» ni parte un par sustituto", () => {
+      expect(truncateLabel("Actividades Previas", 12)).toBe("Actividades…");
+      const out = truncateLabel("ab😀cdefg", 4);
+      expect(out).toBe("ab😀…");
+    });
+
+    it("maxChars ≤ 1 nunca devuelve vacío", () => {
+      expect(truncateLabel("Ejecución", 1)).toBe("E…");
+    });
+  });
+
+  describe("axisLabelMaxChars", () => {
+    it("crece con el ancho", () => {
+      expect(axisLabelMaxChars(1200, 7)).toBeGreaterThanOrEqual(axisLabelMaxChars(600, 7));
+      expect(axisLabelMaxChars(1200, 7)).toBeGreaterThan(axisLabelMaxChars(600, 7));
+    });
+
+    it("el piso es 4 aunque la ventana sea angostísima", () => {
+      expect(axisLabelMaxChars(100, 7)).toBe(4);
+      expect(axisLabelMaxChars(0, 7)).toBe(4);
+    });
+
+    it("count = 0 no divide por cero", () => {
+      expect(Number.isFinite(axisLabelMaxChars(800, 0))).toBe(true);
+      expect(axisLabelMaxChars(800, 0)).toBe(axisLabelMaxChars(800, 1));
+    });
+
+    it("a 1366 px con 7 barras caben los nombres del catálogo de Auditoría; «Actividades Previas» entra", () => {
+      expect(axisLabelMaxChars(1366, 7)).toBeGreaterThanOrEqual(Array.from("Actividades IT Audit").length);
+    });
+  });
+
+  describe("buildActivityWaterfall con una actividad en cero entre dos con datos", () => {
+    const items = [
+      { activity_id: "a", activity_code: "AUD-A1", description: "A", budget_hours: 30, approved_hours: 5, pending_hours: 0 },
+      { activity_id: "b", activity_code: "AUD-A2", description: "B", budget_hours: 0, approved_hours: 0, pending_hours: 0 },
+      { activity_id: "c", activity_code: "AUD-A3", description: "C", budget_hours: 20, approved_hours: 0, pending_hours: 5 },
+    ];
+
+    it("B arranca donde terminó A, sin altura propia, y el acumulado no se mueve (CA-2, CA-4, D10)", () => {
+      const rows = buildActivityWaterfall(items, 50);
+      const [a, b, c, total] = rows;
+      expect(b.budget_offset_pct).toBe(a.budget_offset_pct + a.budget_pct);
+      expect(b.budget_pct).toBe(0);
+      expect(b.approved_pct).toBe(0);
+      expect(b.pending_pct).toBe(0);
+      expect(b.exec_offset_pct).toBe(a.exec_offset_pct + a.approved_pct + a.pending_pct);
+      expect(b.cumulative_hours).toBe(a.cumulative_hours);
+      // C sigue acumulando desde donde quedó B
+      expect(c.budget_offset_pct).toBe(b.budget_offset_pct);
+      expect(c.cumulative_hours).toBe(10);
+      // TOTAL al final, una sola vez
+      expect(total.is_total).toBe(true);
+      expect(rows.map((r) => r.activity_id)).toEqual(["a", "b", "c", "__total__"]);
+      expect(total.cumulative_hours).toBe(c.cumulative_hours);
+    });
   });
 });

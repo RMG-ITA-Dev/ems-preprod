@@ -1504,6 +1504,180 @@ BEGIN
   RAISE NOTICE 'OK 30: los 4 hitos de timestamptz (new_engagement/wo_approved/risk_approved/assignment) se fechan en La Paz con la sesión en UTC, y el de las 23:30 de hoy no se cae de la ventana';
 END $$;
 
+-- ── 31. 1214-act-cascada: la lista de actividades sale del CATÁLOGO de la(s) práctica(s) en
+-- pantalla (con ceros), en orden natural por código, más toda actividad con presupuesto u horas
+-- aprobadas/pendientes > 0. Bloque aislado al final: las aserciones 1-30 ya corrieron, así que
+-- ninguna de sus cifras exactas se mueve (bugs/EMS_implementado/dashboard/1214-act-cascada/
+-- plan_v2.md §9.1). Fixture: CA4/CA10/CA8 activas sin datos (CA8 con specialty), CA5 inactiva sin
+-- datos, CA6 inactiva con 1h pendiente, CA7 inactiva con 1h RECHAZADA (no es dato), CX1 de la
+-- práctica 2 con 1h pendiente en E1 (trabajo cruzado), CX2 de la práctica 2 sin datos. Las horas
+-- se cargan ANTES de la aprobación rechazada (protect_approved_time_entries) ───────────────────
+DO $$
+DECLARE
+  v         jsonb;
+  v_p1      uuid;
+  v_p2      uuid;
+  v_it      jsonb;
+  v_expect  text[] := ARRAY['CA1', 'CA2', 'CA3', 'CA4', 'CA6', 'CA8', 'CA10', 'CX1'];
+  k         text;
+  v_pos     int;
+  v_prev    int := 0;
+  v_cnt     int;
+  v_dist    int;
+  v_sum     numeric;
+BEGIN
+  -- La suite quedó como `authenticated`: las fixtures se escriben como owner (igual que 30).
+  EXECUTE 'RESET ROLE';
+  SELECT practica_id INTO v_p1 FROM public.practicas WHERE code = 1;
+  SELECT practica_id INTO v_p2 FROM public.practicas WHERE code = 2;
+
+  INSERT INTO public.activity_codes (activity_id, activity_code, description, practica_id, is_active, specialty) VALUES
+    ('acca27e0-0000-4000-8000-000000000004', 'CA4',  'Actividad Cuatro ca27e0', v_p1, true,  NULL),
+    ('acca27e0-0000-4000-8000-000000000010', 'CA10', 'Actividad Diez ca27e0',   v_p1, true,  NULL),
+    ('acca27e0-0000-4000-8000-000000000008', 'CA8',  'Actividad Ocho ca27e0',   v_p1, true,  'ita'),
+    ('acca27e0-0000-4000-8000-000000000005', 'CA5',  'Actividad Cinco ca27e0',  v_p1, false, NULL),
+    ('acca27e0-0000-4000-8000-000000000006', 'CA6',  'Actividad Seis ca27e0',   v_p1, false, NULL),
+    ('acca27e0-0000-4000-8000-000000000007', 'CA7',  'Actividad Siete ca27e0',  v_p1, false, NULL),
+    ('acca27e0-0000-4000-8000-0000000000c1', 'CX1',  'Cruzada Uno ca27e0',      v_p2, true,  NULL),
+    ('acca27e0-0000-4000-8000-0000000000c2', 'CX2',  'Cruzada Dos ca27e0',      v_p2, true,  NULL);
+
+  -- Periodo de u6 (sin periodos en el fixture) solo para poder RECHAZAR la hora de CA7.
+  INSERT INTO public.timesheet_periods (period_id, staff_id, week_start_date, week_number, year) VALUES
+    ('15ca27e0-0000-4000-8000-000000000201', pg_temp.s(6), pg_temp.today() - 7, 1, 2026);
+
+  INSERT INTO public.time_entries (time_id, date_worked, hours_logged, staff_id, engagement_id,
+                                   activity_id, period_id, is_forecast) VALUES
+    -- CA6 (inactiva, sin periodo -> pendiente): 1h
+    ('16ca27e0-0000-4000-8000-000000000201', pg_temp.today() - 5, 1, pg_temp.s(4), pg_temp.e(1),
+     'acca27e0-0000-4000-8000-000000000006', NULL, false),
+    -- CX1 (práctica 2, sin periodo -> pendiente): 1h cruzada en E1
+    ('16ca27e0-0000-4000-8000-000000000202', pg_temp.today() - 5, 1, pg_temp.s(4), pg_temp.e(1),
+     'acca27e0-0000-4000-8000-0000000000c1', NULL, false),
+    -- CA7 (inactiva, periodo con línea rechazada más abajo): 1h que NO cuenta
+    ('16ca27e0-0000-4000-8000-000000000203', pg_temp.today() - 5, 1, pg_temp.s(6), pg_temp.e(1),
+     'acca27e0-0000-4000-8000-000000000007', '15ca27e0-0000-4000-8000-000000000201', false);
+
+  INSERT INTO public.timesheet_line_approvals (approval_id, period_id, engagement_id, activity_id, status) VALUES
+    ('17ca27e0-0000-4000-8000-000000000201', '15ca27e0-0000-4000-8000-000000000201', pg_temp.e(1),
+     'acca27e0-0000-4000-8000-000000000007', 'rejected');
+
+  EXECUTE 'SET LOCAL ROLE authenticated';
+
+  -- 31a (CA-3, CA-4, D5/CA-13): el catálogo activo de la práctica sale con ceros, para u4 y u1.
+  PERFORM pg_temp.impersonate(pg_temp.u(4));
+  v := public.portfolio_overview(pg_temp.today() - 15, pg_temp.today() + 10, pg_temp.fy(), pg_temp.fy_start(), pg_temp.fy_end());
+  FOREACH k IN ARRAY ARRAY['CA4', 'CA10', 'CA8'] LOOP
+    SELECT e INTO v_it FROM jsonb_array_elements(v->'activities'->'items') e WHERE e->>'activity_code' = k;
+    IF v_it IS NULL THEN
+      RAISE EXCEPTION 'FAIL 31a: % (activa, sin datos, práctica del alcance de u4) debía salir en la lista con ceros', k;
+    END IF;
+    IF (v_it->>'budget_hours')::numeric IS DISTINCT FROM 0 OR (v_it->>'approved_hours')::numeric IS DISTINCT FROM 0 OR (v_it->>'pending_hours')::numeric IS DISTINCT FROM 0 THEN
+      RAISE EXCEPTION 'FAIL 31a: % debía venir con budget=approved=pending=0, obtuvo %', k, v_it;
+    END IF;
+  END LOOP;
+  PERFORM pg_temp.impersonate(pg_temp.u(1));
+  v_it := NULL;
+  SELECT e INTO v_it
+    FROM jsonb_array_elements(public.portfolio_overview(pg_temp.today() - 15, pg_temp.today() + 10, pg_temp.fy(), pg_temp.fy_start(), pg_temp.fy_end())->'activities'->'items') e
+   WHERE e->>'activity_code' = 'CA8';
+  IF v_it IS NULL THEN
+    RAISE EXCEPTION 'FAIL 31a: CA8 (specialty ita) debía salir también para u1 admin: la lista no filtra por specialty ni por rol';
+  END IF;
+
+  -- 31b (CA-9, D3): inactiva sin datos NO sale; inactiva con datos > 0 sí; la hora rechazada no es dato.
+  PERFORM pg_temp.impersonate(pg_temp.u(4));
+  IF EXISTS (SELECT 1 FROM jsonb_array_elements(v->'activities'->'items') e WHERE e->>'activity_code' IN ('CA5', 'CA7')) THEN
+    RAISE EXCEPTION 'FAIL 31b: CA5 (inactiva sin datos) y CA7 (inactiva, solo horas rechazadas) NO debían aparecer';
+  END IF;
+  SELECT e INTO v_it FROM jsonb_array_elements(v->'activities'->'items') e WHERE e->>'activity_code' = 'CA6';
+  IF v_it IS NULL OR (v_it->>'pending_hours')::numeric IS DISTINCT FROM 1 OR (v_it->>'budget_hours')::numeric IS DISTINCT FROM 0 THEN
+    RAISE EXCEPTION 'FAIL 31b: CA6 (inactiva con 1h pendiente) debía aparecer con pending=1/budget=0, obtuvo %', v_it;
+  END IF;
+
+  -- 31c (CA-10, D4): la hora de otra práctica sigue contándose; el catálogo de la práctica 2 no
+  -- entra a una lista cuyo alcance solo tiene encargos de la práctica 1.
+  SELECT e INTO v_it FROM jsonb_array_elements(v->'activities'->'items') e WHERE e->>'activity_code' = 'CX1';
+  IF v_it IS NULL OR (v_it->>'pending_hours')::numeric IS DISTINCT FROM 1 THEN
+    RAISE EXCEPTION 'FAIL 31c: CX1 (otra práctica, 1h pendiente en E1) debía aparecer con pending=1, obtuvo %', v_it;
+  END IF;
+  IF EXISTS (SELECT 1 FROM jsonb_array_elements(v->'activities'->'items') e WHERE e->>'activity_code' = 'CX2') THEN
+    RAISE EXCEPTION 'FAIL 31c: CX2 (práctica 2 sin datos) no debía aparecer: la práctica 2 no está en el alcance de u4';
+  END IF;
+
+  -- 31d (CA-8, D6): orden natural por código (CA10 después de CA8, no después de CA1), sin
+  -- importar el presupuesto. No se exige el conteo total.
+  FOREACH k IN ARRAY v_expect LOOP
+    SELECT o::int INTO v_pos
+      FROM jsonb_array_elements(v->'activities'->'items') WITH ORDINALITY t(e, o)
+     WHERE e->>'activity_code' = k;
+    IF v_pos IS NULL THEN
+      RAISE EXCEPTION 'FAIL 31d: % falta en la lista, no se puede verificar el orden', k;
+    END IF;
+    IF v_pos <= v_prev THEN
+      RAISE EXCEPTION 'FAIL 31d: % (posición %) debía ir después de la actividad anterior de CA1<CA2<CA3<CA4<CA6<CA8<CA10<CX1 (posición %)', k, v_pos, v_prev;
+    END IF;
+    v_prev := v_pos;
+  END LOOP;
+
+  -- 31e: una fila por actividad (el catálogo y las actividades con datos no se duplican al unirse).
+  SELECT count(*), count(DISTINCT e->>'activity_id') INTO v_cnt, v_dist
+    FROM jsonb_array_elements(v->'activities'->'items') e;
+  IF v_cnt <> v_dist THEN
+    RAISE EXCEPTION 'FAIL 31e: items trae actividades repetidas (% filas, % distintas)', v_cnt, v_dist;
+  END IF;
+
+  -- 31f (CA-6): los ceros del catálogo no mueven el presupuesto total.
+  SELECT COALESCE(sum((e->>'budget_hours')::numeric), 0) INTO v_sum FROM jsonb_array_elements(v->'activities'->'items') e;
+  IF (v->'activities'->>'total_budget_hours')::numeric IS DISTINCT FROM v_sum OR v_sum IS DISTINCT FROM 53 THEN
+    RAISE EXCEPTION 'FAIL 31f: total_budget_hours (%) debía igualar SUM(items.budget_hours) (%) = 53', v->'activities'->>'total_budget_hours', v_sum;
+  END IF;
+
+  -- 31g (CA-7): con el periodo = FY completo, KPI4.budget sigue igualando el total de actividades.
+  v := public.portfolio_overview(pg_temp.fy_start(), pg_temp.fy_end(), pg_temp.fy(), pg_temp.fy_start(), pg_temp.fy_end());
+  IF (v->'kpis'->'portfolio_progress'->>'budget')::numeric IS DISTINCT FROM (v->'activities'->>'total_budget_hours')::numeric
+     OR (v->'activities'->>'total_budget_hours')::numeric IS DISTINCT FROM 53 THEN
+    RAISE EXCEPTION 'FAIL 31g: portfolio_progress.budget (%) y activities.total_budget_hours (%) debían ser 53 con el FY completo',
+      v->'kpis'->'portfolio_progress'->>'budget', v->'activities'->>'total_budget_hours';
+  END IF;
+
+  -- 31h (D2 con práctica elegida, D13/CA-11 base): con la práctica 2 elegida, el catálogo es el de la
+  -- práctica 2 (con ceros) y no el de la 1; sin encargos de esa práctica el presupuesto total es 0.
+  PERFORM pg_temp.impersonate(pg_temp.u(1));
+  v := public.portfolio_overview(pg_temp.today() - 15, pg_temp.today() + 10, pg_temp.fy(), pg_temp.fy_start(), pg_temp.fy_end(), NULL, v_p2);
+  SELECT e INTO v_it FROM jsonb_array_elements(v->'activities'->'items') e WHERE e->>'activity_code' = 'CX2';
+  IF v_it IS NULL OR (v_it->>'budget_hours')::numeric IS DISTINCT FROM 0 OR (v_it->>'approved_hours')::numeric IS DISTINCT FROM 0 OR (v_it->>'pending_hours')::numeric IS DISTINCT FROM 0 THEN
+    RAISE EXCEPTION 'FAIL 31h: con la práctica 2 elegida, CX2 debía salir en 0/0/0, obtuvo %', v_it;
+  END IF;
+  IF EXISTS (SELECT 1 FROM jsonb_array_elements(v->'activities'->'items') e WHERE e->>'activity_code' = 'CA4') THEN
+    RAISE EXCEPTION 'FAIL 31h: con la práctica 2 elegida, CA4 (práctica 1) no debía aparecer';
+  END IF;
+  IF (v->'activities'->>'total_budget_hours')::numeric IS DISTINCT FROM 0 THEN
+    RAISE EXCEPTION 'FAIL 31h: la práctica 2 no tiene encargos con matriz: total_budget_hours esperado 0, obtuvo %', v->'activities'->>'total_budget_hours';
+  END IF;
+
+  -- 31i (CA-8, D6): el orden NO depende del presupuesto. Con el fixture original CA1 (30) ya iba antes
+  -- que CA2 (23), así que «presupuesto DESC y luego código» también pasaba 31d. Se invierten los
+  -- presupuestos de la versión vigente (CA1=23, CA2=30; el total sigue en 53) y CA1 debe seguir
+  -- primero. Va al final: ninguna aserción anterior ve el cambio (todo se revierte con el ROLLBACK).
+  EXECUTE 'RESET ROLE';
+  UPDATE public.activity_worksheet_cells SET budget_hours = 23 WHERE id = 'a2ca27e0-0000-4000-8000-000000000003';
+  UPDATE public.activity_worksheet_cells SET budget_hours = 30 WHERE id = 'a2ca27e0-0000-4000-8000-000000000004';
+  EXECUTE 'SET LOCAL ROLE authenticated';
+  PERFORM pg_temp.impersonate(pg_temp.u(4));
+  v := public.portfolio_overview(pg_temp.today() - 15, pg_temp.today() + 10, pg_temp.fy(), pg_temp.fy_start(), pg_temp.fy_end());
+  SELECT o::int INTO v_prev FROM jsonb_array_elements(v->'activities'->'items') WITH ORDINALITY t(e, o) WHERE e->>'activity_code' = 'CA1';
+  SELECT o::int INTO v_pos  FROM jsonb_array_elements(v->'activities'->'items') WITH ORDINALITY t(e, o) WHERE e->>'activity_code' = 'CA2';
+  IF v_prev IS NULL OR v_pos IS NULL OR v_prev >= v_pos THEN
+    RAISE EXCEPTION 'FAIL 31i: con CA1=23h y CA2=30h, CA1 (posición %) debía seguir antes que CA2 (posición %): el orden no puede depender del presupuesto', v_prev, v_pos;
+  END IF;
+  SELECT COALESCE(sum((e->>'budget_hours')::numeric), 0) INTO v_sum FROM jsonb_array_elements(v->'activities'->'items') e;
+  IF (v->'activities'->>'total_budget_hours')::numeric IS DISTINCT FROM v_sum OR v_sum IS DISTINCT FROM 53 THEN
+    RAISE EXCEPTION 'FAIL 31i: invertir CA1/CA2 no debía cambiar el total (esperado 53), obtuvo % (suma de items %)', v->'activities'->>'total_budget_hours', v_sum;
+  END IF;
+
+  RAISE NOTICE 'OK 31: la lista de actividades sale del catálogo (ceros, activas, specialty sin filtro), conserva inactivas/otra práctica solo con datos > 0, va en orden natural por código aunque el presupuesto lo contradiga, sin duplicados, y el total de presupuesto (53) no cambia';
+END $$;
+
 DO $$
 BEGIN
   RAISE NOTICE 'CARTERA OVERVIEW RPC: ALL CHECKS PASSED (rolled back)';

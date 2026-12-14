@@ -128,6 +128,41 @@ export function buildActivityWaterfall(items: CarteraActivityItem[], totalBudget
   return rows;
 }
 
+// 1214-act-cascada (D19): rótulos del eje X de la cascada. Con el catálogo completo de la
+// práctica hay hasta 6-7 barras y los nombres no siempre caben; se cortan con «…» según el ancho
+// de banda disponible y el nombre completo queda en un <title> SVG (ver ActivityAxisTick).
+/** Márgenes izquierdo + derecho del BarChart (left: 8, right: 8 en CarteraTab). */
+export const ACTIVITY_AXIS_CHART_MARGIN_X = 16;
+/** Ancho por defecto del YAxis de Recharts. */
+export const ACTIVITY_AXIS_Y_AXIS_WIDTH = 60;
+/** Separación mínima entre rótulos contiguos, en px. */
+export const ACTIVITY_AXIS_LABEL_GAP = 4;
+/** Ancho estimado por carácter a fontSize 10 (conservador: las letras anchas no desbordan). */
+export const ACTIVITY_AXIS_CHAR_PX = 6;
+/** Piso del corte: siempre se ve algo legible, aunque la ventana sea muy angosta. */
+export const ACTIVITY_AXIS_MIN_CHARS = 4;
+
+/**
+ * Corta `label` a `maxChars` caracteres terminando en «…» (el «…» cuenta dentro del límite).
+ * Recorre por puntos de código (`Array.from`) para no partir un par sustituto. Un texto que ya
+ * cabe se devuelve igual.
+ */
+export function truncateLabel(label: string, maxChars: number): string {
+  const chars = Array.from(label ?? "");
+  if (chars.length <= maxChars) return chars.join("");
+  return chars.slice(0, Math.max(1, maxChars - 1)).join("").trimEnd() + "…";
+}
+
+/**
+ * Caracteres que caben en cada rótulo del eje X: ancho de banda por barra (ancho del gráfico menos
+ * márgenes y eje Y, entre la cantidad de barras) menos la separación, entre el ancho estimado por
+ * carácter. Nunca baja de ACTIVITY_AXIS_MIN_CHARS y `count = 0` no divide por cero.
+ */
+export function axisLabelMaxChars(width: number, count: number): number {
+  const band = (width - ACTIVITY_AXIS_CHART_MARGIN_X - ACTIVITY_AXIS_Y_AXIS_WIDTH) / Math.max(1, count);
+  return Math.max(ACTIVITY_AXIS_MIN_CHARS, Math.floor((band - ACTIVITY_AXIS_LABEL_GAP) / ACTIVITY_AXIS_CHAR_PX));
+}
+
 /** Nombres de categoría que aparecen más de una vez en la lista. El catálogo repite la misma
  * escalera de roles en cada práctica (cero_11: 7 filas "Socio"), así que con el selector de
  * Práctica en "Todas" pueden convivir varias homónimas legítimas -- distintas category_id,

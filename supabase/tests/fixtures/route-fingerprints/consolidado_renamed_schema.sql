@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict 0nslAOiDOnAoQQtwlK6ZYUmkN4BOj3Evjo8W4acmguNQmbsCotDunCxuK3Dius8
+\restrict RiwREpRUC40heAMKYVdEvoNXTuKcPKDVutGv8yt82pDnNhD2Nont3BWmyZR6lkD
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.12 (Ubuntu 17.12-1.pgdg26.04+1)
@@ -19117,7 +19117,7 @@ $$;
 CREATE FUNCTION public.portfolio_overview(p_start date, p_end date, p_fiscal_year integer, p_fy_start date, p_fy_end date, p_client_id uuid DEFAULT NULL::uuid, p_practica_id uuid DEFAULT NULL::uuid) RETURNS jsonb
     LANGUAGE plpgsql STABLE SECURITY DEFINER
     SET search_path TO 'public'
-    AS $$
+    AS $_$
 DECLARE
   v_result jsonb;
 BEGIN
@@ -19525,28 +19525,50 @@ BEGIN
     WHERE h.activity_id IS NOT NULL AND h.date_worked BETWEEN p_start AND p_end
     GROUP BY h.activity_id
   ),
-  activities_joined AS (
-    SELECT
-      COALESCE(ab.activity_id, ae.activity_id) AS activity_id,
-      COALESCE(ab.budget_hours, 0) AS budget_hours,
-      COALESCE(ae.approved_hours, 0) AS approved_hours,
-      COALESCE(ae.pending_hours, 0) AS pending_hours
-    FROM activity_budget ab
-    FULL OUTER JOIN activity_exec ae ON ae.activity_id = ab.activity_id
+  -- 1214-act-cascada (D1-D6): la lista sale del CATÁLOGO de la(s) práctica(s) en pantalla
+  -- (D1/D2: la elegida en el selector, o las de los encargos en `scope` con «Todas») + toda
+  -- actividad con presupuesto u horas aprobadas/pendientes > 0 (inactivas, ADM, otra práctica:
+  -- D3/D4 -- NUNCA se descarta una hora). Una fila con las tres magnitudes en 0 (celda vaciada,
+  -- horas solo rechazadas) no cuenta como dato. Sin filtro de `specialty` ni de rol (D5): la
+  -- visibilidad la decide el alcance de los encargos, no esta lista. `activity_budget` y
+  -- `activity_exec` ya vienen agrupados por activity_id, así que el LEFT JOIN no duplica filas.
+  activity_practicas AS (
+    SELECT pr.practica_id FROM public.practicas pr
+     WHERE p_practica_id IS NOT NULL AND pr.practica_id = p_practica_id
+    UNION
+    SELECT pr.practica_id FROM scope s JOIN public.practicas pr ON pr.code = s.practica
+     WHERE p_practica_id IS NULL
   ),
   activities_rows AS (
-    SELECT aj.activity_id, ac.activity_code, ac.description, aj.budget_hours, aj.approved_hours, aj.pending_hours
-    FROM activities_joined aj
-    JOIN public.activity_codes ac ON ac.activity_id = aj.activity_id
+    SELECT ac.activity_id, ac.activity_code, ac.description,
+           COALESCE(ab.budget_hours, 0)   AS budget_hours,
+           COALESCE(ae.approved_hours, 0) AS approved_hours,
+           COALESCE(ae.pending_hours, 0)  AS pending_hours,
+           -- Clave de orden natural (D6): prefijo textual + sufijo numérico comparado como número
+           -- (AUD-A10 después de AUD-A9). `numeric` no se desborda con sufijos largos; un código
+           -- sin sufijo (NULL) va antes que los numerados («X» antes que «X1»).
+           regexp_replace(ac.activity_code, '[0-9]+$', '')         AS code_prefix,
+           (substring(ac.activity_code FROM '([0-9]+)$'))::numeric AS code_num
+    FROM public.activity_codes ac
+    LEFT JOIN activity_budget ab ON ab.activity_id = ac.activity_id
+    LEFT JOIN activity_exec   ae ON ae.activity_id = ac.activity_id
+    WHERE (ac.is_active IS NOT FALSE
+           AND ac.practica_id IN (SELECT practica_id FROM activity_practicas))
+       OR COALESCE(ab.budget_hours, 0)   > 0
+       OR COALESCE(ae.approved_hours, 0) > 0
+       OR COALESCE(ae.pending_hours, 0)  > 0
   ),
   activities_total AS (
     SELECT COALESCE(SUM(budget_hours), 0) AS total_budget_hours FROM activities_rows
   ),
+  -- El orden lo produce la consulta (D6); el frontend no reordena. COLLATE "C" + desempate por
+  -- activity_id lo hacen determinista e independiente de la collation del servidor.
   activities_json AS (
     SELECT COALESCE(jsonb_agg(jsonb_build_object(
       'activity_id', activity_id, 'activity_code', activity_code, 'description', description,
       'budget_hours', budget_hours, 'approved_hours', approved_hours, 'pending_hours', pending_hours
-    ) ORDER BY budget_hours DESC, description), '[]'::jsonb) AS items
+    ) ORDER BY code_prefix COLLATE "C", code_num NULLS FIRST,
+               activity_code COLLATE "C", activity_id), '[]'::jsonb) AS items
     FROM activities_rows
   ),
 
@@ -20079,7 +20101,7 @@ BEGIN
 
   RETURN COALESCE(v_result, '{}'::jsonb);
 END;
-$$;
+$_$;
 
 
 --
@@ -29285,54 +29307,6 @@ PARTITION BY RANGE (inserted_at);
 
 
 --
--- Name: messages_2026_12_10; Type: TABLE; Schema: realtime; Owner: -
---
-
-CREATE TABLE realtime.messages_2026_12_10 (
-    topic text NOT NULL,
-    extension text NOT NULL,
-    payload jsonb,
-    event text,
-    private boolean DEFAULT false,
-    updated_at timestamp without time zone DEFAULT now() NOT NULL,
-    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
-    id uuid DEFAULT gen_random_uuid() NOT NULL
-);
-
-
---
--- Name: messages_2026_12_11; Type: TABLE; Schema: realtime; Owner: -
---
-
-CREATE TABLE realtime.messages_2026_12_11 (
-    topic text NOT NULL,
-    extension text NOT NULL,
-    payload jsonb,
-    event text,
-    private boolean DEFAULT false,
-    updated_at timestamp without time zone DEFAULT now() NOT NULL,
-    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
-    id uuid DEFAULT gen_random_uuid() NOT NULL
-);
-
-
---
--- Name: messages_2026_12_12; Type: TABLE; Schema: realtime; Owner: -
---
-
-CREATE TABLE realtime.messages_2026_12_12 (
-    topic text NOT NULL,
-    extension text NOT NULL,
-    payload jsonb,
-    event text,
-    private boolean DEFAULT false,
-    updated_at timestamp without time zone DEFAULT now() NOT NULL,
-    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
-    id uuid DEFAULT gen_random_uuid() NOT NULL
-);
-
-
---
 -- Name: messages_2026_12_13; Type: TABLE; Schema: realtime; Owner: -
 --
 
@@ -29353,6 +29327,54 @@ CREATE TABLE realtime.messages_2026_12_13 (
 --
 
 CREATE TABLE realtime.messages_2026_12_14 (
+    topic text NOT NULL,
+    extension text NOT NULL,
+    payload jsonb,
+    event text,
+    private boolean DEFAULT false,
+    updated_at timestamp without time zone DEFAULT now() NOT NULL,
+    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL
+);
+
+
+--
+-- Name: messages_2026_12_15; Type: TABLE; Schema: realtime; Owner: -
+--
+
+CREATE TABLE realtime.messages_2026_12_15 (
+    topic text NOT NULL,
+    extension text NOT NULL,
+    payload jsonb,
+    event text,
+    private boolean DEFAULT false,
+    updated_at timestamp without time zone DEFAULT now() NOT NULL,
+    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL
+);
+
+
+--
+-- Name: messages_2026_12_16; Type: TABLE; Schema: realtime; Owner: -
+--
+
+CREATE TABLE realtime.messages_2026_12_16 (
+    topic text NOT NULL,
+    extension text NOT NULL,
+    payload jsonb,
+    event text,
+    private boolean DEFAULT false,
+    updated_at timestamp without time zone DEFAULT now() NOT NULL,
+    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL
+);
+
+
+--
+-- Name: messages_2026_12_17; Type: TABLE; Schema: realtime; Owner: -
+--
+
+CREATE TABLE realtime.messages_2026_12_17 (
     topic text NOT NULL,
     extension text NOT NULL,
     payload jsonb,
@@ -29645,27 +29667,6 @@ CREATE TABLE supabase_migrations.schema_migrations (
 
 
 --
--- Name: messages_2026_12_10; Type: TABLE ATTACH; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_10 FOR VALUES FROM ('2026-12-10 00:00:00') TO ('2026-12-11 00:00:00');
-
-
---
--- Name: messages_2026_12_11; Type: TABLE ATTACH; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_11 FOR VALUES FROM ('2026-12-11 00:00:00') TO ('2026-12-12 00:00:00');
-
-
---
--- Name: messages_2026_12_12; Type: TABLE ATTACH; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_12 FOR VALUES FROM ('2026-12-12 00:00:00') TO ('2026-12-13 00:00:00');
-
-
---
 -- Name: messages_2026_12_13; Type: TABLE ATTACH; Schema: realtime; Owner: -
 --
 
@@ -29677,6 +29678,27 @@ ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_13
 --
 
 ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_14 FOR VALUES FROM ('2026-12-14 00:00:00') TO ('2026-12-15 00:00:00');
+
+
+--
+-- Name: messages_2026_12_15; Type: TABLE ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_15 FOR VALUES FROM ('2026-12-15 00:00:00') TO ('2026-12-16 00:00:00');
+
+
+--
+-- Name: messages_2026_12_16; Type: TABLE ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_16 FOR VALUES FROM ('2026-12-16 00:00:00') TO ('2026-12-17 00:00:00');
+
+
+--
+-- Name: messages_2026_12_17; Type: TABLE ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_17 FOR VALUES FROM ('2026-12-17 00:00:00') TO ('2026-12-18 00:00:00');
 
 
 --
@@ -30662,30 +30684,6 @@ ALTER TABLE ONLY realtime.messages
 
 
 --
--- Name: messages_2026_12_10 messages_2026_12_10_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages_2026_12_10
-    ADD CONSTRAINT messages_2026_12_10_pkey PRIMARY KEY (id, inserted_at);
-
-
---
--- Name: messages_2026_12_11 messages_2026_12_11_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages_2026_12_11
-    ADD CONSTRAINT messages_2026_12_11_pkey PRIMARY KEY (id, inserted_at);
-
-
---
--- Name: messages_2026_12_12 messages_2026_12_12_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages_2026_12_12
-    ADD CONSTRAINT messages_2026_12_12_pkey PRIMARY KEY (id, inserted_at);
-
-
---
 -- Name: messages_2026_12_13 messages_2026_12_13_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
 --
 
@@ -30699,6 +30697,30 @@ ALTER TABLE ONLY realtime.messages_2026_12_13
 
 ALTER TABLE ONLY realtime.messages_2026_12_14
     ADD CONSTRAINT messages_2026_12_14_pkey PRIMARY KEY (id, inserted_at);
+
+
+--
+-- Name: messages_2026_12_15 messages_2026_12_15_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages_2026_12_15
+    ADD CONSTRAINT messages_2026_12_15_pkey PRIMARY KEY (id, inserted_at);
+
+
+--
+-- Name: messages_2026_12_16 messages_2026_12_16_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages_2026_12_16
+    ADD CONSTRAINT messages_2026_12_16_pkey PRIMARY KEY (id, inserted_at);
+
+
+--
+-- Name: messages_2026_12_17 messages_2026_12_17_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages_2026_12_17
+    ADD CONSTRAINT messages_2026_12_17_pkey PRIMARY KEY (id, inserted_at);
 
 
 --
@@ -31838,27 +31860,6 @@ CREATE INDEX messages_inserted_at_topic_index ON ONLY realtime.messages USING bt
 
 
 --
--- Name: messages_2026_12_10_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
---
-
-CREATE INDEX messages_2026_12_10_inserted_at_topic_idx ON realtime.messages_2026_12_10 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
-
-
---
--- Name: messages_2026_12_11_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
---
-
-CREATE INDEX messages_2026_12_11_inserted_at_topic_idx ON realtime.messages_2026_12_11 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
-
-
---
--- Name: messages_2026_12_12_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
---
-
-CREATE INDEX messages_2026_12_12_inserted_at_topic_idx ON realtime.messages_2026_12_12 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
-
-
---
 -- Name: messages_2026_12_13_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
 --
 
@@ -31870,6 +31871,27 @@ CREATE INDEX messages_2026_12_13_inserted_at_topic_idx ON realtime.messages_2026
 --
 
 CREATE INDEX messages_2026_12_14_inserted_at_topic_idx ON realtime.messages_2026_12_14 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
+
+
+--
+-- Name: messages_2026_12_15_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
+--
+
+CREATE INDEX messages_2026_12_15_inserted_at_topic_idx ON realtime.messages_2026_12_15 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
+
+
+--
+-- Name: messages_2026_12_16_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
+--
+
+CREATE INDEX messages_2026_12_16_inserted_at_topic_idx ON realtime.messages_2026_12_16 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
+
+
+--
+-- Name: messages_2026_12_17_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
+--
+
+CREATE INDEX messages_2026_12_17_inserted_at_topic_idx ON realtime.messages_2026_12_17 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
 
 
 --
@@ -31971,48 +31993,6 @@ CREATE INDEX supabase_functions_hooks_request_id_idx ON supabase_functions.hooks
 
 
 --
--- Name: messages_2026_12_10_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_10_inserted_at_topic_idx;
-
-
---
--- Name: messages_2026_12_10_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_10_pkey;
-
-
---
--- Name: messages_2026_12_11_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_11_inserted_at_topic_idx;
-
-
---
--- Name: messages_2026_12_11_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_11_pkey;
-
-
---
--- Name: messages_2026_12_12_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_12_inserted_at_topic_idx;
-
-
---
--- Name: messages_2026_12_12_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_12_pkey;
-
-
---
 -- Name: messages_2026_12_13_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
 --
 
@@ -32038,6 +32018,48 @@ ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.
 --
 
 ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_14_pkey;
+
+
+--
+-- Name: messages_2026_12_15_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_15_inserted_at_topic_idx;
+
+
+--
+-- Name: messages_2026_12_15_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_15_pkey;
+
+
+--
+-- Name: messages_2026_12_16_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_16_inserted_at_topic_idx;
+
+
+--
+-- Name: messages_2026_12_16_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_16_pkey;
+
+
+--
+-- Name: messages_2026_12_17_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_17_inserted_at_topic_idx;
+
+
+--
+-- Name: messages_2026_12_17_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_17_pkey;
 
 
 --
@@ -36544,5 +36566,5 @@ CREATE EVENT TRIGGER pgrst_drop_watch ON sql_drop
 -- PostgreSQL database dump complete
 --
 
-\unrestrict 0nslAOiDOnAoQQtwlK6ZYUmkN4BOj3Evjo8W4acmguNQmbsCotDunCxuK3Dius8
+\unrestrict RiwREpRUC40heAMKYVdEvoNXTuKcPKDVutGv8yt82pDnNhD2Nont3BWmyZR6lkD
 
