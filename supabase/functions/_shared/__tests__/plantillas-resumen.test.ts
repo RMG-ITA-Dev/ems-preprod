@@ -141,13 +141,14 @@ describe("renderizarResumenDiario — asunto", () => {
 describe("renderizarResumenDiario — orden de bloques", () => {
   const titulos = [
     "Horas que le toca aprobar",
-    "Cuotas del plan de pagos",
+    "Cuotas vencidas",
     "Plazos de fondos",
     "Encargos por finalizar",
     "Sus horas pendientes",
     "Devoluciones y rechazos",
     "Gastos por aprobar",
     "Gastos aprobados por el gerente",
+    "Cuotas por facturar",
     "Nuevas asignaciones",
     "Órdenes de trabajo aprobadas",
   ];
@@ -157,9 +158,9 @@ describe("renderizarResumenDiario — orden de bloques", () => {
     const p = posiciones(cuerpoTexto, titulos);
     expect(p.every((n) => n >= 0)).toBe(true);
 
-    // Urgentes: horas, cuotas, plazos de fondos, encargos por finalizar. Luego: horas propias,
-    // devoluciones, gastos por aprobar, gastos aprobados, asignaciones, OT aprobadas.
-    const esperado = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+    // Urgentes: horas, cuotas vencidas, plazos de fondos, encargos por finalizar. Luego: horas propias,
+    // devoluciones, gastos por aprobar, gastos aprobados, cuotas por facturar, asignaciones, OT aprobadas.
+    const esperado = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
     const orden = [...p.keys()].sort((a, b) => p[a] - p[b]);
     expect(orden).toEqual(esperado);
   });
@@ -180,7 +181,7 @@ describe("renderizarResumenDiario — orden de bloques", () => {
       },
     };
     const { cuerpoTexto } = resumen(payload);
-    const orden = ["Plazos de fondos", "Sus horas pendientes", "Cuotas del plan de pagos"].map((t) => cuerpoTexto.indexOf(t));
+    const orden = ["Plazos de fondos", "Sus horas pendientes", "Cuotas por facturar"].map((t) => cuerpoTexto.indexOf(t));
     expect(orden[0]).toBeGreaterThan(-1);
     expect(orden[0]).toBeLessThan(orden[1]);
     expect(orden[1]).toBeLessThan(orden[2]);
@@ -313,6 +314,188 @@ describe("renderizarResumenDiario — fechas y moneda", () => {
     expect(cuerpoTexto).toContain("6 días de atraso");
     expect(cuerpoTexto).toContain("6 días de atraso. Confirmada por el cliente");
     expect(cuerpoTexto).toContain("Próxima: 12-07, cuota 1, USD 3.000");
+  });
+
+  it("las cuotas vencidas salen de MÁS a MENOS días de atraso; luego las próximas por fecha (Cobranzas, 11/12)", () => {
+    const { cuerpoTexto } = resumen({
+      blocks: {
+        installments: {
+          urgent: true,
+          // En desorden a propósito (como las manda la base: por COT): la plantilla las ordena.
+          items: [
+            { bucket: "upcoming", engagement_code: "05", installment_number: 2, amount: 600, currency: "USD", invoice_date: "2026-12-17" },
+            { bucket: "overdue", engagement_code: "01", installment_number: 1, amount: 100, currency: "BOB", invoice_date: "2026-12-08", days_late: 6 },
+            { bucket: "overdue", engagement_code: "02", installment_number: 1, amount: 200, currency: "BOB", invoice_date: "2026-06-22", days_late: 175 },
+            { bucket: "upcoming", engagement_code: "04", installment_number: 1, amount: 500, currency: "USD", invoice_date: "2026-12-15" },
+            { bucket: "overdue", engagement_code: "03", installment_number: 2, amount: 300, currency: "BOB", invoice_date: "2026-11-15", days_late: 29 },
+            { bucket: "overdue", engagement_code: "03", installment_number: 1, amount: 301, currency: "BOB", invoice_date: "2026-11-15", days_late: 29 },
+          ],
+        },
+      },
+    });
+    const orden = ["02, cuota 1", "03, cuota 1", "03, cuota 2", "01, cuota 1", "04, cuota 1", "05, cuota 2"].map((c) =>
+      cuerpoTexto.indexOf(c),
+    );
+    expect(orden.every((i) => i >= 0)).toBe(true);
+    // 175 d, luego 29 d (desempate por COT y cuota), luego 6 d; después las próximas: 15/12 antes que 17/12.
+    expect(orden).toEqual([...orden].sort((a, b) => a - b));
+  });
+
+  it("las cuotas se cortan en 10 y se resume el resto con \"y N más\" (Cobranzas, 11/12)", () => {
+    const cuotas = Array.from({ length: 20 }, (_, i) => ({
+      bucket: "overdue",
+      engagement_code: `OT-${String(i + 1).padStart(2, "0")}`,
+      installment_number: 1,
+      amount: 100,
+      currency: "BOB",
+      invoice_date: "2026-11-01",
+      days_late: 100 - i, // OT-01 la más atrasada (100 días) … OT-20 la menos (81)
+    }));
+    const { cuerpoTexto } = resumen({ blocks: { installments: { urgent: true, items: cuotas } } });
+    expect(cuerpoTexto).toContain("OT-01, cuota 1");
+    expect(cuerpoTexto).toContain("OT-10, cuota 1");
+    expect(cuerpoTexto).not.toContain("OT-11, cuota 1");
+    expect(cuerpoTexto).not.toContain("OT-20, cuota 1");
+    expect(cuerpoTexto).toContain("… y 10 más, 10 urgentes. El detalle completo está en EMS.");
+  });
+
+  it("hasta 10 cuotas salen completas y sin el renglón de resumen", () => {
+    const cuotas = Array.from({ length: 10 }, (_, i) => ({
+      bucket: "overdue",
+      engagement_code: `OT-${String(i + 1).padStart(2, "0")}`,
+      installment_number: 1,
+      amount: 100,
+      currency: "BOB",
+      days_late: 50 - i,
+    }));
+    const { cuerpoTexto } = resumen({ blocks: { installments: { urgent: true, items: cuotas } } });
+    expect(cuerpoTexto).toContain("OT-10, cuota 1");
+    expect(cuerpoTexto).not.toContain("más.");
+    expect(cuerpoTexto).not.toContain("El detalle completo está en EMS");
+  });
+
+  it("el tope vale para cualquier sección (p. ej. horas por aprobar) y recorta primero lo menos urgente", () => {
+    const horas = Array.from({ length: 18 }, (_, i) => ({
+      engagement_code: `H-${String(i + 1).padStart(2, "0")}`,
+      boletas: 1,
+      urgent: i >= 16, // las 2 últimas son urgentes: deben quedar visibles aunque vengan al final
+      people: [],
+    }));
+    const { cuerpoTexto } = resumen({ blocks: { hours_to_approve: { urgent: true, items: horas } } });
+    expect(cuerpoTexto).toContain("H-17");
+    expect(cuerpoTexto).toContain("H-18");
+    expect(cuerpoTexto).toContain("… y 3 más.");
+    expect(cuerpoTexto).not.toContain("H-15");
+  });
+
+  it("un renglón con muchas boletas muestra 5 personas de detalle y resume el resto, urgentes primero", () => {
+    const gente = Array.from({ length: 25 }, (_, i) => ({
+      name: `Persona ${String(i + 1).padStart(2, "0")}`,
+      week_number: 40,
+      lines: 1,
+      urgent: i === 24, // la última es urgente: debe verse aunque venga al final
+    }));
+    const { cuerpoTexto } = resumen({
+      blocks: { hours_to_approve: { urgent: false, items: [{ engagement_code: "H-01", count: 25, urgent: false, people: gente }] } },
+    });
+    expect(cuerpoTexto).toContain("Persona 25");
+    expect(cuerpoTexto).toContain("Persona 04");
+    expect(cuerpoTexto).not.toContain("Persona 06");
+    expect(cuerpoTexto).toContain("… y 20 más");
+  });
+
+  it("las boletas de una misma persona se agrupan en UNA línea; con una sola boleta sale como siempre", () => {
+    const { cuerpoTexto } = resumen({
+      blocks: {
+        hours_to_approve: {
+          urgent: true,
+          items: [
+            {
+              engagement_code: "H-01",
+              count: 4,
+              urgent: true,
+              people: [
+                { name: "Ana", week_number: 9, week_start: "2026-11-23", sent_date: "2026-12-04", lines: 1, urgent: false },
+                { name: "Ana", week_number: 8, week_start: "2026-11-16", sent_date: "2026-11-30", lines: 2, urgent: true },
+                { name: "Ana", week_number: 10, week_start: "2026-11-30", sent_date: "2026-12-07", lines: 1, urgent: false },
+                { name: "Beto", week_number: 9, week_start: "2026-11-23", sent_date: "2026-12-02", lines: 1, urgent: false },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    expect(cuerpoTexto).toContain("Ana: 3 boletas (semanas 8, 9 y 10), la más antigua enviada el 30/11/2026, 4 líneas, URGENTE");
+    expect(cuerpoTexto).toContain("Beto: semana 9 del 23/11/2026, enviada el 02/12/2026, 1 línea");
+    expect(cuerpoTexto.match(/- Ana:/g)?.length).toBe(1);
+  });
+
+  it("horas por aprobar: solo las 3 OT más urgentes llevan detalle; las demás, una línea de resumen", () => {
+    const ot = (codigo: string, urgente: boolean, enviada: string, nombres: string[]) => ({
+      engagement_code: codigo,
+      count: nombres.length,
+      urgent: urgente,
+      people: nombres.map((name) => ({ name, week_number: 9, week_start: "2026-11-23", sent_date: enviada, lines: 1, urgent: urgente })),
+    });
+    const { cuerpoTexto } = resumen({
+      blocks: {
+        hours_to_approve: {
+          urgent: true,
+          // Desordenadas a propósito: la plantilla pone primero las urgentes y, entre ellas, la que espera hace más.
+          items: [
+            ot("D-04", false, "2026-12-09", ["Dora", "Dino"]),
+            ot("B-02", true, "2026-12-02", ["Beto"]),
+            ot("E-05", false, "2026-12-01", ["Eva"]),
+            ot("A-01", true, "2026-11-30", ["Ana", "Alan"]),
+            ot("C-03", true, "2026-12-04", ["Carla"]),
+          ],
+        },
+      },
+    });
+    // Las 3 con detalle: A-01 (la urgente más antigua), B-02 y C-03.
+    expect(cuerpoTexto).toContain("- Ana: semana 9 del 23/11/2026, enviada el 30/11/2026, 1 línea, URGENTE");
+    expect(cuerpoTexto).toContain("- Beto: semana 9");
+    expect(cuerpoTexto).toContain("- Carla: semana 9");
+    // Las otras dos, solo el resumen y sin personas.
+    expect(cuerpoTexto).toContain("E-05: 1 boleta por aprobar, 1 persona, la más antigua enviada el 01/12/2026");
+    expect(cuerpoTexto).toContain("D-04: 2 boletas por aprobar, 2 personas, la más antigua enviada el 09/12/2026");
+    expect(cuerpoTexto).not.toContain("Eva:");
+    expect(cuerpoTexto).not.toContain("Dora:");
+    // Orden: A-01, B-02, C-03 (urgentes por antigüedad), luego E-05 (la que espera hace más) y D-04.
+    const orden = ["A-01:", "B-02:", "C-03:", "E-05:", "D-04:"].map((c) => cuerpoTexto.indexOf(c));
+    expect(orden.every((i) => i >= 0)).toBe(true);
+    expect(orden).toEqual([...orden].sort((a, b) => a - b));
+  });
+
+  it("las cuotas van en DOS secciones: vencidas (urgentes) y por facturar, cada una con su tope de 10", () => {
+    const vencidas = Array.from({ length: 12 }, (_, i) => ({
+      bucket: "overdue", engagement_code: `V-${String(i + 1).padStart(2, "0")}`, installment_number: 1, amount: 10, currency: "BOB", days_late: 50 - i,
+    }));
+    const proximas = [
+      { bucket: "upcoming", engagement_code: "P-02", installment_number: 1, amount: 20, currency: "USD", invoice_date: "2026-12-16" },
+      { bucket: "upcoming", engagement_code: "P-01", installment_number: 1, amount: 30, currency: "USD", invoice_date: "2026-12-15" },
+      { bucket: "confirmed", engagement_code: "C-01", installment_number: 2, amount: 40, currency: "USD", invoice_date: "2026-12-20", confirmed: true },
+    ];
+    const { cuerpoTexto } = resumen({ blocks: { installments: { urgent: true, items: [...proximas, ...vencidas] } } });
+    const iVencidas = cuerpoTexto.indexOf("Cuotas vencidas");
+    const iPorFacturar = cuerpoTexto.indexOf("Cuotas por facturar");
+    expect(iVencidas).toBeGreaterThan(-1);
+    expect(iPorFacturar).toBeGreaterThan(iVencidas);
+    expect(cuerpoTexto).not.toContain("Cuotas del plan de pagos");
+    // Vencidas: 10 visibles y "… y 2 más, 2 urgentes".
+    expect(cuerpoTexto).toContain("V-10, cuota 1");
+    expect(cuerpoTexto).not.toContain("V-11, cuota 1");
+    expect(cuerpoTexto).toContain("… y 2 más, 2 urgentes.");
+    // Por facturar: TODAS (3 < 10), aunque haya muchas vencidas, y por fecha de facturación; las próximas antes que las confirmadas.
+    const orden = ["Próxima: P-01", "Próxima: P-02", "Confirmada por el cliente, sin facturar: C-01"].map((x) => cuerpoTexto.indexOf(x));
+    expect(orden.every((i) => i > iPorFacturar)).toBe(true);
+    expect(orden).toEqual([...orden].sort((a, b) => a - b));
+    // Las dos comparten pantalla: el enlace a órdenes de trabajo sale UNA sola vez.
+    expect(cuerpoTexto.match(/\/work-orders/g)?.length).toBe(1);
+    // Solo "por facturar" (sin vencidas): no aparece la sección de vencidas.
+    const soloProximas = resumen({ blocks: { installments: { urgent: false, items: proximas } } }).cuerpoTexto;
+    expect(soloProximas).toContain("Cuotas por facturar");
+    expect(soloProximas).not.toContain("Cuotas vencidas");
   });
 
   it("la penalidad de una devolución sale con moneda y la multa en cero no", () => {

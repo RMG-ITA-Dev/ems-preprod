@@ -42,7 +42,7 @@ type Obj = Record<string, unknown>;
  * por aprobar, cuotas vencidas, plazos de fondos del último día y encargos que finalizan mañana.
  * Un bloque entra en este grupo solo si el payload lo marca `urgent: true`.
  */
-const ORDEN_URGENTES = ["hours_to_approve", "installments", "fund_deadlines", "ending_soon"];
+const ORDEN_URGENTES = ["hours_to_approve", "installments_overdue", "fund_deadlines", "ending_soon"];
 
 /** El orden fijo del resto (§3.7). La felicitación no está: no es una sección, es el cierre. */
 const ORDEN_BLOQUES = [
@@ -53,7 +53,8 @@ const ORDEN_BLOQUES = [
   "expenses_to_approve",
   "expenses_approved_by_manager",
   "fund_queues",
-  "installments",
+  "installments_overdue",
+  "installments_upcoming",
   "assignments",
   "ending_soon",
   "approved_wo",
@@ -134,36 +135,104 @@ function codigoDeEncargo(item: Obj): string {
 
 // ── Bloques ────────────────────────────────────────────────────────────────────────────────────
 
-function seccionHoras(bloque: Obj): ItemSeccion[] {
-  return lista(bloque.items).map((item) => {
-    const personas = lista(item.people);
-    const n = entero(item.count) ?? personas.length;
-    return {
-      texto: `${codigoDeEncargo(item)}: ${cantidad(n, "boleta", "boletas")} por aprobar`,
-      urgente: item.urgent === true,
-      detalle: personas.map((p) =>
+/** "8, 9 y 10": lista en español, sin repetidos y en orden numérico. */
+function unirConY(valores: string[]): string {
+  const unicos = [...new Set(valores)].sort((a, b) => Number(a) - Number(b) || a.localeCompare(b));
+  return unicos.length <= 1 ? unicos.join("") : `${unicos.slice(0, -1).join(", ")} y ${unicos[unicos.length - 1]}`;
+}
+
+/**
+ * Una línea de detalle por PERSONA. Con una sola boleta sale como siempre (semana, envío, líneas); con varias se agrupan ("3 boletas
+ * (semanas 8, 9 y 10), la más antigua enviada el …") para que un gerente con muchas boletas no reciba una línea por cada una.
+ */
+function detalleDeBoletas(personas: Obj[]): string[] {
+  const grupos = new Map<string, Obj[]>();
+  for (const p of personas) {
+    const nombre = texto(p.name) || "Colaborador";
+    grupos.set(nombre, [...(grupos.get(nombre) ?? []), p]);
+  }
+  return [...grupos].map(([nombre, boletas]) => {
+    const urgente = boletas.some((p) => p.urgent === true);
+    if (boletas.length === 1) {
+      const p = boletas[0];
+      return unir(
+        [
+          nombre,
+          unir(
+            [
+              unir([texto(p.week_number) && `semana ${texto(p.week_number)}`, fecha(p.week_start) && `del ${fecha(p.week_start)}`], " "),
+              fecha(p.sent_date) && `enviada el ${fecha(p.sent_date)}`,
+              entero(p.lines) !== null && cantidad(entero(p.lines) ?? 0, "línea", "líneas"),
+              p.urgent === true && "URGENTE",
+            ],
+            ", ",
+          ),
+        ],
+        ": ",
+      );
+    }
+    const semanas = boletas.map((p) => texto(p.week_number)).filter((w) => w !== "");
+    const enviadas = boletas.map((p) => texto(p.sent_date)).filter((d) => d !== "").sort();
+    const lineas = boletas.reduce((total, p) => total + (entero(p.lines) ?? 0), 0);
+    return unir(
+      [
+        nombre,
         unir(
           [
-            texto(p.name) || "Colaborador",
-            unir(
-              [
-                unir(
-                  [
-                    texto(p.week_number) && `semana ${texto(p.week_number)}`,
-                    fecha(p.week_start) && `del ${fecha(p.week_start)}`,
-                  ],
-                  " ",
-                ),
-                fecha(p.sent_date) && `enviada el ${fecha(p.sent_date)}`,
-                entero(p.lines) !== null && cantidad(entero(p.lines) ?? 0, "línea", "líneas"),
-                p.urgent === true && "URGENTE",
-              ],
-              ", ",
-            ),
+            cantidad(boletas.length, "boleta", "boletas") + (semanas.length > 0 ? ` (semanas ${unirConY(semanas)})` : ""),
+            enviadas.length > 0 && `la más antigua enviada el ${fecha(enviadas[0])}`,
+            lineas > 0 && cantidad(lineas, "línea", "líneas"),
+            urgente && "URGENTE",
           ],
-          ": ",
-        )
+          ", ",
+        ),
+      ],
+      ": ",
+    );
+  });
+}
+
+/** Fecha de envío (texto ISO) de la boleta más antigua de una OT; sin dato, al final. */
+function envioMasAntiguo(item: Obj): string {
+  return lista(item.people).map((p) => texto(p.sent_date)).filter((d) => d !== "").sort()[0] ?? "9999-12-31";
+}
+
+/** Orden de las OT de "horas por aprobar": urgentes primero, luego la que espera hace más tiempo, luego por COT. */
+function ordenarOtDeHoras(items: Obj[]): Obj[] {
+  return [...items].sort((a, b) => {
+    const ua = a.urgent === true ? 0 : 1;
+    const ub = b.urgent === true ? 0 : 1;
+    if (ua !== ub) return ua - ub;
+    const ea = envioMasAntiguo(a);
+    const eb = envioMasAntiguo(b);
+    if (ea !== eb) return ea < eb ? -1 : 1;
+    const ca = codigoDeEncargo(a);
+    const cb = codigoDeEncargo(b);
+    return ca < cb ? -1 : ca > cb ? 1 : 0;
+  });
+}
+
+function seccionHoras(bloque: Obj): ItemSeccion[] {
+  return ordenarOtDeHoras(lista(bloque.items)).map((item, indice) => {
+    const personas = lista(item.people);
+    const n = entero(item.count) ?? personas.length;
+    const titulo = `${codigoDeEncargo(item)}: ${cantidad(n, "boleta", "boletas")} por aprobar`;
+    if (indice < MAX_OT_CON_DETALLE) {
+      return { texto: titulo, urgente: item.urgent === true, detalle: detalleDeBoletas(personas) };
+    }
+    // Las demás OT: solo el resumen (cuántas personas y desde cuándo espera la más antigua).
+    const nombres = new Set(personas.map((p) => texto(p.name) || "Colaborador"));
+    const antiguo = envioMasAntiguo(item);
+    return {
+      texto: unir(
+        [
+          titulo,
+          nombres.size > 0 && cantidad(nombres.size, "persona", "personas"),
+          antiguo !== "9999-12-31" && `la más antigua enviada el ${fecha(antiguo)}`,
+        ],
+        ", ",
       ),
+      urgente: item.urgent === true,
     };
   });
 }
@@ -366,9 +435,39 @@ const ETIQUETA_CUOTA: Record<string, string> = {
   confirmed: "Confirmada por el cliente, sin facturar",
 };
 
+const PESO_BUCKET_CUOTA: Record<string, number> = { overdue: 1, upcoming: 2, confirmed: 3 };
+
+/**
+ * Orden del bloque de cuotas (pedido de Cobranzas, 11/12/2026): primero las vencidas y, dentro de ellas, de MÁS a MENOS días de
+ * atraso; después las próximas y las confirmadas por fecha de facturación (la más cercana primero). Desempate: COT y número de cuota.
+ * El payload no se toca: el orden lo decide la plantilla, igual que el de los bloques.
+ */
+function ordenarCuotas(items: Obj[]): Obj[] {
+  const numero = (valor: unknown): number => Number(texto(valor)) || 0;
+  return [...items].sort((a, b) => {
+    const ba = texto(a.bucket);
+    const bb = texto(b.bucket);
+    const pesoA = PESO_BUCKET_CUOTA[ba] ?? 9;
+    const pesoB = PESO_BUCKET_CUOTA[bb] ?? 9;
+    if (pesoA !== pesoB) return pesoA - pesoB;
+    if (ba === "overdue") {
+      const dif = (entero(b.days_late) ?? 0) - (entero(a.days_late) ?? 0);
+      if (dif !== 0) return dif;
+    } else {
+      const fa = texto(a.invoice_date);
+      const fb = texto(b.invoice_date);
+      if (fa !== fb) return fa < fb ? -1 : 1;
+    }
+    const codigoA = codigoDeEncargo(a);
+    const codigoB = codigoDeEncargo(b);
+    if (codigoA !== codigoB) return codigoA < codigoB ? -1 : 1;
+    return numero(a.installment_number) - numero(b.installment_number);
+  });
+}
+
 /** Cuotas (D-39): cada una en su bloque más grave; las vencidas son urgentes. */
 function seccionCuotas(bloque: Obj): ItemSeccion[] {
-  return lista(bloque.items).map((item) => {
+  return ordenarCuotas(lista(bloque.items)).map((item) => {
     const bucket = texto(item.bucket);
     const atraso = entero(item.days_late);
     return {
@@ -462,6 +561,44 @@ function seccionOtAprobadas(bloque: Obj): ItemSeccion[] {
   });
 }
 
+/** Tope de renglones por sección (Cobranzas, 11/12/2026): una lista más larga se corta y se resume con "y N más". */
+const MAX_RENGLONES_POR_SECCION = 15;
+/** Tope de líneas de detalle dentro de un renglón (p. ej. las boletas de una OT); mismo criterio. */
+const MAX_DETALLE_POR_RENGLON = 5;
+/** Horas por aprobar: solo las OT más urgentes llevan detalle por persona; el resto sale como UNA línea de resumen. */
+const MAX_OT_CON_DETALLE = 3;
+/** Tope por sección cuando no es el general (Cobranzas pidió 10 para las cuotas). */
+const MAX_RENGLONES_POR_BLOQUE: Record<string, number> = { installments_overdue: 10, installments_upcoming: 10 };
+
+/**
+ * Acota una sección larga a sus MAX_RENGLONES más graves y agrega un renglón final con lo que quedó fuera. Los urgentes van primero
+ * (partición estable: respeta el orden que ya traía cada sección), así que lo que se recorta es siempre lo menos urgente.
+ * Una sección de hasta MAX_RENGLONES renglones sale igual que antes.
+ */
+function acotarDetalle(item: ItemSeccion): ItemSeccion {
+  const detalle = item.detalle;
+  if (!detalle || detalle.length <= MAX_DETALLE_POR_RENGLON) return item;
+  // Las líneas urgentes terminan en "URGENTE" (ver seccionHoras): se muestran primero.
+  const ordenado = [...detalle.filter((d) => d.endsWith("URGENTE")), ...detalle.filter((d) => !d.endsWith("URGENTE"))];
+  return {
+    ...item,
+    detalle: [...ordenado.slice(0, MAX_DETALLE_POR_RENGLON), `… y ${ordenado.length - MAX_DETALLE_POR_RENGLON} más`],
+  };
+}
+
+function acotarRenglones(items: ItemSeccion[], maximo: number = MAX_RENGLONES_POR_SECCION): ItemSeccion[] {
+  if (items.length <= maximo) return items.map(acotarDetalle);
+  const ordenados = [...items.filter((i) => i.urgente === true), ...items.filter((i) => i.urgente !== true)];
+  const visibles = ordenados.slice(0, maximo).map(acotarDetalle);
+  const ocultos = ordenados.slice(maximo);
+  const urgentesOcultos = ocultos.filter((i) => i.urgente === true).length;
+  const resto = unir(
+    [`… y ${ocultos.length} más`, urgentesOcultos > 0 && cantidad(urgentesOcultos, "urgente", "urgentes")],
+    ", ",
+  );
+  return [...visibles, { texto: `${resto}. El detalle completo está en EMS.` }];
+}
+
 const BLOQUES: Record<string, { titulo: string; items: (bloque: Obj, hoy: string) => ItemSeccion[] }> = {
   hours_to_approve: { titulo: "Horas que le toca aprobar", items: seccionHoras },
   own_hours: { titulo: "Sus horas pendientes", items: seccionHorasPropias },
@@ -473,11 +610,33 @@ const BLOQUES: Record<string, { titulo: string; items: (bloque: Obj, hoy: string
     items: seccionGastosAprobados,
   },
   fund_queues: { titulo: "Fondos pendientes de atender", items: seccionColasFondos },
-  installments: { titulo: "Cuotas del plan de pagos", items: seccionCuotas },
+  installments_overdue: { titulo: "Cuotas vencidas", items: seccionCuotas },
+  installments_upcoming: { titulo: "Cuotas por facturar", items: seccionCuotas },
   assignments: { titulo: "Nuevas asignaciones", items: seccionAsignaciones },
   ending_soon: { titulo: "Encargos por finalizar", items: seccionPorFinalizar },
   approved_wo: { titulo: "Órdenes de trabajo aprobadas", items: seccionOtAprobadas },
 };
+
+/** Las dos secciones de cuotas salen del MISMO bloque del payload (`installments`) y comparten pantalla y enlace. */
+const BLOQUE_DEL_PAYLOAD: Record<string, string> = { installments_overdue: "installments", installments_upcoming: "installments" };
+
+/**
+ * Cuotas en DOS secciones (pedido del operador, 11/12/2026), tanto para el gerente del encargo como para Cobranzas:
+ * "Cuotas vencidas" (urgentes) y "Cuotas por facturar" (próximas a facturar y confirmadas sin facturar). Cada una con su tope,
+ * así que las próximas no quedan tapadas cuando hay muchas vencidas. El payload no cambia: se separa aquí.
+ */
+function separarCuotas(bloques: Obj): Obj {
+  if (!("installments" in bloques)) return bloques;
+  const { installments, ...resto } = bloques;
+  const original = obj(installments);
+  const items = lista(original.items);
+  const vencidas = items.filter((i) => texto(i.bucket) === "overdue");
+  const porFacturar = items.filter((i) => texto(i.bucket) !== "overdue");
+  const salida: Obj = { ...resto };
+  if (vencidas.length > 0) salida.installments_overdue = { ...original, urgent: true, items: vencidas };
+  if (porFacturar.length > 0) salida.installments_upcoming = { ...original, urgent: false, items: porFacturar };
+  return salida;
+}
 
 /** El orden en que salen los bloques presentes: primero los urgentes, luego el resto. */
 function ordenDeBloques(bloques: Obj): string[] {
@@ -489,7 +648,7 @@ function ordenDeBloques(bloques: Obj): string[] {
 /** Arma el correo del resumen diario. Nunca lanza por un bloque o un campo ausente. */
 export function renderizarResumenDiario(datos: DatosResumen): CorreoRenderizado {
   const payload = obj(datos.payload);
-  const bloques = obj(payload.blocks);
+  const bloques = separarCuotas(obj(payload.blocks));
   const urgente = payload.urgent === true;
   // Los enlaces se deciden POR BLOQUE (R6/M6): notif_emit_daily_digest marca `sin_ruta` en el bloque cuyo destino el
   // rol no puede abrir. El `sin_ruta` global del payload NO se mira: notify_staff lo calcula con el permiso del módulo
@@ -502,14 +661,19 @@ export function renderizarResumenDiario(datos: DatosResumen): CorreoRenderizado 
     if (!definicion) continue;
     const bloque = obj(bloques[clave]);
     try {
-      const items = definicion.items(bloque, hoy);
-      if (items.length === 0) continue;
+      const todos = definicion.items(bloque, hoy);
+      if (todos.length === 0) continue;
+      const items = acotarRenglones(todos, MAX_RENGLONES_POR_BLOQUE[clave] ?? MAX_RENGLONES_POR_SECCION);
       secciones.push({
         titulo: definicion.titulo,
         urgente: bloque.urgent === true,
         items,
         enlace: undefined,
-        ruta: bloque.sin_ruta === true ? null : rutaDeBloqueResumen(clave, lista(bloque.items)),
+        // "Cuotas por facturar" comparte pantalla con "Cuotas vencidas": si esa sección está, el enlace va una sola vez (en ella o en el botón).
+        ruta:
+          bloque.sin_ruta === true || (clave === "installments_upcoming" && "installments_overdue" in bloques)
+            ? null
+            : rutaDeBloqueResumen(BLOQUE_DEL_PAYLOAD[clave] ?? clave, lista(bloque.items)),
       });
     } catch {
       // Un bloque con forma inesperada se omite: el resto del resumen sale igual.
