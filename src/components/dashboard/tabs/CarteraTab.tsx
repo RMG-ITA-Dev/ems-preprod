@@ -50,6 +50,8 @@ import {
   consolidateApprovalQueue,
   groupMilestones,
   toCarteraViewModel,
+  truncateLabel,
+  axisLabelMaxChars,
   type CarteraWaterfallRow,
 } from "./carteraOverviewAggregation";
 import {
@@ -844,6 +846,36 @@ function MilestoneGroup({
  * componente en CarteraTab. Mantenerlos sincronizados si alguno cambia. */
 const ACTIVITY_WATERFALL_HEIGHT = 256;
 
+/**
+ * 1214-act-cascada (D19/D21): rótulo del eje X de la cascada. Muestra solo el nombre, cortado con
+ * «…» si no cabe en su banda, y deja el nombre completo en un <title> SVG (texto nativo al pasar el
+ * mouse). `names` traduce la clave del eje (activity_id; "__total__" para TOTAL) al nombre completo.
+ * Se exporta para poder probarlo aislado (jsdom no dibuja el eje completo de Recharts).
+ */
+export function ActivityAxisTick({
+  x = 0,
+  y = 0,
+  payload,
+  names,
+  maxChars,
+}: {
+  x?: number;
+  y?: number;
+  payload?: { value?: string | number };
+  names: Map<string, string>;
+  maxChars: number;
+}) {
+  const full = names.get(String(payload?.value ?? "")) ?? "";
+  return (
+    <g transform={`translate(${x},${y})`}>
+      <text dy={12} textAnchor="middle" fontSize={10} fill="hsl(var(--muted-foreground))">
+        {truncateLabel(full, maxChars)}
+        <title>{full}</title>
+      </text>
+    </g>
+  );
+}
+
 function ActivityWaterfallChart({
   rows,
   t,
@@ -864,6 +896,9 @@ function ActivityWaterfallChart({
   // depender de ResponsiveContainer -- determinístico, sin la carrera del ResizeObserver.
   const [containerRef, width] = useContainerWidth<HTMLDivElement>();
   const data = rows.map((r) => ({
+    // 1214-act-cascada: el eje X y la ReferenceLine se indexan por `key` (activity_id), no por el
+    // nombre mostrado: dos actividades homónimas (una inactiva con datos y su reemplazo) no se pisan.
+    key: r.activity_id,
     name: r.is_total ? t("dashboard.cartera.blocks.activities.total") : r.description,
     budget_offset: r.budget_offset_pct,
     budget_value: r.budget_pct,
@@ -873,13 +908,21 @@ function ActivityWaterfallChart({
     raw: r,
   }));
 
+  const namesByKey = new Map(data.map((d) => [d.key, d.name]));
+
   return (
     <div ref={containerRef} className="h-full w-full">
       {width !== null && width > 0 && (
     <BarChart width={width} height={ACTIVITY_WATERFALL_HEIGHT} data={data} margin={{ top: 8, right: 8, left: 8, bottom: 4 }}>
-      <XAxis dataKey="name" tick={{ fontSize: 10, fill: "hsl(var(--muted-foreground))" }} tickLine={false} axisLine={false} />
+      <XAxis
+        dataKey="key"
+        interval={0}
+        tickLine={false}
+        axisLine={false}
+        tick={<ActivityAxisTick names={namesByKey} maxChars={axisLabelMaxChars(width, data.length)} />}
+      />
       <YAxis type="number" domain={[0, 100]} tick={{ fontSize: 10 }} tickFormatter={(v) => `${v}%`} />
-      <ReferenceLine x={data.length > 1 ? data[data.length - 2]?.name : undefined} stroke="hsl(var(--border))" />
+      <ReferenceLine x={data.length > 1 ? data[data.length - 2]?.key : undefined} stroke="hsl(var(--border))" />
       <Tooltip
         content={({ active, payload }) => {
           if (!active || !payload?.length) return null;

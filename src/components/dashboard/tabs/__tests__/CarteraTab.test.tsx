@@ -37,7 +37,18 @@ vi.mock("@/hooks/useCarteraOverview", () => ({
   useCarteraOverview: (...args: unknown[]) => mockUseCarteraOverview(...args),
 }));
 
-import { CarteraTab, CarteraFilters } from "../CarteraTab";
+// jsdom no hace layout: getBoundingClientRect() da 0 y ActivityWaterfallChart no dibuja el BarChart
+// mientras el ancho sea null/0. Con `null` (por defecto) el hook se comporta como en el resto de los
+// tests; CT6g fija un ancho para dibujar el gráfico real de Recharts (1214-act-cascada, R1-04).
+const containerWidthMock = vi.hoisted(() => ({ value: null as number | null }));
+vi.mock("@/hooks/useContainerWidth", async () => {
+  const { useRef } = await import("react");
+  return {
+    useContainerWidth: <T extends HTMLElement>() => [useRef<T | null>(null), containerWidthMock.value] as const,
+  };
+});
+
+import { CarteraTab, CarteraFilters, ActivityAxisTick } from "../CarteraTab";
 
 function createWrapper() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
@@ -74,6 +85,7 @@ describe("CarteraTab", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     dashboardState = baseDashboardState();
+    containerWidthMock.value = null;
   });
 
   it("CT1: isLoading -> skeleton con 5 tarjetas KPI", () => {
@@ -224,6 +236,131 @@ describe("CarteraTab", () => {
     });
     render(<CarteraTab />, { wrapper: createWrapper() });
     expect(screen.getByText("dashboard.cartera.blocks.activities.empty")).toBeInTheDocument();
+  });
+
+  it("CT6d: 1214-act-cascada -- catálogo completo en el orden recibido (con A2 en 0/0/0) + TOTAL al final; solo el nombre, sin código (CA-1, CA-2, CA-5)", () => {
+    const item = (n: number, description: string, budget: number, approved: number, pending: number) => ({
+      activity_id: `a${n}`,
+      activity_code: `AUD-A${n}`,
+      description,
+      budget_hours: budget,
+      approved_hours: approved,
+      pending_hours: pending,
+    });
+    mockUseCarteraOverview.mockReturnValue({
+      isLoading: false,
+      isError: false,
+      data: payloadWith({
+        activities: {
+          total_budget_hours: 100,
+          items: [
+            item(1, "Actividades Previas", 10, 2, 0),
+            item(2, "Planificación", 0, 0, 0),
+            item(3, "Ejecución", 50, 10, 5),
+            item(4, "Informes", 20, 0, 0),
+            item(5, "Actividades IT Audit", 10, 0, 0),
+            item(6, "Actividades Tax", 10, 0, 0),
+          ],
+        },
+      }),
+    });
+    const { container } = render(<CarteraTab />, { wrapper: createWrapper() });
+    expect(screen.queryByText("dashboard.cartera.blocks.activities.empty")).not.toBeInTheDocument();
+    const rows = Array.from(container.querySelectorAll("table.sr-only tbody tr")).map((tr) => tr.querySelector("td")?.textContent);
+    expect(rows).toEqual([
+      "Actividades Previas",
+      "Planificación",
+      "Ejecución",
+      "Informes",
+      "Actividades IT Audit",
+      "Actividades Tax",
+      "dashboard.cartera.blocks.activities.total",
+    ]);
+    expect(container.querySelector("table.sr-only")?.textContent ?? "").not.toContain("AUD-A");
+  });
+
+  it("CT6e: 1214-act-cascada -- ActivityAxisTick corta el nombre largo con «…» y deja el nombre completo en <title> (CA-14, D19/D21)", () => {
+    const { container } = render(
+      <svg>
+        <ActivityAxisTick x={0} y={0} payload={{ value: "a5" }} names={new Map([["a5", "Actividades IT Audit"]])} maxChars={10} />
+      </svg>,
+    );
+    const text = container.querySelector("text");
+    expect(text).not.toBeNull();
+    const shown = text!.firstChild?.textContent ?? "";
+    expect(shown.startsWith("Actividad")).toBe(true);
+    expect(shown.endsWith("…")).toBe(true);
+    expect(Array.from(shown).length).toBeLessThanOrEqual(10);
+    expect(text!.querySelector("title")?.textContent).toBe("Actividades IT Audit");
+  });
+
+  it("CT6f: 1214-act-cascada -- ActivityAxisTick no corta un nombre que cabe y conserva el <title>", () => {
+    const { container } = render(
+      <svg>
+        <ActivityAxisTick x={0} y={0} payload={{ value: "a3" }} names={new Map([["a3", "Ejecución"]])} maxChars={20} />
+      </svg>,
+    );
+    const text = container.querySelector("text");
+    expect(text!.firstChild?.textContent).toBe("Ejecución");
+    expect(text!.querySelector("title")?.textContent).toBe("Ejecución");
+  });
+
+  it("CT6g: 1214-act-cascada -- gráfico real de Recharts con ancho fijo: rótulos del eje en el orden recibido + TOTAL, sin códigos, truncados con <title> completo y homónimos como ticks distintos (CA-1, CA-2, CA-5, CA-14)", () => {
+    containerWidthMock.value = 800; // 8 barras -> axisLabelMaxChars(800, 8) = 14
+    const item = (n: number, description: string, budget: number, approved: number, pending: number) => ({
+      activity_id: `a${n}`,
+      activity_code: `AUD-A${n}`,
+      description,
+      budget_hours: budget,
+      approved_hours: approved,
+      pending_hours: pending,
+    });
+    mockUseCarteraOverview.mockReturnValue({
+      isLoading: false,
+      isError: false,
+      data: payloadWith({
+        activities: {
+          total_budget_hours: 100,
+          items: [
+            item(1, "Actividades Previas", 10, 2, 0),
+            item(2, "Planificación", 0, 0, 0),
+            item(3, "Ejecución", 50, 10, 5),
+            item(4, "Informes", 20, 0, 0),
+            item(5, "Actividades IT Audit", 10, 0, 0),
+            item(6, "Actividades Tax", 10, 0, 0),
+            // homónima de a2 (p. ej. una inactiva con horas y su reemplazo): otra clave, mismo nombre
+            item(7, "Planificación", 0, 0, 1),
+          ],
+        },
+      }),
+    });
+    const { container } = render(<CarteraTab />, { wrapper: createWrapper() });
+
+    const ticks = Array.from(container.querySelectorAll(".recharts-xAxis-tick-labels .recharts-cartesian-axis-tick-label text"));
+    const shown = ticks.map((t) => t.firstChild?.textContent);
+    const full = ticks.map((t) => t.querySelector("title")?.textContent);
+    // Todos los rótulos, en el orden recibido, con TOTAL al final (dataKey por activity_id + tick propio).
+    // OJO: jsdom no mide texto, así que Recharts nunca detecta solapes y este test NO atrapa la pérdida de
+    // `interval={0}`; ese caso (saltar rótulos en pantallas angostas) lo cubre el checklist visual CA-14.
+    expect(full).toEqual([
+      "Actividades Previas",
+      "Planificación",
+      "Ejecución",
+      "Informes",
+      "Actividades IT Audit",
+      "Actividades Tax",
+      "Planificación",
+      "dashboard.cartera.blocks.activities.total",
+    ]);
+    // Los homónimos son dos ticks independientes (no se pisan por nombre).
+    expect(shown.filter((s) => s === "Planificación")).toHaveLength(2);
+    // Los largos se cortan con «…» sin pasar el máximo; los que caben quedan intactos; el <title> conserva el nombre completo.
+    expect(shown[0]).toBe("Actividades P…");
+    expect(shown[4]).toBe("Actividades I…");
+    expect(shown[2]).toBe("Ejecución");
+    shown.forEach((s) => expect(Array.from(s ?? "").length).toBeLessThanOrEqual(14));
+    // Nunca el código de la actividad en el eje.
+    expect(container.querySelector(".recharts-xAxis")?.textContent ?? "").not.toContain("AUD-A");
   });
 
   it("CT7: Horas por categoría -- categoría con presupuesto 0 y ejecutado>0 no renderiza el track de presupuesto (borde punteado)", () => {
