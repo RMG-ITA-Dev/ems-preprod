@@ -2270,6 +2270,9 @@ REVOKE ALL ON FUNCTION public.enforce_client_activation() FROM PUBLIC, anon, aut
 REVOKE ALL ON FUNCTION public.enforce_engagement_client_active() FROM PUBLIC, anon, authenticated;
 -- 1116-237: funcion de trigger del grafo de clientes relacionados; nadie la llama directo.
 REVOKE ALL ON FUNCTION public.enforce_client_parent_graph() FROM PUBLIC, anon, authenticated;
+-- NIT y razón social sin repetir: las dos las usa solo el trigger.
+REVOKE ALL ON FUNCTION public.client_name_key(p_name text) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.enforce_client_unique_identity() FROM PUBLIC, anon, authenticated;
 -- 1113-235: actividades de Auditoria por rol. La regla pura la puede evaluar la app; la funcion de trigger no se
 -- llama directo.
 REVOKE ALL ON FUNCTION public.audit_activity_allowed_for_role(p_specialty text, p_role_key text) FROM PUBLIC, anon;

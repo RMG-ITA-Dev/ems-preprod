@@ -844,6 +844,10 @@
     "nit": "NIT",
     "nitLabel": "NIT (Tax ID)",
     "nitOnlyNumbers": "NIT must contain only numbers.",
+    "noNit": "Has no NIT",
+    "noNitHint": "Saved with the generic NIT 99001.",
+    "nitDuplicate": "A client with that NIT already exists: {{name}}.",
+    "nameDuplicate": "A client with that legal name already exists: {{name}}.",
     "industry": "Industry",
     "contact": "Contact",
     "contactName": "Contact Name",
@@ -990,6 +994,7 @@
   },
   "engagement": {
     "clientPendingActivation": "The selected client is pending activation or inactive. Collections or Accounting must activate it before the engagement is created.",
+    "searchClient": "Search by legal name or short name...",
     "code": "Code",
     "engagementCode": "Engagement Code",
     "codePreviewHelp": "This code will be assigned automatically when you save.",

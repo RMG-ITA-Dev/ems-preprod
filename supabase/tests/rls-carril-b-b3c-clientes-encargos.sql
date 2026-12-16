@@ -252,6 +252,8 @@ BEGIN
   END IF;
   -- 1028-211: homonym_seq numera a los homónimos por fecha de alta (desempate client_id), sin distinguir mayúsculas ni
   -- espacios en los bordes; un nombre único queda en NULL. Se insertan como dueño y se leen como el asistente.
+  -- Sin sesión, como la carga ETL: desde la app los homónimos los rechaza trg_clients_unique_identity.
+  PERFORM set_config('request.jwt.claims', '', true);
   INSERT INTO public.clients (client_id, client_legal_name, tax_id, created_at) VALUES
     ('c0b3cc00-0000-4000-8000-0000000000f2', 'B3C HOMONIMO', '99001', '2026-01-02'),
     ('c0b3cc00-0000-4000-8000-0000000000f1', ' b3c homonimo ', '99001', '2026-01-01'),
@@ -324,23 +326,16 @@ BEGIN
   IF v_err IS NULL OR v_err NOT LIKE '42501%' THEN
     RAISE EXCEPTION 'B3c FAIL — el asistente pudo crear un cliente (err=%)', v_err;
   END IF;
-  -- ETL fase 1: el NIT ya NO es único (proyectos, sucursales y fideicomisos lo comparten). Dar de alta un cliente con
-  -- el NIT de otro que el gerente NO ve ahora se acepta; lo que se conserva es la denegación de LECTURA del cliente
-  -- ajeno: el gerente sigue sin verlo y solo ve el que creó.
+  -- NIT sin repetir (2026-12-16): el alta con el NIT de un cliente que el gerente NO ve se rechaza, y el ajeno sigue
+  -- sin poder leerse.
+  v_err := pg_temp.try_as(u2, 'INSERT INTO public.clients (client_legal_name, tax_id) VALUES (''B3cc Otro Nombre'', ''B3CC-TAX-002'')');
+  IF v_err IS NULL OR v_err NOT LIKE '%CLIENT_NIT_DUPLICATE%' THEN
+    RAISE EXCEPTION 'B3c FAIL — el NIT repetido de un cliente invisible debía rechazarse (err=%)', v_err;
+  END IF;
   IF pg_temp.scalar_as(u2, 'SELECT count(*) FROM public.clients WHERE tax_id = ''B3CC-TAX-002''') <> 0 THEN
     RAISE EXCEPTION 'B3c FAIL — el gerente no debía ver el cliente de otro encargo al buscar por NIT';
   END IF;
-  v_err := pg_temp.try_as(u2, 'INSERT INTO public.clients (client_legal_name, tax_id) VALUES (''B3cc Otro Nombre'', ''B3CC-TAX-002'')');
-  IF v_err IS NOT NULL THEN
-    RAISE EXCEPTION 'B3c FAIL — el NIT repetido de un cliente invisible debía aceptarse (ya no hay unicidad de NIT) (err=%)', v_err;
-  END IF;
-  IF pg_temp.scalar_as(u2, 'SELECT count(*) FROM public.clients WHERE tax_id = ''B3CC-TAX-002''') <> 1
-     OR pg_temp.scalar_as(u2, 'SELECT count(*) FROM public.clients WHERE client_legal_name = ''B3cc Cliente Dos''') <> 0 THEN
-    RAISE EXCEPTION 'B3c FAIL — con el NIT repetido el gerente solo debía ver el cliente que creó, nunca el ajeno';
-  END IF;
-  -- Se retira el cliente de la prueba (como owner) para que las secciones siguientes partan del mismo estado.
-  DELETE FROM public.clients WHERE client_legal_name = 'B3cc Otro Nombre';
-  RAISE NOTICE 'PASS — alta: el gerente crea y lo ve; el asistente no crea; un NIT repetido se acepta y el cliente ajeno sigue invisible';
+  RAISE NOTICE 'PASS — alta: el gerente crea y lo ve; el asistente no crea; un NIT repetido se rechaza y el cliente ajeno sigue invisible';
 
   -- 6. Escritura de clientes y encargos ───────────────────────────────────────────────────────────
   SELECT count(*) INTO v_tot FROM public.clients;

@@ -8,6 +8,7 @@ import { LoadingButton } from "@/components/ui/loading-button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Form,
   FormControl,
@@ -32,6 +33,7 @@ import { Info } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useClientContacts, type ClientContact } from "@/hooks/useClientContacts";
 import { CLIENT_SHORT_NAME_MAX_LENGTH } from "@/lib/engagementName";
+import { clientDuplicateError, NO_NIT_TAX_ID } from "@/lib/clientTaxId";
 import { ClientContactsSection } from "@/components/clients/ClientContactsSection";
 import { ClientRelationshipSection } from "@/components/clients/ClientRelationshipSection";
 // 1116-237: el esquema del teléfono vive ahora en clientContacts.ts (buildPhoneSchema, lo usa el diálogo de contacto).
@@ -222,6 +224,9 @@ export function ClientForm({
   // carga los campos quedan deshabilitados (`loaded`), así que no hay nada que perder; después,
   // una consulta repetida en segundo plano no pisa un formulario con cambios.
   const [loaded, setLoaded] = useState(!client);
+  // "No tiene NIT": fija el genérico y bloquea el campo. Estado propio y no `tax_id === 99001`: un NIT real puede
+  // empezar con esos dígitos y el campo se bloquearía a mitad de escribirlo.
+  const [noNit, setNoNit] = useState(false);
   // Rechazo de clientes: el rechazo con el que se cargó el borrador. Se fija junto con los valores del formulario y no
   // se toma del `client` vigente: si el borrador tiene cambios y llega un rechazo nuevo, mandar el nuevo con el
   // borrador viejo pasaría el control de concurrencia y borraría ese rechazo.
@@ -241,6 +246,7 @@ export function ClientForm({
         address: client.address || "",
         is_active: client.is_active,
       });
+      setNoNit(client.tax_id === NO_NIT_TAX_ID);
       setRetiredContacts((clientContacts ?? []).filter((c) => !c.is_active).map(toDraft));
       setLoaded(true);
     }
@@ -257,8 +263,8 @@ export function ClientForm({
   }, [isDirty, onDirtyChange]);
 
   const onSubmit = async (data: FormData) => {
-    // 1028-211: NIT y razón social pueden repetirse (ETL 02: proyectos, sucursales y fideicomisos
-    // comparten NIT), así que ya no hay consultas previas de duplicados.
+    // NIT y razón social no se repiten, pero lo decide la base al guardar (trg_clients_unique_identity) y no una
+    // consulta previa: la RLS le oculta a un gerente los clientes ajenos y la consulta no los encontraría.
     const trimmedName = data.client_legal_name.trim();
 
     // El alta no puede devolver la fila creada: el RETURNING la haría pasar por la policy de
@@ -316,7 +322,11 @@ export function ClientForm({
         contacts: contactsPayload,
         resubmit: !isNew && resubmit,
       });
-    } catch {
+    } catch (error) {
+      const duplicate = clientDuplicateError(error);
+      if (duplicate) {
+        form.setError(duplicate.field, { type: "server", message: t(duplicate.messageKey, { name: duplicate.name }) }, { shouldFocus: true });
+      }
       return; // el toast lo pone la mutación; la ficha no quedó grabada a medias
     }
     if (onSaveSuccess) {
@@ -380,6 +390,52 @@ export function ClientForm({
     />
   );
 
+  const handleNoNitChange = (checked: boolean) => {
+    setNoNit(checked);
+    // Al desmarcar vuelve el NIT guardado, si era uno propio.
+    const ownTaxId = client && client.tax_id !== NO_NIT_TAX_ID ? client.tax_id : "";
+    form.clearErrors("tax_id");
+    form.setValue("tax_id", checked ? NO_NIT_TAX_ID : ownTaxId, { shouldDirty: true });
+  };
+  const taxIdField = (
+    <FormField
+      control={form.control}
+      name="tax_id"
+      render={({ field }) => (
+        <FormItem>
+          <FormLabel className={compact ? "text-xs" : undefined}>{t("client.nitLabel")} *</FormLabel>
+          <FormControl>
+            <Input
+              className={compact ? "h-8 text-sm" : undefined}
+              placeholder="123456789"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              maxLength={15}
+              {...field}
+              disabled={noNit}
+              onChange={(e) => {
+                const raw = e.target.value;
+                const stripped = raw.replace(/\D/g, "");
+                if (raw !== stripped) {
+                  form.setError("tax_id", { type: "manual", message: t("client.nitOnlyNumbers") });
+                } else {
+                  form.clearErrors("tax_id");
+                }
+                field.onChange(stripped);
+              }}
+            />
+          </FormControl>
+          <label className="flex w-fit cursor-pointer items-center gap-2 text-xs">
+            <Checkbox checked={noNit} onCheckedChange={(checked) => handleNoNitChange(checked === true)} />
+            {t("client.noNit")}
+          </label>
+          {noNit && <FormDescription className="text-xs">{t("client.noNitHint")}</FormDescription>}
+          <FormMessage />
+        </FormItem>
+      )}
+    />
+  );
+
   // Compact layout for edit page with engagement list
   if (compact) {
     return (
@@ -434,36 +490,7 @@ export function ClientForm({
                   </FormItem>
                 )}
               />
-              <FormField
-                control={form.control}
-                name="tax_id"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel className="text-xs">{t("client.nitLabel")} *</FormLabel>
-                    <FormControl>
-                      <Input
-                          className="h-8 text-sm"
-                          placeholder="123456789"
-                          inputMode="numeric"
-                          pattern="[0-9]*"
-                          maxLength={15}
-                          {...field}
-                          onChange={(e) => {
-                            const raw = e.target.value;
-                            const stripped = raw.replace(/\D/g, "");
-                            if (raw !== stripped) {
-                              form.setError("tax_id", { type: "manual", message: t("client.nitOnlyNumbers") });
-                            } else {
-                              form.clearErrors("tax_id");
-                            }
-                            field.onChange(stripped);
-                          }}
-                        />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
+              {taxIdField}
               <FormField
                 control={form.control}
                 name="industry_id"
@@ -590,35 +617,7 @@ export function ClientForm({
                   )}
                 />
 
-                <FormField
-                  control={form.control}
-                  name="tax_id"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>{t("client.nitLabel")} *</FormLabel>
-                      <FormControl>
-                        <Input
-                          placeholder="123456789"
-                          inputMode="numeric"
-                          pattern="[0-9]*"
-                          maxLength={15}
-                          {...field}
-                          onChange={(e) => {
-                            const raw = e.target.value;
-                            const stripped = raw.replace(/\D/g, "");
-                            if (raw !== stripped) {
-                              form.setError("tax_id", { type: "manual", message: t("client.nitOnlyNumbers") });
-                            } else {
-                              form.clearErrors("tax_id");
-                            }
-                            field.onChange(stripped);
-                          }}
-                        />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
+                {taxIdField}
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

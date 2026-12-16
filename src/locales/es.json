@@ -844,6 +844,10 @@
     "nit": "NIT",
     "nitLabel": "NIT (ID Fiscal)",
     "nitOnlyNumbers": "El NIT solo debe contener números.",
+    "noNit": "No tiene NIT",
+    "noNitHint": "Se guarda con el NIT genérico 99001.",
+    "nitDuplicate": "Ya existe un cliente con ese NIT: {{name}}.",
+    "nameDuplicate": "Ya existe un cliente con esa razón social: {{name}}.",
     "industry": "Industria",
     "contact": "Contacto",
     "contactName": "Nombre de Contacto",
@@ -990,6 +994,7 @@
   },
   "engagement": {
     "clientPendingActivation": "El cliente elegido está pendiente de activación o inactivo. Cobranzas o Contabilidad deben activarlo antes de crear el encargo.",
+    "searchClient": "Buscar por razón social o nombre corto...",
     "code": "Código",
     "engagementCode": "Código del Encargo",
     "codePreviewHelp": "Este código se asignará automáticamente al guardar.",

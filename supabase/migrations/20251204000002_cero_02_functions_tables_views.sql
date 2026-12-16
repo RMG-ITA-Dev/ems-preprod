@@ -11542,6 +11542,83 @@ $$;
 
 --
 --
+-- Name: client_name_key(text); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- Clientes sin repetir (decisión del operador, 2026-12-16; revierte "NIT y razón social repetibles" de 1028-211 solo
+-- para lo que se guarda desde la app). Clave de comparación de la razón social: sin mayúsculas, tildes, espacios ni
+-- puntuación, así "CREDIFONDO ... INVERSION S.A." y "Credifondo ... Inversión SA" son la misma.
+CREATE FUNCTION public.client_name_key(p_name text) RETURNS text
+    LANGUAGE sql IMMUTABLE
+    SET search_path TO 'public'
+    AS $$
+  SELECT regexp_replace(
+           translate(lower(p_name), 'áéíóúàèìòùäëïöüâêîôûñçÁÉÍÓÚÀÈÌÒÙÄËÏÖÜÂÊÎÔÛÑÇ',
+                                    'aeiouaeiouaeiouaeiouncaeiouaeiouaeiouaeiounc'),
+           '[^[:alnum:]]', '', 'g')
+$$;
+
+
+--
+--
+-- Name: enforce_client_unique_identity(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- NIT y razón social únicos en toda la firma, con códigos estables que la app traduce:
+--   CLIENT_NIT_DUPLICATE   otro cliente ya tiene ese NIT (99001 = "sin NIT", se puede repetir)
+--   CLIENT_NAME_DUPLICATE  otro cliente ya tiene esa razón social
+-- El DETAIL lleva la razón social del cliente existente: ese nombre ya lo ve todo el personal en clients_directory.
+--
+-- Es trigger y no índice único: la carga ETL trajo NIT compartidos a propósito (proyectos, sucursales) y el índice no
+-- se podría crear. Solo actúa al dar de alta o cuando el dato CAMBIA, así una ficha migrada que ya comparte NIT se
+-- sigue pudiendo editar. El sistema sin sesión (ETL, scripts del dueño) queda fuera. El advisory lock serializa las
+-- altas: sin él, dos simultáneas con el mismo NIT pasarían sin verse.
+--
+-- SECURITY DEFINER: compara contra todos los clientes, también los que la RLS le oculta a quien guarda.
+CREATE FUNCTION public.enforce_client_unique_identity() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_tax_id   text := btrim(NEW.tax_id);
+  v_name_key text := public.client_name_key(NEW.client_legal_name);
+  v_existing text;
+BEGIN
+  IF auth.uid() IS NULL THEN
+    RETURN NEW;
+  END IF;
+
+  PERFORM pg_advisory_xact_lock(hashtext('clients.unique_identity'));
+
+  IF v_tax_id <> '99001' AND (TG_OP = 'INSERT' OR v_tax_id IS DISTINCT FROM btrim(OLD.tax_id)) THEN
+    SELECT c.client_legal_name INTO v_existing
+      FROM public.clients c
+     WHERE btrim(c.tax_id) = v_tax_id AND c.client_id <> NEW.client_id
+     ORDER BY c.created_at, c.client_id LIMIT 1;
+    IF FOUND THEN
+      RAISE EXCEPTION 'CLIENT_NIT_DUPLICATE: ya existe un cliente con ese NIT'
+        USING ERRCODE = '23505', DETAIL = v_existing;
+    END IF;
+  END IF;
+
+  IF v_name_key <> '' AND (TG_OP = 'INSERT' OR v_name_key IS DISTINCT FROM public.client_name_key(OLD.client_legal_name)) THEN
+    SELECT c.client_legal_name INTO v_existing
+      FROM public.clients c
+     WHERE public.client_name_key(c.client_legal_name) = v_name_key AND c.client_id <> NEW.client_id
+     ORDER BY c.created_at, c.client_id LIMIT 1;
+    IF FOUND THEN
+      RAISE EXCEPTION 'CLIENT_NAME_DUPLICATE: ya existe un cliente con esa razon social'
+        USING ERRCODE = '23505', DETAIL = v_existing;
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+
+--
+--
 -- Name: enforce_client_parent_graph(); Type: FUNCTION; Schema: public; Owner: -
 --
 

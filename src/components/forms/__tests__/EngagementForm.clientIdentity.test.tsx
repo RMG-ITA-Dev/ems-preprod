@@ -29,7 +29,7 @@ const ID_D = "dddddddd-4444-4444-8444-444444444444";
 const stableClients = [
   { client_id: ID_A, client_legal_name: "Fideicomiso X", is_active: true, homonym_seq: 1 },
   { client_id: ID_B, client_legal_name: "fideicomiso x ", is_active: true, homonym_seq: 2 },
-  { client_id: ID_C, client_legal_name: "Empresa Única", is_active: true, homonym_seq: null },
+  { client_id: ID_C, client_legal_name: "Empresa Única", is_active: true, homonym_seq: null, short_name: "EMU" },
   // Homónimo inactivo: solo aparece por el deep-link (initialClientId).
   { client_id: ID_D, client_legal_name: "Fideicomiso X", is_active: false, homonym_seq: 3 },
 ];
@@ -86,6 +86,12 @@ vi.mock("@/hooks/useCurrentStaff", () => ({
 import { EngagementForm } from "@/components/forms/EngagementForm";
 
 beforeAll(() => {
+  // cmdk (buscador de cliente) lo usa y jsdom no lo trae.
+  globalThis.ResizeObserver ??= class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver;
   Element.prototype.hasPointerCapture ??= () => false;
   Element.prototype.releasePointerCapture ??= () => undefined;
   Element.prototype.scrollIntoView ??= () => undefined;
@@ -104,7 +110,7 @@ describe("EngagementForm — clientes homónimos (1028-211)", () => {
     render(<EngagementForm />);
     const menu = await openClientMenu(user);
     const texts = within(menu).getAllByRole("option").map((o) => o.textContent);
-    expect(texts).toEqual(["1Fideicomiso X", "2fideicomiso x ", "Empresa Única"]);
+    expect(texts).toEqual(["1Fideicomiso X", "2fideicomiso x ", "Empresa ÚnicaEMU"]);
   });
 
   it("elegir cada homónimo deja seleccionado ese cliente", async () => {
@@ -146,5 +152,18 @@ describe("EngagementForm — clientes homónimos (1028-211)", () => {
     render(<EngagementForm />);
     const menu = await openClientMenu(user);
     expect(within(menu).getAllByTitle("client.homonymTag")).toHaveLength(2);
+  });
+
+  it.each([
+    ["razón social sin tilde", "unica"],
+    ["nombre corto", "emu"],
+  ])("el buscador encuentra por %s", async (_label, search) => {
+    const user = userEvent.setup();
+    render(<EngagementForm />);
+    await openClientMenu(user);
+    await user.type(screen.getByPlaceholderText("engagement.searchClient"), search);
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["Empresa ÚnicaEMU"]);
+    await user.click(screen.getByRole("option"));
+    expect(clientCombobox()).toHaveTextContent("Empresa Única");
   });
 });

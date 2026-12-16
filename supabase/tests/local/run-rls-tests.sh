@@ -590,6 +590,9 @@ assert_suite supabase/tests/rls-1028-211-client-activation.sql 'CLIENT ACTIVATIO
 assert_suite supabase/tests/rpc-1116-237-client-relations.sql 'CLIENT RELATIONS 1116-237: ALL CHECKS PASSED'
 # Nombre corto del cliente (docs/plan-nombre-corto-cliente.md): columna, RPC de la ficha, vista clients_directory y ACL.
 assert_suite supabase/tests/rpc-client-short-name.sql 'CLIENT SHORT NAME: ALL CHECKS PASSED'
+
+# NIT (salvo 99001) y razon social de clientes sin repetir.
+assert_suite supabase/tests/rpc-client-unique-identity.sql 'CLIENT UNIQUE IDENTITY: ALL CHECKS PASSED'
 # Eliminar clientes (docs/plan-eliminar-cliente-consolidado.md): matriz admin/creador, cascada de encargos en borrador,
 # cancelados y rechazados sin historial, vista previa, registro, avisos, atomicidad y ACL.
 assert_suite supabase/tests/rls-client-deletion.sql 'CLIENT DELETION: ALL CHECKS PASSED'
