@@ -80,16 +80,24 @@ export function canWriteAdministrativeWork({ roleKey, myStaffId, engagement }: A
  * no ven encargos de Cliente en el portafolio y todo lo suyo vive en "Encargos Administrativos".
  * El Supervisor de Riesgos NO está: consulta todos los encargos de Cliente (bucket firm de
  * list_portfolio_engagements), solo que no los crea desde ahí (ver `isAdministrativeOnlyCreator`).
+ * El Gerente de Contabilidad tampoco, desde 2026-12-16: consulta los de Cliente de su sociedad (bucket 3e).
  */
 export const HIDDEN_CLIENT_ENGAGEMENTS_MENU_ROLE_KEYS = [
   "hr_analyst",
   "hr_manager", // 1110-220 plan_v3 (N9): Talento Humano solo gestiona encargos administrativos.
-  "accounting_manager",
   "secretariat_head",
 ] as const;
 
 export function showsClientEngagementsMenu(roleKey: string | null | undefined): boolean {
   return !roleKey || !(HIDDEN_CLIENT_ENGAGEMENTS_MENU_ROLE_KEYS as readonly string[]).includes(roleKey);
+}
+
+/**
+ * Listado al que llevan los contadores de la campana sobre los encargos PROPIOS (estado y cobertura). El Gerente de
+ * Contabilidad ve el menú Encargos, pero los suyos son administrativos: no están en esa lista.
+ */
+export function ownEngagementsListRoute(roleKey: string | null | undefined): string {
+  return showsClientEngagementsMenu(roleKey) && roleKey !== "accounting_manager" ? "/engagements" : "/administrative-engagements";
 }
 
 /**

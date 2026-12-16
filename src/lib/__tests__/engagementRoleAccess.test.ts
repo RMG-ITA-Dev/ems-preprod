@@ -17,6 +17,7 @@ import {
   isMySocietyEngagement,
   isSqrOnlyEngagement,
   matchesEngagementScopeView,
+  ownEngagementsListRoute,
   showsWorkMatrixAndOrdersMenus,
   type EngagementEditTarget,
 } from "@/lib/engagementRoleAccess";
@@ -324,4 +325,11 @@ describe("1116-239 — vistas del listado de Encargos (Socio / Director)", () =>
     expect(matchesEngagementScopeView(partnerAndSqr, "sqr", ME, MY_SOC)).toBe(false);
     expect(matchesEngagementScopeView(unrelated, "sqr", ME, MY_SOC)).toBe(false);
   });
+});
+
+describe("ownEngagementsListRoute — contadores de encargos propios", () => {
+  it.each([["manager", "/engagements"], ["partner", "/engagements"], ["accounting_manager", "/administrative-engagements"], ["hr_manager", "/administrative-engagements"], ["secretariat_head", "/administrative-engagements"]])(
+    "%s va a %s",
+    (roleKey, route) => expect(ownEngagementsListRoute(roleKey)).toBe(route),
+  );
 });

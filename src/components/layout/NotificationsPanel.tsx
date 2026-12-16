@@ -30,7 +30,7 @@ import {
 } from "@/components/ui/popover";
 import { useAuthorization } from "@/hooks/useAuthorization";
 import { canDoCollections } from "@/lib/collectionsAccess";
-import { showsClientEngagementsMenu } from "@/lib/engagementRoleAccess";
+import { ownEngagementsListRoute } from "@/lib/engagementRoleAccess";
 import { isSchedulerEnabled } from "@/lib/schedulerFeature";
 import { useNotificationLinkClick } from "@/hooks/useNotificationLinkClick";
 import { useStaffingAlerts } from "@/hooks/useStaffingAlerts";
@@ -614,7 +614,7 @@ export function NotificationsPanel() {
       buildPendingSections(
         payload.aggregates,
         canOpenRoute,
-        showsClientEngagementsMenu(roleKey) ? "/engagements" : "/administrative-engagements",
+        ownEngagementsListRoute(roleKey),
       ),
     [payload.aggregates, canOpenRoute, roleKey],
   );
