@@ -3,7 +3,7 @@
 --
 -- Bajo prueba (cada llamada con el JWT del usuario y SET LOCAL ROLE authenticated, salvo donde se dice otro rol):
 --   1. Matriz: admin elimina en cualquier estado; el creador solo su cliente Inactivo (no Pendiente ni Activo) y sin
---      encargos; nadie más. Un admin sin fila en staff elimina y queda su correo. Alcance por sociedad: NOT_FOUND.
+--      encargos; nadie más. Un admin sin fila en staff elimina y queda su correo. Ver un cliente ajeno no da permiso de eliminarlo.
 --   2. Encargos (solo admin): borrador, cancelado y rechazado sin historial caen en cascada con todo lo que cuelga;
 --      cualquier otro estado, o historial de horas, fondos o cobranza, bloquea y nombra el encargo.
 --   3. Vista previa: mismo veredicto que delete_client, sin borrar; la lista de encargos solo para el admin.
@@ -270,8 +270,8 @@ BEGIN
     pg_temp.err_rls(u3, pg_temp.del(5)), 'CLIENT_DELETE_FORBIDDEN%');
   PERFORM pg_temp.expect_like('nadie más que admin elimina un cliente ETL sin creador',
     pg_temp.err_rls(u4, pg_temp.del(6)), 'CLIENT_DELETE_FORBIDDEN%');
-  PERFORM pg_temp.expect_like('Cobranzas de otra sociedad: el cliente no existe para ella',
-    pg_temp.err_rls(u5, pg_temp.del(3)), 'CLIENT_NOT_FOUND%');
+  PERFORM pg_temp.expect_like('Cobranzas de otra sociedad lo ve (2026-12-16) pero no lo elimina: no lo creó',
+    pg_temp.err_rls(u5, pg_temp.del(3)), 'CLIENT_DELETE_FORBIDDEN%');
   PERFORM pg_temp.expect_like('UUID nulo', pg_temp.err_rls(u1, 'SELECT public.delete_client(NULL, ''{}''::uuid[])'),
     'CLIENT_PAYLOAD_INVALID%');
   PERFORM pg_temp.expect_like('lista de encargos nula', pg_temp.err_rls(u1, pg_temp.del_with(1, 'NULL::uuid[]')),

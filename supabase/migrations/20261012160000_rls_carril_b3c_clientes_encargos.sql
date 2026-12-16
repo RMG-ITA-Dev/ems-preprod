@@ -72,7 +72,7 @@ CREATE VIEW public.clients_directory WITH (security_invoker = false) AS
           WINDOW same_name AS (PARTITION BY lower(btrim(cl.client_legal_name)))) c
    WHERE public.get_my_staff_id() IS NOT NULL
      -- Alcance por sociedad (2026-10-28): la vista es del dueño y no pasa por la RESTRICTIVE "society scope" de clients (d1), así
-     -- que repite el corte. Los conjuntos viven en d1 (posterior); la vista solo se consulta con todas las migraciones aplicadas.
+     -- que repite el corte (desde 2026-12-16 solo deja fuera a quien no tiene ficha). Los conjuntos viven en d1 (posterior); la vista solo se consulta con todas las migraciones aplicadas.
      AND (NOT public.is_society_scoped_role() OR c.client_id IN (SELECT public.my_society_client_ids()));
 
 COMMENT ON VIEW public.clients_directory IS

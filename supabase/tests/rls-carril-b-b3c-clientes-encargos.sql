@@ -150,22 +150,17 @@ BEGIN
   RAISE NOTICE 'PASS — RLS activa en clients y engagements';
 
   -- 2. Clientes: lectura por rol ───────────────────────────────────────────────────────────────────
-  -- Ven todos: admin y socio de riesgos (client.read de alcance firma/departamento).
-  FOREACH v_who IN ARRAY ARRAY[u1, u10] LOOP
+  -- Ven todos: admin, socio de riesgos y, desde 2026-12-16, gerentes y socio (client.read firm), Gerente de
+  -- Contabilidad (u7) y Cobranzas (u8): sus encargos siguen limitados a su sociedad (rls-accounting-society-scope.sql).
+  FOREACH v_who IN ARRAY ARRAY[u1, u10, u2, u3, u4, u7, u8] LOOP
     IF pg_temp.count_as(v_who, 'clients') <> v_cli THEN
       RAISE EXCEPTION 'B3c FAIL — % debía ver los % clientes y ve %', v_who, v_cli, pg_temp.count_as(v_who, 'clients');
     END IF;
   END LOOP;
-  -- Cobranza (client.read departamento) desde el alcance por sociedad (2026-10-28): solo clientes con algún encargo de su sociedad.
-  -- El corte completo se prueba en rls-accounting-society-scope.sql.
-  -- 1028-211: el Gerente de Contabilidad (u7) también tiene client.read departamento, con el mismo corte.
-  FOREACH v_who IN ARRAY ARRAY[u7, u8] LOOP
-    IF pg_temp.count_as(v_who, 'clients') <> (SELECT count(DISTINCT e.client_id) FROM public.engagements e
-                                               WHERE e.society_id = (SELECT society_id FROM public.society ORDER BY name LIMIT 1)) THEN
-      RAISE EXCEPTION 'B3c FAIL — % debía ver los clientes con encargos de su sociedad y ve %', v_who, pg_temp.count_as(v_who, 'clients');
-    END IF;
-  END LOOP;
-  -- Cada gerente, el cliente de su encargo; el socio, el de los dos (socio de E1 y SQR de E2).
+  -- El alcance assigned_clients sigue funcionando si se le devuelve al rol: cada gerente, el cliente de su encargo; el
+  -- socio, el de los dos (socio de E1 y SQR de E2).
+  UPDATE public.authorization_role_permissions SET scope_key = 'assigned_clients'
+   WHERE permission_key = 'client.read' AND role_key IN ('manager', 'partner');
   IF pg_temp.count_as(u2, 'clients') <> 1 OR pg_temp.count_as(u3, 'clients') <> 1 THEN
     RAISE EXCEPTION 'B3c FAIL — cada gerente debía ver 1 cliente (U2 %, U3 %)', pg_temp.count_as(u2, 'clients'), pg_temp.count_as(u3, 'clients');
   END IF;
@@ -179,7 +174,7 @@ BEGIN
       RAISE EXCEPTION 'B3c FAIL — % no tiene client.read y no debía ver clientes', v_who;
     END IF;
   END LOOP;
-  RAISE NOTICE 'PASS — clientes: admin y riesgos todos; cobranza y gerente de contabilidad los de su sociedad; gerentes y socio los de sus encargos; asistente, senior y supervisor de riesgos 0';
+  RAISE NOTICE 'PASS — clientes: admin y riesgos todos; gerentes y socio todos (y solo los suyos con alcance asignado); cobranza y gerente de contabilidad todos; asistente, senior y supervisor de riesgos 0';
 
   -- No-vacuidad: la visibilidad sale del permiso y de la relación con el encargo.
   DELETE FROM public.authorization_role_permissions WHERE role_key = 'manager' AND permission_key = 'client.read';
@@ -200,6 +195,8 @@ BEGIN
     RAISE EXCEPTION 'B3c FAIL — U2 gestiona ahora E1 y E2 y debía ver 2 clientes y 2 encargos';
   END IF;
   UPDATE public.engagements SET manager_id = '50b3cc00-0000-4000-8000-000000000003' WHERE engagement_id = e2::uuid;
+  UPDATE public.authorization_role_permissions SET scope_key = 'firm'
+   WHERE permission_key = 'client.read' AND role_key IN ('manager', 'partner');
   RAISE NOTICE 'PASS — la visibilidad de clientes depende de client.read y de gestionar un encargo del cliente (se quita, se devuelve y se reasigna)';
 
   -- 3. Encargos: lectura por rol ─────────────────────────────────────────────────────────────────
@@ -319,23 +316,22 @@ BEGIN
   -- El gerente crea con RETURNING y lo ve (política "creator read"); el asistente no puede crear.
   v_err := pg_temp.try_as(u2, 'INSERT INTO public.clients (client_legal_name, tax_id) VALUES (''B3cc Cliente Tres'', ''B3CC-TAX-003'') RETURNING client_id');
   IF v_err IS NOT NULL THEN RAISE EXCEPTION 'B3c FAIL — el gerente debía crear un cliente con RETURNING (err=%)', v_err; END IF;
-  IF pg_temp.count_as(u2, 'clients') <> 2 THEN
-    RAISE EXCEPTION 'B3c FAIL — el gerente debía ver el cliente que creó, además del de su encargo';
+  IF pg_temp.count_as(u2, 'clients') <> v_cli + 1 THEN
+    RAISE EXCEPTION 'B3c FAIL — el gerente debía ver el cliente que creó, además de los que ya había';
   END IF;
   v_err := pg_temp.try_as(u5, 'INSERT INTO public.clients (client_legal_name, tax_id) VALUES (''B3cc Intruso'', ''B3CC-TAX-999'')');
   IF v_err IS NULL OR v_err NOT LIKE '42501%' THEN
     RAISE EXCEPTION 'B3c FAIL — el asistente pudo crear un cliente (err=%)', v_err;
   END IF;
-  -- NIT sin repetir (2026-12-16): el alta con el NIT de un cliente que el gerente NO ve se rechaza, y el ajeno sigue
-  -- sin poder leerse.
+  -- NIT sin repetir (2026-12-16): el alta con el NIT de un cliente de otro gerente se rechaza, y ese cliente se puede leer.
   v_err := pg_temp.try_as(u2, 'INSERT INTO public.clients (client_legal_name, tax_id) VALUES (''B3cc Otro Nombre'', ''B3CC-TAX-002'')');
   IF v_err IS NULL OR v_err NOT LIKE '%CLIENT_NIT_DUPLICATE%' THEN
-    RAISE EXCEPTION 'B3c FAIL — el NIT repetido de un cliente invisible debía rechazarse (err=%)', v_err;
+    RAISE EXCEPTION 'B3c FAIL — el NIT repetido de un cliente de otro gerente debía rechazarse (err=%)', v_err;
   END IF;
-  IF pg_temp.scalar_as(u2, 'SELECT count(*) FROM public.clients WHERE tax_id = ''B3CC-TAX-002''') <> 0 THEN
-    RAISE EXCEPTION 'B3c FAIL — el gerente no debía ver el cliente de otro encargo al buscar por NIT';
+  IF pg_temp.scalar_as(u2, 'SELECT count(*) FROM public.clients WHERE tax_id = ''B3CC-TAX-002''') <> 1 THEN
+    RAISE EXCEPTION 'B3c FAIL — el gerente debía encontrar por NIT el cliente de otro gerente, una sola vez';
   END IF;
-  RAISE NOTICE 'PASS — alta: el gerente crea y lo ve; el asistente no crea; un NIT repetido se rechaza y el cliente ajeno sigue invisible';
+  RAISE NOTICE 'PASS — alta: el gerente crea y lo ve; el asistente no crea; un NIT repetido se rechaza y el cliente ajeno se encuentra';
 
   -- 6. Escritura de clientes y encargos ───────────────────────────────────────────────────────────
   SELECT count(*) INTO v_tot FROM public.clients;

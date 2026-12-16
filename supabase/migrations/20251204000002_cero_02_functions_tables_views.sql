@@ -1746,17 +1746,12 @@ CREATE FUNCTION public.my_society_client_ids() RETURNS SETOF uuid
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'public'
     AS $$
-  -- Un cliente es de mi sociedad si tiene al menos un encargo de ella (con o sin OT). Un cliente compartido lo ven ambas sociedades.
-  SELECT DISTINCT e.client_id FROM public.engagements e WHERE e.engagement_id IN (SELECT public.my_society_engagement_ids())
-  UNION
-  -- 1028-211: un cliente SIN encargos todavía no tiene sociedad; se toma la de quien lo creó, para que Cobranzas y
-  -- Contabilidad de esa sociedad lo encuentren y lo activen. Desde su primer encargo manda la sociedad del encargo.
-  -- Creador sin sociedad o cliente sin creador (carga ETL): no lo ve ningún rol con alcance por sociedad.
-  SELECT c.client_id
-    FROM public.clients c
-    JOIN public.staff s ON s.staff_id = c.created_by_staff_id
-   WHERE s.society_id = public.my_society_id()
-     AND NOT EXISTS (SELECT 1 FROM public.engagements e WHERE e.client_id = c.client_id)
+  -- 2026-12-16 (decisión del operador): los clientes son de toda la firma. Contabilidad y Cobranzas los ven y activan
+  -- todos; la sociedad sigue limitando sus encargos, OT, cuotas y fondos (my_society_engagement_ids y derivados).
+  -- Se conserva la función porque es el único punto que consultan las políticas, la vista y las RPC de clientes.
+  -- Sin ficha (my_society_id() NULL) no se ve nada.
+  SELECT c.client_id FROM public.clients c
+   WHERE (SELECT public.is_society_scoped_role()) AND (SELECT public.my_society_id()) IS NOT NULL
 $$;
 
 --
@@ -11172,7 +11167,7 @@ CREATE FUNCTION public.client_contacts_visible(p_client_id uuid) RETURNS boolean
                      AND c.created_by_staff_id IS NOT NULL
                      AND c.created_by_staff_id = public.get_my_staff_id())
      )
-     -- Alcance por sociedad (2026-10-28): Cobranza solo ve contactos de clientes con encargos de su sociedad.
+     -- Contabilidad y Cobranza: contactos de todos los clientes, si tienen ficha (2026-12-16).
      AND (NOT public.is_society_scoped_role() OR p_client_id IN (SELECT public.my_society_client_ids()));
 $$;
 
@@ -11727,8 +11722,8 @@ $$;
 --
 
 -- 1028-211: activar o desactivar un cliente sin abrir client.update (que daria edicion de toda la ficha). Exige
--- client.activate; desactivar, ademas, ser admin (Cobranzas y Contabilidad solo activan). Cobranzas y Contabilidad solo sobre clientes de su sociedad (incluye los que todavia no tienen
--- encargos y los creo alguien de su sociedad); fuera de ella responde como si el cliente no existiera.
+-- client.activate; desactivar, ademas, ser admin (Cobranzas y Contabilidad solo activan). Cobranzas y Contabilidad sobre cualquier cliente de la
+-- firma (2026-12-16); sin ficha de personal responde como si el cliente no existiera.
 CREATE FUNCTION public.set_client_active(p_client_id uuid, p_active boolean) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'public'
@@ -11764,7 +11759,7 @@ $$;
 --
 
 -- Rechazar un cliente Pendiente con motivo (docs/plan-rechazo-cliente-consolidado.md §5). Lo hacen quienes activan
--- (client.activate: admin en toda la firma, Gerente de Contabilidad y Analista de Cobranzas en su sociedad), y solo
+-- (client.activate: admin en toda la firma, Gerente de Contabilidad y Analista de Cobranzas, sobre cualquier cliente), y solo
 -- sobre un Pendiente: is_active false, sin desactivacion y sin rechazo vigente. No toca is_active: no es desactivar.
 -- Retira los avisos client.pending_activation del cliente y sus correos aun pending (un correo ya en sending puede
 -- llegar, misma regla que delete_client). El aviso client.rejected al creador lo emite notify_client_events.

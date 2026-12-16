@@ -876,6 +876,7 @@
     "selectIndustry": "Select an industry",
     "clientEngagements": "Client Engagements",
     "noEngagements": "No engagements for this client",
+    "noVisibleEngagements": "There are no engagements for this client that you can see",
     "reject": {
       "status": "Rejected",
       "button": "Reject",

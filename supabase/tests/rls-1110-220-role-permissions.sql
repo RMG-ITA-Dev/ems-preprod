@@ -749,21 +749,22 @@ BEGIN
   PERFORM set_config('session_replication_role', 'origin', true);
   RAISE NOTICE 'PASS — Secretaría ve solo los administrativos que gerencia';
 
-  -- Contabilidad: la ficha (portafolio) abre el administrativo ajeno de su sociedad que ya lee por RLS; el de Cliente no.
-  IF pg_temp.count_as(pg_temp.u(1), por) <> 1 THEN
-    RAISE EXCEPTION '1110-220 FAIL — accounting_manager debía ver EM en el portafolio y no EC (ve %)', pg_temp.count_as(pg_temp.u(1), por);
+  -- Contabilidad: la ficha (portafolio) abre el administrativo ajeno de su sociedad que ya lee por RLS y, desde
+  -- 2026-12-16, también el de Cliente ("Encargos del Cliente").
+  IF pg_temp.count_as(pg_temp.u(1), por) <> 2 THEN
+    RAISE EXCEPTION '1110-220 FAIL — accounting_manager debía ver EM y EC en el portafolio (ve %)', pg_temp.count_as(pg_temp.u(1), por);
   END IF;
   PERFORM set_config('session_replication_role', 'replica', true);
   UPDATE public.engagements SET society_id = (SELECT society_id FROM public.society WHERE society_id IS DISTINCT FROM
          (SELECT society_id FROM public.staff WHERE staff_id = pg_temp.s(1)) ORDER BY name LIMIT 1)
-   WHERE engagement_id = 'e1102000-0000-4000-8000-000000000001';
+   WHERE engagement_id IN ('e1102000-0000-4000-8000-000000000001', 'e1102000-0000-4000-8000-000000000002');
   IF pg_temp.count_as(pg_temp.u(1), por) <> 0 THEN
-    RAISE EXCEPTION '1110-220 FAIL — accounting_manager vio en el portafolio un administrativo de otra sociedad';
+    RAISE EXCEPTION '1110-220 FAIL — accounting_manager vio en el portafolio un encargo de otra sociedad';
   END IF;
   UPDATE public.engagements SET society_id = (SELECT society_id FROM public.staff WHERE staff_id = pg_temp.s(1))
-   WHERE engagement_id = 'e1102000-0000-4000-8000-000000000001';
+   WHERE engagement_id IN ('e1102000-0000-4000-8000-000000000001', 'e1102000-0000-4000-8000-000000000002');
   PERFORM set_config('session_replication_role', 'origin', true);
-  RAISE NOTICE 'PASS — Contabilidad abre los administrativos ajenos de su sociedad (portafolio), no los de otra ni los de Cliente';
+  RAISE NOTICE 'PASS — Contabilidad abre los administrativos ajenos y los de Cliente de su sociedad (portafolio), no los de otra';
 END $$;
 
 -- ── 9. Avisos (D9, sin cambios en plan_v3) ───────────────────────────────────────────────────────────────────────────

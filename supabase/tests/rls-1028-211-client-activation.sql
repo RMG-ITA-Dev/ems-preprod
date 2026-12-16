@@ -4,9 +4,8 @@
 -- Bajo prueba (con el JWT del usuario; el SET LOCAL ROLE authenticated solo donde importa la RLS):
 --   1. Un alta de quien no tiene client.activate nace inactiva, por la RPC y por el INSERT directo; la de admin respeta
 --      lo pedido. Cambiar is_active sin el permiso se rechaza.
---   2. Un cliente sin encargos es de la sociedad de su creador: lo ven Cobranzas/Contabilidad de esa sociedad y no los
---      de la otra. Con su primer encargo pasa a la sociedad del encargo.
---   3. set_client_active: permiso, alcance por sociedad, anon sin EXECUTE.
+--   2. Cobranzas/Contabilidad ven los clientes de toda la firma, con o sin encargos (2026-12-16; antes, por sociedad).
+--   3. set_client_active: permiso, cualquier sociedad, anon sin EXECUTE.
 --   4. Encargos: no sobre un cliente inactivo (ni admin); sí el sistema sin sesión (ETL); editar otro campo de un
 --      encargo de cliente inactivo sigue permitido; cambiar a un cliente inactivo no.
 --   5. Notificaciones: el alta pendiente avisa a admin y a los activadores de la sociedad del creador (correo solo a los
@@ -175,23 +174,30 @@ BEGIN
   PERFORM pg_temp.expect('el sistema sin sesión (ETL) carga el estado tal cual',
     pg_temp.err_as(NULL, format($q$UPDATE public.clients SET is_active = is_active WHERE client_id = %L$q$, c1)), NULL);
 
-  -- ═════ 2. Sociedad de un cliente sin encargos ════════════════════════════════════════════════
+  -- ═════ 2. Visibilidad de los pendientes ══════════════════════════════════════════════════════
   PERFORM pg_temp.expect('Cobranzas A ve los dos pendientes del gerente A',
     pg_temp.seen(u2, $q$SELECT client_id FROM public.clients WHERE client_legal_name IN ('ACT0211 Uno', 'ACT0211 Dos')$q$),
     c1 || ',' || c2);
   PERFORM pg_temp.expect('Contabilidad A los ve',
     pg_temp.seen(u3, $q$SELECT client_id FROM public.clients WHERE client_legal_name IN ('ACT0211 Uno', 'ACT0211 Dos')$q$),
     c1 || ',' || c2);
-  PERFORM pg_temp.expect('Contabilidad B no los ve',
-    pg_temp.seen(u4, $q$SELECT client_id FROM public.clients WHERE client_legal_name IN ('ACT0211 Uno', 'ACT0211 Dos')$q$), '');
-  PERFORM pg_temp.expect('el directorio aplica el mismo corte (Contabilidad B)',
-    pg_temp.seen(u4, $q$SELECT client_id FROM public.clients_directory WHERE client_legal_name IN ('ACT0211 Uno', 'ACT0211 Dos')$q$), '');
+  PERFORM pg_temp.expect('Contabilidad B también los ve',
+    pg_temp.seen(u4, $q$SELECT client_id FROM public.clients WHERE client_legal_name IN ('ACT0211 Uno', 'ACT0211 Dos')$q$), c1 || ',' || c2);
+  PERFORM pg_temp.expect('y en el directorio (Contabilidad B)',
+    pg_temp.seen(u4, $q$SELECT client_id FROM public.clients_directory WHERE client_legal_name IN ('ACT0211 Uno', 'ACT0211 Dos')$q$), c1 || ',' || c2);
 
   -- ═════ 3. set_client_active ══════════════════════════════════════════════════════════════════
   PERFORM pg_temp.expect_like('el gerente no puede activar',
     pg_temp.err_as(u1, format($q$SELECT public.set_client_active(%L, true)$q$, c1)), 'CLIENT_ACTIVATION_FORBIDDEN%');
-  PERFORM pg_temp.expect_like('Contabilidad B no puede activar un cliente de A (no lo encuentra)',
-    pg_temp.err_as(u4, format($q$SELECT public.set_client_active(%L, true)$q$, c1)), 'CLIENT_NOT_FOUND%');
+  -- Se deshace con un código propio para que el resto de la suite siga con el cliente pendiente.
+  BEGIN
+    PERFORM pg_temp.expect('Contabilidad B activa un cliente de A',
+      pg_temp.err_as(u4, format($q$SELECT public.set_client_active(%L, true)$q$, c1)), NULL);
+    PERFORM pg_temp.expect('queda activo (Contabilidad B)',
+      (SELECT is_active::text FROM public.clients WHERE client_id = c1::uuid), 'true');
+    RAISE EXCEPTION 'deshacer' USING ERRCODE = 'ZZ211';
+  EXCEPTION WHEN SQLSTATE 'ZZ211' THEN NULL;
+  END;
   PERFORM pg_temp.expect('Cobranzas A activa',
     pg_temp.err_as(u2, format($q$SELECT public.set_client_active(%L, true)$q$, c1)), NULL);
   PERFORM pg_temp.expect('queda activo',
@@ -248,10 +254,10 @@ BEGIN
     pg_temp.err_as(u5, $q$UPDATE public.engagements SET engagement_name = 'ACT0211 Encargo editado' WHERE engagement_id = 'e0211000-0000-4000-8000-0000000000e0'$q$),
     NULL);
 
-  -- Con su primer encargo (de B), el cliente pasa a la sociedad del encargo.
-  PERFORM pg_temp.expect('con un encargo de B, Cobranzas A ya no ve el cliente',
-    pg_temp.seen(u2, format($q$SELECT client_id FROM public.clients WHERE client_id = %L$q$, c1)), '');
-  PERFORM pg_temp.expect('y Contabilidad B sí',
+  -- Con su primer encargo (de B), lo siguen viendo las dos sociedades.
+  PERFORM pg_temp.expect('con un encargo de B, Cobranzas A sigue viendo el cliente',
+    pg_temp.seen(u2, format($q$SELECT client_id FROM public.clients WHERE client_id = %L$q$, c1)), c1);
+  PERFORM pg_temp.expect('y Contabilidad B también',
     pg_temp.seen(u4, format($q$SELECT client_id FROM public.clients WHERE client_id = %L$q$, c1)), c1);
 
   -- ═════ 5. Notificaciones ═════════════════════════════════════════════════════════════════════

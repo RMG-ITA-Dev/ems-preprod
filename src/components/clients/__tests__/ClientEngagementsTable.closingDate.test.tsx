@@ -97,3 +97,16 @@ describe("ClientEngagementsTable — Fecha de Cierre column (BUG 0604-143)", () 
     expect(screen.getByText("20/02/2026")).toBeInTheDocument();
   });
 });
+
+describe("ClientEngagementsTable — nombres y mensaje vacío para quien no lee todo", () => {
+  it("sin directorio de personal, usa el nombre del socio que trae la RPC", () => {
+    Object.assign(mockEngagement, { partner_id: "p-1", partner: { staff_id: "p-1", first_name: "Ana", last_name: "Rojas" } });
+    wrap(<ClientEngagementsTable clientId="client-1" />);
+    expect(screen.getAllByText("Ana Rojas").length).toBeGreaterThan(0);
+  });
+
+  it("sin encargos visibles no afirma que el cliente no tenga", () => {
+    wrap(<ClientEngagementsTable clientId="client-otro" />);
+    expect(screen.getByText("client.noVisibleEngagements")).toBeInTheDocument();
+  });
+});
