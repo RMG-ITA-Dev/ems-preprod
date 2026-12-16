@@ -58,7 +58,9 @@ jobs:
         # postgres:16 rechazaba GRANT ... MAINTAIN ... (privilegio nuevo en Postgres 17,
         # que sí aparece en cero_06_grants.sql — dumpeado desde el stack real 17.6) con
         # "unrecognized privilege type" — hallazgo real del primer run de CI (2026-08-24).
-        image: postgres:17
+        # Imagen oficial desde el espejo público de Amazon: Docker Hub rechazaba la descarga en los runners
+        # (429 Too Many Requests, 2026-12-16) y el job moría antes de correr una sola prueba.
+        image: public.ecr.aws/docker/library/postgres:17
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
