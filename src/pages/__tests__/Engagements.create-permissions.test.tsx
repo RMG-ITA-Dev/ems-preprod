@@ -24,7 +24,7 @@ vi.mock("@/hooks/useCurrentStaff", () => ({
 }));
 
 vi.mock("@/hooks/useAuthorization", () => ({
-  useAuthorization: () => ({ can: mockCan, roleKey: mockRoleKey }),
+  useAuthorization: () => ({ can: mockCan, scope: () => null, roleKey: mockRoleKey }),
 }));
 
 vi.mock("@/hooks/useEmsData", () => ({
