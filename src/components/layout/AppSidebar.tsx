@@ -130,8 +130,8 @@ export function AppSidebar() {
       title: t("nav.engagements"),
       url: "/engagements",
       icon: FolderKanban,
-      // Analista de TH (2026-10-27), Gerente de Contabilidad y Jefe de Secretaría (1110-220) no ven
-      // encargos de Cliente: trabajan solo desde Encargos Administrativos.
+      // Talento Humano (2026-10-27) y Jefe de Secretaría (1110-220) no ven encargos de Cliente:
+      // trabajan solo desde Encargos Administrativos.
       show: can("engagement.read") && showsClientEngagementsMenu(roleKey),
     },
     {

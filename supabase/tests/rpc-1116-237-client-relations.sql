@@ -124,7 +124,7 @@ DECLARE
   cf  constant text := 'c0237000-0000-4000-8000-0000000000f0';
   ck  constant text := 'c0237000-0000-4000-8000-0000000000b0';
   cn  constant text := 'c0237000-0000-4000-8000-0000000000c9';  -- alta nueva
-  base constant jsonb := '{"client_legal_name":"REL0237 Editado","tax_id":"2370099"}';
+  base constant jsonb := '{"address":"REL0237 Editado"}';  -- sin nombre ni NIT: se conservan y no se repiten entre clientes
 BEGIN
   -- ═════════ 1. Persistencia del par ═════════
   PERFORM pg_temp.expect('admin asigna la relación por la RPC',

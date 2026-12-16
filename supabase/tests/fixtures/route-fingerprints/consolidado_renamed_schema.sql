@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict RiwREpRUC40heAMKYVdEvoNXTuKcPKDVutGv8yt82pDnNhD2Nont3BWmyZR6lkD
+\restrict TN3SQHeL3PXiA5J5orKZ1WvoE9WZZLqDwAuf7VXOndrV88cPTmmvkp499XajRYI
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.12 (Ubuntu 17.12-1.pgdg26.04+1)
@@ -2691,7 +2691,7 @@ CREATE FUNCTION public.client_contacts_visible(p_client_id uuid) RETURNS boolean
                      AND c.created_by_staff_id IS NOT NULL
                      AND c.created_by_staff_id = public.get_my_staff_id())
      )
-     -- Alcance por sociedad (2026-10-28): Cobranza solo ve contactos de clientes con encargos de su sociedad.
+     -- Contabilidad y Cobranza: contactos de todos los clientes, si tienen ficha (2026-12-16).
      AND (NOT public.is_society_scoped_role() OR p_client_id IN (SELECT public.my_society_client_ids()));
 $$;
 
@@ -2847,6 +2847,21 @@ CREATE FUNCTION public.client_has_required_contacts(p_client_id uuid) RETURNS bo
                   WHERE client_id = p_client_id AND is_active AND contact_type = 'general')
      AND EXISTS (SELECT 1 FROM public.client_contacts
                   WHERE client_id = p_client_id AND is_active AND contact_type = 'cobranza');
+$$;
+
+
+--
+-- Name: client_name_key(text); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.client_name_key(p_name text) RETURNS text
+    LANGUAGE sql IMMUTABLE
+    SET search_path TO 'public'
+    AS $$
+  SELECT regexp_replace(
+           translate(lower(p_name), 'áéíóúàèìòùäëïöüâêîôûñçÁÉÍÓÚÀÈÌÒÙÄËÏÖÜÂÊÎÔÛÑÇ',
+                                    'aeiouaeiouaeiouaeiouncaeiouaeiouaeiouaeiounc'),
+           '[^[:alnum:]]', '', 'g')
 $$;
 
 
@@ -4857,6 +4872,52 @@ BEGIN
   IF v_cycle THEN
     RAISE EXCEPTION 'CLIENT_RELATION_CYCLE: la relacion formaria un ciclo entre clientes'
       USING ERRCODE = '23514';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+
+--
+-- Name: enforce_client_unique_identity(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.enforce_client_unique_identity() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_tax_id   text := btrim(NEW.tax_id);
+  v_name_key text := public.client_name_key(NEW.client_legal_name);
+  v_existing text;
+BEGIN
+  IF auth.uid() IS NULL THEN
+    RETURN NEW;
+  END IF;
+
+  PERFORM pg_advisory_xact_lock(hashtext('clients.unique_identity'));
+
+  IF v_tax_id <> '99001' AND (TG_OP = 'INSERT' OR v_tax_id IS DISTINCT FROM btrim(OLD.tax_id)) THEN
+    SELECT c.client_legal_name INTO v_existing
+      FROM public.clients c
+     WHERE btrim(c.tax_id) = v_tax_id AND c.client_id <> NEW.client_id
+     ORDER BY c.created_at, c.client_id LIMIT 1;
+    IF FOUND THEN
+      RAISE EXCEPTION 'CLIENT_NIT_DUPLICATE: ya existe un cliente con ese NIT'
+        USING ERRCODE = '23505', DETAIL = v_existing;
+    END IF;
+  END IF;
+
+  IF v_name_key <> '' AND (TG_OP = 'INSERT' OR v_name_key IS DISTINCT FROM public.client_name_key(OLD.client_legal_name)) THEN
+    SELECT c.client_legal_name INTO v_existing
+      FROM public.clients c
+     WHERE public.client_name_key(c.client_legal_name) = v_name_key AND c.client_id <> NEW.client_id
+     ORDER BY c.created_at, c.client_id LIMIT 1;
+    IF FOUND THEN
+      RAISE EXCEPTION 'CLIENT_NAME_DUPLICATE: ya existe un cliente con esa razon social'
+        USING ERRCODE = '23505', DETAIL = v_existing;
+    END IF;
   END IF;
 
   RETURN NEW;
@@ -11695,6 +11756,10 @@ CREATE FUNCTION public.list_portfolio_engagements() RETURNS jsonb
        --     que la ficha abra lo que lista Encargos Administrativos. Solo lectura: no está en "hr administrative
        --     update" y desde plan_v3 no edita encargos no-Cliente (can_write_administrative_work). La sociedad la recorta el filtro is_society_scoped_role() de abajo.
        OR (caller.role_key = 'accounting_manager' AND e.funcion IN (0, 2))  -- N19: sin Control de Calidad
+       -- 3e. accounting_client (2026-12-16): el Gerente de Contabilidad y Cobranzas ven los encargos de Cliente de SU
+       --     sociedad ("Encargos del Cliente" les salía vacía). Ya los leían por RLS; la sociedad la recorta el filtro
+       --     is_society_scoped_role() de abajo. Solo lectura: no tienen engagement.update.
+       OR (caller.role_key IN ('accounting_manager', 'collections_analyst') AND COALESCE(e.funcion, 1) = 1)
        -- 4. creator: cualquier rol ve lo que creó (paridad con la policy "engagements creator read").
        --    1116-239: salvo el Director en encargos de Cliente, que solo ve donde está asignado.
        OR (caller.staff_id IS NOT NULL AND e.created_by_staff_id = caller.staff_id
@@ -11723,7 +11788,7 @@ $$;
 -- Name: FUNCTION list_portfolio_engagements(); Type: COMMENT; Schema: public; Owner: -
 --
 
-COMMENT ON FUNCTION public.list_portfolio_engagements() IS 'BUG 0828-185 + B3c-3: encargos visibles en Encargos.tsx/EngagementEdit.tsx/ClientEngagementsTable.tsx bajo la regla "por ahora, solo lo que creé", salvo los roles firm-wide (todos; risk_supervisor incluido, solo lectura), own_society/own_management (partner/sqr/director por sociedad; manager/ita_manager/tax_manager/hr_manager/secretariat_head por manager_id) y hr_administrative (hr_manager/hr_analyst: todos los encargos con funcion <> 1, espejo de la politica "engagements hr administrative read"; solo lectura: cada uno edita lo que creo o gerencia; secretariat_head ve solo lo que gerencia, 1110-220 plan_v3), accounting_administrative (accounting_manager: encargos con funcion <> 1 de su sociedad, solo lectura; 1110-220). hr_analyst y hr_manager nunca ven encargos de Cliente (funcion 1/NULL), ni los que crearon. 1116-239: partner y director ven además los encargos de Cliente donde figuran como partner_id, manager_id o sqr_id, de cualquier sociedad; el director ya no ve por sociedad los de Cliente ni los que solo creó; sus no-Cliente siguen por sociedad. Buckets HARDCODEADOS por role_key, sin nuevo permission_key/scope_key. NO reemplaza is_assigned_to_engagement()/is_assigned_to_client() ni la policy "engagements read": nunca debe ampliarse a firm-wide sin pasar por la RLS real.';
+COMMENT ON FUNCTION public.list_portfolio_engagements() IS 'BUG 0828-185 + B3c-3: encargos visibles en Encargos.tsx/EngagementEdit.tsx/ClientEngagementsTable.tsx bajo la regla "por ahora, solo lo que creé", salvo los roles firm-wide (todos; risk_supervisor incluido, solo lectura), own_society/own_management (partner/sqr/director por sociedad; manager/ita_manager/tax_manager/hr_manager/secretariat_head por manager_id) y hr_administrative (hr_manager/hr_analyst: todos los encargos con funcion <> 1, espejo de la politica "engagements hr administrative read"; solo lectura: cada uno edita lo que creo o gerencia; secretariat_head ve solo lo que gerencia, 1110-220 plan_v3), accounting_administrative (accounting_manager: encargos con funcion <> 1 de su sociedad, solo lectura; 1110-220), accounting_client (accounting_manager/collections_analyst: encargos de Cliente de su sociedad, solo lectura; 2026-12-16). hr_analyst y hr_manager nunca ven encargos de Cliente (funcion 1/NULL), ni los que crearon. 1116-239: partner y director ven además los encargos de Cliente donde figuran como partner_id, manager_id o sqr_id, de cualquier sociedad; el director ya no ve por sociedad los de Cliente ni los que solo creó; sus no-Cliente siguen por sociedad. Buckets HARDCODEADOS por role_key, sin nuevo permission_key/scope_key. NO reemplaza is_assigned_to_engagement()/is_assigned_to_client() ni la policy "engagements read": nunca debe ampliarse a firm-wide sin pasar por la RLS real.';
 
 
 --
@@ -12213,17 +12278,12 @@ CREATE FUNCTION public.my_society_client_ids() RETURNS SETOF uuid
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'public'
     AS $$
-  -- Un cliente es de mi sociedad si tiene al menos un encargo de ella (con o sin OT). Un cliente compartido lo ven ambas sociedades.
-  SELECT DISTINCT e.client_id FROM public.engagements e WHERE e.engagement_id IN (SELECT public.my_society_engagement_ids())
-  UNION
-  -- 1028-211: un cliente SIN encargos todavía no tiene sociedad; se toma la de quien lo creó, para que Cobranzas y
-  -- Contabilidad de esa sociedad lo encuentren y lo activen. Desde su primer encargo manda la sociedad del encargo.
-  -- Creador sin sociedad o cliente sin creador (carga ETL): no lo ve ningún rol con alcance por sociedad.
-  SELECT c.client_id
-    FROM public.clients c
-    JOIN public.staff s ON s.staff_id = c.created_by_staff_id
-   WHERE s.society_id = public.my_society_id()
-     AND NOT EXISTS (SELECT 1 FROM public.engagements e WHERE e.client_id = c.client_id)
+  -- 2026-12-16 (decisión del operador): los clientes son de toda la firma. Contabilidad y Cobranzas los ven y activan
+  -- todos; la sociedad sigue limitando sus encargos, OT, cuotas y fondos (my_society_engagement_ids y derivados).
+  -- Se conserva la función porque es el único punto que consultan las políticas, la vista y las RPC de clientes.
+  -- Sin ficha (my_society_id() NULL) no se ve nada.
+  SELECT c.client_id FROM public.clients c
+   WHERE (SELECT public.is_society_scoped_role()) AND (SELECT public.my_society_id()) IS NOT NULL
 $$;
 
 
@@ -13559,7 +13619,9 @@ BEGIN
              'currency',           k.currency,
              'invoice_date',       k.invoice_date,
              'confirmed',          k.confirmed,
-             'days_late',          CASE WHEN k.bucket = 'overdue' THEN GREATEST(v_today - k.due_ref, 0) END)
+             'days_late',          CASE WHEN k.bucket = 'overdue' THEN GREATEST(v_today - k.due_ref, 0) END,
+             -- Qué venció: la facturación (pestaña "Por facturar" de Cobranzas) o el pago ("En mora").
+             'late',               CASE k.st WHEN 'billing_late' THEN 'billing' WHEN 'overdue' THEN 'payment' END)
              ORDER BY CASE k.bucket WHEN 'overdue' THEN 1 WHEN 'upcoming' THEN 2 ELSE 3 END,
                       k.code, k.installment_number), '[]'::jsonb)
       INTO v_items
@@ -13603,7 +13665,11 @@ BEGIN
        );
     IF jsonb_array_length(v_items) > 0 THEN
       v_u := EXISTS (SELECT 1 FROM jsonb_array_elements(v_items) i WHERE i->>'bucket' = 'overdue');
-      v_blocks := v_blocks || jsonb_build_object('installments', jsonb_build_object('urgent', v_u, 'items', v_items));
+      -- `screen`: Contabilidad y Cobranzas (mismos roles que is_collections_role()) van a la pantalla de Cobranzas; el
+      -- gerente, a sus órdenes de trabajo.
+      v_blocks := v_blocks || jsonb_build_object('installments', jsonb_build_object('urgent', v_u, 'items', v_items)
+                    || CASE WHEN v_r.role_key IN ('accounting_manager', 'collections_analyst')
+                            THEN jsonb_build_object('screen', 'collections') ELSE '{}'::jsonb END);
       v_urgent := v_urgent OR v_u;
     END IF;
 
@@ -13725,7 +13791,9 @@ BEGIN
                   ELSE x.b END), '{}'::jsonb)
       INTO v_blocks
       FROM (SELECT e.key AS k, e.value AS b,
-                   public.notif_digest_block_permission(e.key, e.value->'items') AS perm
+                   -- La pantalla de Cobranzas se abre por rol y no por permiso: quien recibe `screen` ya entra.
+                   CASE WHEN e.value->>'screen' = 'collections' THEN NULL
+                        ELSE public.notif_digest_block_permission(e.key, e.value->'items') END AS perm
               FROM jsonb_each(v_blocks) e) x;
 
     staff_id  := v_r.sid;
@@ -15648,7 +15716,7 @@ BEGIN
 
   -- ── Activación (1028-211) ──
   -- Al creador (para que sepa que ya puede abrir encargos) y a quien activa, solo por campana. La sociedad es la
-  -- de los encargos del cliente; si todavía no tiene, la del creador (la misma regla que my_society_client_ids).
+  -- de los encargos del cliente; si todavía no tiene, la del creador.
   -- La activación no cuenta además como edición.
   IF NOT COALESCE(OLD.is_active, true) AND COALESCE(NEW.is_active, true) THEN
     FOR v_rec IN
@@ -29307,38 +29375,6 @@ PARTITION BY RANGE (inserted_at);
 
 
 --
--- Name: messages_2026_12_13; Type: TABLE; Schema: realtime; Owner: -
---
-
-CREATE TABLE realtime.messages_2026_12_13 (
-    topic text NOT NULL,
-    extension text NOT NULL,
-    payload jsonb,
-    event text,
-    private boolean DEFAULT false,
-    updated_at timestamp without time zone DEFAULT now() NOT NULL,
-    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
-    id uuid DEFAULT gen_random_uuid() NOT NULL
-);
-
-
---
--- Name: messages_2026_12_14; Type: TABLE; Schema: realtime; Owner: -
---
-
-CREATE TABLE realtime.messages_2026_12_14 (
-    topic text NOT NULL,
-    extension text NOT NULL,
-    payload jsonb,
-    event text,
-    private boolean DEFAULT false,
-    updated_at timestamp without time zone DEFAULT now() NOT NULL,
-    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
-    id uuid DEFAULT gen_random_uuid() NOT NULL
-);
-
-
---
 -- Name: messages_2026_12_15; Type: TABLE; Schema: realtime; Owner: -
 --
 
@@ -29375,6 +29411,38 @@ CREATE TABLE realtime.messages_2026_12_16 (
 --
 
 CREATE TABLE realtime.messages_2026_12_17 (
+    topic text NOT NULL,
+    extension text NOT NULL,
+    payload jsonb,
+    event text,
+    private boolean DEFAULT false,
+    updated_at timestamp without time zone DEFAULT now() NOT NULL,
+    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL
+);
+
+
+--
+-- Name: messages_2026_12_18; Type: TABLE; Schema: realtime; Owner: -
+--
+
+CREATE TABLE realtime.messages_2026_12_18 (
+    topic text NOT NULL,
+    extension text NOT NULL,
+    payload jsonb,
+    event text,
+    private boolean DEFAULT false,
+    updated_at timestamp without time zone DEFAULT now() NOT NULL,
+    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL
+);
+
+
+--
+-- Name: messages_2026_12_19; Type: TABLE; Schema: realtime; Owner: -
+--
+
+CREATE TABLE realtime.messages_2026_12_19 (
     topic text NOT NULL,
     extension text NOT NULL,
     payload jsonb,
@@ -29667,20 +29735,6 @@ CREATE TABLE supabase_migrations.schema_migrations (
 
 
 --
--- Name: messages_2026_12_13; Type: TABLE ATTACH; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_13 FOR VALUES FROM ('2026-12-13 00:00:00') TO ('2026-12-14 00:00:00');
-
-
---
--- Name: messages_2026_12_14; Type: TABLE ATTACH; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_14 FOR VALUES FROM ('2026-12-14 00:00:00') TO ('2026-12-15 00:00:00');
-
-
---
 -- Name: messages_2026_12_15; Type: TABLE ATTACH; Schema: realtime; Owner: -
 --
 
@@ -29699,6 +29753,20 @@ ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_16
 --
 
 ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_17 FOR VALUES FROM ('2026-12-17 00:00:00') TO ('2026-12-18 00:00:00');
+
+
+--
+-- Name: messages_2026_12_18; Type: TABLE ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_18 FOR VALUES FROM ('2026-12-18 00:00:00') TO ('2026-12-19 00:00:00');
+
+
+--
+-- Name: messages_2026_12_19; Type: TABLE ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_19 FOR VALUES FROM ('2026-12-19 00:00:00') TO ('2026-12-20 00:00:00');
 
 
 --
@@ -30684,22 +30752,6 @@ ALTER TABLE ONLY realtime.messages
 
 
 --
--- Name: messages_2026_12_13 messages_2026_12_13_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages_2026_12_13
-    ADD CONSTRAINT messages_2026_12_13_pkey PRIMARY KEY (id, inserted_at);
-
-
---
--- Name: messages_2026_12_14 messages_2026_12_14_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages_2026_12_14
-    ADD CONSTRAINT messages_2026_12_14_pkey PRIMARY KEY (id, inserted_at);
-
-
---
 -- Name: messages_2026_12_15 messages_2026_12_15_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
 --
 
@@ -30721,6 +30773,22 @@ ALTER TABLE ONLY realtime.messages_2026_12_16
 
 ALTER TABLE ONLY realtime.messages_2026_12_17
     ADD CONSTRAINT messages_2026_12_17_pkey PRIMARY KEY (id, inserted_at);
+
+
+--
+-- Name: messages_2026_12_18 messages_2026_12_18_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages_2026_12_18
+    ADD CONSTRAINT messages_2026_12_18_pkey PRIMARY KEY (id, inserted_at);
+
+
+--
+-- Name: messages_2026_12_19 messages_2026_12_19_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages_2026_12_19
+    ADD CONSTRAINT messages_2026_12_19_pkey PRIMARY KEY (id, inserted_at);
 
 
 --
@@ -31860,20 +31928,6 @@ CREATE INDEX messages_inserted_at_topic_index ON ONLY realtime.messages USING bt
 
 
 --
--- Name: messages_2026_12_13_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
---
-
-CREATE INDEX messages_2026_12_13_inserted_at_topic_idx ON realtime.messages_2026_12_13 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
-
-
---
--- Name: messages_2026_12_14_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
---
-
-CREATE INDEX messages_2026_12_14_inserted_at_topic_idx ON realtime.messages_2026_12_14 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
-
-
---
 -- Name: messages_2026_12_15_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
 --
 
@@ -31892,6 +31946,20 @@ CREATE INDEX messages_2026_12_16_inserted_at_topic_idx ON realtime.messages_2026
 --
 
 CREATE INDEX messages_2026_12_17_inserted_at_topic_idx ON realtime.messages_2026_12_17 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
+
+
+--
+-- Name: messages_2026_12_18_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
+--
+
+CREATE INDEX messages_2026_12_18_inserted_at_topic_idx ON realtime.messages_2026_12_18 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
+
+
+--
+-- Name: messages_2026_12_19_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
+--
+
+CREATE INDEX messages_2026_12_19_inserted_at_topic_idx ON realtime.messages_2026_12_19 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
 
 
 --
@@ -31993,34 +32061,6 @@ CREATE INDEX supabase_functions_hooks_request_id_idx ON supabase_functions.hooks
 
 
 --
--- Name: messages_2026_12_13_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_13_inserted_at_topic_idx;
-
-
---
--- Name: messages_2026_12_13_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_13_pkey;
-
-
---
--- Name: messages_2026_12_14_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_14_inserted_at_topic_idx;
-
-
---
--- Name: messages_2026_12_14_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_14_pkey;
-
-
---
 -- Name: messages_2026_12_15_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
 --
 
@@ -32060,6 +32100,34 @@ ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.
 --
 
 ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_17_pkey;
+
+
+--
+-- Name: messages_2026_12_18_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_18_inserted_at_topic_idx;
+
+
+--
+-- Name: messages_2026_12_18_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_18_pkey;
+
+
+--
+-- Name: messages_2026_12_19_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_19_inserted_at_topic_idx;
+
+
+--
+-- Name: messages_2026_12_19_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_19_pkey;
 
 
 --
@@ -32517,6 +32585,13 @@ CREATE TRIGGER trg_clients_enforce_activation BEFORE INSERT OR UPDATE ON public.
 --
 
 CREATE TRIGGER trg_clients_parent_graph BEFORE INSERT OR UPDATE OF parent_client_id, parent_relationship ON public.clients FOR EACH ROW EXECUTE FUNCTION public.enforce_client_parent_graph();
+
+
+--
+-- Name: clients trg_clients_unique_identity; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_clients_unique_identity BEFORE INSERT OR UPDATE OF client_legal_name, tax_id ON public.clients FOR EACH ROW EXECUTE FUNCTION public.enforce_client_unique_identity();
 
 
 --
@@ -36566,5 +36641,5 @@ CREATE EVENT TRIGGER pgrst_drop_watch ON sql_drop
 -- PostgreSQL database dump complete
 --
 
-\unrestrict RiwREpRUC40heAMKYVdEvoNXTuKcPKDVutGv8yt82pDnNhD2Nont3BWmyZR6lkD
+\unrestrict TN3SQHeL3PXiA5J5orKZ1WvoE9WZZLqDwAuf7VXOndrV88cPTmmvkp499XajRYI
 

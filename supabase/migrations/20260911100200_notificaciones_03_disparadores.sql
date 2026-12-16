@@ -2844,7 +2844,7 @@ BEGIN
 
   -- ── Activación (1028-211) ──
   -- Al creador (para que sepa que ya puede abrir encargos) y a quien activa, solo por campana. La sociedad es la
-  -- de los encargos del cliente; si todavía no tiene, la del creador (la misma regla que my_society_client_ids).
+  -- de los encargos del cliente; si todavía no tiene, la del creador.
   -- La activación no cuenta además como edición.
   IF NOT COALESCE(OLD.is_active, true) AND COALESCE(NEW.is_active, true) THEN
     FOR v_rec IN

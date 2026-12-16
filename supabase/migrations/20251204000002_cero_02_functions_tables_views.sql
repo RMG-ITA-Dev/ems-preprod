@@ -1746,17 +1746,12 @@ CREATE FUNCTION public.my_society_client_ids() RETURNS SETOF uuid
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'public'
     AS $$
-  -- Un cliente es de mi sociedad si tiene al menos un encargo de ella (con o sin OT). Un cliente compartido lo ven ambas sociedades.
-  SELECT DISTINCT e.client_id FROM public.engagements e WHERE e.engagement_id IN (SELECT public.my_society_engagement_ids())
-  UNION
-  -- 1028-211: un cliente SIN encargos todavía no tiene sociedad; se toma la de quien lo creó, para que Cobranzas y
-  -- Contabilidad de esa sociedad lo encuentren y lo activen. Desde su primer encargo manda la sociedad del encargo.
-  -- Creador sin sociedad o cliente sin creador (carga ETL): no lo ve ningún rol con alcance por sociedad.
-  SELECT c.client_id
-    FROM public.clients c
-    JOIN public.staff s ON s.staff_id = c.created_by_staff_id
-   WHERE s.society_id = public.my_society_id()
-     AND NOT EXISTS (SELECT 1 FROM public.engagements e WHERE e.client_id = c.client_id)
+  -- 2026-12-16 (decisión del operador): los clientes son de toda la firma. Contabilidad y Cobranzas los ven y activan
+  -- todos; la sociedad sigue limitando sus encargos, OT, cuotas y fondos (my_society_engagement_ids y derivados).
+  -- Se conserva la función porque es el único punto que consultan las políticas, la vista y las RPC de clientes.
+  -- Sin ficha (my_society_id() NULL) no se ve nada.
+  SELECT c.client_id FROM public.clients c
+   WHERE (SELECT public.is_society_scoped_role()) AND (SELECT public.my_society_id()) IS NOT NULL
 $$;
 
 --
@@ -11172,7 +11167,7 @@ CREATE FUNCTION public.client_contacts_visible(p_client_id uuid) RETURNS boolean
                      AND c.created_by_staff_id IS NOT NULL
                      AND c.created_by_staff_id = public.get_my_staff_id())
      )
-     -- Alcance por sociedad (2026-10-28): Cobranza solo ve contactos de clientes con encargos de su sociedad.
+     -- Contabilidad y Cobranza: contactos de todos los clientes, si tienen ficha (2026-12-16).
      AND (NOT public.is_society_scoped_role() OR p_client_id IN (SELECT public.my_society_client_ids()));
 $$;
 
@@ -11542,6 +11537,83 @@ $$;
 
 --
 --
+-- Name: client_name_key(text); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- Clientes sin repetir (decisión del operador, 2026-12-16; revierte "NIT y razón social repetibles" de 1028-211 solo
+-- para lo que se guarda desde la app). Clave de comparación de la razón social: sin mayúsculas, tildes, espacios ni
+-- puntuación, así "CREDIFONDO ... INVERSION S.A." y "Credifondo ... Inversión SA" son la misma.
+CREATE FUNCTION public.client_name_key(p_name text) RETURNS text
+    LANGUAGE sql IMMUTABLE
+    SET search_path TO 'public'
+    AS $$
+  SELECT regexp_replace(
+           translate(lower(p_name), 'áéíóúàèìòùäëïöüâêîôûñçÁÉÍÓÚÀÈÌÒÙÄËÏÖÜÂÊÎÔÛÑÇ',
+                                    'aeiouaeiouaeiouaeiouncaeiouaeiouaeiouaeiounc'),
+           '[^[:alnum:]]', '', 'g')
+$$;
+
+
+--
+--
+-- Name: enforce_client_unique_identity(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- NIT y razón social únicos en toda la firma, con códigos estables que la app traduce:
+--   CLIENT_NIT_DUPLICATE   otro cliente ya tiene ese NIT (99001 = "sin NIT", se puede repetir)
+--   CLIENT_NAME_DUPLICATE  otro cliente ya tiene esa razón social
+-- El DETAIL lleva la razón social del cliente existente: ese nombre ya lo ve todo el personal en clients_directory.
+--
+-- Es trigger y no índice único: la carga ETL trajo NIT compartidos a propósito (proyectos, sucursales) y el índice no
+-- se podría crear. Solo actúa al dar de alta o cuando el dato CAMBIA, así una ficha migrada que ya comparte NIT se
+-- sigue pudiendo editar. El sistema sin sesión (ETL, scripts del dueño) queda fuera. El advisory lock serializa las
+-- altas: sin él, dos simultáneas con el mismo NIT pasarían sin verse.
+--
+-- SECURITY DEFINER: compara contra todos los clientes, también los que la RLS le oculta a quien guarda.
+CREATE FUNCTION public.enforce_client_unique_identity() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_tax_id   text := btrim(NEW.tax_id);
+  v_name_key text := public.client_name_key(NEW.client_legal_name);
+  v_existing text;
+BEGIN
+  IF auth.uid() IS NULL THEN
+    RETURN NEW;
+  END IF;
+
+  PERFORM pg_advisory_xact_lock(hashtext('clients.unique_identity'));
+
+  IF v_tax_id <> '99001' AND (TG_OP = 'INSERT' OR v_tax_id IS DISTINCT FROM btrim(OLD.tax_id)) THEN
+    SELECT c.client_legal_name INTO v_existing
+      FROM public.clients c
+     WHERE btrim(c.tax_id) = v_tax_id AND c.client_id <> NEW.client_id
+     ORDER BY c.created_at, c.client_id LIMIT 1;
+    IF FOUND THEN
+      RAISE EXCEPTION 'CLIENT_NIT_DUPLICATE: ya existe un cliente con ese NIT'
+        USING ERRCODE = '23505', DETAIL = v_existing;
+    END IF;
+  END IF;
+
+  IF v_name_key <> '' AND (TG_OP = 'INSERT' OR v_name_key IS DISTINCT FROM public.client_name_key(OLD.client_legal_name)) THEN
+    SELECT c.client_legal_name INTO v_existing
+      FROM public.clients c
+     WHERE public.client_name_key(c.client_legal_name) = v_name_key AND c.client_id <> NEW.client_id
+     ORDER BY c.created_at, c.client_id LIMIT 1;
+    IF FOUND THEN
+      RAISE EXCEPTION 'CLIENT_NAME_DUPLICATE: ya existe un cliente con esa razon social'
+        USING ERRCODE = '23505', DETAIL = v_existing;
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+
+--
+--
 -- Name: enforce_client_parent_graph(); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -11650,8 +11722,8 @@ $$;
 --
 
 -- 1028-211: activar o desactivar un cliente sin abrir client.update (que daria edicion de toda la ficha). Exige
--- client.activate; desactivar, ademas, ser admin (Cobranzas y Contabilidad solo activan). Cobranzas y Contabilidad solo sobre clientes de su sociedad (incluye los que todavia no tienen
--- encargos y los creo alguien de su sociedad); fuera de ella responde como si el cliente no existiera.
+-- client.activate; desactivar, ademas, ser admin (Cobranzas y Contabilidad solo activan). Cobranzas y Contabilidad sobre cualquier cliente de la
+-- firma (2026-12-16); sin ficha de personal responde como si el cliente no existiera.
 CREATE FUNCTION public.set_client_active(p_client_id uuid, p_active boolean) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'public'
@@ -11687,7 +11759,7 @@ $$;
 --
 
 -- Rechazar un cliente Pendiente con motivo (docs/plan-rechazo-cliente-consolidado.md §5). Lo hacen quienes activan
--- (client.activate: admin en toda la firma, Gerente de Contabilidad y Analista de Cobranzas en su sociedad), y solo
+-- (client.activate: admin en toda la firma, Gerente de Contabilidad y Analista de Cobranzas, sobre cualquier cliente), y solo
 -- sobre un Pendiente: is_active false, sin desactivacion y sin rechazo vigente. No toca is_active: no es desactivar.
 -- Retira los avisos client.pending_activation del cliente y sus correos aun pending (un correo ya en sending puede
 -- llegar, misma regla que delete_client). El aviso client.rejected al creador lo emite notify_client_events.

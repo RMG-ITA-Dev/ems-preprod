@@ -312,6 +312,14 @@ BEGIN
     (SELECT i->>'bucket' FROM jsonb_array_elements(v_b) i WHERE (i->>'installment_number')::int = 3), 'overdue');
   PERFORM pg_temp.expect('caso 7: lo vencido es urgente',
     pg_temp.blocks(4, v_tue) -> 'installments' ->> 'urgent', 'true');
+  -- 2026-12-16: el enlace del correo. Contabilidad y Cobranzas a su pantalla, con el tipo de atraso; el gerente, a sus OT.
+  PERFORM pg_temp.expect('caso 7: sin facturar a tiempo = atraso de facturación',
+    (SELECT string_agg(DISTINCT i->>'late', ',') FROM jsonb_array_elements(v_b) i), 'billing');
+  PERFORM pg_temp.expect('caso 7: pantalla de Cobranzas para Cobranzas y Contabilidad, no para el gerente',
+    concat_ws('|', pg_temp.blocks(4, v_tue) -> 'installments' ->> 'screen', pg_temp.blocks(6, v_tue) -> 'installments' ->> 'screen',
+              COALESCE(pg_temp.blocks(1, v_tue) -> 'installments' ->> 'screen', 'ninguna')), 'collections|collections|ninguna');
+  PERFORM pg_temp.expect('caso 7: ... y el gerente sí recibe el bloque',
+    (pg_temp.blocks(1, v_tue) ? 'installments')::text, 'true');
   RAISE NOTICE 'PASS 7 — cada cuota va en un solo bloque; vencida desde el dia siguiente a su fecha';
 
   -- Se dejan para los casos 8 a 11.
@@ -1111,12 +1119,14 @@ BEGIN
   DELETE FROM public.notifications WHERE type_key = 'fund.expense.batch_sent_to_review' AND entity_id = v_fr::text;
   RAISE NOTICE 'PASS 21.9 — los bloques de gastos abiertos dicen cuándo vencen';
 
-  -- 21.10 R6/M6: el enlace se decide por bloque con el permiso de SU pantalla. Se quita work_order.read a Cobranzas
-  --       (dentro de esta transacción): su bloque de cuotas pierde SOLO el enlace; el de Contabilidad lo conserva.
+  -- 21.10 R6/M6: el enlace se decide por bloque con el permiso de SU pantalla. Se quita work_order.read al gerente y a
+  --       Cobranzas (dentro de esta transacción): el gerente pierde SOLO ese enlace; Cobranzas no, porque va a su pantalla.
   DELETE FROM public.authorization_role_permissions
-   WHERE role_key = 'collections_analyst' AND permission_key = 'work_order.read';
-  PERFORM pg_temp.expect('caso 21.10: Cobranzas sin work_order.read recibe el bloque de cuotas marcado sin_ruta',
-    COALESCE(pg_temp.blocks(4, pg_temp.fri() + 3) -> 'installments' ->> 'sin_ruta', 'no'), 'true');
+   WHERE role_key IN ('manager', 'collections_analyst') AND permission_key = 'work_order.read';
+  PERFORM pg_temp.expect('caso 21.10: el gerente sin work_order.read recibe el bloque de cuotas marcado sin_ruta',
+    COALESCE(pg_temp.blocks(1, pg_temp.fri() + 3) -> 'installments' ->> 'sin_ruta', 'no'), 'true');
+  PERFORM pg_temp.expect('caso 21.10: Cobranzas sin work_order.read conserva el enlace (pantalla de Cobranzas)',
+    COALESCE(pg_temp.blocks(4, pg_temp.fri() + 3) -> 'installments' ->> 'sin_ruta', 'no'), 'no');
   PERFORM pg_temp.expect('caso 21.10: el gerente de Contabilidad, que sí puede abrir la pantalla, no lleva la marca',
     COALESCE(pg_temp.blocks(6, pg_temp.fri() + 3) -> 'installments' ->> 'sin_ruta', 'no'), 'no');
   PERFORM pg_temp.expect('caso 21.10: la felicitación nunca lleva sin_ruta (no tiene pantalla)',

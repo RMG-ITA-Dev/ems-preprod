@@ -498,6 +498,29 @@ describe("renderizarResumenDiario — fechas y moneda", () => {
     expect(soloProximas).not.toContain("Cuotas vencidas");
   });
 
+  it("las cuotas de Cobranzas enlazan a las pestañas donde están, cada enlace una sola vez", () => {
+    const cuota = (bucket: string, late: string | null) => ({ bucket, late, engagement_code: "X", installment_number: 1, amount: 1, currency: "BOB" });
+    const correo = (...items: unknown[]) => resumen({ blocks: { installments: { urgent: true, screen: "collections", items } } }).cuerpoTexto;
+    const veces = (t: string, ruta: string) => t.split(ruta).length - 1;
+    const [mora, porFacturar] = ["/collections?tab=en_mora", "/collections?tab=por_facturar"];
+
+    const soloMora = correo(cuota("overdue", "payment"));
+    expect(soloMora).toContain(`Ir a cuotas en mora: https://ems.ruizmier.com${mora}`);
+    expect(veces(soloMora, porFacturar)).toBe(0);
+
+    const sinFacturar = correo(cuota("overdue", "billing"));
+    expect(veces(sinFacturar, mora)).toBe(0);
+    expect(veces(sinFacturar, porFacturar)).toBe(1);
+
+    const mixto = correo(cuota("overdue", "billing"), cuota("overdue", "payment"), cuota("upcoming", null));
+    expect(veces(mixto, mora)).toBe(1);
+    expect(veces(mixto, porFacturar)).toBe(1);
+
+    const moraYProximas = correo(cuota("overdue", "payment"), cuota("upcoming", null));
+    expect(moraYProximas.indexOf(porFacturar)).toBeGreaterThan(moraYProximas.indexOf("Cuotas por facturar"));
+    expect(moraYProximas).not.toContain("/work-orders");
+  });
+
   it("la penalidad de una devolución sale con moneda y la multa en cero no", () => {
     const con = resumen({
       blocks: {

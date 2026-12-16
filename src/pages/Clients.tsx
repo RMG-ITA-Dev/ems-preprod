@@ -150,7 +150,7 @@ const Clients = () => {
         data={orderedClients}
         columns={columns}
         searchPlaceholder={t("client.searchPlaceholder")}
-        searchKeys={["client_legal_name", "tax_id"]}
+        searchKeys={["client_legal_name", "short_name", "tax_id"]}
         isLoading={isLoading}
         newButtonLabel={canCreate ? t("client.newClient") : undefined}
         onNewClick={canCreate ? () => navigate("/clients/new") : undefined}

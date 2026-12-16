@@ -66,3 +66,11 @@ export function orderHomonymsBySeq<T extends { client_id: string; client_legal_n
 export function clientNameWithSeq(name: string, seq: number | null | undefined): string {
   return seq ? `${name} · #${seq}` : name;
 }
+
+const searchable = (text: string): string => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
+/** Buscador de clientes: cada palabra buscada está en alguno de los textos, sin distinguir mayúsculas ni tildes. */
+export function matchesClientSearch(texts: string[], search: string): boolean {
+  const haystack = searchable(texts.join(" "));
+  return searchable(search).split(/\s+/).every((word) => haystack.includes(word));
+}

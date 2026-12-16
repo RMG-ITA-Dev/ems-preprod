@@ -39,8 +39,8 @@ ON CONFLICT (role_key, permission_key) DO UPDATE SET scope_key = EXCLUDED.scope_
 -- cliente, pero solo Cobranzas, el Gerente de Contabilidad y admin lo activan (client.activate, que también
 -- desactiva). Sin el permiso, el alta nace inactiva (trg_clients_enforce_activation) y un cliente inactivo no
 -- admite encargos (trg_engagements_enforce_client_active). El Gerente de Contabilidad recibe además client.read
--- para encontrar en /clients los clientes que tiene que activar; como los otros dos roles contables, lo ve
--- recortado a su sociedad (my_society_client_ids, que para un cliente sin encargos usa la sociedad del creador).
+-- para encontrar en /clients los clientes que tiene que activar; desde
+-- 2026-12-16 los ve todos, como Cobranzas (my_society_client_ids); sus encargos siguen limitados a su sociedad.
 -- Revierte para accounting_manager la nota de arriba ("Contabilidad NO recibe client.read").
 INSERT INTO public.authorization_permissions (permission_key, module_key, action_key, label_key, display_order)
 VALUES ('client.activate', 'client', 'activate', 'authz.perm.client.activate', 40)

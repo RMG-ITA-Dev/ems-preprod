@@ -464,8 +464,15 @@ BEGIN
                      WHERE (e ->> 'client_id')::uuid = v_juaregui_client AND e ->> 'unique_tax_id' = '184046021') THEN
     RAISE EXCEPTION '0722-160 el RPC debía exponer solo los 2 internos canónicos con el alias unique_tax_id (devolvió %)', v_payload;
   END IF;
+  -- El duplicado entra sin sesión, como una carga ETL: desde la app lo rechaza trg_clients_unique_identity.
+  PERFORM set_config('request.jwt.claims', '', true);
   INSERT INTO public.clients (client_id, client_legal_name, tax_id)
   VALUES ('c0722160-0000-4000-8000-0000000000a2', 'Ruizmier Pelaez S.R.L.', '1006979026');
+  PERFORM set_config(
+    'request.jwt.claims',
+    json_build_object('sub', v_f1_admin::text, 'role', 'authenticated')::text,
+    true
+  );
   v_f1_msg := NULL;
   BEGIN
     PERFORM public.list_administrative_internal_clients();

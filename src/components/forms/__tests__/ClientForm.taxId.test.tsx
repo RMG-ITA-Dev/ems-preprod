@@ -1,6 +1,7 @@
 // 1028-211: ClientForm con el modelo de ETL 02.
 //
-// - NIT y razón social pueden repetirse: el formulario ya no consulta duplicados antes de guardar.
+// - NIT y razón social no se repiten: lo decide la base al guardar y el rechazo se muestra en su campo.
+// - "No tiene NIT" fija 99001 y bloquea el campo.
 // - El selector de industria ofrece solo las activas, más la que el cliente ya tiene guardada.
 // - La industria se puede quitar ("Ninguno"). En la RPC, una clave AUSENTE conserva el valor y
 //   `null` lo limpia: el alta manda siempre la clave y la edición solo si cambió.
@@ -135,7 +136,7 @@ async function openIndustryMenu(user: ReturnType<typeof userEvent.setup>) {
 
 const savedClient = () => mutateAsync.mock.calls[0][0].client as Record<string, unknown>;
 
-describe("ClientForm — NIT y razón social repetidos (1028-211)", () => {
+describe("ClientForm — guardado sin consulta previa de duplicados (1028-211)", () => {
   it("el alta con NIT 99001 se guarda sin consultar duplicados", async () => {
     const user = userEvent.setup();
     render(tree(undefined, false));
@@ -165,6 +166,55 @@ describe("ClientForm — NIT y razón social repetidos (1028-211)", () => {
     const call = mutateAsync.mock.calls[0][0];
     expect(call.isNew).toBe(false);
     expect(call.contacts.map((c: { contact_id?: string }) => c.contact_id)).toEqual(["g", "k", "k2"]);
+  });
+});
+
+describe("ClientForm — casilla No tiene NIT y duplicados", () => {
+  const noNit = () => screen.getByRole("checkbox", { name: "client.noNit" });
+
+  it("marcarla completa 99001 y bloquea el campo; el alta se guarda con 99001", async () => {
+    const user = userEvent.setup();
+    render(tree(undefined, false));
+    expect(noNit()).not.toBeChecked();
+    await user.type(input("client_legal_name"), "Embajada");
+    await user.click(noNit());
+    expect(input("tax_id")).toHaveValue("99001");
+    expect(input("tax_id")).toBeDisabled();
+    await addContact(user, "Ana", "ana@x.com");
+    await addContact(user, "Luis", "luis@x.com");
+    await user.click(submitButton(true));
+    await waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(1));
+    expect(savedClient().tax_id).toBe("99001");
+  });
+
+  it("desmarcarla vacía el campo y deja escribir un NIT, aunque empiece con 99001", async () => {
+    const user = userEvent.setup();
+    render(tree(undefined, false));
+    await user.click(noNit());
+    await user.click(noNit());
+    expect(input("tax_id")).toHaveValue("");
+    await user.type(input("tax_id"), "990012");
+    expect(input("tax_id")).toHaveValue("990012");
+  });
+
+  it("la ficha de un cliente con 99001 abre con la casilla marcada", async () => {
+    contactsState = { data: CONTACTS, isFetched: true };
+    render(tree(clientWith(IND_A), true));
+    await waitFor(() => expect(noNit()).toBeChecked());
+    expect(input("tax_id")).toBeDisabled();
+  });
+
+  it.each([
+    ["CLIENT_NIT_DUPLICATE: x", "client.nitDuplicate", "tax_id"],
+    ["CLIENT_NAME_DUPLICATE: x", "client.nameDuplicate", "client_legal_name"],
+  ])("el rechazo %s se muestra en su campo", async (message, text, field) => {
+    mutateAsync.mockRejectedValue({ message, details: "AHK BOLIVIA LTDA." });
+    const user = userEvent.setup();
+    render(tree(undefined, false));
+    await fillNewClient(user);
+    await user.click(submitButton(true));
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    expect(input(field)).toHaveAttribute("aria-invalid", "true");
   });
 });
 

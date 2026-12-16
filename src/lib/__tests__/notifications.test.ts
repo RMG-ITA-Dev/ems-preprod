@@ -4,6 +4,7 @@ import {
   PENDING_ALARMS,
   bellCount,
   buildPendingSections,
+  collectionsAlarmRoute,
   groupEventsByModule,
   normalizePayload,
   totalAggregateCount,
@@ -272,6 +273,24 @@ describe("buildPendingSections", () => {
     expect(result[0].alarms[0].route).toBe("/work-orders");
   });
 
+  it("quien entra a Cobranzas va a la pantalla ya filtrada; el gerente, a las OT", () => {
+    const cuotas = { "wo.installment.overdue": { count: 9 }, "wo.installment.due_this_week": { count: 7 } };
+    const [cobranzas] = buildPendingSections(cuotas, (p) => p === "collections.view");
+    expect(cobranzas.alarms[0].route).toBe("/collections?tab=en_mora");
+    expect(cobranzas.alarms[1].route).toMatch(/^\/collections\?tab=por_cobrar&desde=\d{4}-\d{2}-\d{2}&hasta=\d{4}-\d{2}-\d{2}$/);
+
+    const [gerente] = buildPendingSections(cuotas, (p) => p === "work_order.read");
+    expect(gerente.alarms[0].route).toBe("/work-orders");
+  });
+
+  it("por vencer esta semana: de hoy al domingo, también en cambio de mes y en domingo", () => {
+    const ruta = (hoy: string) => collectionsAlarmRoute("wo.installment.due_this_week", hoy);
+    expect(ruta("2026-12-14")).toBe("/collections?tab=por_cobrar&desde=2026-12-14&hasta=2026-12-20"); // lunes
+    expect(ruta("2026-12-16")).toBe("/collections?tab=por_cobrar&desde=2026-12-16&hasta=2026-12-20"); // miércoles
+    expect(ruta("2026-12-20")).toBe("/collections?tab=por_cobrar&desde=2026-12-20&hasta=2026-12-20"); // domingo
+    expect(ruta("2026-12-31")).toBe("/collections?tab=por_cobrar&desde=2026-12-31&hasta=2027-01-03");
+  });
+
   it("los items de una cuota vencida llegan al panel para pintarse como chips", () => {
     // El backend solo los manda en el alcance `assigned` (los encargos del gerente).
     const result = buildPendingSections({
@@ -456,10 +475,10 @@ describe("buildPendingSections", () => {
   });
 
   it("sin el permiso de la ruta, la alarma se muestra pero no navega", () => {
-    // Caso real: Contabilidad recibe wo.installment.overdue pero NO tiene work_order.read.
+    // Quien no entra ni a las OT ni a Cobranzas ve el contador, sin enlace.
     const result = buildPendingSections(
       { "wo.installment.overdue": { count: 3 } },
-      (p) => p !== "work_order.read",
+      (p) => p !== "work_order.read" && p !== "collections.view",
     );
     expect(result[0].alarms[0].count).toBe(3);
     expect(result[0].alarms[0].route).toBeNull();
@@ -468,7 +487,7 @@ describe("buildPendingSections", () => {
   it("con el permiso, la alarma conserva su ruta", () => {
     const result = buildPendingSections(
       { "wo.installment.overdue": { count: 3 } },
-      () => true,
+      (p) => p !== "collections.view",
     );
     expect(result[0].alarms[0].route).toBe("/work-orders");
   });
