@@ -29,6 +29,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { useAuthorization } from "@/hooks/useAuthorization";
+import { canDoCollections } from "@/lib/collectionsAccess";
 import { showsClientEngagementsMenu } from "@/lib/engagementRoleAccess";
 import { isSchedulerEnabled } from "@/lib/schedulerFeature";
 import { useNotificationLinkClick } from "@/hooks/useNotificationLinkClick";
@@ -41,6 +42,7 @@ import {
   useDismissAllNotifications,
 } from "@/hooks/useNotifications";
 import {
+  COLLECTIONS_VIEW,
   EMPTY_PAYLOAD,
   alarmEngagementChips,
   alarmEngagements,
@@ -582,11 +584,12 @@ export function NotificationsPanel() {
   // de permisos son independientes y hoy se contradicen en varios pares rol/pantalla.
   const { can, scope, roleKey } = useAuthorization();
 
-  // Dos pseudo-permisos que no existen en el catalogo RBAC, cada uno con su predicado:
+  // Tres pseudo-permisos que no existen en el catalogo RBAC, cada uno con su predicado:
   //   - `scheduler.view`: ademas del permiso exige que el modulo este encendido. Con el flag
   //     apagado la ruta /scheduler no esta montada en App.tsx y el enlace llevaria a un 404.
   //   - `timesheet_approval.firm_read`: exige el permiso CON alcance firm, porque el contador
   //     de capacitacion cuenta toda la firma y la pantalla muestra lo que el usuario aprueba.
+  //   - `collections.view`: la pantalla de Cobranzas se abre por rol, con el mismo predicado que el menu.
   const canOpenRoute = useMemo(
     () => (permission: string) => {
       if (permission === "scheduler.view") {
@@ -597,6 +600,9 @@ export function NotificationsPanel() {
       }
       if (permission === "timesheet_approval.firm_read") {
         return canOpenTrainingApprovals(scope);
+      }
+      if (permission === COLLECTIONS_VIEW) {
+        return canDoCollections(roleKey);
       }
       return can(permission);
     },

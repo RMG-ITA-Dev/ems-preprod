@@ -3147,7 +3147,9 @@ BEGIN
              'currency',           k.currency,
              'invoice_date',       k.invoice_date,
              'confirmed',          k.confirmed,
-             'days_late',          CASE WHEN k.bucket = 'overdue' THEN GREATEST(v_today - k.due_ref, 0) END)
+             'days_late',          CASE WHEN k.bucket = 'overdue' THEN GREATEST(v_today - k.due_ref, 0) END,
+             -- Qué venció: la facturación (pestaña "Por facturar" de Cobranzas) o el pago ("En mora").
+             'late',               CASE k.st WHEN 'billing_late' THEN 'billing' WHEN 'overdue' THEN 'payment' END)
              ORDER BY CASE k.bucket WHEN 'overdue' THEN 1 WHEN 'upcoming' THEN 2 ELSE 3 END,
                       k.code, k.installment_number), '[]'::jsonb)
       INTO v_items
@@ -3191,7 +3193,11 @@ BEGIN
        );
     IF jsonb_array_length(v_items) > 0 THEN
       v_u := EXISTS (SELECT 1 FROM jsonb_array_elements(v_items) i WHERE i->>'bucket' = 'overdue');
-      v_blocks := v_blocks || jsonb_build_object('installments', jsonb_build_object('urgent', v_u, 'items', v_items));
+      -- `screen`: Contabilidad y Cobranzas (mismos roles que is_collections_role()) van a la pantalla de Cobranzas; el
+      -- gerente, a sus órdenes de trabajo.
+      v_blocks := v_blocks || jsonb_build_object('installments', jsonb_build_object('urgent', v_u, 'items', v_items)
+                    || CASE WHEN v_r.role_key IN ('accounting_manager', 'collections_analyst')
+                            THEN jsonb_build_object('screen', 'collections') ELSE '{}'::jsonb END);
       v_urgent := v_urgent OR v_u;
     END IF;
 
@@ -3313,7 +3319,9 @@ BEGIN
                   ELSE x.b END), '{}'::jsonb)
       INTO v_blocks
       FROM (SELECT e.key AS k, e.value AS b,
-                   public.notif_digest_block_permission(e.key, e.value->'items') AS perm
+                   -- La pantalla de Cobranzas se abre por rol y no por permiso: quien recibe `screen` ya entra.
+                   CASE WHEN e.value->>'screen' = 'collections' THEN NULL
+                        ELSE public.notif_digest_block_permission(e.key, e.value->'items') END AS perm
               FROM jsonb_each(v_blocks) e) x;
 
     staff_id  := v_r.sid;

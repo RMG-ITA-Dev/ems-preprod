@@ -120,8 +120,8 @@ export type SeccionCuerpo = {
   titulo: string;
   urgente?: boolean;
   items: ItemSeccion[];
-  /** Enlace a la pantalla de la sección. */
-  enlace?: { texto: string; url: string };
+  /** Enlaces a las pantallas de la sección. */
+  enlaces?: { texto: string; url: string }[];
 };
 
 /**
@@ -188,7 +188,7 @@ function seccionTexto(seccion: SeccionCuerpo): string[] {
       `- ${item.texto}${item.urgente ? " (URGENTE)" : ""}`,
       ...(item.detalle ?? []).map((d) => `    - ${d}`),
     ]),
-    ...(seccion.enlace ? [`  ${seccion.enlace.texto}: ${seccion.enlace.url}`] : []),
+    ...(seccion.enlaces ?? []).map((e) => `  ${e.texto}: ${e.url}`),
   ];
 }
 
@@ -207,11 +207,14 @@ function seccionHtml(seccion: SeccionCuerpo): string {
       return `<li style="margin:0 0 6px;">${escaparHtml(item.texto)}${etiquetaUrgente(item.urgente === true)}${detalle}</li>`;
     })
     .join("\n          ");
-  const enlace = seccion.enlace
-    ? `<p style="margin:0 0 20px;font-size:13px;"><a href="${escaparHtml(seccion.enlace.url)}" style="color:${COLORES.texto};">${escaparHtml(seccion.enlace.texto)}</a></p>`
+  const enlaces = seccion.enlaces ?? [];
+  const enlace = enlaces.length > 0
+    ? `<p style="margin:0 0 20px;font-size:13px;">${enlaces
+        .map((e) => `<a href="${escaparHtml(e.url)}" style="color:${COLORES.texto};">${escaparHtml(e.texto)}</a>`)
+        .join("<br>")}</p>`
     : "";
   return `<h3 style="margin:0 0 8px;font-size:16px;color:${COLORES.texto};">${escaparHtml(seccion.titulo)}${etiquetaUrgente(seccion.urgente === true)}</h3>
-      <ul style="margin:0 0 ${seccion.enlace ? "8" : "20"}px;padding-left:20px;font-size:15px;line-height:1.5;color:${COLORES.texto};">
+      <ul style="margin:0 0 ${enlaces.length > 0 ? "8" : "20"}px;padding-left:20px;font-size:15px;line-height:1.5;color:${COLORES.texto};">
           ${items}
       </ul>
       ${enlace}`;

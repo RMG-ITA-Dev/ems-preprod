@@ -26,7 +26,7 @@ import {
   type SeccionCuerpo,
 } from "./layout.ts";
 import { fechaDdMmAaaa, montoConMoneda } from "./formato.ts";
-import { rutaDeBloqueResumen, urlAbsoluta } from "./rutas.ts";
+import { rutaDeBloqueResumen, rutasDeCobranzas, urlAbsoluta } from "./rutas.ts";
 
 export type DatosResumen = {
   payload?: Record<string, unknown> | null;
@@ -75,6 +75,8 @@ const TEXTO_ENLACE: Record<string, string> = {
   "/fund-requests/disbursements?tab=ready_to_settle": "Ir a liquidaciones",
   "/fund-requests/disbursements?tab=in_settlement": "Ir a cierres de solicitudes",
   "/work-orders": "Ir a órdenes de trabajo",
+  "/collections?tab=en_mora": "Ir a cuotas en mora",
+  "/collections?tab=por_facturar": "Ir a cuotas por facturar",
   "/engagements": "Ir a encargos",
 };
 
@@ -617,7 +619,7 @@ const BLOQUES: Record<string, { titulo: string; items: (bloque: Obj, hoy: string
   approved_wo: { titulo: "Órdenes de trabajo aprobadas", items: seccionOtAprobadas },
 };
 
-/** Las dos secciones de cuotas salen del MISMO bloque del payload (`installments`) y comparten pantalla y enlace. */
+/** Las dos secciones de cuotas salen del MISMO bloque del payload (`installments`) ; para el gerente comparten pantalla y enlace. */
 const BLOQUE_DEL_PAYLOAD: Record<string, string> = { installments_overdue: "installments", installments_upcoming: "installments" };
 
 /**
@@ -638,6 +640,15 @@ function separarCuotas(bloques: Obj): Obj {
   return salida;
 }
 
+/** Las pantallas de una sección. Vacío si el rol no puede abrir la suya (`sin_ruta`) o el bloque no tiene. */
+function rutasDeSeccion(clave: string, bloque: Obj): string[] {
+  if (bloque.sin_ruta === true) return [];
+  const items = lista(bloque.items);
+  if (bloque.screen === "collections") return rutasDeCobranzas(items);
+  const ruta = rutaDeBloqueResumen(BLOQUE_DEL_PAYLOAD[clave] ?? clave, items);
+  return ruta ? [ruta] : [];
+}
+
 /** El orden en que salen los bloques presentes: primero los urgentes, luego el resto. */
 function ordenDeBloques(bloques: Obj): string[] {
   const urgentes = ORDEN_URGENTES.filter((k) => k in bloques && obj(bloques[k]).urgent === true);
@@ -655,7 +666,7 @@ export function renderizarResumenDiario(datos: DatosResumen): CorreoRenderizado 
   // del tipo (timesheet.read), que no representa a un correo con pantallas distintas.
   const hoy = typeof payload.date === "string" ? payload.date : "";
 
-  const secciones: (SeccionCuerpo & { ruta: string | null })[] = [];
+  const secciones: (SeccionCuerpo & { rutas: string[] })[] = [];
   for (const clave of ordenDeBloques(bloques)) {
     const definicion = BLOQUES[clave];
     if (!definicion) continue;
@@ -668,12 +679,10 @@ export function renderizarResumenDiario(datos: DatosResumen): CorreoRenderizado 
         titulo: definicion.titulo,
         urgente: bloque.urgent === true,
         items,
-        enlace: undefined,
-        // "Cuotas por facturar" comparte pantalla con "Cuotas vencidas": si esa sección está, el enlace va una sola vez (en ella o en el botón).
-        ruta:
-          bloque.sin_ruta === true || (clave === "installments_upcoming" && "installments_overdue" in bloques)
-            ? null
-            : rutaDeBloqueResumen(BLOQUE_DEL_PAYLOAD[clave] ?? clave, lista(bloque.items)),
+        rutas: rutasDeSeccion(clave, bloque).filter(
+          // Las dos secciones de cuotas pueden compartir pantalla: cada enlace va una sola vez (en la primera o en el botón).
+          (ruta) => clave !== "installments_upcoming" || !secciones.some((s) => s.rutas.includes(ruta)),
+        ),
       });
     } catch {
       // Un bloque con forma inesperada se omite: el resto del resumen sale igual.
@@ -702,16 +711,17 @@ export function renderizarResumenDiario(datos: DatosResumen): CorreoRenderizado 
   }
 
   // El botón lleva a la pantalla del primer bloque que el destinatario puede abrir; los demás traen su propio enlace.
-  const indiceBoton = secciones.findIndex((s) => s.ruta !== null);
-  const primero = indiceBoton >= 0 ? secciones[indiceBoton] : null;
-  const enlaceBoton = primero?.ruta ? urlAbsoluta(datos.urlApp, primero.ruta) : null;
-  const boton = primero?.ruta ? TEXTO_ENLACE[primero.ruta] ?? "Abrir EMS" : undefined;
+  const indiceBoton = secciones.findIndex((s) => s.rutas.length > 0);
+  const rutaBoton = indiceBoton >= 0 ? secciones[indiceBoton].rutas[0] : null;
+  const enlaceBoton = rutaBoton ? urlAbsoluta(datos.urlApp, rutaBoton) : null;
+  const boton = rutaBoton ? TEXTO_ENLACE[rutaBoton] ?? "Abrir EMS" : undefined;
 
-  const seccionesFinales: SeccionCuerpo[] = secciones.map(({ ruta, ...seccion }, indice) => ({
+  const seccionesFinales: SeccionCuerpo[] = secciones.map(({ rutas, ...seccion }, indice) => ({
     ...seccion,
-    enlace: ruta && indice !== indiceBoton
-      ? { texto: TEXTO_ENLACE[ruta] ?? "Abrir EMS", url: urlAbsoluta(datos.urlApp, ruta) }
-      : undefined,
+    enlaces: (indice === indiceBoton ? rutas.slice(1) : rutas).map((ruta) => ({
+      texto: TEXTO_ENLACE[ruta] ?? "Abrir EMS",
+      url: urlAbsoluta(datos.urlApp, ruta),
+    })),
   }));
 
   const copia: Copia = {

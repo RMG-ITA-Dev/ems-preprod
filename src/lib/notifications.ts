@@ -17,6 +17,7 @@
  */
 
 import { canSeePlanning } from "@/lib/schedulerAccess";
+import { computePaymentDate, todayInLaPaz } from "@/lib/workOrderPaymentPlan";
 
 /** Módulos del catálogo. Espejo de `notification_types.module_key`. */
 export type NotificationModule =
@@ -210,9 +211,8 @@ export const PENDING_ALARMS: readonly AlarmSpec[] = [
   // FASE 3.b — cuotas del plan de pagos. No se solapan: "por vencer" cuenta de hoy al
   // domingo, "vencida" cuenta lo anterior a hoy. La vencida va primero por criticidad.
   //
-  // Las dos llevan al listado de OT y no a una OT concreta porque el contador agrega varias,
-  // y el listado no acepta filtro por URL: mandar a /work-orders/<algo> seria inventar un
-  // destino. Si algun dia el listado toma query params, aca se afina.
+  // Este destino es el de los gerentes (solo reciben la vencida, con chips de sus OT). Gerente de
+  // Contabilidad y Cobranzas van a la pantalla de Cobranzas ya filtrada: ver collectionsAlarmRoute().
   { typeKey: "wo.installment.overdue", section: "payment_plan", route: "/work-orders", permission: "work_order.read" },
   { typeKey: "wo.installment.due_this_week", section: "payment_plan", route: "/work-orders", permission: "work_order.read" },
   // FASE 3.d — capacitacion. Va ultimo: es la cola de UN area (ADM y Talento Humano), no
@@ -292,6 +292,21 @@ export function canOpenTrainingApprovals(
   return scope("timesheet_approval.read") === "firm";
 }
 
+/** Permiso sintetico de la pantalla de Cobranzas: la puerta es por rol (`canDoCollections`), no por la matriz. */
+export const COLLECTIONS_VIEW = "collections.view";
+
+/**
+ * A donde va un contador de cuotas para quien entra a Cobranzas: las mismas filas que el contador sumo.
+ *   - vencidas: la pestaña "En mora" usa la misma regla (wo_installment_calendar_state = 'overdue').
+ *   - por vencer: "Por cobrar" (facturadas sin mora) de hoy al domingo, en fecha de La Paz como fund_today().
+ */
+export function collectionsAlarmRoute(typeKey: string, today: string = todayInLaPaz()): string | null {
+  if (typeKey === "wo.installment.overdue") return "/collections?tab=en_mora";
+  if (typeKey !== "wo.installment.due_this_week") return null;
+  const daysToSunday = (7 - new Date(`${today}T00:00:00Z`).getUTCDay()) % 7;
+  return `/collections?tab=por_cobrar&desde=${today}&hasta=${computePaymentDate(today, daysToSunday)}`;
+}
+
 export interface PendingAlarm extends Omit<AlarmSpec, "route"> {
   count: number;
   /** `null` cuando el usuario no tiene el permiso de la ruta: la fila se pinta sin enlace. */
@@ -346,11 +361,18 @@ export function buildPendingSections(
       const hash = spec.section === "coverage" ? COVERAGE_ASSIGNMENTS_HASH : "";
       route = typeof single === "string" && single ? `/engagements/${single}${hash}` : engagementListRoute;
     }
+    let permission = spec.permission;
+    const collectionsRoute = can?.(COLLECTIONS_VIEW) ? collectionsAlarmRoute(spec.typeKey) : null;
+    if (collectionsRoute) {
+      route = collectionsRoute;
+      permission = COLLECTIONS_VIEW;
+    }
     const alarm: PendingAlarm = {
       ...spec,
+      permission,
       // El contador se muestra igual —el backlog existe y es suyo—, pero sin enlace si la
       // pantalla destino le está vedada. Sin `can` (tests, render sin sesión) se linkea todo.
-      route: !can || can(spec.permission) ? route : null,
+      route: !can || can(permission) ? route : null,
       count,
       items,
     };
