@@ -871,7 +871,7 @@
     "unavailable": "Este cliente no está disponible para usted. Puede haber sido dado de baja, o quizás no tiene acceso a él.",
     "createClient": "Crear Cliente",
     "deleteClient": "Eliminar Cliente",
-    "searchPlaceholder": "Buscar por nombre, NIT, o contacto...",
+    "searchPlaceholder": "Buscar por razón social, nombre corto o NIT...",
     "activeDescription": "Los clientes activos pueden tener encargos",
     "selectIndustry": "Seleccionar una industria",
     "clientEngagements": "Encargos del Cliente",

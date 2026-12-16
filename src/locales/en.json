@@ -871,7 +871,7 @@
     "unavailable": "This client is not available to you. It may have been deactivated, or you may not have access to it.",
     "createClient": "Create Client",
     "deleteClient": "Delete Client",
-    "searchPlaceholder": "Search by client name, NIT, or contact...",
+    "searchPlaceholder": "Search by legal name, short name or NIT...",
     "activeDescription": "Active clients can have engagements",
     "selectIndustry": "Select an industry",
     "clientEngagements": "Client Engagements",
