@@ -1,5 +1,6 @@
 import { getWeekDisplayInfo } from "@/lib/timesheetWeekDisplay";
 import { sumHours } from "@/lib/formatHours";
+import { safeNumber } from "@/lib/queryHelpers";
 import type { HoursDetailRow } from "@/components/dashboard/tabs/encargoOverviewTypes";
 
 // 261215-horas_usadas (plan_v2 §5, §7.3, §8; D10, D11, D17): el detalle de horas y su Excel parten
@@ -56,8 +57,8 @@ export function toReportRows(rows: HoursDetailRow[], unclassifiedLabel = "—"):
   return rows
     .map((r): StaffHoursReportRow => {
       const info = getWeekDisplayInfo(r.week_start);
-      const approved = Number(r.approved) || 0;
-      const pending = Number(r.pending) || 0;
+      const approved = safeNumber(r.approved);
+      const pending = safeNumber(r.pending);
       return {
         staffId: r.staff_id,
         staffName: r.staff_name ?? "",
@@ -73,7 +74,7 @@ export function toReportRows(rows: HoursDetailRow[], unclassifiedLabel = "—"):
         weekNumber: info.isValid ? info.weekNumber : null,
         approvedHours: approved,
         pendingHours: pending,
-        rejectedHours: Number(r.rejected) || 0,
+        rejectedHours: safeNumber(r.rejected),
         executedHours: sumHours([approved, pending]),
       };
     })

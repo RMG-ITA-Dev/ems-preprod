@@ -329,6 +329,25 @@ describe("buildHoursReportModel — revisión 1 (MF-01, MF-03, MF-04, MF-05, SF-
     expect(m.categories[0]).toMatchObject({ executed: 0, cumulative: 12, balance: -12 });
   });
 
+  it("R2-01: las horas sin clasificar (category_name null) caen en UNA sola fila con su acumulado, sin contarse dos veces", () => {
+    const m = buildHoursReportModel(
+      {
+        ...PAYLOAD,
+        categories: [
+          { category_id: null, category_name: null as unknown as string, display_order: null, budget_hours: 0, cumulative_hours: 20 },
+        ],
+        entries: [
+          entry({ time_id: "u1", staff_name: "Ana Soto", category_name: null, category_display_order: null, own_category_name: null, hours: 5 }),
+        ],
+      },
+      t,
+      "es",
+    );
+    expect(m.categories.map((c) => c.name)).toEqual(["—"]);
+    expect(m.categories[0]).toMatchObject({ executed: 5, cumulative: 20, balance: -20 });
+    expect(m.categoryTotals).toMatchObject({ executed: 5, cumulative: 20 });
+  });
+
   it("SF-04: solo las fechas ESTRICTAMENTE posteriores al día de generación se avisan como anticipadas", () => {
     const m = buildHoursReportModel(
       {

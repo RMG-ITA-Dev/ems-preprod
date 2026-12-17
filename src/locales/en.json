@@ -1823,7 +1823,7 @@
           "stateApproved": "Approved",
           "statePending": "Pending",
           "stateRejected": "Rejected",
-          "noteDefinitions": "Executed = Approved + Pending (submitted for approval). Balance = Budget − Executed. Rejected hours are shown separately and neither add up nor consume budget; if they are corrected and resubmitted, they count again.",
+          "noteDefinitions": "Executed = Approved + Pending (submitted for approval) in the exported range. Balance and Consumption are calculated against the engagement's cumulative Executed hours up to {{date}} (last column), not only against the exported hours. Rejected hours are shown separately and neither add up nor consume budget; if they are corrected and resubmitted, they count again.",
           "noteSaved": "Hours saved but not submitted are not included. The category is the one the person has today in EMS.",
           "noteMovedPartner": "In “Hours by category”, the hours of {{person}} ({{own}}) are counted under {{target}} because they are the engagement partner. In the other tables they appear under their own category, {{own}}.",
           "noteMovedSqr": "In “Hours by category”, the hours of {{person}} ({{own}}) are counted under {{target}} because they are the engagement SQR. In the other tables they appear under their own category, {{own}}.",

@@ -37,6 +37,13 @@ describe("toReportRows", () => {
     expect(r).toMatchObject({ approvedHours: 8, pendingHours: 2.25, rejectedHours: 3, executedHours: 10.25 });
   });
 
+  it("(R2-03) las cantidades no finitas o inválidas cuentan como 0 (safeNumber)", () => {
+    const [r] = toReportRows([
+      row({ staff_id: "s1", approved: Infinity as unknown as number, pending: "x" as unknown as number, rejected: null as unknown as number }),
+    ]);
+    expect(r).toMatchObject({ approvedHours: 0, pendingHours: 0, rejectedHours: 0, executedHours: 0 });
+  });
+
   it("semana y FY salen de la numeración fiscal (07/12/2026 = semana 11, FY 2027), no de la ISO", () => {
     const [r] = toReportRows([row({ staff_id: "s1", week_start: "2026-12-07" })]);
     expect(r.weekNumber).toBe(11);

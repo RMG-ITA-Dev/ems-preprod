@@ -1,6 +1,7 @@
 import type { Worksheet, CellValue } from "exceljs";
 import { sumHours } from "@/lib/formatHours";
 import { fiscalWeekParts } from "@/lib/fiscalWeekLabel";
+import { safeNumber } from "@/lib/queryHelpers";
 
 // Reporte Excel del «Detalle de Horas por Personal» (una hoja, como el reporte de referencia
 // bugs/consultas/horas_grupo_ganadero/generar_reporte.mjs). Dos capas:
@@ -358,7 +359,7 @@ export function buildHoursReportModel(payload: HoursExportPayload, t: ReportT, l
       activity: e.activity_description ?? e.activity_code ?? NO_VALUE,
       state: e.state,
       stateLabel: stateLabel[e.state],
-      hours: Number(e.hours) || 0,
+      hours: safeNumber(e.hours),
       reviewedBy: e.reviewed_by_name,
       reviewedAt: e.reviewed_at,
     }));
@@ -432,12 +433,15 @@ export function buildHoursReportModel(payload: HoursExportPayload, t: ReportT, l
     }));
 
   // Tabla por categoría (de ejecución): con presupuesto > 0 o con horas.
+  // review.md it.2 R2-01: las horas sin categoría de ejecución llegan con category_name = null; se
+  // rotulan «—» (como las personas) para que presupuesto, acumulado y horas caigan en UNA sola fila.
   const budgetByName = new Map<string, number>();
   const cumulativeByName = new Map<string, number>();
   for (const c of payload.categories) {
-    budgetByName.set(c.category_name, sumHours([budgetByName.get(c.category_name) ?? 0, c.budget_hours]));
+    const key = c.category_name ?? NO_VALUE;
+    budgetByName.set(key, sumHours([budgetByName.get(key) ?? 0, c.budget_hours]));
     if (c.cumulative_hours != null) {
-      cumulativeByName.set(c.category_name, sumHours([cumulativeByName.get(c.category_name) ?? 0, c.cumulative_hours]));
+      cumulativeByName.set(key, sumHours([cumulativeByName.get(key) ?? 0, c.cumulative_hours]));
     }
   }
   const names = new Set<string>();

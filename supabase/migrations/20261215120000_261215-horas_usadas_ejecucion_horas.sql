@@ -1101,7 +1101,9 @@ BEGIN
   v_inicio := COALESCE(v_eng_start, v_first_exec, (now() AT TIME ZONE 'America/La_Paz')::date);
   v_corte := CASE WHEN COALESCE(v_override, 0) = 7 THEN COALESCE(v_eng_end, v_week_fin)
                   ELSE LEAST(v_week_fin, COALESCE(v_eng_end, v_week_fin)) END;
-  v_corte := GREATEST(v_inicio, v_corte);
+  -- Sin GREATEST(inicio, corte): igual que engagement_overview, un encargo que empieza después de
+  -- este domingo tiene acumulado vacío (BETWEEN inicio AND corte no devuelve filas); sus horas
+  -- futuras no consumen presupuesto (review.md it.2 R2-02).
 
   v_result := (
   WITH

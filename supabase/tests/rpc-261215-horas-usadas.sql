@@ -393,6 +393,12 @@ SELECT pg_temp.bl(44, 4, 6);
 SELECT pg_temp.eng(45, 2, p_sqr => 101);
 SELECT pg_temp.bl(45, 4, 9);
 
+-- S23h (eng 46, review.md it.2 R2-02): el encargo empieza la semana PRÓXIMA y ya tiene 7 h aprobadas el
+-- día de inicio. Después del corte (este domingo) no consumen presupuesto: ni en Encargo ni en el Excel.
+SELECT pg_temp.eng(46, 1, p_start => pg_temp.week(1));
+SELECT pg_temp.bl(46, 3, 50);
+SELECT pg_temp.hrs(4601, 5, 46, 1, pg_temp.week(1) + 0, 7, 'approved');
+
 -- S9 (eng 16): finalizado hace meses, cuatro semanas antiguas; sin OT (work_order_required=false).
 SELECT pg_temp.eng(16, 1, p_override => 7, p_wo => false, p_start => pg_temp.week(-12), p_end => pg_temp.week(-8) + 6);
 SELECT pg_temp.hrs(901, 5, 16, 1, pg_temp.week(-12) + 1, 10, 'approved');
@@ -1320,6 +1326,22 @@ BEGIN
                       AND (c->>'budget_hours')::numeric = 0,
                       'S23g sin presupuesto vigente: budget_status none, presupuesto 0, acumulado 10: ' || COALESCE(c::text, 'NULL'));
   RAISE NOTICE 'OK S23g: engagement_hours_export trae el acumulado [inicio, corte] por categoría y el corte, independiente del rango exportado';
+END $$;
+
+-- ── S23h (R2-02): el acumulado del Excel usa el MISMO corte que engagement_overview ─────────────
+DO $$
+DECLARE x jsonb; v jsonb; c jsonb;
+BEGIN
+  x := pg_temp.exp(46, pg_temp.week(0), pg_temp.week(2) + 6);
+  v := pg_temp.ov(46, NULL, NULL);
+  SELECT i INTO c FROM jsonb_array_elements(x->'categories') i WHERE i->>'category_name' = 'Asistente';
+  PERFORM pg_temp.chk(pg_temp.expsum(x, 'approved') = 7
+                      AND (c->>'budget_hours')::numeric = 50
+                      AND (c->>'cumulative_hours')::numeric = 0
+                      AND (v->'detail'->'budget'->>'cumulative_hours')::numeric = 0
+                      AND (x->'meta'->>'cumulative_through')::date = (v->'meta'->>'cumulative_through')::date,
+                      'S23h: 7 h exportadas pero acumulado 0 y el mismo corte que Encargo: ' || (x->'meta')::text || ' ' || COALESCE(c::text, 'NULL'));
+  RAISE NOTICE 'OK S23h: un encargo que empieza en el futuro no consume presupuesto en el Excel, igual que en Encargo';
 END $$;
 
 -- ── S24 (MF-07, DH-03): tarifa de SQR con la línea en 0 h -> catálogo ──────────────────────────
