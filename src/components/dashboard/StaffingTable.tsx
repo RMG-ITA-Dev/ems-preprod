@@ -1,18 +1,35 @@
+import { Suspense, lazy } from "react";
 import { useTranslation } from "react-i18next";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatHours } from "@/lib/formatHours";
+import { useIsMobile } from "@/hooks/useMobile";
+import { StaffingRowSubtitle } from "@/components/dashboard/StaffingRowSubtitle";
 import type { StaffingView } from "@/components/dashboard/tabs/encargoOverviewAggregation";
+
+// Vista móvil (< md): tarjetas por persona (AGENTS.md; review.md it.4 R4-01), cargada bajo demanda
+// para que el chunk de la pestaña no cargue con ella en escritorio.
+const StaffingCards = lazy(() => import("@/components/dashboard/StaffingCards"));
 
 // 261215-horas_usadas (plan_v2 §5, §8; D26, D32): tabla de Staffing compartida por la tarjeta de
 // Encargo y el diálogo de semanas. Cinco columnas -- Nombre, Presup. ref., Aprobadas,
 // Pendientes, Ejecutadas --, dos filas de pie solo de presupuesto (colaboradores sin carga en la
 // vista y presupuesto sin distribuir) y TOTAL. El presupuesto referencial va con menos énfasis
-// (text-muted-foreground, CA-57) y NO genera alerta individual (D27).
+// (text-muted-foreground, CA-57) y NO genera alerta individual (D27). Por debajo de `md` (768 px)
+// se muestran tarjetas con los mismos números (StaffingCards).
 
 export function StaffingTable({ view }: { view: StaffingView }) {
   const { t, i18n } = useTranslation();
   const fmt = (n: number) => formatHours(n, i18n.language);
+  const isMobile = useIsMobile();
   const hasFooter = view.outOfPeriodBudget > 0 || view.undistributedBudget > 0;
+
+  if (isMobile) {
+    return (
+      <Suspense fallback={null}>
+        <StaffingCards view={view} />
+      </Suspense>
+    );
+  }
 
   return (
     <Table>
@@ -35,32 +52,20 @@ export function StaffingTable({ view }: { view: StaffingView }) {
             </TableCell>
           </TableRow>
         ) : (
-          view.rows.map((row) => {
-            const showPartnerHint =
-              row.is_partner_exec && !!row.own_category_name && row.own_category_name !== row.category_name;
-            return (
-              <TableRow key={row.staff_id} className="text-sm">
-                <TableCell className="py-2">
-                  <div>{row.display_name}</div>
-                  <div className="text-xs text-muted-foreground">
-                    {row.category_name ?? t("dashboard.encargo.unclassified")}
-                    {showPartnerHint && (
-                      <>
-                        {" · "}
-                        {t("dashboard.encargo.partnerCategoryHint", { category: row.own_category_name })}
-                      </>
-                    )}
-                    {!row.has_assignment && <> · {t("dashboard.encargo.unassigned")}</>}
-                    {!row.has_budget && <> · {t("dashboard.encargo.noBudget")}</>}
-                  </div>
-                </TableCell>
-                <TableCell className="py-2 text-right font-mono text-muted-foreground">{fmt(row.reference_hours)}</TableCell>
-                <TableCell className="py-2 text-right font-mono">{fmt(row.approved)}</TableCell>
-                <TableCell className="py-2 text-right font-mono">{fmt(row.pending)}</TableCell>
-                <TableCell className="py-2 text-right font-mono font-semibold">{fmt(row.executed)}</TableCell>
-              </TableRow>
-            );
-          })
+          view.rows.map((row) => (
+            <TableRow key={row.staff_id} className="text-sm">
+              <TableCell className="py-2">
+                <div>{row.display_name}</div>
+                <div className="text-xs text-muted-foreground">
+                  <StaffingRowSubtitle row={row} />
+                </div>
+              </TableCell>
+              <TableCell className="py-2 text-right font-mono text-muted-foreground">{fmt(row.reference_hours)}</TableCell>
+              <TableCell className="py-2 text-right font-mono">{fmt(row.approved)}</TableCell>
+              <TableCell className="py-2 text-right font-mono">{fmt(row.pending)}</TableCell>
+              <TableCell className="py-2 text-right font-mono font-semibold">{fmt(row.executed)}</TableCell>
+            </TableRow>
+          ))
         )}
         {view.outOfPeriodBudget > 0 && (
           <TableRow className="text-sm text-muted-foreground">
