@@ -85,7 +85,8 @@ export interface MovedPerson {
   name: string;
   own: string;
   target: string;
-  role: "partner" | "sqr";
+  /** partner/sqr = asignación real en el encargo; remap = solo equivalencia de categoría entre prácticas. */
+  role: "partner" | "sqr" | "remap";
   /** Horas que no son rechazadas. */
   hours: number;
 }
@@ -222,6 +223,13 @@ const FALLBACK_ORDER = [
 ];
 
 const NO_VALUE = "—";
+
+/** Claves de traducción de la observación (fila de la categoría) y de la nota según el motivo del traslado. */
+const MOVED_KEYS: Record<MovedPerson["role"], { observation: string; note: string }> = {
+  partner: { observation: "observationPartner", note: "noteMovedPartner" },
+  sqr: { observation: "observationSqr", note: "noteMovedSqr" },
+  remap: { observation: "observationRemap", note: "noteMovedRemap" },
+};
 
 function dmy(date: string | null | undefined): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(date ?? "");
@@ -428,7 +436,9 @@ export function buildHoursReportModel(payload: HoursExportPayload, t: ReportT, l
       name: agg.name,
       own: agg.own,
       target: agg.exec,
-      role: agg.role ?? "partner",
+      // review.md it.3 R3-01: sin indicador de socio ni de SQR, la diferencia es solo la equivalencia de
+      // categoría con la práctica del encargo (v_exec_category_map); nunca se rotula «socio».
+      role: agg.role ?? "remap",
       hours: sumHours(agg.entries.filter((e) => e.state !== "rejected").map((e) => e.hours)),
     }));
 
@@ -462,7 +472,7 @@ export function buildHoursReportModel(payload: HoursExportPayload, t: ReportT, l
     const note = movedHere.length
       ? movedHere
           .map((m) =>
-            t(m.role === "sqr" ? "observationSqr" : "observationPartner", {
+            t(MOVED_KEYS[m.role].observation, {
               hours: String(m.hours).replace(".", lang.startsWith("es") ? "," : "."),
               person: m.name,
               own: m.own,
@@ -506,7 +516,7 @@ export function buildHoursReportModel(payload: HoursExportPayload, t: ReportT, l
   const notes: string[] = [t("noteDefinitions", { date: dmy(meta.cumulative_through) }), t("noteSaved")];
   for (const m of moved) {
     notes.push(
-      t(m.role === "sqr" ? "noteMovedSqr" : "noteMovedPartner", { person: m.name, own: m.own, target: m.target }),
+      t(MOVED_KEYS[m.role].note, { person: m.name, own: m.own, target: m.target }),
     );
   }
   if (!hasBudget) {

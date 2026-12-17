@@ -1831,6 +1831,8 @@
           "noteNoApprovedBudget": "The work order has no approved current budget: budget, balance and consumption are not calculated. Hours are still shown.",
           "noteFuture": "Includes {{hours}} hours dated after the day this report was generated: {{dates}} ({{people}}).",
           "observationPartner": "Includes {{hours}} h of {{person}}, who is {{own}}, as the engagement partner.",
+          "noteMovedRemap": "In “Hours by category”, the hours of {{person}} ({{own}}) are counted under {{target}}, the equivalent category in the engagement's practice. In the other tables they appear under their own category, {{own}}.",
+          "observationRemap": "Includes {{hours}} h of {{person}}, who is {{own}}, through the category equivalence with the engagement's practice.",
           "observationSqr": "Includes {{hours}} h of {{person}}, who is {{own}}, as the engagement SQR."
         }
       },

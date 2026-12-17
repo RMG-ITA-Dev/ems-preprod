@@ -348,6 +348,23 @@ describe("buildHoursReportModel — revisión 1 (MF-01, MF-03, MF-04, MF-05, SF-
     expect(m.categoryTotals).toMatchObject({ executed: 5, cumulative: 20 });
   });
 
+  it("R3-01: un re-mapeo de categoría entre prácticas NO se rotula «socio del encargo» (ni SQR)", () => {
+    const m = buildHoursReportModel({
+      ...PAYLOAD,
+      entries: [
+        // Re-mapeo por equivalencia de categoría entre prácticas: ni socio del encargo ni SQR.
+        entry({ time_id: "r1", staff_id: "id-r", staff_name: "Ana Soto", category_name: "Semi-Senior", category_display_order: 7, own_category_name: "Semi Senior", hours: 6 }),
+        entry({ time_id: "r2", staff_id: "id-s", staff_name: "Beto Soria", category_name: "Semi-Senior", category_display_order: 7, own_category_name: "Semi-Senior", hours: 4 }),
+      ],
+    }, t, "es");
+    expect(m.moved).toEqual([{ name: "Ana Soto", own: "Semi Senior", target: "Semi-Senior", role: "remap", hours: 6 }]);
+    expect(m.notes).toContain("noteMovedRemap(person=Ana Soto,own=Semi Senior,target=Semi-Senior)");
+    expect(m.notes.some((n) => n.startsWith("noteMovedPartner") || n.startsWith("noteMovedSqr"))).toBe(false);
+    const row = m.categories.find((c) => c.name === "Semi-Senior")!;
+    expect(row.note).toBe("observationRemap(hours=6,person=Ana Soto,own=Semi Senior)");
+    expect(row).toMatchObject({ executed: 10 });
+  });
+
   it("SF-04: solo las fechas ESTRICTAMENTE posteriores al día de generación se avisan como anticipadas", () => {
     const m = buildHoursReportModel(
       {
@@ -640,6 +657,20 @@ describe("createHoursReportBuffer", () => {
     });
     const { checked, mismatches } = evaluateWorkbookFormulas(ws);
     expect(checked).toBeGreaterThan(20);
+    expect(mismatches).toEqual([]);
+  });
+
+  it("R3-01: con un re-mapeo de categoría las fórmulas siguen ubicando las horas en la categoría de ejecución", async () => {
+    const { model, ws } = await load({
+      ...PAYLOAD,
+      entries: [
+        // Re-mapeo por equivalencia de categoría entre prácticas: ni socio del encargo ni SQR.
+        entry({ time_id: "r1", staff_id: "id-r", staff_name: "Ana Soto", category_name: "Semi-Senior", category_display_order: 7, own_category_name: "Semi Senior", hours: 6 }),
+        entry({ time_id: "r2", staff_id: "id-s", staff_name: "Beto Soria", category_name: "Semi-Senior", category_display_order: 7, own_category_name: "Semi-Senior", hours: 4 }),
+      ],
+    });
+    expect(model.moved[0].role).toBe("remap");
+    const { mismatches } = evaluateWorkbookFormulas(ws);
     expect(mismatches).toEqual([]);
   });
 

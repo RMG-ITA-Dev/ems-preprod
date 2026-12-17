@@ -1831,6 +1831,8 @@
           "noteNoApprovedBudget": "La orden de trabajo no tiene un presupuesto aprobado vigente: el presupuesto, el saldo y el consumo no se calculan. Las horas sí se muestran.",
           "noteFuture": "Incluye {{hours}} horas con fecha posterior al día en que se generó este reporte: {{dates}} ({{people}}).",
           "observationPartner": "Incluye {{hours}} h de {{person}}, que es {{own}}, por ser el socio del encargo.",
+          "noteMovedRemap": "En «Horas por categoría», las horas de {{person}} ({{own}}) se cuentan en {{target}}, la categoría equivalente en la práctica del encargo. En las demás tablas figura con su categoría, {{own}}.",
+          "observationRemap": "Incluye {{hours}} h de {{person}}, que es {{own}}, por la equivalencia de categoría con la práctica del encargo.",
           "observationSqr": "Incluye {{hours}} h de {{person}}, que es {{own}}, por ser el SQR del encargo."
         }
       },
