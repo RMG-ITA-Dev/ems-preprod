@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict TN3SQHeL3PXiA5J5orKZ1WvoE9WZZLqDwAuf7VXOndrV88cPTmmvkp499XajRYI
+\restrict Gtx23OHr0dwb5oNpCcu7otSgTBh0QocUCEZmbJTgjNPz4JDo3a4ChCNflSdhpHj
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.12 (Ubuntu 17.12-1.pgdg26.04+1)
@@ -3014,6 +3014,143 @@ BEGIN
        WHERE wo.approval_status = 'Approved'
          AND (e.funcion IS NULL OR e.funcion = 1)
          AND (NOT v_soc_scoped OR e.society_id = v_society)
+    ), '[]'::jsonb)
+  ) INTO v_result;
+
+  RETURN v_result;
+END;
+$$;
+
+
+--
+-- Name: collections_report_rows(uuid, integer, uuid, uuid, date, date, text, text, boolean); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.collections_report_rows(p_society_id uuid DEFAULT NULL::uuid, p_practica integer DEFAULT NULL::integer, p_manager_id uuid DEFAULT NULL::uuid, p_client_id uuid DEFAULT NULL::uuid, p_date_from date DEFAULT NULL::date, p_date_to date DEFAULT NULL::date, p_currency text DEFAULT NULL::text, p_search text DEFAULT NULL::text, p_include_expense_rows boolean DEFAULT true) RETURNS jsonb
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_today date := public.fund_today();
+  v_search text := NULLIF(btrim(COALESCE(p_search, '')), '');
+  v_soc_scoped boolean := public.is_society_scoped_role();
+  v_society uuid := public.my_society_id();
+  v_result jsonb;
+BEGIN
+  IF NOT (public.is_admin() OR public.is_collections_role()) THEN
+    RAISE EXCEPTION 'COLLECTIONS_FORBIDDEN: esta vista es de contabilidad (o de un administrador)';
+  END IF;
+
+  WITH base AS (
+    SELECT
+      i.installment_id,
+      i.installment_number,
+      i.installment_type,
+      i.percentage,
+      i.amount,
+      i.status,
+      i.collection_invoice_date,
+      i.payment_date_actual,
+      i.invoice_exchange_rate,
+      i.payment_exchange_rate,
+      wo.wo_id,
+      wo.currency AS wo_currency,
+      pl.exchange_rate AS plan_exchange_rate,
+      pl.payment_days,
+      ws.fee_with_tax_gross_up,
+      e.engagement_code,
+      e.oficina,
+      e.fecha_cierre,
+      e.anio_fiscal,
+      public.effective_engagement_state(e.engagement_state_override, e.work_order_required, wo.wo_id,
+                                        wo.approval_status::text, wo.risk_status, wo.approved_at,
+                                        e.funcion, e.partner_approval_status) AS engagement_state,
+      sv.name AS service_name,
+      c.client_legal_name,
+      COALESCE(i.currency, wo.currency) AS row_currency,
+      COALESCE(i.current_invoice_date, i.agreed_invoice_date) AS invoice_date_vigente,
+      COALESCE(i.collection_payment_date, i.agreed_payment_date) AS due_date_vigente,
+      public.wo_installment_calendar_state(
+        i.status, i.agreed_invoice_date, i.current_invoice_date,
+        i.agreed_payment_date, i.collection_payment_date, v_today
+      ) AS calendar_state,
+      public.installment_adjustments_total(i.installment_id, COALESCE(i.currency, wo.currency)) AS adjustments_total,
+      NULLIF(btrim(COALESCE(m.first_name, '') || ' ' || COALESCE(m.last_name, '')), '') AS manager_name,
+      NULLIF(btrim(COALESCE(pt.first_name, '') || ' ' || COALESCE(pt.last_name, '')), '') AS partner_name
+    FROM public.wo_payment_installments i
+    JOIN public.wo_payment_plan pl ON pl.plan_id = i.plan_id
+    JOIN public.work_orders wo ON wo.wo_id = i.wo_id
+    JOIN public.engagements e ON e.engagement_id = wo.engagement_id
+    JOIN public.clients c ON c.client_id = e.client_id
+    LEFT JOIN public.work_order_summary ws ON ws.wo_id = wo.wo_id
+    LEFT JOIN public.servicios sv ON sv.taxonomy_id = e.taxonomy_id
+    LEFT JOIN public.staff m ON m.staff_id = e.manager_id
+    LEFT JOIN public.staff pt ON pt.staff_id = e.partner_id
+    WHERE wo.approval_status = 'Approved'
+      AND (e.funcion IS NULL OR e.funcion = 1)
+      AND (p_include_expense_rows OR i.installment_type = 'fee')
+      AND (p_society_id IS NULL OR e.society_id = p_society_id)
+      AND (NOT v_soc_scoped OR e.society_id = v_society)
+      AND (p_practica IS NULL OR e.practica = p_practica)
+      AND (p_manager_id IS NULL OR e.manager_id = p_manager_id)
+      AND (p_client_id IS NULL OR c.client_id = p_client_id)
+      AND (p_currency IS NULL OR COALESCE(i.currency, wo.currency) = p_currency)
+      AND (v_search IS NULL
+           OR c.client_legal_name ILIKE '%' || v_search || '%'
+           OR e.engagement_code ILIKE '%' || v_search || '%'
+           OR e.engagement_name ILIKE '%' || v_search || '%')
+  ),
+  dated AS (
+    SELECT b.*,
+      CASE WHEN b.status = 'Pending' THEN b.invoice_date_vigente ELSE b.due_date_vigente END AS fecha_relevante,
+      -- La pestana en la que la pantalla muestra la cuota. Mismo orden que las cuatro pestanas
+      -- de list_collections_installments, que son disjuntas.
+      CASE
+        WHEN b.status = 'Pending' THEN 'por_facturar'
+        WHEN b.status = 'Completed' THEN 'cobradas'
+        WHEN b.calendar_state = 'overdue' THEN 'en_mora'
+        ELSE 'por_cobrar'
+      END AS tab
+    FROM base b
+  ),
+  filtered AS (
+    SELECT d.* FROM dated d
+    WHERE (p_date_from IS NULL OR d.fecha_relevante >= p_date_from)
+      AND (p_date_to IS NULL OR d.fecha_relevante <= p_date_to)
+  )
+  SELECT jsonb_build_object(
+    'today', v_today,
+    'rows', COALESCE((
+      SELECT jsonb_agg(jsonb_build_object(
+        'installment_id',          f.installment_id,
+        'installment_number',      f.installment_number,
+        'installment_type',        f.installment_type,
+        'wo_id',                   f.wo_id,
+        'engagement_code',         f.engagement_code,
+        'engagement_state',        f.engagement_state,
+        'oficina',                 f.oficina,
+        'service_name',            f.service_name,
+        'fecha_cierre',            f.fecha_cierre,
+        'anio_fiscal',             f.anio_fiscal,
+        'client_legal_name',       f.client_legal_name,
+        'partner_name',            f.partner_name,
+        'manager_name',            f.manager_name,
+        'wo_currency',             f.wo_currency,
+        'payment_days',            f.payment_days,
+        'plan_exchange_rate',      f.plan_exchange_rate,
+        'fee_with_tax',            f.fee_with_tax_gross_up,
+        'percentage',              f.percentage,
+        'amount',                  f.amount,
+        'adjustments_total',       f.adjustments_total,
+        'currency',                f.row_currency,
+        'status',                  f.status,
+        'tab',                     f.tab,
+        'collection_invoice_date', f.collection_invoice_date,
+        'invoice_exchange_rate',   f.invoice_exchange_rate,
+        'payment_date_actual',     f.payment_date_actual,
+        'payment_exchange_rate',   f.payment_exchange_rate
+      ) ORDER BY f.client_legal_name, f.engagement_code, f.wo_id::text, f.installment_number)
+      FROM filtered f
     ), '[]'::jsonb)
   ) INTO v_result;
 
@@ -29375,22 +29512,6 @@ PARTITION BY RANGE (inserted_at);
 
 
 --
--- Name: messages_2026_12_15; Type: TABLE; Schema: realtime; Owner: -
---
-
-CREATE TABLE realtime.messages_2026_12_15 (
-    topic text NOT NULL,
-    extension text NOT NULL,
-    payload jsonb,
-    event text,
-    private boolean DEFAULT false,
-    updated_at timestamp without time zone DEFAULT now() NOT NULL,
-    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
-    id uuid DEFAULT gen_random_uuid() NOT NULL
-);
-
-
---
 -- Name: messages_2026_12_16; Type: TABLE; Schema: realtime; Owner: -
 --
 
@@ -29443,6 +29564,22 @@ CREATE TABLE realtime.messages_2026_12_18 (
 --
 
 CREATE TABLE realtime.messages_2026_12_19 (
+    topic text NOT NULL,
+    extension text NOT NULL,
+    payload jsonb,
+    event text,
+    private boolean DEFAULT false,
+    updated_at timestamp without time zone DEFAULT now() NOT NULL,
+    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL
+);
+
+
+--
+-- Name: messages_2026_12_20; Type: TABLE; Schema: realtime; Owner: -
+--
+
+CREATE TABLE realtime.messages_2026_12_20 (
     topic text NOT NULL,
     extension text NOT NULL,
     payload jsonb,
@@ -29735,13 +29872,6 @@ CREATE TABLE supabase_migrations.schema_migrations (
 
 
 --
--- Name: messages_2026_12_15; Type: TABLE ATTACH; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_15 FOR VALUES FROM ('2026-12-15 00:00:00') TO ('2026-12-16 00:00:00');
-
-
---
 -- Name: messages_2026_12_16; Type: TABLE ATTACH; Schema: realtime; Owner: -
 --
 
@@ -29767,6 +29897,13 @@ ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_18
 --
 
 ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_19 FOR VALUES FROM ('2026-12-19 00:00:00') TO ('2026-12-20 00:00:00');
+
+
+--
+-- Name: messages_2026_12_20; Type: TABLE ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_20 FOR VALUES FROM ('2026-12-20 00:00:00') TO ('2026-12-21 00:00:00');
 
 
 --
@@ -30752,14 +30889,6 @@ ALTER TABLE ONLY realtime.messages
 
 
 --
--- Name: messages_2026_12_15 messages_2026_12_15_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages_2026_12_15
-    ADD CONSTRAINT messages_2026_12_15_pkey PRIMARY KEY (id, inserted_at);
-
-
---
 -- Name: messages_2026_12_16 messages_2026_12_16_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
 --
 
@@ -30789,6 +30918,14 @@ ALTER TABLE ONLY realtime.messages_2026_12_18
 
 ALTER TABLE ONLY realtime.messages_2026_12_19
     ADD CONSTRAINT messages_2026_12_19_pkey PRIMARY KEY (id, inserted_at);
+
+
+--
+-- Name: messages_2026_12_20 messages_2026_12_20_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages_2026_12_20
+    ADD CONSTRAINT messages_2026_12_20_pkey PRIMARY KEY (id, inserted_at);
 
 
 --
@@ -31928,13 +32065,6 @@ CREATE INDEX messages_inserted_at_topic_index ON ONLY realtime.messages USING bt
 
 
 --
--- Name: messages_2026_12_15_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
---
-
-CREATE INDEX messages_2026_12_15_inserted_at_topic_idx ON realtime.messages_2026_12_15 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
-
-
---
 -- Name: messages_2026_12_16_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
 --
 
@@ -31960,6 +32090,13 @@ CREATE INDEX messages_2026_12_18_inserted_at_topic_idx ON realtime.messages_2026
 --
 
 CREATE INDEX messages_2026_12_19_inserted_at_topic_idx ON realtime.messages_2026_12_19 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
+
+
+--
+-- Name: messages_2026_12_20_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
+--
+
+CREATE INDEX messages_2026_12_20_inserted_at_topic_idx ON realtime.messages_2026_12_20 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
 
 
 --
@@ -32061,20 +32198,6 @@ CREATE INDEX supabase_functions_hooks_request_id_idx ON supabase_functions.hooks
 
 
 --
--- Name: messages_2026_12_15_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_15_inserted_at_topic_idx;
-
-
---
--- Name: messages_2026_12_15_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_15_pkey;
-
-
---
 -- Name: messages_2026_12_16_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
 --
 
@@ -32128,6 +32251,20 @@ ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.
 --
 
 ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_19_pkey;
+
+
+--
+-- Name: messages_2026_12_20_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_20_inserted_at_topic_idx;
+
+
+--
+-- Name: messages_2026_12_20_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_20_pkey;
 
 
 --
@@ -36641,5 +36778,5 @@ CREATE EVENT TRIGGER pgrst_drop_watch ON sql_drop
 -- PostgreSQL database dump complete
 --
 
-\unrestrict TN3SQHeL3PXiA5J5orKZ1WvoE9WZZLqDwAuf7VXOndrV88cPTmmvkp499XajRYI
+\unrestrict Gtx23OHr0dwb5oNpCcu7otSgTBh0QocUCEZmbJTgjNPz4JDo3a4ChCNflSdhpHj
 
