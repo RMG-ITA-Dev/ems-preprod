@@ -8,12 +8,14 @@ import type { DashboardEngagementItem } from "@/components/dashboard/tabs/encarg
 // EngagementSelector.tsx). `list_dashboard_engagements` aún no está en
 // src/integrations/supabase/types.ts -- mismo escape `as never` que useEncargoOverview.ts.
 
-export function useDashboardEngagements() {
+// 261215-horas_usadas (plan_v2 §7.1, D44): `p_include_finalized` (false por defecto) pide también
+// los encargos finalizados; va en la clave porque cambia el cuerpo de la consulta.
+export function useDashboardEngagements(includeFinalized: boolean = false) {
   return useQuery({
-    queryKey: ["dashboard", "encargo", "engagements"],
+    queryKey: ["dashboard", "encargo", "engagements", includeFinalized],
     queryFn: async ({ signal }) => {
       const { data, error } = await supabase
-        .rpc("list_dashboard_engagements" as never)
+        .rpc("list_dashboard_engagements" as never, { p_include_finalized: includeFinalized } as never)
         .abortSignal(signal);
       if (error) throw error;
       return (data ?? []) as unknown as DashboardEngagementItem[];

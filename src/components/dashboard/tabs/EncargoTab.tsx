@@ -1,11 +1,10 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useDashboard } from "@/contexts/DashboardContext";
 import { useDashboardEngagements } from "@/hooks/useDashboardEngagements";
 import { useEncargoOverview } from "@/hooks/useEncargoOverview";
 import { EngagementSelector } from "@/components/dashboard/EngagementSelector";
-import { EngagementStaffingDialog } from "@/components/dashboard/EngagementStaffingDialog";
-import { StaffHoursDetailDialog } from "@/components/dashboard/StaffHoursDetailDialog";
+import { StaffingTable } from "@/components/dashboard/StaffingTable";
 import { StatCard } from "@/components/dashboard/StatCard";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
@@ -31,9 +30,14 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { safeNumber } from "@/lib/queryHelpers";
+import { formatHours } from "@/lib/formatHours";
+import { fiscalWeekParts } from "@/lib/fiscalWeekLabel";
 import {
   groupBreakdownByCategory,
-  buildStaffingRows,
+  breakdownTotals,
+  buildStaffingView,
+  buildCategoryOrder,
+  formatDmy,
   buildTeamRows,
   formatDaysSince,
   staffingRatioLabel,
@@ -41,7 +45,22 @@ import {
   type TeamRoleKey,
 } from "./encargoOverviewAggregation";
 import { formatShortDate } from "./partnerOverviewAggregation";
-import type { ExpenseItem, RequestDisplayStatus } from "./encargoOverviewTypes";
+import type {
+  EngagementOverviewDetail,
+  EngagementOverviewMeta,
+  EngagementRangeMode,
+  ExpenseItem,
+  RequestDisplayStatus,
+} from "./encargoOverviewTypes";
+
+// 261215-horas_usadas (plan_v2 §5): los dos diálogos se cargan bajo demanda (React.lazy) -- el
+// detalle arrastra la tabla de filtros y el Excel, y solo se necesita al abrirlo.
+const EngagementStaffingDialog = lazy(() =>
+  import("@/components/dashboard/EngagementStaffingDialog").then((m) => ({ default: m.EngagementStaffingDialog })),
+);
+const StaffHoursDetailDialog = lazy(() =>
+  import("@/components/dashboard/StaffHoursDetailDialog").then((m) => ({ default: m.StaffHoursDetailDialog })),
+);
 
 // dash_encargo (bugs/dashboard/encargo/plan_v2.md §5.4): pestaña Encargo -- 4 KPI sin
 // montos, consumo de presupuesto, desglose Categoría->Actividad, equipo responsable,
@@ -76,18 +95,52 @@ const REQUEST_STATUS_VARIANT: Record<RequestDisplayStatus, "default" | "secondar
 
 export function EncargoTab() {
   const { t, i18n } = useTranslation();
-  const { selectedEngagementId, setSelectedEngagementId, startDateStr, endDateStr } = useDashboard();
+  const {
+    selectedEngagementId,
+    setSelectedEngagementId,
+    includeFinalizedEngagements: includeFinalized,
+    setIncludeFinalizedEngagements: setIncludeFinalized,
+    startDateStr,
+    endDateStr,
+  } = useDashboard();
+  // Rango de un detalle abierto: null = el efectivo de la vista (meta.period_start..period_end);
+  // «Ver» (D41) lo fija a las fechas de las horas posteriores al corte.
+  const [detailRange, setDetailRange] = useState<{ start: string; end: string } | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
+  const [detailMounted, setDetailMounted] = useState(false);
   const [staffingOpen, setStaffingOpen] = useState(false);
+  const [staffingMounted, setStaffingMounted] = useState(false);
   const [accessChangedNotice, setAccessChangedNotice] = useState(false);
+  // 261215-horas_usadas (plan_v2 §4, D28, D29): Encargo abre completo; el modo es local a la
+  // pestaña. Cambiar el selector general con la pestaña abierta pasa a «período»; volver a
+  // «completo» NO toca el contexto, así las demás pestañas conservan su período.
+  const [rangeMode, setRangeMode] = useState<EngagementRangeMode>("full");
+  const lastGeneralRange = useRef(`${startDateStr}|${endDateStr}`);
+  useEffect(() => {
+    const key = `${startDateStr}|${endDateStr}`;
+    if (key !== lastGeneralRange.current) {
+      lastGeneralRange.current = key;
+      setRangeMode("period");
+    }
+  }, [startDateStr, endDateStr]);
 
   const {
     data: engagements,
     isLoading: engagementsLoading,
     isError: engagementsIsError,
     error: engagementsError,
-  } = useDashboardEngagements();
-  const { data, isLoading, isError, error } = useEncargoOverview(selectedEngagementId, startDateStr, endDateStr);
+  } = useDashboardEngagements(includeFinalized);
+  const { data, isLoading, isError, error } = useEncargoOverview(
+    selectedEngagementId,
+    rangeMode === "period" ? startDateStr : null,
+    rangeMode === "period" ? endDateStr : null,
+  );
+
+  // Cambiar de encargo conserva el modo y cierra los diálogos (plan_v2 §4).
+  useEffect(() => {
+    setDetailOpen(false);
+    setStaffingOpen(false);
+  }, [selectedEngagementId]);
 
   // selected_accessible=false (encargo fuera de alcance/inexistente): limpiar la selección
   // y avisar -- la lista sigue usable, NO es un error de pestaña ni una lista vacía
@@ -133,6 +186,16 @@ export function EncargoTab() {
     setSelectedEngagementId(id);
   };
 
+  // D44: al desmarcar «Incluir finalizados» con un finalizado elegido, la selección deja de ser
+  // válida para la lista y se limpia.
+  const handleIncludeFinalized = (include: boolean) => {
+    setIncludeFinalized(include);
+    if (!include && selectedEngagementId) {
+      const current = engagements?.find((e) => e.engagement_id === selectedEngagementId);
+      if (current?.is_finalized || data?.meta.is_finalized) handleSelectEngagement(null);
+    }
+  };
+
   // Un solo payload: un error del RPC no se degrada a ceros -- se propaga para que
   // TabErrorBoundary lo capture (mismo patrón que CarteraTab.tsx). Cubre tanto el detalle
   // (engagement_overview) como la lista (list_dashboard_engagements, MF-03 review.md
@@ -149,6 +212,18 @@ export function EncargoTab() {
   }
 
   const detail = data?.detail ?? null;
+  const meta = data?.meta;
+  const categoryOrder = useMemo(
+    () => buildCategoryOrder(detail?.category_totals, detail?.breakdown),
+    [detail?.category_totals, detail?.breakdown],
+  );
+  const openDetail = (range: { start: string; end: string } | null) => {
+    setDetailRange(range);
+    setDetailMounted(true);
+    setDetailOpen(true);
+  };
+  const detailStart = detailRange?.start ?? meta?.period_start ?? null;
+  const detailEnd = detailRange?.end ?? meta?.period_end ?? null;
 
   return (
     <div className="space-y-4">
@@ -157,6 +232,8 @@ export function EncargoTab() {
         value={selectedEngagementId}
         onChange={handleSelectEngagement}
         isLoading={engagementsLoading}
+        includeFinalized={includeFinalized}
+        onIncludeFinalizedChange={handleIncludeFinalized}
       />
 
       {accessChangedNotice && !selectedEngagementId && (
@@ -169,7 +246,7 @@ export function EncargoTab() {
           <h3 className="text-lg font-semibold text-foreground">{t("dashboard.encargo.selectEngagement")}</h3>
           <p className="text-muted-foreground mt-2">{t("dashboard.encargo.noSelection")}</p>
         </div>
-      ) : isLoading || !detail ? (
+      ) : isLoading || !detail || !meta ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 animate-pulse">
           {[...Array(4)].map((_, i) => (
             <Skeleton key={i} className="h-32 w-full" />
@@ -181,27 +258,43 @@ export function EncargoTab() {
       ) : (
         <EncargoDetail
           detail={detail}
-          today={data!.meta.today}
-          alertWeeks={data!.meta.alert_weeks}
+          meta={meta}
+          rangeMode={rangeMode}
+          onRangeMode={setRangeMode}
+          alertWeeks={meta.alert_weeks}
           locale={i18n.language}
-          onViewHoursDetail={() => setDetailOpen(true)}
-          onViewOtherWeeks={() => setStaffingOpen(true)}
+          onViewHoursDetail={() => openDetail(null)}
+          onViewLaterHours={(start, end) => openDetail({ start, end })}
+          onViewOtherWeeks={() => {
+            setStaffingMounted(true);
+            setStaffingOpen(true);
+          }}
         />
       )}
 
-      <StaffHoursDetailDialog
-        open={detailOpen}
-        onOpenChange={setDetailOpen}
-        engagementId={selectedEngagementId}
-        engagementCode={data?.meta.engagement_code ?? ""}
-      />
-      {detail && (
-        <EngagementStaffingDialog
-          open={staffingOpen}
-          onOpenChange={setStaffingOpen}
-          people={detail.staffing.people}
-          weeks={detail.staffing.weeks}
-        />
+      {detailMounted && (
+        <Suspense fallback={null}>
+          <StaffHoursDetailDialog
+            open={detailOpen}
+            onOpenChange={setDetailOpen}
+            engagementId={selectedEngagementId}
+            engagementCode={meta?.engagement_code ?? ""}
+            start={detailStart}
+            end={detailEnd}
+          />
+        </Suspense>
+      )}
+      {detail && staffingMounted && (
+        <Suspense fallback={null}>
+          <EngagementStaffingDialog
+            open={staffingOpen}
+            onOpenChange={setStaffingOpen}
+            people={detail.staffing.people}
+            weeks={detail.staffing.weeks}
+            undistributedHours={detail.staffing.undistributed_hours}
+            categoryOrder={categoryOrder}
+          />
+        </Suspense>
       )}
     </div>
   );
@@ -209,24 +302,36 @@ export function EncargoTab() {
 
 function EncargoDetail({
   detail,
+  meta,
+  rangeMode,
+  onRangeMode,
   alertWeeks,
   locale,
   onViewHoursDetail,
+  onViewLaterHours,
   onViewOtherWeeks,
 }: {
-  detail: NonNullable<ReturnType<typeof useEncargoOverview>["data"]>["detail"];
-  today: string;
+  detail: EngagementOverviewDetail;
+  meta: EngagementOverviewMeta;
+  rangeMode: EngagementRangeMode;
+  onRangeMode: (mode: EngagementRangeMode) => void;
   alertWeeks: number;
   locale: string;
   onViewHoursDetail: () => void;
+  onViewLaterHours: (start: string, end: string) => void;
   onViewOtherWeeks: () => void;
 }) {
   const { t } = useTranslation();
-  if (!detail) return null;
+  const [staffingTab, setStaffingTab] = useState<"period" | "week">("period");
+  const fmt = (n: number | null | undefined) => formatHours(n, locale);
+  const hoursUnit = t("dashboard.encargo.units.hours");
 
-  const { kpis, budget, breakdown, team, staffing, expenses, approval_queue } = detail;
-  const consumedPercent = Math.round(safeNumber(budget.consumed_percent));
-  const isOverBudget = consumedPercent > 100;
+  const { kpis, budget, breakdown, category_totals, team, staffing, expenses, approval_queue } = detail;
+  const noBudget = meta.budget_status === "none" || budget.budget_hours === null;
+  const consumedPercent =
+    noBudget || budget.consumed_percent === null ? null : Math.round(safeNumber(budget.consumed_percent));
+  const isOverBudget = budget.over_budget === true;
+  const rangeLabel = `${formatDmy(meta.period_start)}–${formatDmy(meta.period_end)}`;
 
   const currentRatio = staffingRatioLabel(kpis.staffing.current.logged, kpis.staffing.current.assigned);
   const previousRatio = staffingRatioLabel(kpis.staffing.previous.logged, kpis.staffing.previous.assigned);
@@ -240,10 +345,40 @@ function EncargoDetail({
         ? t("dashboard.encargo.kpis.today")
         : t("dashboard.encargo.kpis.daysAgo", { count: label.count });
 
-  const groupedBreakdown = groupBreakdownByCategory(breakdown);
+  const groupedBreakdown = useMemo(
+    () => groupBreakdownByCategory(breakdown, category_totals),
+    [breakdown, category_totals],
+  );
+  const breakdownSum = breakdownTotals(groupedBreakdown);
   const teamRows = buildTeamRows(team);
-  const currentWeek = staffing.weeks.find((w) => w.offset === 0);
-  const staffingRows = buildStaffingRows(staffing.people, currentWeek);
+  const currentWeek = staffing.weeks.find((w) => w.is_current);
+  const categoryOrder = useMemo(() => buildCategoryOrder(category_totals, breakdown), [category_totals, breakdown]);
+  const staffingView = useMemo(
+    () =>
+      buildStaffingView(
+        staffing.people,
+        staffingTab === "week" ? (currentWeek?.rows ?? []) : null,
+        staffing.undistributed_hours,
+        categoryOrder,
+      ),
+    [staffing, staffingTab, currentWeek, categoryOrder],
+  );
+  // CA-02: la tarjeta de la semana actual lleva el mismo rótulo fiscal que el diálogo de semanas
+  // («Semana N · FY AAAA · inicio–fin», getWeekDisplayInfo), no solo «Semana actual».
+  const currentWeekParts = currentWeek ? fiscalWeekParts(currentWeek.week_start, currentWeek.week_end) : null;
+  const staffingTitle =
+    staffingTab === "week"
+      ? currentWeekParts
+        ? t("dashboard.encargo.staffing.titleWeekFiscal", {
+            week: currentWeekParts.week,
+            fiscalYear: currentWeekParts.fiscalYear,
+            start: currentWeekParts.start,
+            end: currentWeekParts.end,
+          })
+        : t("dashboard.encargo.staffing.titleWeek")
+      : rangeMode === "period"
+        ? t("dashboard.encargo.staffing.titlePeriod")
+        : t("dashboard.encargo.staffing.titleFull");
 
   // Cola de Aprobación (corrección post-ejecución #2): mismo patrón "top 5 + N más" que la
   // de dash_cartera (CarteraTab.tsx) -- "+N más" cuenta personas que quedaron fuera de las 5
@@ -261,6 +396,70 @@ function EncargoDetail({
 
   return (
     <>
+      {/* Rango consultado: encargo completo o período del selector general (D28, D29) */}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="inline-flex rounded-md border border-border p-0.5" role="group">
+          {(["full", "period"] as const).map((mode) => (
+            <Button
+              key={mode}
+              size="sm"
+              variant={rangeMode === mode ? "secondary" : "ghost"}
+              className="h-7 text-xs"
+              aria-pressed={rangeMode === mode}
+              onClick={() => onRangeMode(mode)}
+            >
+              {t(mode === "full" ? "dashboard.encargo.range.full" : "dashboard.encargo.range.selected")}
+            </Button>
+          ))}
+        </div>
+        <span className="text-xs text-muted-foreground font-mono">{rangeLabel}</span>
+      </div>
+
+      {meta.is_partial && (
+        <div
+          role="status"
+          className="rounded-md border border-warning/50 bg-warning/10 p-3 text-sm flex flex-wrap items-center justify-between gap-2"
+        >
+          <div>
+            <p className="font-medium">{t("dashboard.encargo.range.partialTitle")}</p>
+            <p className="text-xs text-muted-foreground">
+              {t("dashboard.encargo.range.partialBody", {
+                start: formatDmy(meta.period_start),
+                end: formatDmy(meta.period_end),
+              })}
+              {budget.remaining_hours !== null && (
+                <> {t("dashboard.encargo.range.remainingBody", { hours: fmt(budget.remaining_hours) })}</>
+              )}
+            </p>
+          </div>
+          <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => onRangeMode("full")}>
+            {t("dashboard.encargo.range.viewFull")}
+          </Button>
+        </div>
+      )}
+
+      {meta.later_hours && (
+        <div
+          role="status"
+          className="rounded-md border border-border bg-muted/40 p-3 text-sm flex flex-wrap items-center justify-between gap-2"
+        >
+          <span>
+            {t("dashboard.encargo.range.laterHours", {
+              hours: fmt(meta.later_hours.hours),
+              date: formatDmy(meta.cumulative_through),
+            })}
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7 text-xs"
+            onClick={() => onViewLaterHours(meta.later_hours!.first_date, meta.later_hours!.last_date)}
+          >
+            {t("dashboard.encargo.range.view")}
+          </Button>
+        </div>
+      )}
+
       {/* 4 KPI cards, ninguna con montos (decisiones.md §4.1) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard
@@ -278,14 +477,14 @@ function EncargoDetail({
         <StatCard
           title={t("dashboard.encargo.kpis.pendingApproval")}
           icon={<Clock className="h-5 w-5" />}
-          value={`${Math.round(kpis.pending_approval.last_week_hours)}${t("dashboard.encargo.units.hours")}`}
+          value={`${fmt(kpis.pending_approval.last_week_hours)}${hoursUnit}`}
           subtitle={t("dashboard.encargo.kpis.pendingLastWeek")}
           footer={
             kpis.pending_approval.aged_hours > 0 ? (
               <p className="text-xs text-destructive flex items-center gap-1">
                 <AlertTriangle className="h-3 w-3" />
                 {t("dashboard.encargo.kpis.agedPending", {
-                  hours: Math.round(kpis.pending_approval.aged_hours),
+                  hours: fmt(kpis.pending_approval.aged_hours),
                   weeks: alertWeeks,
                 })}
               </p>
@@ -304,35 +503,65 @@ function EncargoDetail({
         />
       </div>
 
-      {/* Consumo de presupuesto -- sin cambios funcionales (decisiones.md §4.2) */}
+      {/* Consumo: acumulado de la OT (barra, % y saldo real) y, debajo, la ejecución del período (D22, D31) */}
       <Card className="bg-card/80 backdrop-blur-sm border-border">
-        <CardContent className="pt-6">
-          <div className="flex items-center gap-4">
-            <Progress
-              value={Math.min(consumedPercent, 100)}
-              className={cn(
-                "h-4 flex-1",
-                isOverBudget ? "[&>div]:bg-destructive" : consumedPercent > 80 ? "[&>div]:bg-warning" : "",
-              )}
-            />
-            <span
-              className={cn(
-                "text-lg font-bold font-mono min-w-[60px] text-right",
-                isOverBudget ? "text-destructive" : consumedPercent > 80 ? "text-warning" : "text-foreground",
-              )}
-            >
-              {consumedPercent}%
+        <CardContent className="pt-6 space-y-3">
+          {noBudget ? (
+            <p className="text-sm font-medium text-muted-foreground">{t("dashboard.encargo.noApprovedBudget")}</p>
+          ) : (
+            <div className="flex items-center gap-4">
+              <Progress
+                value={Math.min(consumedPercent ?? 0, 100)}
+                className={cn(
+                  "h-4 flex-1",
+                  isOverBudget ? "[&>div]:bg-destructive" : (consumedPercent ?? 0) > 80 ? "[&>div]:bg-warning" : "",
+                )}
+              />
+              <span
+                className={cn(
+                  "text-lg font-bold font-mono min-w-[60px] text-right",
+                  isOverBudget ? "text-destructive" : (consumedPercent ?? 0) > 80 ? "text-warning" : "text-foreground",
+                )}
+              >
+                {consumedPercent === null ? "—" : `${consumedPercent}%`}
+              </span>
+            </div>
+          )}
+          <div className="flex flex-wrap justify-between gap-x-4 text-xs text-muted-foreground">
+            <span>
+              {fmt(budget.cumulative_hours)}
+              {hoursUnit} {t("dashboard.encargo.cumulativeExecuted")}
             </span>
+            {!noBudget && (
+              <span>
+                {fmt(budget.budget_hours)}
+                {hoursUnit} {t("dashboard.encargo.budgeted")}
+              </span>
+            )}
           </div>
-          <div className="flex justify-between text-xs text-muted-foreground mt-2">
-            <span>
-              {Math.round(budget.actual_hours)}
-              {t("dashboard.encargo.units.hours")} {t("dashboard.encargo.used")}
-            </span>
-            <span>
-              {Math.round(budget.budget_hours)}
-              {t("dashboard.encargo.units.hours")} {t("dashboard.encargo.budgeted")}
-            </span>
+          {!noBudget && budget.remaining_hours !== null && (
+            <p className={cn("text-xs font-medium", isOverBudget ? "text-destructive" : "text-foreground")}>
+              {isOverBudget && <AlertTriangle className="h-3 w-3 inline mr-1" aria-hidden />}
+              {isOverBudget ? `${t("dashboard.encargo.overBudget")} · ` : ""}
+              {t("dashboard.encargo.remaining")}: {fmt(budget.remaining_hours)}
+              {hoursUnit}
+            </p>
+          )}
+          <div className="border-t border-border pt-3">
+            <p className="text-xs text-muted-foreground mb-1">
+              {t("dashboard.encargo.periodExecution")} · {rangeLabel}
+            </p>
+            <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
+              <span>
+                {t("dashboard.encargo.approved")}: <span className="font-mono">{fmt(budget.approved_hours)}</span>
+              </span>
+              <span className="text-warning">
+                {t("dashboard.encargo.pending")}: <span className="font-mono">{fmt(budget.pending_hours)}</span>
+              </span>
+              <span className="font-semibold">
+                {t("dashboard.encargo.executed")}: <span className="font-mono">{fmt(budget.actual_hours)}</span>
+              </span>
+            </div>
           </div>
         </CardContent>
       </Card>
@@ -349,52 +578,91 @@ function EncargoDetail({
           </CardHeader>
           <CardContent className="p-0">
             {groupedBreakdown.length > 0 ? (
-              <Table>
-                <TableHeader>
-                  <TableRow className="hover:bg-transparent">
-                    <TableHead className="text-xs">{t("category.name")}</TableHead>
-                    <TableHead className="text-xs text-right">{t("dashboard.encargo.budget")}</TableHead>
-                    <TableHead className="text-xs text-right">{t("dashboard.encargo.actual")}</TableHead>
-                    <TableHead className="text-xs text-right">{t("dashboard.encargo.variance")}</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {groupedBreakdown.map((group) => (
-                    <Fragment key={group.category_id ?? "none"}>
-                      <TableRow className="text-sm font-medium">
-                        <TableCell className="py-2">{group.category_name ?? "—"}</TableCell>
-                        <TableCell className="py-2 text-right font-mono">{Math.round(group.budget_hours)}</TableCell>
-                        <TableCell className="py-2 text-right font-mono">{Math.round(group.actual_hours)}</TableCell>
-                        <TableCell
-                          className={cn(
-                            "py-2 text-right font-mono",
-                            group.variance_hours >= 0 ? "text-success" : "text-destructive",
-                          )}
-                        >
-                          {group.variance_hours >= 0 ? "+" : ""}
-                          {Math.round(group.variance_hours)}
-                        </TableCell>
-                      </TableRow>
-                      {group.activities.map((activity) => (
-                        <TableRow key={activity.activity_id} className="text-sm text-muted-foreground">
-                          <TableCell className="py-1.5 pl-6">{activity.activity_description ?? activity.activity_code}</TableCell>
-                          <TableCell className="py-1.5 text-right font-mono">{Math.round(activity.budget_hours)}</TableCell>
-                          <TableCell className="py-1.5 text-right font-mono">{Math.round(activity.actual_hours)}</TableCell>
+              <>
+                {meta.is_partial && (
+                  <p className="px-4 pb-2 text-xs text-muted-foreground">{t("dashboard.encargo.varianceHint")}</p>
+                )}
+                <Table>
+                  <TableHeader>
+                    <TableRow className="hover:bg-transparent">
+                      <TableHead className="text-xs">{t("category.name")}</TableHead>
+                      <TableHead className="text-xs text-right">{t("dashboard.encargo.budget")}</TableHead>
+                      <TableHead className="text-xs text-right">{t("dashboard.encargo.executed")}</TableHead>
+                      <TableHead className="text-xs text-right">{t("dashboard.encargo.variance")}</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {groupedBreakdown.map((group) => (
+                      <Fragment key={group.category_id ?? "none"}>
+                        <TableRow className="text-sm font-medium">
+                          <TableCell className="py-2">
+                            {group.category_name ?? t("dashboard.encargo.unclassified")}
+                            {group.over_budget && (
+                              <AlertTriangle
+                                className="h-3.5 w-3.5 text-destructive inline-block ml-1.5"
+                                aria-label={t("dashboard.encargo.overBudget")}
+                              />
+                            )}
+                            {group.budget_hours === 0 && group.actual_hours > 0 && (
+                              <>
+                                {/* Misma alerta que el sobregiro, en amarillo: hay horas y no hay presupuesto. */}
+                                <AlertTriangle
+                                  className="h-3.5 w-3.5 text-warning inline-block ml-1.5"
+                                  aria-label={t("dashboard.encargo.noBudget")}
+                                />
+                                <span className="ml-1.5 text-xs font-normal text-muted-foreground">
+                                  ({t("dashboard.encargo.noBudget")})
+                                </span>
+                              </>
+                            )}
+                          </TableCell>
+                          <TableCell className="py-2 text-right font-mono">{fmt(group.budget_hours)}</TableCell>
+                          <TableCell className="py-2 text-right font-mono">{fmt(group.actual_hours)}</TableCell>
                           <TableCell
                             className={cn(
-                              "py-1.5 text-right font-mono",
-                              activity.variance_hours >= 0 ? "text-success" : "text-destructive",
+                              "py-2 text-right font-mono",
+                              group.variance_hours >= 0 ? "text-success" : "text-destructive",
                             )}
                           >
-                            {activity.variance_hours >= 0 ? "+" : ""}
-                            {Math.round(activity.variance_hours)}
+                            {group.variance_hours >= 0 ? "+" : ""}
+                            {fmt(group.variance_hours)}
                           </TableCell>
                         </TableRow>
-                      ))}
-                    </Fragment>
-                  ))}
-                </TableBody>
-              </Table>
+                        {group.activities.map((activity) => (
+                          <TableRow key={activity.activity_id} className="text-sm text-muted-foreground">
+                            <TableCell className="py-1.5 pl-6">{activity.activity_description ?? activity.activity_code}</TableCell>
+                            <TableCell className="py-1.5 text-right font-mono">{fmt(activity.budget_hours)}</TableCell>
+                            <TableCell className="py-1.5 text-right font-mono">{fmt(activity.actual_hours)}</TableCell>
+                            <TableCell
+                              className={cn(
+                                "py-1.5 text-right font-mono",
+                                activity.variance_hours >= 0 ? "text-success" : "text-destructive",
+                              )}
+                            >
+                              {activity.variance_hours >= 0 ? "+" : ""}
+                              {fmt(activity.variance_hours)}
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </Fragment>
+                    ))}
+                    <TableRow className="bg-muted/40 font-bold text-sm">
+                      <TableCell className="py-2">{t("dashboard.encargo.total")}</TableCell>
+                      <TableCell className="py-2 text-right font-mono">{fmt(breakdownSum.budget_hours)}</TableCell>
+                      <TableCell className="py-2 text-right font-mono">{fmt(breakdownSum.actual_hours)}</TableCell>
+                      <TableCell
+                        className={cn(
+                          "py-2 text-right font-mono",
+                          breakdownSum.variance_hours >= 0 ? "text-success" : "text-destructive",
+                        )}
+                      >
+                        {breakdownSum.variance_hours >= 0 ? "+" : ""}
+                        {fmt(breakdownSum.variance_hours)}
+                      </TableCell>
+                    </TableRow>
+                  </TableBody>
+                </Table>
+              </>
             ) : (
               <p className="text-center text-muted-foreground py-8 text-sm">{t("dashboard.encargo.noData")}</p>
             )}
@@ -417,47 +685,32 @@ function EncargoDetail({
           </Card>
 
           <Card className="bg-card/80 backdrop-blur-sm border-border">
-            <CardHeader className="pb-3 flex flex-row items-center justify-between">
-              <CardTitle className="text-sm font-medium">{t("dashboard.encargo.staffing.title")}</CardTitle>
-              <Button variant="outline" size="sm" className="text-xs h-7 gap-1 shrink-0" onClick={onViewOtherWeeks}>
-                <Users className="h-3 w-3" />
-                {t("dashboard.encargo.staffing.otherWeeks")}
-              </Button>
+            <CardHeader className="pb-3 space-y-2">
+              <div className="flex flex-row items-center justify-between gap-2">
+                <CardTitle className="text-sm font-medium">{staffingTitle}</CardTitle>
+                <Button variant="outline" size="sm" className="text-xs h-7 gap-1 shrink-0" onClick={onViewOtherWeeks}>
+                  <Users className="h-3 w-3" />
+                  {t("dashboard.encargo.staffing.otherWeeks")}
+                </Button>
+              </div>
+              <div className="inline-flex self-start rounded-md border border-border p-0.5" role="tablist">
+                {(["period", "week"] as const).map((tab) => (
+                  <Button
+                    key={tab}
+                    role="tab"
+                    aria-selected={staffingTab === tab}
+                    size="sm"
+                    variant={staffingTab === tab ? "secondary" : "ghost"}
+                    className="h-6 text-xs px-2"
+                    onClick={() => setStaffingTab(tab)}
+                  >
+                    {t(tab === "period" ? "dashboard.encargo.staffing.tabPeriod" : "dashboard.encargo.staffing.tabWeek")}
+                  </Button>
+                ))}
+              </div>
             </CardHeader>
-            <CardContent className="p-0">
-              {staffingRows.length > 0 ? (
-                <Table>
-                  <TableHeader>
-                    <TableRow className="hover:bg-transparent">
-                      <TableHead className="text-xs">{t("dashboard.encargo.hoursDetail.staffName")}</TableHead>
-                      <TableHead className="text-xs text-right">{t("dashboard.encargo.staffing.loaded")}</TableHead>
-                      <TableHead className="text-xs text-right">{t("dashboard.encargo.staffing.utilized")}</TableHead>
-                      <TableHead className="text-xs text-right">{t("dashboard.encargo.staffing.assigned")}</TableHead>
-                      <TableHead className="text-xs text-center" />
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {staffingRows.map((row) => (
-                      <TableRow key={row.staff_id} className="text-sm">
-                        <TableCell className="py-2">{row.display_name}</TableCell>
-                        <TableCell className="py-2 text-right font-mono">{Math.round(row.logged_hours)}</TableCell>
-                        <TableCell className="py-2 text-right font-mono">{Math.round(row.used_hours)}</TableCell>
-                        <TableCell className="py-2 text-right font-mono">{Math.round(row.assigned_hours)}</TableCell>
-                        <TableCell className="py-2 text-center">
-                          {row.zero_week_alert && (
-                            <AlertTriangle
-                              className="h-3.5 w-3.5 text-warning inline-block"
-                              aria-label={t("dashboard.encargo.staffing.zeroWeekAlert")}
-                            />
-                          )}
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              ) : (
-                <p className="text-center text-muted-foreground py-8 text-sm">{t("dashboard.encargo.staffing.noRows")}</p>
-              )}
+            <CardContent className="p-0 overflow-x-auto">
+              <StaffingTable view={staffingView} />
             </CardContent>
           </Card>
         </div>
@@ -520,7 +773,7 @@ function EncargoDetail({
               {expenses.requests.length === 0 ? (
                 <p className="text-muted-foreground text-xs">{t("dashboard.encargo.expenses.empty")}</p>
               ) : (
-                <ul className="space-y-1.5">
+                <ul className="space-y-1.5 max-h-48 overflow-y-auto">
                   {expenses.requests.map((item) => (
                     <li key={item.fr_wo_id} className="flex items-center justify-between gap-2 text-xs">
                       <span className="truncate">{item.request_number ?? formatShortDate(item.submitted_at, locale)}</span>
@@ -538,7 +791,7 @@ function EncargoDetail({
               {expenses.pending.length === 0 ? (
                 <p className="text-muted-foreground text-xs">{t("dashboard.encargo.expenses.empty")}</p>
               ) : (
-                <ul className="space-y-1.5">
+                <ul className="space-y-1.5 max-h-48 overflow-y-auto">
                   {expenses.pending.map((item) => (
                     <li key={item.fre_id} className="flex items-center justify-between gap-2 text-xs">
                       <span className="truncate">{item.description ?? formatShortDate(item.expense_date, locale)}</span>
@@ -568,7 +821,7 @@ function EncargoDetail({
             <>
               <p className="text-xs text-muted-foreground">
                 {t("dashboard.encargo.approvalQueue.summary", {
-                  hours: Math.round(approval_queue.total_hours),
+                  hours: fmt(approval_queue.total_hours),
                   people: approval_queue.distinct_people,
                 })}
               </p>
@@ -577,7 +830,7 @@ function EncargoDetail({
                 return (
                   <div key={item.staff_id} className="flex items-center justify-between p-2 rounded-md bg-muted/30">
                     <div className="text-xs font-medium truncate min-w-0">
-                      {item.staff_name} · {Math.round(item.hours)}{t("dashboard.encargo.units.hours")}
+                      {item.staff_name} · {fmt(item.hours)}{hoursUnit}
                     </div>
                     <div className="flex items-center gap-1 shrink-0 ml-2">
                       {severity === "critical" && <AlertTriangle className="h-3 w-3 text-destructive" aria-hidden />}

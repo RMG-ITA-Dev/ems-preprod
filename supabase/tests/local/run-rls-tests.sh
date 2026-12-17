@@ -489,6 +489,15 @@ psql -v ON_ERROR_STOP=1 -d "$DB" -c "DROP FUNCTION public.notif_engagement_manag
 run supabase/migrations/20261209090000_notif_reestructuracion_avisos.sql
 run supabase/migrations/20261209090000_notif_reestructuracion_avisos.sql
 
+# 261215-horas_usadas (bugs/EMS_implementado/dashboard/261215-horas_usadas/plan_v2.md §6): una sola definicion de horas ejecutadas para el Dashboard.
+# Esquema dashboard_internal con las vistas v_exec_category_map / v_partner_budget_category / v_execution_hours, can_read_engagement_dashboard() con el
+# acceso de especialistas por Gerente o Encargado (D43/D52), list_dashboard_engagements(boolean), engagement_overview() y engagement_hours_detail() nuevas,
+# y los cuerpos nuevos de portfolio_overview(), partner_overview() y partner_overview_engagements(). Va DESPUES de todas las migraciones que definen esas
+# funciones (dash_socio, dash_cartera, dash_encargo, B3d horas, D1) y antes de assert-b5-default-privileges. Tambien DOS veces: repetible (CREATE OR
+# REPLACE, DROP FUNCTION IF EXISTS, REVOKE/GRANT). Ejercitado por rpc-261215-horas-usadas.sql y por las suites rpc-dash-* de Encargo, Cartera y Socio.
+run supabase/migrations/20261215120000_261215-horas_usadas_ejecucion_horas.sql
+run supabase/migrations/20261215120000_261215-horas_usadas_ejecucion_horas.sql
+
 # B5 dejo el privilegio POR DEFECTO de funciones del dueño sin EXECUTE para PUBLIC (lo que cree `postgres` nace cerrado). Se verifica AQUI, con el
 # estado de produccion, y despues se restaura SOLO para lo que creen las suites: ellas definen auxiliares en pg_temp (impersonate, try_as...) como
 # `postgres` y los llaman estando en el rol authenticated o anon; sin EXECUTE para PUBLIC darian "permission denied for function impersonate" (fallo
@@ -547,6 +556,7 @@ assert_suite supabase/tests/rpc-fecha-local.sql 'FECHA LOCAL: ALL CHECKS PASSED'
 assert_suite supabase/tests/rpc-dash-socio-partner-overview.sql 'PARTNER OVERVIEW RPC: ALL CHECKS PASSED'
 assert_suite supabase/tests/rpc-dash-cartera-portfolio-overview.sql 'CARTERA OVERVIEW RPC: ALL CHECKS PASSED'
 assert_suite supabase/tests/rpc-dash-encargo-engagement-overview.sql 'ENGAGEMENT OVERVIEW RPC: ALL CHECKS PASSED'
+assert_suite supabase/tests/rpc-261215-horas-usadas.sql '261215 HORAS USADAS: ALL CHECKS PASSED'
 assert_suite supabase/tests/rpc-dash-personal-overview.sql 'PERSONAL OVERVIEW RPC: ALL CHECKS PASSED'
 assert_suite supabase/tests/rpc-dash-seguimiento-horas-overview.sql 'HOURS TRACKING OVERVIEW RPC: ALL CHECKS PASSED'
 assert_suite supabase/tests/rpc-check-pending-hours-termination.sql 'CHECK PENDING HOURS TERMINATION: ALL CHECKS PASSED'

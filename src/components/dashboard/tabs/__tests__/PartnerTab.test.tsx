@@ -245,6 +245,24 @@ describe("PartnerTab", () => {
     expect(mockSetSelectedIndustryId).toHaveBeenCalledWith(null);
   });
 
+  it("PT9 (261215-horas_usadas, D16): las horas de los KPI se muestran con hasta 2 decimales, sin redondear a entero ni a 1 decimal", () => {
+    mockUsePartnerOverview.mockReturnValue({
+      isLoading: false,
+      isError: false,
+      data: payloadWith({
+        kpis: {
+          ...emptyPartnerOverviewPayload().kpis,
+          my_partner_hours: { budget: 1223.75, approved: 10, pending: 0.25, rejected: 0 },
+          my_sqr_hours: { budget: 20, approved: 3.5, pending: 0, rejected: 0, engagement_count: 1 },
+        } as unknown as PartnerOverviewPayload["kpis"],
+      }),
+    });
+    render(<PartnerTab />, { wrapper: createWrapper() });
+
+    expect(screen.getByText("dashboard.socio.kpi.hoursOfBudget(logged=10.25,budget=1,223.75)")).toBeInTheDocument();
+    expect(screen.getByText("dashboard.socio.kpi.hoursOfBudget(logged=3.5,budget=20)")).toBeInTheDocument();
+  });
+
   it("PT8: KPI 1 segmenta el ancho real por proporción y cada segmento navega a su propio estado (MF-04)", () => {
     mockUsePartnerOverview.mockReturnValue({
       isLoading: false,

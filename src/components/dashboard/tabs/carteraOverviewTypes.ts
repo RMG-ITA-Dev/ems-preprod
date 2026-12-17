@@ -16,7 +16,8 @@ export interface CarteraOverviewMeta {
 }
 
 export interface CarteraOverviewFilters {
-  clients: { client_id: string; client_legal_name: string }[];
+  /** `tax_id` (NIT) y `short_name` alimentan la búsqueda del selector; short_name puede ser NULL. */
+  clients: { client_id: string; client_legal_name: string; tax_id?: string | null; short_name?: string | null }[];
   /** Selector de Práctica (2026-09-19): lista fija de prácticas activas de la firma, no
    * recortada por alcance -- útil sobre todo para admin/senior_partner (scope_kind='firm'),
    * donde mezclar varias prácticas produce nombres de categoría/actividad duplicados. */
@@ -79,6 +80,8 @@ export interface CarteraStaffingRow {
   category_name: string | null;
   /** Ver CarteraCategoryItem.practica_abbr. */
   practica_abbr?: string | null;
+  /** categories.display_order (Socio, SQR, Director… especialistas); NULL = sin orden. */
+  display_order?: number | null;
   budgeted: number | null;
   executed: number;
 }
@@ -92,10 +95,40 @@ export interface CarteraNext7DaysItem {
   installment_id: string;
   wo_id: string;
   engagement_id: string;
+  /** Código del encargo y número de la cuota: identifican la cuota sin repetir el cliente. */
+  engagement_code?: string | null;
+  installment_number?: number | null;
   client_legal_name: string;
   kind: "collect" | "invoice";
   date: string;
   amount_bob: number;
+}
+
+/** Estado de calendario de una cuota (mismo que Cobranzas): atrasada por facturar, en mora, o dentro de los próximos 7 días. */
+export type CarteraPendingState = "billing_late" | "overdue" | "billing_due_soon" | "payment_due_soon";
+
+export interface CarteraPendingItem {
+  installment_id: string;
+  wo_id: string;
+  engagement_id?: string | null;
+  engagement_code: string | null;
+  installment_number: number | null;
+  client_legal_name: string;
+  state: CarteraPendingState;
+  /** Fecha de facturación (por facturar) o de vencimiento (facturada) vigente. */
+  date: string;
+  /** Atrasadas: días de atraso. Próximas: días que faltan. */
+  days: number;
+  amount_bob: number;
+  /** Admin o gerente del encargo: pueden editar el plan de pagos (ícono de reprogramar). */
+  can_reschedule: boolean;
+}
+
+/** Atrasos de más de 90 días, agrupados; `oldest` es el más antiguo del grupo. */
+export interface CarteraPendingAgedGroup {
+  count: number;
+  amount_bob: number;
+  oldest: CarteraPendingItem | null;
 }
 
 export interface CarteraOverviewCollections {
@@ -106,6 +139,14 @@ export interface CarteraOverviewCollections {
     upcoming: CarteraCollectionsBucket;
   };
   next_7_days: CarteraNext7DaysItem[];
+  /** Pendientes de HOY (no dependen del período): mora, facturación atrasada y próximos 7 días, con cupo por tipo. */
+  pending: CarteraPendingItem[];
+  pending_total: number;
+  /** Pendientes individuales que no entraron en la lista (cupo por tipo). */
+  pending_more: number;
+  pending_aged: { billing: CarteraPendingAgedGroup; payment: CarteraPendingAgedGroup };
+  /** Cuotas facturadas que aún no se cobran (hoy). */
+  invoiced_open: { count: number; amount_bob: number };
   avg_collection_days: number | null;
 }
 
@@ -156,7 +197,9 @@ export type CarteraMilestoneKind =
   | "wo_approved"
   | "risk_approved"
   | "assignment"
-  | "lock_deadline";
+  | "lock_deadline"
+  | "installment_invoiced"
+  | "installment_completed";
 
 export interface CarteraMilestoneItem {
   kind: CarteraMilestoneKind;
@@ -165,6 +208,8 @@ export interface CarteraMilestoneItem {
   engagement_code: string | null;
   engagement_name: string | null;
   weeks: number | null;
+  /** Solo en los hitos de cuota (facturada / cobrada). */
+  installment_number?: number | null;
 }
 
 export interface CarteraEngagementRow {
@@ -238,6 +283,14 @@ export function emptyCarteraOverviewPayload(): CarteraOverviewPayload {
         upcoming: { count: 0, amount_bob: 0 },
       },
       next_7_days: [],
+      pending: [],
+      pending_total: 0,
+      pending_more: 0,
+      pending_aged: {
+        billing: { count: 0, amount_bob: 0, oldest: null },
+        payment: { count: 0, amount_bob: 0, oldest: null },
+      },
+      invoiced_open: { count: 0, amount_bob: 0 },
       avg_collection_days: null,
     },
     expenses: { budget_bob: 0, executed_bob: 0, pending_count: 0, approved_count: 0, top3: [] },

@@ -9,6 +9,8 @@ import {
   type CarteraMilestoneItem,
   type CarteraApprovalQueueItem,
   type CarteraCollectionsBucket,
+  type CarteraPendingItem,
+  type CarteraPendingAgedGroup,
 } from "./carteraOverviewTypes";
 
 // dash_cartera (bugs/dashboard/cartera/plan_v2.md §5.3): funciones puras sin React /
@@ -207,12 +209,15 @@ export function categoryBarRows(items: CarteraCategoryItem[]): CarteraCategoryBa
     pending_hours: safeNumber(i.pending_hours),
   }));
   const ambiguous = duplicatedNames(rows);
-  const sorted = [...rows].sort((a, b) => {
-    if (a.display_order == null && b.display_order == null) return 0;
-    if (a.display_order == null) return 1;
-    if (b.display_order == null) return -1;
-    return a.display_order - b.display_order;
-  });
+  // Una categoría sin presupuesto ni horas (línea de 0 h de la OT) no aporta nada al gráfico.
+  const sorted = rows
+    .filter((r) => !(r.budget_hours === 0 && r.approved_hours === 0 && r.pending_hours === 0))
+    .sort((a, b) => {
+      if (a.display_order == null && b.display_order == null) return 0;
+      if (a.display_order == null) return 1;
+      if (b.display_order == null) return -1;
+      return a.display_order - b.display_order;
+    });
   const scaleMax = sorted.reduce((max, r) => Math.max(max, r.budget_hours), 0);
   return sorted.map(({ display_order: _display_order, practica_abbr, ...r }) => ({
     ...r,
@@ -231,23 +236,32 @@ export interface CarteraStaffingRowOut {
   executed: number;
 }
 
-/** Presupuesto de personal (§6.3): budgeted=null se conserva (nunca se convierte en 0);
- * orden por presupuesto desc, filas sin requisito (null) al final. */
+/** Presupuesto de personal (§6.3): budgeted=null se conserva (nunca se convierte en 0).
+ * Mismo orden que «Horas por categoría» (categories.display_order ascendente: Socio, SQR,
+ * Director… hasta los especialistas; sin orden, al final y por nombre). Una categoría sin
+ * requisito ni personas que cargaron horas (0/0) no se muestra. */
 export function staffingRows(items: CarteraStaffingRow[]): CarteraStaffingRowOut[] {
   const ambiguous = duplicatedNames(items ?? []);
-  const rows: CarteraStaffingRowOut[] = (items ?? []).map((i) => ({
-    category_id: i.category_id,
-    category_name: i.category_name,
-    practica_suffix: i.category_name != null && ambiguous.has(i.category_name) ? i.practica_abbr ?? null : null,
-    budgeted: i.budgeted == null ? null : safeNumber(i.budgeted),
-    executed: safeNumber(i.executed),
-  }));
-  return [...rows].sort((a, b) => {
-    if (a.budgeted == null && b.budgeted == null) return 0;
-    if (a.budgeted == null) return 1;
-    if (b.budgeted == null) return -1;
-    return b.budgeted - a.budgeted;
-  });
+  const rows = (items ?? [])
+    .map((i) => ({
+      out: {
+        category_id: i.category_id,
+        category_name: i.category_name,
+        practica_suffix: i.category_name != null && ambiguous.has(i.category_name) ? i.practica_abbr ?? null : null,
+        budgeted: i.budgeted == null ? null : safeNumber(i.budgeted),
+        executed: safeNumber(i.executed),
+      } as CarteraStaffingRowOut,
+      order: i.display_order ?? Number.POSITIVE_INFINITY,
+    }))
+    .filter(({ out }) => !((out.budgeted ?? 0) === 0 && out.executed === 0));
+  return rows
+    .sort(
+      (a, b) =>
+        (a.order === b.order ? 0 : a.order < b.order ? -1 : 1) ||
+        (a.out.category_name ?? "").localeCompare(b.out.category_name ?? "") ||
+        (a.out.practica_suffix ?? "").localeCompare(b.out.practica_suffix ?? ""),
+    )
+    .map(({ out }) => out);
 }
 
 export type ConsumptionStatus = "on_track" | "at_risk" | "over_budget";
@@ -325,6 +339,30 @@ export function groupMilestones(items: CarteraMilestoneItem[], today: string): C
 /** Un bucket de Facturación coaccionado (SF-01): `count`/`amount_bob` siempre numéricos. */
 function coerceBucket(bucket: CarteraCollectionsBucket | null | undefined): CarteraCollectionsBucket {
   return { count: safeNumber(bucket?.count), amount_bob: safeNumber(bucket?.amount_bob) };
+}
+
+function toPendingItem(i: CarteraPendingItem): CarteraPendingItem {
+  return {
+    installment_id: i.installment_id,
+    wo_id: i.wo_id,
+    engagement_id: i.engagement_id ?? null,
+    engagement_code: i.engagement_code ?? null,
+    installment_number: i.installment_number == null ? null : safeNumber(i.installment_number),
+    client_legal_name: i.client_legal_name,
+    state: i.state,
+    date: i.date,
+    days: safeNumber(i.days),
+    amount_bob: safeNumber(i.amount_bob),
+    can_reschedule: i.can_reschedule === true,
+  };
+}
+
+function toAgedGroup(g: CarteraPendingAgedGroup | null | undefined): CarteraPendingAgedGroup {
+  return {
+    count: safeNumber(g?.count),
+    amount_bob: safeNumber(g?.amount_bob),
+    oldest: g?.oldest ? toPendingItem(g.oldest) : null,
+  };
 }
 
 /** Coerción defensiva de todo el payload: cualquier número que llegue como string, null o
@@ -407,6 +445,7 @@ export function toCarteraViewModel(payload: CarteraOverviewPayload | null | unde
       category_id: s.category_id ?? null,
       category_name: s.category_name ?? null,
       practica_abbr: s.practica_abbr ?? null,
+      display_order: s.display_order == null ? null : n(s.display_order),
       budgeted: s.budgeted == null ? null : n(s.budgeted),
       executed: n(s.executed),
     })),
@@ -427,11 +466,24 @@ export function toCarteraViewModel(payload: CarteraOverviewPayload | null | unde
         installment_id: i.installment_id,
         wo_id: i.wo_id,
         engagement_id: i.engagement_id,
+        engagement_code: i.engagement_code ?? null,
+        installment_number: i.installment_number == null ? null : n(i.installment_number),
         client_legal_name: i.client_legal_name,
         kind: i.kind === "invoice" ? "invoice" : "collect",
         date: i.date,
         amount_bob: n(i.amount_bob),
       })),
+      pending: (payload.collections?.pending ?? []).map(toPendingItem),
+      pending_total: n(payload.collections?.pending_total),
+      pending_more: n(payload.collections?.pending_more),
+      pending_aged: {
+        billing: toAgedGroup(payload.collections?.pending_aged?.billing),
+        payment: toAgedGroup(payload.collections?.pending_aged?.payment),
+      },
+      invoiced_open: {
+        count: n(payload.collections?.invoiced_open?.count),
+        amount_bob: n(payload.collections?.invoiced_open?.amount_bob),
+      },
       avg_collection_days:
         payload.collections?.avg_collection_days == null ? null : n(payload.collections.avg_collection_days),
     },
@@ -472,6 +524,7 @@ export function toCarteraViewModel(payload: CarteraOverviewPayload | null | unde
       engagement_code: m.engagement_code ?? null,
       engagement_name: m.engagement_name ?? null,
       weeks: m.weeks == null ? null : n(m.weeks),
+      installment_number: m.installment_number == null ? null : n(m.installment_number),
     })),
     engagement_rows: (payload.engagement_rows ?? []).map((r) => ({
       engagement_id: r.engagement_id,

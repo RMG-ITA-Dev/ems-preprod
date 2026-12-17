@@ -33,6 +33,16 @@
 --   fin de FY:     PGOPTIONS="-c ems.test_fy_start=<hoy-363> -c ems.test_fy_end=<hoy+2>"
 -- Solo mueven el borde del FY; "hoy" y el reloj de las RPC siguen siendo los reales.
 --
+-- 261215-horas_usadas (plan_v2.md §9, "Suites existentes"): "ejecutada" = línea aprobada, o línea
+-- pendiente de un período con submitted_at (envío vigente). Las cargas que el fixture original
+-- dejaba "pendientes" sin período (te2, te5, te10, te12, te14, te_e6 y las 201/202 de la
+-- aserción 31) ahora viven en un período ENVIADO con su línea pendiente; P1, P6 y los 21 períodos
+-- de u11 llevan submitted_at. Los totales de horas esperados NO cambian. Se agregan un borrador
+-- (te16, sin período) y una pendiente de boleta retirada (te17, período sin submitted_at) que NO
+-- suman (aserción 32), y las líneas nuevas amplían la Cola (aserción 19) y su plazo de carga.
+-- El caso S22 (Director socio de dos encargos, uno presupuestado en Socio y otro en Director)
+-- vive en la aserción 33, al final, con sus propios encargos.
+--
 -- Los triggers de freeze de TC (0722-156b) y de protección de líneas aprobadas (protect_
 -- approved_time_entries) se respetan cargando primero los datos (entries/cuotas) y recién
 -- después las aprobaciones/estados que los "congelan" -- mismo orden que exige
@@ -478,15 +488,15 @@ ON CONFLICT (id) DO NOTHING;
 -- aserción 12b, con un llamante cuyo `scope` es exactamente {E1} (u4, manager único de E1)).
 
 -- ── Periodos semanales (staff, week_start_date) ───────────────────────────────────────────
-INSERT INTO public.timesheet_periods (period_id, staff_id, week_start_date, week_number, year) VALUES
-  ('15ca27e0-0000-4000-8000-000000000001', '50ca27e0-0000-4000-8000-000000000004', pg_temp.today() - 7, 1, 2026),   -- P1 u4
-  ('15ca27e0-0000-4000-8000-000000000002', '50ca27e0-0000-4000-8000-000000000004', pg_temp.fy_start() + 1, 2, 2025),   -- P2 u4 (dentro de la ventana FY, fuera del periodo visible; label `year` inerte)
-  ('15ca27e0-0000-4000-8000-000000000003', '50ca27e0-0000-4000-8000-000000000008', pg_temp.today() - 7, 1, 2026),   -- P3 u8
-  ('15ca27e0-0000-4000-8000-000000000004', '50ca27e0-0000-4000-8000-000000000008', pg_temp.today() - 14, 2, 2026),  -- P4 u8 (rechazada)
-  ('15ca27e0-0000-4000-8000-000000000006', '50ca27e0-0000-4000-8000-000000000008', pg_temp.today() - 35, 3, 2026),  -- P6 u8 (Cola: antigua, alert)
+INSERT INTO public.timesheet_periods (period_id, staff_id, week_start_date, week_number, year, submitted_at) VALUES
+  ('15ca27e0-0000-4000-8000-000000000001', '50ca27e0-0000-4000-8000-000000000004', pg_temp.today() - 7, 1, 2026, now()),   -- P1 u4 (línea pendiente: envío vigente)
+  ('15ca27e0-0000-4000-8000-000000000002', '50ca27e0-0000-4000-8000-000000000004', pg_temp.fy_start() + 1, 2, 2025, NULL),   -- P2 u4 (dentro de la ventana FY, fuera del periodo visible; label `year` inerte)
+  ('15ca27e0-0000-4000-8000-000000000003', '50ca27e0-0000-4000-8000-000000000008', pg_temp.today() - 7, 1, 2026, NULL),   -- P3 u8
+  ('15ca27e0-0000-4000-8000-000000000004', '50ca27e0-0000-4000-8000-000000000008', pg_temp.today() - 14, 2, 2026, NULL),  -- P4 u8 (rechazada)
+  ('15ca27e0-0000-4000-8000-000000000006', '50ca27e0-0000-4000-8000-000000000008', pg_temp.today() - 35, 3, 2026, now()),  -- P6 u8 (Cola: antigua, alert; envío vigente)
   -- P7/P8 u8 (SF-02): horas de E10, el finalizado con datos reales
-  ('15ca27e0-0000-4000-8000-000000000007', '50ca27e0-0000-4000-8000-000000000008', pg_temp.today() - 21, 4, 2026),
-  ('15ca27e0-0000-4000-8000-000000000008', '50ca27e0-0000-4000-8000-000000000008', pg_temp.today() - 28, 5, 2026)
+  ('15ca27e0-0000-4000-8000-000000000007', '50ca27e0-0000-4000-8000-000000000008', pg_temp.today() - 21, 4, 2026, NULL),
+  ('15ca27e0-0000-4000-8000-000000000008', '50ca27e0-0000-4000-8000-000000000008', pg_temp.today() - 28, 5, 2026, NULL)
 ON CONFLICT (period_id) DO NOTHING;
 
 -- MF-03: 21 periodos de u11, todos MÁS ANTIGUOS que los de u4 (today-7) y u8 (today-35) --
@@ -494,11 +504,24 @@ ON CONFLICT (period_id) DO NOTHING;
 -- barrían el cupo entero y u4/u8 desaparecían del payload. Los week_start van de today-42
 -- hacia atrás, así que su plazo de carga (week_start + 6 + 30) cae SIEMPRE antes de hoy y
 -- no agrega hitos "lock_deadline" a la ventana de la aserción 20.
-INSERT INTO public.timesheet_periods (period_id, staff_id, week_start_date, week_number, year)
+INSERT INTO public.timesheet_periods (period_id, staff_id, week_start_date, week_number, year, submitted_at)
 SELECT ('15ca27e0-0000-4000-8000-' || lpad((100 + i)::text, 12, '0'))::uuid,
        '50ca27e0-0000-4000-8000-000000000011',
-       pg_temp.today() - 42 - (7 * i), 10 + i, 2026
+       pg_temp.today() - 42 - (7 * i), 10 + i, 2026, now()
   FROM generate_series(0, 20) i
+ON CONFLICT (period_id) DO NOTHING;
+
+-- 261215-horas_usadas: períodos ENVIADOS (submitted_at) para las cargas que antes eran "pendientes"
+-- por no tener período, y UNO de boleta retirada (submitted_at NULL). Semana = today-3 (más
+-- reciente que P1/P6 de u4/u8): la Cola consolida por persona y sigue eligiendo la línea MÁS
+-- ANTIGUA de cada una, así que las filas que verifica la aserción 19 (2.5 h y 6 h) no cambian.
+INSERT INTO public.timesheet_periods (period_id, staff_id, week_start_date, week_number, year, submitted_at) VALUES
+  ('15ca27e0-0000-4000-8000-000000000301', '50ca27e0-0000-4000-8000-000000000004', pg_temp.today() - 3, 6, 2026, now()),   -- PN4  u4  (te2, y las cargas 201/202 de la aserción 31)
+  ('15ca27e0-0000-4000-8000-000000000302', '50ca27e0-0000-4000-8000-000000000008', pg_temp.today() - 3, 6, 2026, now()),   -- PN8  u8  (te5 de E1 y te14 de E10)
+  ('15ca27e0-0000-4000-8000-000000000303', '50ca27e0-0000-4000-8000-000000000006', pg_temp.today() - 3, 6, 2026, now()),   -- PN6  u6  (te10)
+  ('15ca27e0-0000-4000-8000-000000000304', '50ca27e0-0000-4000-8000-000000000003', pg_temp.today() - 3, 6, 2026, now()),   -- PN3  u3  (te_e6, sobre E6)
+  ('15ca27e0-0000-4000-8000-000000000305', '50ca27e0-0000-4000-8000-000000000010', pg_temp.today() - 3, 6, 2026, now()),  -- PN10 u10 (te12, la hora cruzada)
+  ('15ca27e0-0000-4000-8000-000000000306', '50ca27e0-0000-4000-8000-000000000004', pg_temp.today() - 2, 6, 2026, NULL)    -- PW4  u4  (boleta RETIRADA: línea pendiente sin envío vigente, te17)
 ON CONFLICT (period_id) DO NOTHING;
 
 -- ── Horas cargadas sobre E1 (orden real: primero las horas, después las aprobaciones -- ver
@@ -512,7 +535,7 @@ INSERT INTO public.time_entries (time_id, date_worked, hours_logged, staff_id, e
   -- te2: u4, ACT2, SIN periodo -> pendiente, 2h, dentro del periodo visible
   ('16ca27e0-0000-4000-8000-000000000002', pg_temp.today() - 5, 2, '50ca27e0-0000-4000-8000-000000000004',
    '70ca27e0-0000-4000-8000-000000000001', 'acca27e0-0000-4000-8000-000000000002',
-   NULL, false),
+   '15ca27e0-0000-4000-8000-000000000301', false),
   -- te3: u4, ACT1, P2, dentro del FY pero FUERA del periodo visible -> 4h aprobadas
   -- (aserción 11: "la hora fuera del periodo pero dentro del FY sí cuenta" para KPI 3)
   ('16ca27e0-0000-4000-8000-000000000003', pg_temp.fy_start(), 4, '50ca27e0-0000-4000-8000-000000000004',
@@ -525,7 +548,7 @@ INSERT INTO public.time_entries (time_id, date_worked, hours_logged, staff_id, e
   -- te5: u8, ACT2, SIN periodo -> pendiente, 4h
   ('16ca27e0-0000-4000-8000-000000000005', pg_temp.today() - 5, 4, '50ca27e0-0000-4000-8000-000000000008',
    '70ca27e0-0000-4000-8000-000000000001', 'acca27e0-0000-4000-8000-000000000002',
-   NULL, false),
+   '15ca27e0-0000-4000-8000-000000000302', false),
   -- te6: u8, ACT1, P4 (rechazada más abajo) -> 1.5h rechazadas, NO cuentan en ningún lado
   -- (fecha distinta de te4: mismo staff/engagement/activity con date_worked=today-5 ya lo usa
   -- te4, y hay un índice único (staff_id,engagement_id,activity_id,date_worked,is_forecast))
@@ -548,18 +571,18 @@ INSERT INTO public.time_entries (time_id, date_worked, hours_logged, staff_id, e
   -- (presupuesto 0 en esa categoría, aserción 15: sigue apareciendo)
   ('16ca27e0-0000-4000-8000-000000000010', pg_temp.today() - 5, 3, '50ca27e0-0000-4000-8000-000000000006',
    '70ca27e0-0000-4000-8000-000000000001', 'acca27e0-0000-4000-8000-000000000001',
-   NULL, false),
+   '15ca27e0-0000-4000-8000-000000000303', false),
   -- te_e6: u3, ACT1, sobre E6 (override=4, sin presupuesto real) -> sobregiro garantizado
   ('16ca27e0-0000-4000-8000-000000000011', pg_temp.today() - 5, 5, '50ca27e0-0000-4000-8000-000000000003',
    '70ca27e0-0000-4000-8000-000000000006', 'acca27e0-0000-4000-8000-000000000001',
-   NULL, false),
+   '15ca27e0-0000-4000-8000-000000000304', false),
   -- te12: u10 (Socio de la práctica 2) carga 7h en E1, que es de la práctica 1 -> pendiente,
   -- dentro del periodo visible, en CA3 para no mover los números de la Cascada. Aserción 29:
   -- estas horas deben caer en el MISMO 'Socio' que presupuesta E1 (el de la práctica 1), no
   -- abrir una segunda fila homónima.
   ('16ca27e0-0000-4000-8000-000000000012', pg_temp.today() - 5, 7, '50ca27e0-0000-4000-8000-000000000010',
    '70ca27e0-0000-4000-8000-000000000001', 'acca27e0-0000-4000-8000-000000000003',
-   NULL, false),
+   '15ca27e0-0000-4000-8000-000000000305', false),
   -- SF-02, horas de E10 (finalizado): 7 aprobadas + 2 pendientes = 9 ejecutadas de vida
   -- completa; las 3 rechazadas NO cuentan. E10 está fuera de `scope` (estado 7), así que
   -- estas horas solo se ven en finalized_summary.executed_hours.
@@ -568,10 +591,20 @@ INSERT INTO public.time_entries (time_id, date_worked, hours_logged, staff_id, e
    '15ca27e0-0000-4000-8000-000000000007', false),
   ('16ca27e0-0000-4000-8000-000000000014', pg_temp.today() - 19, 2, '50ca27e0-0000-4000-8000-000000000008',
    '70ca27e0-0000-4000-8000-000000000010', 'acca27e0-0000-4000-8000-000000000002',
-   NULL, false),
+   '15ca27e0-0000-4000-8000-000000000302', false),
   ('16ca27e0-0000-4000-8000-000000000015', pg_temp.today() - 27, 3, '50ca27e0-0000-4000-8000-000000000008',
    '70ca27e0-0000-4000-8000-000000000010', 'acca27e0-0000-4000-8000-000000000001',
-   '15ca27e0-0000-4000-8000-000000000008', false)
+   '15ca27e0-0000-4000-8000-000000000008', false),
+  -- 261215-horas_usadas: lo que NO suma. te16: BORRADOR (u8, sin período) de 1.25 h en E1/ACT2.
+  -- te17: pendiente de una boleta RETIRADA (u4, período sin submitted_at, línea pendiente) de
+  -- 0.75 h en E1/ACT1. Si contaran, Senior subiría a 5.25 h pendientes y Gerente a 5.25 h
+  -- (aserción 32), y la Cola traería una línea más (aserción 19).
+  ('16ca27e0-0000-4000-8000-000000000016', pg_temp.today() - 9, 1.25, '50ca27e0-0000-4000-8000-000000000008',
+   '70ca27e0-0000-4000-8000-000000000001', 'acca27e0-0000-4000-8000-000000000002',
+   NULL, false),
+  ('16ca27e0-0000-4000-8000-000000000017', pg_temp.today() - 2, 0.75, '50ca27e0-0000-4000-8000-000000000004',
+   '70ca27e0-0000-4000-8000-000000000001', 'acca27e0-0000-4000-8000-000000000001',
+   '15ca27e0-0000-4000-8000-000000000306', false)
 ON CONFLICT (time_id) DO NOTHING;
 
 INSERT INTO public.timesheet_line_approvals (approval_id, period_id, engagement_id, activity_id, status) VALUES
@@ -584,6 +617,19 @@ INSERT INTO public.timesheet_line_approvals (approval_id, period_id, engagement_
   -- SF-02, E10: te13 aprobada / te15 rechazada (te14 va sin periodo -> pendiente por defecto)
   ('17ca27e0-0000-4000-8000-000000000007', '15ca27e0-0000-4000-8000-000000000007', '70ca27e0-0000-4000-8000-000000000010', 'acca27e0-0000-4000-8000-000000000001', 'approved'),
   ('17ca27e0-0000-4000-8000-000000000008', '15ca27e0-0000-4000-8000-000000000008', '70ca27e0-0000-4000-8000-000000000010', 'acca27e0-0000-4000-8000-000000000001', 'rejected')
+ON CONFLICT (approval_id) DO NOTHING;
+
+-- 261215-horas_usadas: la línea pendiente de cada carga que ahora vive en un período enviado (una
+-- hora pendiente solo es ejecutada con línea pendiente Y período con submitted_at), más la de la
+-- boleta RETIRADA (PW4, sin submitted_at), que no cuenta como ejecutada ni entra a la Cola.
+INSERT INTO public.timesheet_line_approvals (approval_id, period_id, engagement_id, activity_id, status) VALUES
+  ('17ca27e0-0000-4000-8000-000000000301', '15ca27e0-0000-4000-8000-000000000301', '70ca27e0-0000-4000-8000-000000000001', 'acca27e0-0000-4000-8000-000000000002', 'pending'),   -- te2
+  ('17ca27e0-0000-4000-8000-000000000302', '15ca27e0-0000-4000-8000-000000000302', '70ca27e0-0000-4000-8000-000000000001', 'acca27e0-0000-4000-8000-000000000002', 'pending'),   -- te5
+  ('17ca27e0-0000-4000-8000-000000000303', '15ca27e0-0000-4000-8000-000000000303', '70ca27e0-0000-4000-8000-000000000001', 'acca27e0-0000-4000-8000-000000000001', 'pending'),   -- te10
+  ('17ca27e0-0000-4000-8000-000000000304', '15ca27e0-0000-4000-8000-000000000304', '70ca27e0-0000-4000-8000-000000000006', 'acca27e0-0000-4000-8000-000000000001', 'pending'),   -- te_e6 (E6)
+  ('17ca27e0-0000-4000-8000-000000000305', '15ca27e0-0000-4000-8000-000000000305', '70ca27e0-0000-4000-8000-000000000001', 'acca27e0-0000-4000-8000-000000000003', 'pending'),  -- te12 (CA3)
+  ('17ca27e0-0000-4000-8000-000000000306', '15ca27e0-0000-4000-8000-000000000302', '70ca27e0-0000-4000-8000-000000000010', 'acca27e0-0000-4000-8000-000000000002', 'pending'),   -- te14 (E10, finalizado)
+  ('17ca27e0-0000-4000-8000-000000000307', '15ca27e0-0000-4000-8000-000000000306', '70ca27e0-0000-4000-8000-000000000001', 'acca27e0-0000-4000-8000-000000000001', 'pending')    -- te17 (boleta retirada)
 ON CONFLICT (approval_id) DO NOTHING;
 
 -- MF-03: las 21 líneas pendientes de u11 sobre E1. A propósito SIN time_entries detrás --
@@ -1199,19 +1245,23 @@ BEGIN
   v := public.portfolio_overview(pg_temp.today() - 15, pg_temp.today() + 10, pg_temp.fy(), pg_temp.fy_start(), pg_temp.fy_end());
   v_items := v->'approval_queue'->'items';
 
-  IF (v->'approval_queue'->>'total_hours')::numeric <> 8.5 THEN
-    RAISE EXCEPTION 'FAIL: approval_queue.total_hours esperado 8.5 (2.5+6; las 21 líneas de u11 aportan 0 h), obtuvo %', v->'approval_queue'->>'total_hours';
+  -- 261215-horas_usadas: la Cola solo trae líneas pendientes de períodos ENVIADOS y sin proyecciones.
+  -- Líneas: u4 2.5 h (P1) + 2 h (te2); u8 6 h (P6) + 4 h (te5); u6 3 h (te10); u3 5 h (te_e6, E6);
+  -- u10 7 h (te12); más las 21 de u11 (0 h). La línea de la boleta RETIRADA de u4 (te17, 0.75 h)
+  -- NO entra: con ella el total sería 30.25 y el conteo 29.
+  IF (v->'approval_queue'->>'total_hours')::numeric <> 29.5 THEN
+    RAISE EXCEPTION 'FAIL: approval_queue.total_hours esperado 29.5 (2.5+2+6+4+3+5+7; las 21 líneas de u11 aportan 0 h y la boleta retirada no entra), obtuvo %', v->'approval_queue'->>'total_hours';
   END IF;
-  IF (v->'approval_queue'->>'distinct_people')::int <> 3 THEN
-    RAISE EXCEPTION 'FAIL: approval_queue.distinct_people esperado 3 (u4,u8,u11), obtuvo %', v->'approval_queue'->>'distinct_people';
+  IF (v->'approval_queue'->>'distinct_people')::int <> 6 THEN
+    RAISE EXCEPTION 'FAIL: approval_queue.distinct_people esperado 6 (u4,u8,u11,u6,u3,u10), obtuvo %', v->'approval_queue'->>'distinct_people';
   END IF;
-  IF (v->'approval_queue'->>'total_count')::int <> 23 THEN
-    RAISE EXCEPTION 'FAIL: approval_queue.total_count esperado 23 (2 + 21 de u11), obtuvo %', v->'approval_queue'->>'total_count';
+  IF (v->'approval_queue'->>'total_count')::int <> 28 THEN
+    RAISE EXCEPTION 'FAIL: approval_queue.total_count esperado 28 (7 líneas con horas + 21 de u11; la boleta retirada no cuenta), obtuvo %', v->'approval_queue'->>'total_count';
   END IF;
 
-  -- El corazón de MF-03: 3 personas, 3 filas -- ni una fila por línea, ni personas perdidas.
-  IF jsonb_array_length(v_items) <> 3 THEN
-    RAISE EXCEPTION 'FAIL: la Cola debía traer exactamente 3 ítems (uno por persona), obtuvo %', jsonb_array_length(v_items);
+  -- El corazón de MF-03: 6 personas, 6 filas -- ni una fila por línea, ni personas perdidas.
+  IF jsonb_array_length(v_items) <> 6 THEN
+    RAISE EXCEPTION 'FAIL: la Cola debía traer exactamente 6 ítems (uno por persona), obtuvo %', jsonb_array_length(v_items);
   END IF;
   IF NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v_items) e WHERE (e->>'staff_id')::uuid = pg_temp.s(4))
      OR NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v_items) e WHERE (e->>'staff_id')::uuid = pg_temp.s(8))
@@ -1235,7 +1285,7 @@ BEGIN
   IF (v->'meta'->>'retro_days')::int <> 30 THEN
     RAISE EXCEPTION 'FAIL: meta.retro_days esperado 30 (default), obtuvo %', v->'meta'->>'retro_days';
   END IF;
-  RAISE NOTICE 'OK 19: Cola -- total_hours=8.5, distinct_people=3, 3 ítems (uno por persona, consolidados ANTES del LIMIT: u11 con 21 líneas no esconde a u4/u8); línea antigua weeks_old=5/alert; reciente weeks_old=1/sin alerta; retro_days=30';
+  RAISE NOTICE 'OK 19: Cola -- total_hours=29.5, distinct_people=6, total_count=28 (sin la boleta retirada), 6 ítems (uno por persona, consolidados ANTES del LIMIT: u11 con 21 líneas no esconde a nadie); línea antigua weeks_old=5/alert; reciente weeks_old=1/sin alerta; retro_days=30';
 END $$;
 
 -- ── 20. Hitos: closing del mes siguiente (E1); wo_approved del último mes (E1); un
@@ -1273,10 +1323,15 @@ BEGIN
              WHERE e->>'kind' = 'closing' AND (e->>'engagement_id')::uuid = pg_temp.e(1)) THEN
     RAISE EXCEPTION 'FAIL: Hitos con p_client_id=C2 NO debía traer el cierre de E1 (cliente C1) -- Hitos respeta el filtro de Cliente';
   END IF;
+  -- Un hito de plazo de carga por FECHA (la cola trae una fila por persona y semana).
+  IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_milestones) e WHERE e->>'kind' = 'lock_deadline'
+             GROUP BY e->>'date' HAVING COUNT(*) > 1) THEN
+    RAISE EXCEPTION 'FAIL: Hitos no debía repetir lock_deadline con la misma fecha';
+  END IF;
   RAISE NOTICE 'OK 20: Hitos -- closing (E1) y wo_approved (E1) presentes, cierre de E2 (3 meses) ausente, lock_deadline (semana 5) presente; ignora Periodo, respeta Cliente';
 END $$;
 
--- ── 21. engagement_rows: E1 con budget/horas del periodo y over_budget de vida; excluye
+-- ── 21. engagement_rows: E1 con budget y horas ACUMULADAS (las mismas de Encargo) y over_budget de vida; excluye
 -- E4/E5/E7/E9 para u3 ─────────────────────────────────────────────────────────────────────
 DO $$
 DECLARE v jsonb; v_e1 jsonb;
@@ -1288,8 +1343,9 @@ BEGIN
   IF (v_e1->>'budget_hours')::numeric <> 53 THEN
     RAISE EXCEPTION 'FAIL: engagement_rows[E1].budget_hours esperado 53, obtuvo %', v_e1->>'budget_hours';
   END IF;
-  IF (v_e1->>'approved_hours')::numeric <> 8 OR (v_e1->>'pending_hours')::numeric <> 18.5 THEN
-    RAISE EXCEPTION 'FAIL: engagement_rows[E1] horas del periodo esperadas approved=8/pending=18.5 (todo el equipo, periodo visible, incluye las 7h cruzadas de te12), obtuvo %', v_e1;
+  -- Acumuladas (no del periodo visible): aprobadas te1 3 + te3 4 (fuera del periodo) + te4 5 = 12; pendientes te2 2 + te5 4 + te8 2.5 + te9 6 (fuera del periodo) + te10 3 + te12 7 = 24.5.
+  IF (v_e1->>'approved_hours')::numeric <> 12 OR (v_e1->>'pending_hours')::numeric <> 24.5 THEN
+    RAISE EXCEPTION 'FAIL: engagement_rows[E1] horas acumuladas esperadas approved=12/pending=24.5 (todo el equipo y toda la vida del encargo, incluye las 7h cruzadas de te12), obtuvo %', v_e1;
   END IF;
   IF (v_e1->>'over_budget')::boolean <> false THEN
     RAISE EXCEPTION 'FAIL: E1 no debía estar sobregirado (36.5h de vida vs 53h de presupuesto)';
@@ -1300,7 +1356,7 @@ BEGIN
      OR pg_temp.has_eng(v->'engagement_rows', pg_temp.e(9)) THEN
     RAISE EXCEPTION 'FAIL: engagement_rows NO debía incluir E4/E5/E7/E9 para u3';
   END IF;
-  RAISE NOTICE 'OK 21: engagement_rows -- E1 con budget=53/approved=8/pending=18.5 (periodo), sin sobregiro; excluye E4/E5/E7/E9';
+  RAISE NOTICE 'OK 21: engagement_rows -- E1 con budget=53/approved=12/pending=24.5 (acumuladas), sin sobregiro; excluye E4/E5/E7/E9';
 END $$;
 
 -- ── 22. Sin PII; role_key solo en meta ────────────────────────────────────────────────────
@@ -1450,6 +1506,29 @@ BEGIN
   RAISE NOTICE 'OK 29: horas de otra práctica se atribuyen al "Socio" de la práctica DEL ENCARGO -- una sola fila (budget=10/pending=7), sin descartar las horas cruzadas, con practica_abbr para desambiguar';
 END $$;
 
+-- ── 32. 261215-horas_usadas: un BORRADOR (te16, u8, 1.25 h, sin período) y una pendiente de boleta
+-- RETIRADA (te17, u4, 0.75 h, línea pendiente en un período sin submitted_at) NO suman a la ejecución.
+-- Con el criterio viejo (sin línea = pendiente; línea pendiente = pendiente) Senior tendría
+-- 4 + 1.25 = 5.25 h pendientes y Gerente 4.5 + 0.75 = 5.25 h; KPI3 de u4 pasaría de 4.5 a 5.25 h ────
+DO $$
+DECLARE v jsonb; v_ger jsonb; v_sen jsonb;
+BEGIN
+  PERFORM pg_temp.impersonate(pg_temp.u(4));
+  v := public.portfolio_overview(pg_temp.today() - 15, pg_temp.today() + 10, pg_temp.fy(), pg_temp.fy_start(), pg_temp.fy_end());
+  SELECT e INTO v_ger FROM jsonb_array_elements(v->'categories'->'items') e WHERE e->>'category_name' = 'Gerente';
+  SELECT e INTO v_sen FROM jsonb_array_elements(v->'categories'->'items') e WHERE e->>'category_name' = 'Senior';
+  IF (v_sen->>'pending_hours')::numeric <> 4 OR (v_sen->>'approved_hours')::numeric <> 5 THEN
+    RAISE EXCEPTION 'FAIL: el borrador de 1.25 h (te16) no debía sumar: Senior esperado approved=5/pending=4, obtuvo %', v_sen;
+  END IF;
+  IF (v_ger->>'pending_hours')::numeric <> 4.5 OR (v_ger->>'approved_hours')::numeric <> 3 THEN
+    RAISE EXCEPTION 'FAIL: la pendiente de boleta retirada de 0.75 h (te17) no debía sumar: Gerente esperado approved=3/pending=4.5, obtuvo %', v_ger;
+  END IF;
+  IF (v->'kpis'->'my_role_hours'->>'pending')::numeric <> 4.5 OR (v->'kpis'->'my_role_hours'->>'approved')::numeric <> 7 THEN
+    RAISE EXCEPTION 'FAIL: KPI3 de u4 no debía moverse por la boleta retirada: esperado approved=7/pending=4.5, obtuvo %', v->'kpis'->'my_role_hours';
+  END IF;
+  RAISE NOTICE 'OK 32: el borrador (te16) y la pendiente de la boleta retirada (te17) no suman a categorías ni a KPI3; Senior 5/4, Gerente 3/4.5';
+END $$;
+
 -- ── 30. Hitos fechados en La Paz, no en la zona de la sesión (20260917160000_dash_cartera_
 -- portfolio_overview.sql, hitos new_engagement/wo_approved/risk_approved/assignment). Supabase corre en UTC y entre las 20:00 y las 24:00 de Bolivia la fecha UTC ya es
 -- mañana: con `col::date` el hito caía fuera de `BETWEEN hoy-1 mes AND hoy` (o salía con la fecha del
@@ -1547,19 +1626,24 @@ BEGIN
 
   INSERT INTO public.time_entries (time_id, date_worked, hours_logged, staff_id, engagement_id,
                                    activity_id, period_id, is_forecast) VALUES
-    -- CA6 (inactiva, sin periodo -> pendiente): 1h
+    -- CA6 (inactiva, en el período ENVIADO PN4 con línea pendiente -> ejecutada): 1h
     ('16ca27e0-0000-4000-8000-000000000201', pg_temp.today() - 5, 1, pg_temp.s(4), pg_temp.e(1),
-     'acca27e0-0000-4000-8000-000000000006', NULL, false),
-    -- CX1 (práctica 2, sin periodo -> pendiente): 1h cruzada en E1
+     'acca27e0-0000-4000-8000-000000000006', '15ca27e0-0000-4000-8000-000000000301', false),
+    -- CX1 (práctica 2, período enviado PN4 con línea pendiente -> ejecutada): 1h cruzada en E1
     ('16ca27e0-0000-4000-8000-000000000202', pg_temp.today() - 5, 1, pg_temp.s(4), pg_temp.e(1),
-     'acca27e0-0000-4000-8000-0000000000c1', NULL, false),
+     'acca27e0-0000-4000-8000-0000000000c1', '15ca27e0-0000-4000-8000-000000000301', false),
     -- CA7 (inactiva, periodo con línea rechazada más abajo): 1h que NO cuenta
     ('16ca27e0-0000-4000-8000-000000000203', pg_temp.today() - 5, 1, pg_temp.s(6), pg_temp.e(1),
      'acca27e0-0000-4000-8000-000000000007', '15ca27e0-0000-4000-8000-000000000201', false);
 
   INSERT INTO public.timesheet_line_approvals (approval_id, period_id, engagement_id, activity_id, status) VALUES
     ('17ca27e0-0000-4000-8000-000000000201', '15ca27e0-0000-4000-8000-000000000201', pg_temp.e(1),
-     'acca27e0-0000-4000-8000-000000000007', 'rejected');
+     'acca27e0-0000-4000-8000-000000000007', 'rejected'),
+    -- 261215-horas_usadas: las líneas pendientes de CA6 y CX1 (período PN4, enviado)
+    ('17ca27e0-0000-4000-8000-000000000202', '15ca27e0-0000-4000-8000-000000000301', pg_temp.e(1),
+     'acca27e0-0000-4000-8000-000000000006', 'pending'),
+    ('17ca27e0-0000-4000-8000-000000000203', '15ca27e0-0000-4000-8000-000000000301', pg_temp.e(1),
+     'acca27e0-0000-4000-8000-0000000000c1', 'pending');
 
   EXECUTE 'SET LOCAL ROLE authenticated';
 
@@ -1676,6 +1760,282 @@ BEGIN
   END IF;
 
   RAISE NOTICE 'OK 31: la lista de actividades sale del catálogo (ceros, activas, specialty sin filtro), conserva inactivas/otra práctica solo con datos > 0, va en orden natural por código aunque el presupuesto lo contradiga, sin duplicados, y el total de presupuesto (53) no cambia';
+END $$;
+
+-- ── 33. 261215-horas_usadas, S22 (D54, D55, D56): un DIRECTOR que es el socio de dos encargos, EA
+-- presupuestado en Socio (10 h) y EB presupuestado en Director (8 h). Sus horas de EA se imputan a
+-- Socio (la OT tiene presupuesto en Socio) y las de EB a Director (no lo tiene). En KPI 3 ("Horas como
+-- <mi categoría>") el presupuesto con el que se comparan es la suma de AMBOS (10 + 8 = 18 h) y las
+-- ejecutadas son las de ambos (7 aprobadas + 2 pendientes). Bloque aislado al final: sus encargos y
+-- su persona no existían en las aserciones 1-32, así que ninguna cifra anterior se mueve ───────────
+DO $$
+DECLARE v jsonb; v_k jsonb; v_socio jsonb; v_dir jsonb; v_ea jsonb; v_eb jsonb;
+BEGIN
+  EXECUTE 'RESET ROLE';
+  -- Sin identidad autenticada: las altas de este fixture no pasan por el perfil del ultimo usuario suplantado
+  -- (enforce_engagement_profile_scope deja pasar a auth.uid() NULL, como un seed).
+  PERFORM set_config('request.jwt.claims', '', true);
+
+  INSERT INTO public.categories (category_id, category_name, practica_id, display_order,
+                                  rate_high_bob, rate_low_bob, rate_high_usd, rate_low_usd, default_role_key)
+  SELECT 'c0ca27e0-0000-4000-8000-000000000009', 'Director', p.practica_id, 8, 1200, 1100, 120, 110, NULL
+    FROM public.practicas p WHERE p.code = 1
+  ON CONFLICT (practica_id, category_name) DO NOTHING;
+
+  IF to_regclass('auth.users') IS NOT NULL THEN
+    INSERT INTO auth.users (id, instance_id, aud, role, email, encrypted_password,
+                            email_confirmed_at, created_at, updated_at,
+                            raw_app_meta_data, raw_user_meta_data)
+    VALUES ('a0ca27e0-0000-4000-8000-000000000012', '00000000-0000-0000-0000-000000000000', 'authenticated',
+            'authenticated', 'dash-cartera-test-12@ruizmier.com', 'x', now(), now(), now(), '{}'::jsonb, '{}'::jsonb)
+    ON CONFLICT (id) DO NOTHING;
+  END IF;
+
+  INSERT INTO public.staff (staff_id, auth_user_id, first_name, last_name, short_name, is_active,
+                            practica_id, society_id, category_id)
+  VALUES ('50ca27e0-0000-4000-8000-000000000012', 'a0ca27e0-0000-4000-8000-000000000012',
+          'CA27E0', 'Sujeto12', 'CA27E0-12', true,
+          (SELECT practica_id FROM public.practicas WHERE code = 1),
+          (SELECT society_id FROM public.society WHERE name = 'Harness Test Society'),
+          (SELECT category_id FROM public.categories c JOIN public.practicas p ON p.practica_id = c.practica_id
+            WHERE p.code = 1 AND c.category_name = 'Director'));
+  INSERT INTO public.user_roles (user_id, role_key) VALUES ('a0ca27e0-0000-4000-8000-000000000012', 'director')
+  ON CONFLICT (user_id) DO UPDATE SET role_key = EXCLUDED.role_key;
+
+  INSERT INTO public.engagements (engagement_id, client_id, engagement_name, engagement_code,
+                                  status, fecha_cierre, society_id, partner_id, manager_id,
+                                  work_order_required, anio_fiscal, engagement_state_override,
+                                  funcion, taxonomy_id, practica) VALUES
+    ('70ca27e0-0000-4000-8000-000000000021', '60ca27e0-0000-4000-8000-000000000001',
+     'CA27E0 EA socio Director, presupuesto en Socio', 'CA27E0-EA', 'active', pg_temp.today() + 300,
+     (SELECT society_id FROM public.society WHERE name = 'Harness Test Society'),
+     '50ca27e0-0000-4000-8000-000000000012', NULL, true, pg_temp.fy(), NULL, 1, NULL, 1),
+    ('70ca27e0-0000-4000-8000-000000000022', '60ca27e0-0000-4000-8000-000000000001',
+     'CA27E0 EB socio Director, presupuesto en Director', 'CA27E0-EB', 'active', pg_temp.today() + 300,
+     (SELECT society_id FROM public.society WHERE name = 'Harness Test Society'),
+     '50ca27e0-0000-4000-8000-000000000012', NULL, true, pg_temp.fy(), NULL, 1, NULL, 1);
+
+  INSERT INTO public.work_orders (wo_id, engagement_id, currency, season_mode, tax_rate,
+                                  adjustment_amount, approval_status, approved_at, risk_status, risk_approved_at) VALUES
+    ('d0ca27e0-0000-4000-8000-000000000021', '70ca27e0-0000-4000-8000-000000000021',
+     'BOB', 'High', 0.13, 0, 'Approved', (pg_temp.today() - 10)::timestamptz, 'Approved', (pg_temp.today() - 10)::timestamptz),
+    ('d0ca27e0-0000-4000-8000-000000000022', '70ca27e0-0000-4000-8000-000000000022',
+     'BOB', 'High', 0.13, 0, 'Approved', (pg_temp.today() - 10)::timestamptz, 'Approved', (pg_temp.today() - 10)::timestamptz);
+
+  INSERT INTO public.wo_budget_lines (wo_line_id, wo_id, category_id, budgeted_hours, standard_rate) VALUES
+    -- EA: solo Socio (10 h). EB: solo Director (8 h).
+    ('b1ca27e0-0000-4000-8000-000000000021', 'd0ca27e0-0000-4000-8000-000000000021', 'c0ca27e0-0000-4000-8000-000000000001', 10, 100),
+    ('b1ca27e0-0000-4000-8000-000000000022', 'd0ca27e0-0000-4000-8000-000000000022', 'c0ca27e0-0000-4000-8000-000000000009', 8, 120);
+
+  INSERT INTO public.timesheet_periods (period_id, staff_id, week_start_date, week_number, year, submitted_at) VALUES
+    ('15ca27e0-0000-4000-8000-000000000401', '50ca27e0-0000-4000-8000-000000000012', pg_temp.today() - 6, 7, 2026, now());
+
+  INSERT INTO public.time_entries (time_id, date_worked, hours_logged, staff_id, engagement_id,
+                                   activity_id, period_id, is_forecast) VALUES
+    ('16ca27e0-0000-4000-8000-000000000401', pg_temp.today() - 6, 4, '50ca27e0-0000-4000-8000-000000000012',
+     '70ca27e0-0000-4000-8000-000000000021', 'acca27e0-0000-4000-8000-000000000001', '15ca27e0-0000-4000-8000-000000000401', false),  -- EA aprobada 4
+    ('16ca27e0-0000-4000-8000-000000000402', pg_temp.today() - 6, 2, '50ca27e0-0000-4000-8000-000000000012',
+     '70ca27e0-0000-4000-8000-000000000021', 'acca27e0-0000-4000-8000-000000000002', '15ca27e0-0000-4000-8000-000000000401', false),  -- EA pendiente 2
+    ('16ca27e0-0000-4000-8000-000000000403', pg_temp.today() - 6, 3, '50ca27e0-0000-4000-8000-000000000012',
+     '70ca27e0-0000-4000-8000-000000000022', 'acca27e0-0000-4000-8000-000000000001', '15ca27e0-0000-4000-8000-000000000401', false);  -- EB aprobada 3
+
+  INSERT INTO public.timesheet_line_approvals (approval_id, period_id, engagement_id, activity_id, status) VALUES
+    ('17ca27e0-0000-4000-8000-000000000401', '15ca27e0-0000-4000-8000-000000000401', '70ca27e0-0000-4000-8000-000000000021', 'acca27e0-0000-4000-8000-000000000001', 'approved'),
+    ('17ca27e0-0000-4000-8000-000000000402', '15ca27e0-0000-4000-8000-000000000401', '70ca27e0-0000-4000-8000-000000000021', 'acca27e0-0000-4000-8000-000000000002', 'pending'),
+    ('17ca27e0-0000-4000-8000-000000000403', '15ca27e0-0000-4000-8000-000000000401', '70ca27e0-0000-4000-8000-000000000022', 'acca27e0-0000-4000-8000-000000000001', 'approved');
+
+  EXECUTE 'SET LOCAL ROLE authenticated';
+  PERFORM pg_temp.impersonate(pg_temp.u(12));
+  v := public.portfolio_overview(pg_temp.today() - 15, pg_temp.today() + 10, pg_temp.fy(), pg_temp.fy_start(), pg_temp.fy_end());
+
+  -- KPI 3: la categoría de la ficha es Director (sin default_role_key -> respaldo por nombre).
+  v_k := v->'kpis'->'my_role_hours';
+  IF v_k->>'role_label' IS DISTINCT FROM 'Director' THEN
+    RAISE EXCEPTION 'FAIL 33: KPI3 debía identificarse como Director, obtuvo %', v_k;
+  END IF;
+  IF (v_k->>'budget')::numeric IS DISTINCT FROM 18 THEN
+    RAISE EXCEPTION 'FAIL 33: el presupuesto del Director socio de EA (Socio 10 h) y EB (Director 8 h) debía sumar 18 h, obtuvo %', v_k->>'budget';
+  END IF;
+  IF (v_k->>'approved')::numeric IS DISTINCT FROM 7 OR (v_k->>'pending')::numeric IS DISTINCT FROM 2 THEN
+    RAISE EXCEPTION 'FAIL 33: ejecutadas de ambos encargos esperadas approved=7 (4+3)/pending=2, obtuvo %', v_k;
+  END IF;
+
+  -- Horas por categoría: las de EA caen en Socio (presupuesto 10), las de EB en Director (presupuesto 8).
+  SELECT e INTO v_socio FROM jsonb_array_elements(v->'categories'->'items') e WHERE e->>'category_name' = 'Socio';
+  SELECT e INTO v_dir   FROM jsonb_array_elements(v->'categories'->'items') e WHERE e->>'category_name' = 'Director';
+  IF v_socio IS NULL OR (v_socio->>'budget_hours')::numeric IS DISTINCT FROM 10 OR (v_socio->>'approved_hours')::numeric IS DISTINCT FROM 4 OR (v_socio->>'pending_hours')::numeric IS DISTINCT FROM 2 THEN
+    RAISE EXCEPTION 'FAIL 33: Socio esperado budget=10/approved=4/pending=2 (horas del socio de EA), obtuvo %', v_socio;
+  END IF;
+  IF v_dir IS NULL OR (v_dir->>'budget_hours')::numeric IS DISTINCT FROM 8 OR (v_dir->>'approved_hours')::numeric IS DISTINCT FROM 3 OR (v_dir->>'pending_hours')::numeric IS DISTINCT FROM 0 THEN
+    RAISE EXCEPTION 'FAIL 33: Director esperado budget=8/approved=3/pending=0 (horas del socio de EB), obtuvo %', v_dir;
+  END IF;
+
+  -- Horas por encargo: el total de cada encargo no cambia por la imputación.
+  SELECT e INTO v_ea FROM jsonb_array_elements(v->'engagement_rows') e WHERE (e->>'engagement_id')::uuid = pg_temp.e(21);
+  SELECT e INTO v_eb FROM jsonb_array_elements(v->'engagement_rows') e WHERE (e->>'engagement_id')::uuid = pg_temp.e(22);
+  IF (v_ea->>'approved_hours')::numeric IS DISTINCT FROM 4 OR (v_ea->>'pending_hours')::numeric IS DISTINCT FROM 2
+     OR (v_eb->>'approved_hours')::numeric IS DISTINCT FROM 3 OR (v_eb->>'pending_hours')::numeric IS DISTINCT FROM 0 THEN
+    RAISE EXCEPTION 'FAIL 33: engagement_rows esperado EA 4/2 y EB 3/0, obtuvo EA=% EB=%', v_ea, v_eb;
+  END IF;
+  RAISE NOTICE 'OK 33 (S22): Director socio de dos encargos -- KPI3 presupuesto 10+8=18 h, ejecutadas 7+2; EA va a Socio y EB a Director; el total de cada encargo no cambia';
+END $$;
+
+-- ── 34. Selector de Cliente buscable: filters.clients trae tax_id y short_name (NULL si no tiene)
+-- y mantiene el orden por razón social; Presupuesto de personal trae display_order para ordenar
+-- por la jerarquía de categorías (Socio ... especialistas) en el frontend ──────────────────────
+DO $$
+DECLARE v jsonb; v_c2 jsonb; v_c3 jsonb; v_n int; v_names text; v_sorted text; v_orders jsonb;
+BEGIN
+  -- Las fixtures se escriben como dueño; la RPC se llama como authenticated (patrón de 29-33).
+  EXECUTE 'RESET ROLE';
+  UPDATE public.clients SET short_name = 'C2CORTO' WHERE client_id = '60ca27e0-0000-4000-8000-000000000002';
+  UPDATE public.clients SET short_name = NULL WHERE client_id = '60ca27e0-0000-4000-8000-000000000003';
+  -- Antes de impersonar: no depende de los privilegios de tabla del rol authenticated.
+  SELECT COALESCE(jsonb_object_agg(category_id::text, display_order), '{}'::jsonb) INTO v_orders FROM public.categories;
+
+  EXECUTE 'SET LOCAL ROLE authenticated';
+  PERFORM pg_temp.impersonate(pg_temp.u(1));
+  v := public.portfolio_overview(pg_temp.today() - 15, pg_temp.today() + 10, pg_temp.fy(), pg_temp.fy_start(), pg_temp.fy_end());
+  EXECUTE 'RESET ROLE';
+
+  SELECT c INTO v_c2 FROM jsonb_array_elements(v->'filters'->'clients') c
+   WHERE (c->>'client_id')::uuid = '60ca27e0-0000-4000-8000-000000000002';
+  SELECT c INTO v_c3 FROM jsonb_array_elements(v->'filters'->'clients') c
+   WHERE (c->>'client_id')::uuid = '60ca27e0-0000-4000-8000-000000000003';
+  IF v_c2 IS NULL OR v_c2->>'tax_id' <> 'NIT-CA27E0-2' OR v_c2->>'short_name' <> 'C2CORTO'
+     OR v_c2->>'client_legal_name' <> 'Cliente C2 ca27e0' THEN
+    RAISE EXCEPTION 'FAIL 34: filters.clients del cliente 2 debía traer razón social, tax_id y short_name, obtuvo %', v_c2;
+  END IF;
+  IF v_c3 IS NULL OR v_c3->>'tax_id' <> 'NIT-CA27E0-3' OR v_c3->'short_name' <> 'null'::jsonb THEN
+    RAISE EXCEPTION 'FAIL 34: un cliente sin nombre corto debía viajar con short_name null (no vacío ni reemplazado), obtuvo %', v_c3;
+  END IF;
+  SELECT string_agg(c->>'client_legal_name', '|' ORDER BY ord),
+         string_agg(c->>'client_legal_name', '|' ORDER BY c->>'client_legal_name', c->>'client_id')
+    INTO v_names, v_sorted
+    FROM jsonb_array_elements(v->'filters'->'clients') WITH ORDINALITY t(c, ord);
+  IF v_names IS DISTINCT FROM v_sorted THEN
+    RAISE EXCEPTION 'FAIL 34: filters.clients debía seguir ordenado por razón social';
+  END IF;
+
+  -- staffing[].display_order = categories.display_order (la misma fila de categoría).
+  SELECT count(*) INTO v_n FROM jsonb_array_elements(v->'staffing') e
+   WHERE e->>'category_id' IS NOT NULL
+     AND (e->'display_order') IS DISTINCT FROM (v_orders->(e->>'category_id'));
+  IF v_n > 0 THEN
+    RAISE EXCEPTION 'FAIL 34: % filas de staffing con display_order distinto del de su categoría: %', v_n, v->'staffing';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v->'staffing') e
+                  WHERE e->>'category_name' = 'Gerente' AND (e->>'display_order') IS NOT NULL)
+     OR NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v->'staffing') e
+                     WHERE e->>'category_name' = 'Senior' AND (e->>'display_order') IS NOT NULL) THEN
+    RAISE EXCEPTION 'FAIL 34: Gerente y Senior debían traer display_order, obtuvo %', v->'staffing';
+  END IF;
+  RAISE NOTICE 'OK 34: filters.clients con tax_id/short_name (NULL conservado) y orden por razón social; staffing[] con display_order de su categoría';
+END $$;
+
+-- ── 35. Pendientes de facturación y cobro + hitos de cuota (decisiones del operador 17/12/2026).
+-- Fixture de E1: i1 Completed, i2 Invoiced (cobro today+3), i3 Pending atrasada 1 día, i4 Pending por facturar
+-- en today+3. Se agregan i5 (Pending, atrasada 100 días) e i6 (Invoiced, vencida hace 95 días): ambas pasan
+-- los 90 días y deben ir AGRUPADAS (cada grupo con su más antiguo), no en la lista. `pending` es la situación de
+-- HOY: no depende del período. Reprogramar solo para admin o el gerente del encargo (u4); el socio (u3) no.
+-- Hitos: la cuota cobrada (i1) trae solo el hito de cobrada; la facturada por cobrar (i2) el de facturada; la
+-- facturada hace 125 días (i6) queda fuera de la ventana de un mes. ───────────────────────────────────────
+DO $$
+DECLARE v jsonb; c jsonb; v_it jsonb; v_code text;
+BEGIN
+  EXECUTE 'RESET ROLE';
+  PERFORM set_config('request.jwt.claims', '', true);
+  PERFORM set_config('session_replication_role', 'replica', true);
+  INSERT INTO public.wo_payment_installments (installment_id, plan_id, wo_id, installment_number, amount, status,
+      agreed_invoice_date, agreed_payment_date, collection_invoice_date, collection_payment_date, payment_date_actual,
+      invoice_exchange_rate, payment_exchange_rate) VALUES
+    ('f0ca27e0-0000-4000-8000-000000000005', 'e0ca27e0-0000-4000-8000-000000000001', 'd0ca27e0-0000-4000-8000-000000000001', 5,
+     150, 'Pending', pg_temp.today() - 100, pg_temp.today() - 70, NULL, NULL, NULL, NULL, NULL),
+    ('f0ca27e0-0000-4000-8000-000000000006', 'e0ca27e0-0000-4000-8000-000000000001', 'd0ca27e0-0000-4000-8000-000000000001', 6,
+     120, 'Invoiced', pg_temp.today() - 130, pg_temp.today() - 95, pg_temp.today() - 125, NULL, NULL, 1, NULL);
+  PERFORM set_config('session_replication_role', 'origin', true);
+  SELECT engagement_code INTO v_code FROM public.engagements WHERE engagement_id = pg_temp.e(1);
+
+  PERFORM pg_temp.impersonate(pg_temp.u(1));
+  v := public.portfolio_overview(pg_temp.today() - 15, pg_temp.today() + 10, pg_temp.fy(), pg_temp.fy_start(), pg_temp.fy_end());
+  c := v->'collections';
+
+  -- Lista: i3 (atrasada 1 día), i4 (por facturar, faltan 3), i2 (por cobrar, faltan 3); sin i1 ni las de más de 90 días.
+  IF jsonb_array_length(c->'pending') <> 3 THEN
+    RAISE EXCEPTION 'FAIL 35: pending esperado con 3 cuotas (i2, i3, i4), obtuvo %', c->'pending';
+  END IF;
+  SELECT e INTO v_it FROM jsonb_array_elements(c->'pending') e WHERE e->>'installment_id' = 'f0ca27e0-0000-4000-8000-000000000003';
+  IF v_it IS NULL OR v_it->>'state' <> 'billing_late' OR (v_it->>'days')::int <> 1
+     OR v_it->>'engagement_code' <> v_code OR (v_it->>'installment_number')::int <> 3 THEN
+    RAISE EXCEPTION 'FAIL 35: i3 debía ser billing_late a 1 día con código y cuota 3, obtuvo %', v_it;
+  END IF;
+  SELECT e INTO v_it FROM jsonb_array_elements(c->'pending') e WHERE e->>'installment_id' = 'f0ca27e0-0000-4000-8000-000000000004';
+  IF v_it IS NULL OR v_it->>'state' <> 'billing_due_soon' OR (v_it->>'days')::int <> 3 THEN
+    RAISE EXCEPTION 'FAIL 35: i4 debía ser billing_due_soon (faltan 3 días), obtuvo %', v_it;
+  END IF;
+  SELECT e INTO v_it FROM jsonb_array_elements(c->'pending') e WHERE e->>'installment_id' = 'f0ca27e0-0000-4000-8000-000000000002';
+  IF v_it IS NULL OR v_it->>'state' <> 'payment_due_soon' OR (v_it->>'amount_bob')::numeric <> 300 THEN
+    RAISE EXCEPTION 'FAIL 35: i2 debía ser payment_due_soon por Bs 300, obtuvo %', v_it;
+  END IF;
+  IF EXISTS (SELECT 1 FROM jsonb_array_elements(c->'pending') e
+              WHERE e->>'installment_id' IN ('f0ca27e0-0000-4000-8000-000000000001', 'f0ca27e0-0000-4000-8000-000000000005', 'f0ca27e0-0000-4000-8000-000000000006')) THEN
+    RAISE EXCEPTION 'FAIL 35: la cobrada (i1) y las de más de 90 días (i5, i6) NO van en la lista individual: %', c->'pending';
+  END IF;
+  IF (c->>'pending_total')::int <> 5 OR (c->>'pending_more')::int <> 0 THEN
+    RAISE EXCEPTION 'FAIL 35: pending_total esperado 5 y pending_more 0, obtuvo % / %', c->>'pending_total', c->>'pending_more';
+  END IF;
+
+  -- Grupos de más de 90 días, cada uno con su más antiguo.
+  IF (c->'pending_aged'->'billing'->>'count')::int <> 1 OR (c->'pending_aged'->'billing'->>'amount_bob')::numeric <> 150
+     OR (c->'pending_aged'->'billing'->'oldest'->>'installment_number')::int <> 5
+     OR (c->'pending_aged'->'billing'->'oldest'->>'days')::int <> 100 THEN
+    RAISE EXCEPTION 'FAIL 35: grupo de facturación >90 días esperado 1 / Bs 150 / más antigua cuota 5 a 100 días, obtuvo %', c->'pending_aged'->'billing';
+  END IF;
+  IF (c->'pending_aged'->'payment'->>'count')::int <> 1 OR (c->'pending_aged'->'payment'->>'amount_bob')::numeric <> 120
+     OR (c->'pending_aged'->'payment'->'oldest'->>'installment_number')::int <> 6
+     OR (c->'pending_aged'->'payment'->'oldest'->>'days')::int <> 95 THEN
+    RAISE EXCEPTION 'FAIL 35: grupo de cobro >90 días esperado 1 / Bs 120 / más antigua cuota 6 a 95 días, obtuvo %', c->'pending_aged'->'payment';
+  END IF;
+
+  -- Facturadas por cobrar (hoy): i2 (300) + i6 (120).
+  IF (c->'invoiced_open'->>'count')::int <> 2 OR (c->'invoiced_open'->>'amount_bob')::numeric <> 420 THEN
+    RAISE EXCEPTION 'FAIL 35: invoiced_open esperado 2 / Bs 420 (i2 + i6), obtuvo %', c->'invoiced_open';
+  END IF;
+
+  -- Permiso de reprogramar: admin y gerente del encargo sí; el socio no.
+  IF (SELECT bool_and((e->>'can_reschedule')::boolean) FROM jsonb_array_elements(c->'pending') e) IS NOT TRUE THEN
+    RAISE EXCEPTION 'FAIL 35: admin debía poder reprogramar todas, obtuvo %', c->'pending';
+  END IF;
+  PERFORM pg_temp.impersonate(pg_temp.u(4));
+  v := public.portfolio_overview(pg_temp.today() - 15, pg_temp.today() + 10, pg_temp.fy(), pg_temp.fy_start(), pg_temp.fy_end());
+  IF (SELECT bool_and((e->>'can_reschedule')::boolean) FROM jsonb_array_elements(v->'collections'->'pending') e) IS NOT TRUE THEN
+    RAISE EXCEPTION 'FAIL 35: el gerente del encargo (u4) debía poder reprogramar, obtuvo %', v->'collections'->'pending';
+  END IF;
+  PERFORM pg_temp.impersonate(pg_temp.u(3));
+  v := public.portfolio_overview(pg_temp.today() - 15, pg_temp.today() + 10, pg_temp.fy(), pg_temp.fy_start(), pg_temp.fy_end());
+  IF jsonb_array_length(v->'collections'->'pending') = 0
+     OR EXISTS (SELECT 1 FROM jsonb_array_elements(v->'collections'->'pending') e WHERE (e->>'can_reschedule')::boolean) THEN
+    RAISE EXCEPTION 'FAIL 35: el socio (u3, no gerente) no debía poder reprogramar, obtuvo %', v->'collections'->'pending';
+  END IF;
+
+  -- Hitos de cuota (admin ve todo).
+  PERFORM pg_temp.impersonate(pg_temp.u(1));
+  v := public.portfolio_overview(pg_temp.today() - 15, pg_temp.today() + 10, pg_temp.fy(), pg_temp.fy_start(), pg_temp.fy_end());
+  IF NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v->'milestones') e
+                  WHERE e->>'kind' = 'installment_completed' AND (e->>'installment_number')::int = 1
+                    AND e->>'engagement_code' = v_code AND (e->>'date')::date = pg_temp.today() - 3) THEN
+    RAISE EXCEPTION 'FAIL 35: debía haber el hito de cuota 1 cobrada (today-3), obtuvo %', v->'milestones';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v->'milestones') e
+                  WHERE e->>'kind' = 'installment_invoiced' AND (e->>'installment_number')::int = 2
+                    AND (e->>'date')::date = pg_temp.today() - 5) THEN
+    RAISE EXCEPTION 'FAIL 35: debía haber el hito de cuota 2 facturada (today-5), obtuvo %', v->'milestones';
+  END IF;
+  IF EXISTS (SELECT 1 FROM jsonb_array_elements(v->'milestones') e
+              WHERE e->>'kind' = 'installment_invoiced' AND (e->>'installment_number')::int IN (1, 6)) THEN
+    RAISE EXCEPTION 'FAIL 35: la cobrada (cuota 1) no repite su hito de facturada y la facturada hace 125 días (cuota 6) queda fuera de la ventana: %', v->'milestones';
+  END IF;
+  RAISE NOTICE 'OK 35: pendientes (3 en lista, >90 días agrupadas con su más antigua, facturadas por cobrar), permiso de reprogramar (admin/gerente sí, socio no) y hitos de cuota facturada/cobrada sin duplicar';
 END $$;
 
 DO $$

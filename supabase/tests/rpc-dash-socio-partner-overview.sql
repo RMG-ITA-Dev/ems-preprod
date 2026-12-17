@@ -13,6 +13,15 @@
 -- archivo siembra las 3 categorias (Socio/SQR/Senior) y el resto del catalogo minimo que
 -- necesita.
 --
+-- 261215-horas_usadas (plan_v2.md §9, "Suites existentes"): "ejecutada" = línea aprobada, o línea
+-- pendiente de un período con submitted_at. Las cargas que el fixture original dejaba "pendientes"
+-- sin período (te1b, te3, te5 y las pendientes de E10 y E12) viven ahora en un período ENVIADO con
+-- su línea pendiente. Los totales de horas NO cambian. La aserción 13 cambia por D50: E1 es una OT
+-- en USD (TC 6.96) y sus horas valoradas se convierten a Bs antes de sumarse con las de E10 (BOB):
+-- aprobadas 2.338,00 y pendientes 3.873,60. Se agregan un borrador y una pendiente de boleta
+-- retirada que NO suman (aserción 12), y las aserciones 24 (el socio del encargo que también es SQR,
+-- D48/D57) y 25 (S22: Director socio de dos encargos con presupuesto distinto).
+--
 -- Los triggers de freeze de TC (0722-156b) validan transiciones de estado reales
 -- (Pending->Invoiced->Completed) y exigen INSERT en 'Pending'; para poblar cuotas ya
 -- facturadas/cobradas directamente (fixture historico, no un flujo real) se deshabilitan
@@ -420,6 +429,15 @@ INSERT INTO public.timesheet_periods (period_id, staff_id, week_start_date, week
   ('11da5c10-0000-4000-8000-000000000004', '50da5c10-0000-4000-8000-000000000002', pg_temp.sh('2026-03-02'), 9, 2026)  -- u2 (partner), para la linea sobre E9
 ON CONFLICT (period_id) DO NOTHING;
 
+-- 261215-horas_usadas: periodos ENVIADOS (submitted_at) para las cargas que antes eran "pendientes"
+-- por no tener periodo, y UNO de boleta retirada (submitted_at NULL). Una hora pendiente solo es
+-- ejecutada con linea pendiente Y periodo enviado.
+INSERT INTO public.timesheet_periods (period_id, staff_id, week_start_date, week_number, year, submitted_at) VALUES
+  ('11da5c10-0000-4000-8000-0000000000a1', '50da5c10-0000-4000-8000-000000000008', pg_temp.sh('2026-03-16'), 11, 2026, now()),  -- s8 w1: te1b y te5 (E1), E10, E12
+  ('11da5c10-0000-4000-8000-0000000000a2', '50da5c10-0000-4000-8000-000000000010', pg_temp.sh('2026-03-02'), 9, 2026, now()),   -- s10 w3: te3 (E1)
+  ('11da5c10-0000-4000-8000-0000000000a3', '50da5c10-0000-4000-8000-000000000009', pg_temp.sh('2026-03-09'), 10, 2026, NULL)    -- s9 w2: boleta RETIRADA (te21)
+ON CONFLICT (period_id) DO NOTHING;
+
 -- Orden real: primero se cargan las horas, recien despues se aprueba la linea -- el trigger
 -- protect_approved_time_entries() rechaza un INSERT de time_entries en una linea YA
 -- aprobada (detectado corriendo test:rls de verdad: el fixture original aprobaba primero y
@@ -434,7 +452,7 @@ INSERT INTO public.time_entries (time_id, date_worked, hours_logged, staff_id, e
   -- te1b: w1 Socio, SIN periodo (NULL) -> pendiente, 1h
   ('13da5c10-0000-4000-8000-000000000002', pg_temp.sh('2026-03-04'), 1, '50da5c10-0000-4000-8000-000000000008',
    '70da5c10-0000-4000-8000-000000000001', 'acda5c10-0000-4000-8000-000000000001',
-   NULL, false),
+   '11da5c10-0000-4000-8000-0000000000a1', false),
   -- te2: w2 Senior, periodo aprobado, 2h -> aprobadas (con wo_budget_lines: standard_rate=50)
   ('13da5c10-0000-4000-8000-000000000003', pg_temp.sh('2026-03-03'), 2, '50da5c10-0000-4000-8000-000000000009',
    '70da5c10-0000-4000-8000-000000000001', 'acda5c10-0000-4000-8000-000000000001',
@@ -442,7 +460,7 @@ INSERT INTO public.time_entries (time_id, date_worked, hours_logged, staff_id, e
   -- te3: w3 SQR, SIN aprobacion -> pendiente, 3h (SIN linea en wo_budget_lines -> fallback categories.rate_high_usd)
   ('13da5c10-0000-4000-8000-000000000004', pg_temp.sh('2026-03-05'), 3, '50da5c10-0000-4000-8000-000000000010',
    '70da5c10-0000-4000-8000-000000000001', 'acda5c10-0000-4000-8000-000000000001',
-   NULL, false),
+   '11da5c10-0000-4000-8000-0000000000a2', false),
   -- te4: w1 Socio, is_forecast = true -> NO cuenta en ningun lado (hours_logged es numeric(4,2), max 99.99)
   ('13da5c10-0000-4000-8000-000000000005', pg_temp.sh('2026-03-06'), 9, '50da5c10-0000-4000-8000-000000000008',
    '70da5c10-0000-4000-8000-000000000001', 'acda5c10-0000-4000-8000-000000000001',
@@ -450,7 +468,7 @@ INSERT INTO public.time_entries (time_id, date_worked, hours_logged, staff_id, e
   -- te5: w1 Socio, fecha 2020 (fuera del periodo, cuenta solo en "vida completa") -> sobregiro
   ('13da5c10-0000-4000-8000-000000000006', '2020-01-01', 20, '50da5c10-0000-4000-8000-000000000008',
    '70da5c10-0000-4000-8000-000000000001', 'acda5c10-0000-4000-8000-000000000001',
-   NULL, false),
+   '11da5c10-0000-4000-8000-0000000000a1', false),
   -- te6: w1 Socio, periodo rechazado, 1.5h -> rechazadas
   ('13da5c10-0000-4000-8000-000000000007', pg_temp.sh('2026-03-07'), 1.5, '50da5c10-0000-4000-8000-000000000008',
    '70da5c10-0000-4000-8000-000000000001', 'acda5c10-0000-4000-8000-000000000001',
@@ -464,7 +482,7 @@ INSERT INTO public.time_entries (time_id, date_worked, hours_logged, staff_id, e
    '11da5c10-0000-4000-8000-000000000001', false),
   ('13da5c10-0000-4000-8000-000000000011', pg_temp.sh('2026-03-04'), 3, '50da5c10-0000-4000-8000-000000000008',
    '70da5c10-0000-4000-8000-000000000010', 'acda5c10-0000-4000-8000-000000000001',
-   NULL, false),
+   '11da5c10-0000-4000-8000-0000000000a1', false),
   ('13da5c10-0000-4000-8000-000000000012', pg_temp.sh('2026-03-07'), 6, '50da5c10-0000-4000-8000-000000000008',
    '70da5c10-0000-4000-8000-000000000010', 'acda5c10-0000-4000-8000-000000000001',
    '11da5c10-0000-4000-8000-000000000003', false),
@@ -484,10 +502,20 @@ INSERT INTO public.time_entries (time_id, date_worked, hours_logged, staff_id, e
    '11da5c10-0000-4000-8000-000000000001', false),
   ('13da5c10-0000-4000-8000-000000000015', pg_temp.sh('2026-03-04'), 1, '50da5c10-0000-4000-8000-000000000008',
    '70da5c10-0000-4000-8000-000000000012', 'acda5c10-0000-4000-8000-000000000001',
-   NULL, false),
+   '11da5c10-0000-4000-8000-0000000000a1', false),
   ('13da5c10-0000-4000-8000-000000000016', pg_temp.sh('2026-03-07'), 4, '50da5c10-0000-4000-8000-000000000008',
    '70da5c10-0000-4000-8000-000000000012', 'acda5c10-0000-4000-8000-000000000001',
-   '11da5c10-0000-4000-8000-000000000003', false)
+   '11da5c10-0000-4000-8000-000000000003', false),
+  -- 261215-horas_usadas, lo que NO suma: te20 = BORRADOR (s9 Senior, sin periodo) de 2 h; te21 = linea
+  -- pendiente de una boleta RETIRADA (periodo sin submitted_at) de 1.5 h. Ambas sobre E1: con el
+  -- criterio viejo (sin linea = pendiente; linea pendiente = pendiente) las pendientes de la
+  -- asercion 12 serian 10.5 en vez de 7, y el valor pendiente de la 13 subiria con tarifa de Senior.
+  ('13da5c10-0000-4000-8000-000000000020', pg_temp.sh('2026-03-10'), 2, '50da5c10-0000-4000-8000-000000000009',
+   '70da5c10-0000-4000-8000-000000000001', 'acda5c10-0000-4000-8000-000000000001',
+   NULL, false),
+  ('13da5c10-0000-4000-8000-000000000021', pg_temp.sh('2026-03-11'), 1.5, '50da5c10-0000-4000-8000-000000000009',
+   '70da5c10-0000-4000-8000-000000000001', 'acda5c10-0000-4000-8000-000000000001',
+   '11da5c10-0000-4000-8000-0000000000a3', false)
 ON CONFLICT (time_id) DO NOTHING;
 
 INSERT INTO public.timesheet_line_approvals (approval_id, period_id, engagement_id, activity_id, status) VALUES
@@ -509,7 +537,19 @@ INSERT INTO public.timesheet_line_approvals (approval_id, period_id, engagement_
   ('12da5c10-0000-4000-8000-000000000013', '11da5c10-0000-4000-8000-000000000001',
    '70da5c10-0000-4000-8000-000000000012', 'acda5c10-0000-4000-8000-000000000001', 'approved'),
   ('12da5c10-0000-4000-8000-000000000014', '11da5c10-0000-4000-8000-000000000003',
-   '70da5c10-0000-4000-8000-000000000012', 'acda5c10-0000-4000-8000-000000000001', 'rejected')
+   '70da5c10-0000-4000-8000-000000000012', 'acda5c10-0000-4000-8000-000000000001', 'rejected'),
+  -- 261215-horas_usadas: lineas pendientes de las cargas movidas a un periodo enviado (PA1: te1b+te5
+  -- en E1, E10 y E12; PA2: te3) y la de la boleta RETIRADA (PA3, sin submitted_at).
+  ('12da5c10-0000-4000-8000-000000000021', '11da5c10-0000-4000-8000-0000000000a1',
+   '70da5c10-0000-4000-8000-000000000001', 'acda5c10-0000-4000-8000-000000000001', 'pending'),
+  ('12da5c10-0000-4000-8000-000000000022', '11da5c10-0000-4000-8000-0000000000a1',
+   '70da5c10-0000-4000-8000-000000000010', 'acda5c10-0000-4000-8000-000000000001', 'pending'),
+  ('12da5c10-0000-4000-8000-000000000023', '11da5c10-0000-4000-8000-0000000000a1',
+   '70da5c10-0000-4000-8000-000000000012', 'acda5c10-0000-4000-8000-000000000001', 'pending'),
+  ('12da5c10-0000-4000-8000-000000000024', '11da5c10-0000-4000-8000-0000000000a2',
+   '70da5c10-0000-4000-8000-000000000001', 'acda5c10-0000-4000-8000-000000000001', 'pending'),
+  ('12da5c10-0000-4000-8000-000000000025', '11da5c10-0000-4000-8000-0000000000a3',
+   '70da5c10-0000-4000-8000-000000000001', 'acda5c10-0000-4000-8000-000000000001', 'pending')
 ON CONFLICT (approval_id) DO NOTHING;
 
 -- E12 (SF-02): AHORA que sus horas y aprobaciones ya existen, se fuerza el override a 7
@@ -889,6 +929,16 @@ BEGIN
 END $$;
 
 -- ── 11. my_partner_hours.budget = Socio de E1; my_sqr_hours(director) = SQR de E6, count=1 ─
+-- review.md 261215-horas_usadas it.1 SF-02: el SQR solo existe en Auditoría (D48), así que el
+-- presupuesto y el conteo de my_sqr_hours exigen practica = 1 como sus horas. E6 es un encargo de
+-- Auditoría; este fixture antiguo no fijaba la práctica (en producción siempre está).
+-- (el fixture se escribe como dueño: con el rol authenticated el UPDATE no afectaría filas por RLS.)
+-- (practica es inmutable por trg_engagements_profile_scope: se desactiva solo para fijar el fixture.)
+RESET ROLE;
+ALTER TABLE public.engagements DISABLE TRIGGER trg_engagements_profile_scope;
+UPDATE public.engagements SET practica = 1 WHERE engagement_id = '70da5c10-0000-4000-8000-000000000006';
+ALTER TABLE public.engagements ENABLE TRIGGER trg_engagements_profile_scope;
+SET LOCAL ROLE authenticated;
 DO $$
 DECLARE v jsonb;
 BEGIN
@@ -949,19 +999,25 @@ BEGIN
   IF (v->'profitability'->'hours'->>'rejected')::numeric <> 7.5 THEN
     RAISE EXCEPTION 'FAIL: hours.rejected esperado 7.5 (te6 1.5h + E10.te10c 6h), obtuvo %', v->'profitability'->'hours'->>'rejected';
   END IF;
-  RAISE NOTICE 'OK 12: hours.approved=9, pending=7, rejected=7.5 (incluye E10, firm-wide para senior_partner); te4 (forecast) no cuenta';
+  RAISE NOTICE 'OK 12: hours.approved=9, pending=7, rejected=7.5 (incluye E10, firm-wide para senior_partner); te4 (forecast), te20 (borrador de 2 h) y te21 (boleta retirada de 1.5 h) no cuentan';
 END $$;
 
 -- ── 13. Valorizacion: Senior con wo_budget_lines -> standard_rate; SQR sin linea -> fallback ─
 -- E10 usa la misma categoria (Socio) que w1 -- su rate viene de wo_budget_lines (50/h),
 -- sin caer al fallback de categories.
+-- 261215-horas_usadas, D50: el valor se convierte a Bs UNA vez con el TC de la OT. E1 es USD con TC
+-- 6.96 (sus horas valen x 6.96) y E10 es BOB (x 1): antes se sumaban dolares con bolivianos
+-- (2*100 + 2*50 + 5*50 = 550 aprobadas; 1*100 + 3*145 + 3*50 = 685 pendientes) y el resultado se
+-- restaba de honorarios en Bs.
 DO $$
 DECLARE v jsonb; v_expected_approved numeric; v_expected_pending numeric;
 BEGIN
   PERFORM pg_temp.impersonate(pg_temp.u(1));
   v := public.partner_overview(pg_temp.p_start(), pg_temp.p_end());
-  v_expected_approved := 2*100 + 2*50 + 5*50;   -- te1 (Socio@100) + te2 (Senior@50) + E10.te10a (Socio@50)
-  v_expected_pending  := 1*100 + 3*145 + 3*50;  -- te1b (Socio@100) + te3 (SQR fallback@145) + E10.te10b (Socio@50)
+  -- te1 (Socio@100 USD) + te2 (Senior@50 USD), x 6.96; + E10.te10a (Socio@50 BOB)            = 2338.00
+  v_expected_approved := (2*100 + 2*50) * 6.96 + 5*50;
+  -- te1b (Socio@100 USD) + te3 (SQR, sin linea -> catalogo 145 USD), x 6.96; + E10.te10b (Socio@50 BOB) = 3873.60
+  v_expected_pending  := (1*100 + 3*145) * 6.96 + 3*50;
   IF abs((v->'profitability'->'money_bob'->>'hours_valued_approved')::numeric - v_expected_approved) > 0.01 THEN
     RAISE EXCEPTION 'FAIL: hours_valued_approved esperado %, obtuvo %', v_expected_approved,
       v->'profitability'->'money_bob'->>'hours_valued_approved';
@@ -970,7 +1026,7 @@ BEGIN
     RAISE EXCEPTION 'FAIL: hours_valued_pending esperado % (incl. fallback SQR=145/h), obtuvo %', v_expected_pending,
       v->'profitability'->'money_bob'->>'hours_valued_pending';
   END IF;
-  RAISE NOTICE 'OK 13: valorizacion usa wo_budget_lines.standard_rate cuando existe (Senior, E10) y categories.rate_high_usd cuando no (SQR)';
+  RAISE NOTICE 'OK 13: valorizacion en Bs (D50) -- aprobadas 2338.00, pendientes 3873.60; usa wo_budget_lines.standard_rate cuando existe (Senior, E10) y categories.rate_high_usd cuando no (SQR); el borrador y la boleta retirada no valen nada';
 END $$;
 
 -- ── 14. expenses_reviewed solo revisado_asistente; expenses_manager_approved solo aprobado_gerente ─
@@ -1435,6 +1491,203 @@ END $$;
 DO $$
 BEGIN
   RAISE NOTICE 'INFO 23: verify-seed.sql (85 permisos / 757 concesiones / 21 global_settings) corre en un job de CI aparte (replay completo de seed) -- fuera del alcance de esta suite transaccional local. Verificado por lectura: supabase/tests/local/verify-seed.sql actualizado en el mismo commit.';
+END $$;
+
+-- ── 24. 261215-horas_usadas, S19 (D4, D48, D54, D57): el socio del encargo que TAMBIEN es su SQR.
+-- u13 (categoria Socio) es partner_id Y sqr_id de dos encargos con presupuesto en Socio (EQ1 10 h,
+-- EQ2 6 h): EQ1 de Auditoria (practica 1) y EQ2 de otra practica (la 2). Orden de clasificacion:
+-- SQR -> socio del encargo -> categoria profesional.
+--   * EQ1 (Auditoria): sus 5 h son de SQR (la clasificacion SQR solo rige en Auditoria, D48) y salen de
+--     las horas como socio; se valoran con la linea SQR de la OT (200/h).
+--   * EQ2 (otra practica): su sqr_id NO se aplica (D48), asi que es el socio del encargo y como la OT
+--     presupuesta Socio sus 3 h aprobadas + 1 h pendiente van a Socio (D54, D57), a la tarifa de Socio
+--     de esa OT (80/h, D58) y contra su presupuesto de 6 h.
+-- Las cuatro columnas de 'categories' salen del mismo catalogo que usa la vista de ejecucion ─────────
+DO $$
+DECLARE v jsonb; v_k jsonb; v_s jsonb; v_money jsonb;
+BEGIN
+  EXECUTE 'RESET ROLE';
+  -- Sin identidad autenticada: las altas de este fixture no pasan por el perfil del ultimo usuario suplantado
+  -- (enforce_engagement_profile_scope deja pasar a auth.uid() NULL, como un seed).
+  PERFORM set_config('request.jwt.claims', '', true);
+
+  -- Segunda practica y su propio 'Socio' (el catalogo de este harness solo trae la practica 1).
+  INSERT INTO public.practicas (practica_id, name, code, abbreviation, allows_rates_activities, is_active) VALUES
+    ('5e000000-0000-4000-8000-000000000012', 'Harness Test Practice 2 da5c10', 2, 'COM', true, true)
+  ON CONFLICT (code) DO NOTHING;
+  INSERT INTO public.categories (category_id, category_name, practica_id, display_order,
+                                  rate_high_bob, rate_low_bob, rate_high_usd, rate_low_usd)
+  SELECT 'c0da5c10-0000-4000-8000-000000000005', 'Socio', p.practica_id, 1, 1530, 1400, 153, 140
+    FROM public.practicas p WHERE p.code = 2
+  ON CONFLICT (practica_id, category_name) DO NOTHING;
+  -- La categoria SQR del fixture no traia default_role_key: la vista de ejecucion localiza la
+  -- categoria SQR de Auditoria por ese campo.
+  UPDATE public.categories SET default_role_key = 'sqr' WHERE category_id = 'c0da5c10-0000-4000-8000-000000000003';
+
+  IF to_regclass('auth.users') IS NOT NULL THEN
+    INSERT INTO auth.users (id, instance_id, aud, role, email, encrypted_password,
+                            email_confirmed_at, created_at, updated_at,
+                            raw_app_meta_data, raw_user_meta_data)
+    SELECT ('a0da5c10-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid,
+           '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
+           'dash-socio-test-' || n || '@ruizmier.com', 'x', now(), now(), now(), '{}'::jsonb, '{}'::jsonb
+      FROM generate_series(12, 13) n
+    ON CONFLICT (id) DO NOTHING;
+  END IF;
+
+  INSERT INTO public.staff (staff_id, auth_user_id, first_name, last_name, short_name, is_active,
+                            practica_id, society_id, category_id) VALUES
+    -- u13: socio de EQ1/EQ2 y a la vez su SQR, categoria profesional Socio.
+    ('50da5c10-0000-4000-8000-000000000013', 'a0da5c10-0000-4000-8000-000000000013', 'DA5C10', 'Sujeto13', 'DA5C10-13', true,
+     (SELECT practica_id FROM public.practicas WHERE code = 1), '5ada5c10-0000-4000-8000-000000000001',
+     'c0da5c10-0000-4000-8000-000000000001'),
+    -- u12: Director, socio de EA/EB (aserción 25).
+    ('50da5c10-0000-4000-8000-000000000012', 'a0da5c10-0000-4000-8000-000000000012', 'DA5C10', 'Sujeto12', 'DA5C10-12', true,
+     (SELECT practica_id FROM public.practicas WHERE code = 1), '5ada5c10-0000-4000-8000-000000000001',
+     NULL);
+  INSERT INTO public.categories (category_id, category_name, practica_id, display_order,
+                                  rate_high_bob, rate_low_bob, rate_high_usd, rate_low_usd)
+  SELECT 'c0da5c10-0000-4000-8000-000000000004', 'Director', p.practica_id, 4, 1200, 1100, 120, 110
+    FROM public.practicas p WHERE p.code = 1
+  ON CONFLICT (practica_id, category_name) DO NOTHING;
+  UPDATE public.staff SET category_id = (SELECT c.category_id FROM public.categories c
+                                          JOIN public.practicas p ON p.practica_id = c.practica_id
+                                         WHERE p.code = 1 AND c.category_name = 'Director')
+   WHERE staff_id = '50da5c10-0000-4000-8000-000000000012';
+  INSERT INTO public.user_roles (user_id, role_key) VALUES
+    ('a0da5c10-0000-4000-8000-000000000012', 'director'),
+    ('a0da5c10-0000-4000-8000-000000000013', 'director')
+  ON CONFLICT (user_id) DO UPDATE SET role_key = EXCLUDED.role_key;
+
+  INSERT INTO public.engagements (engagement_id, client_id, engagement_name, engagement_code, status, fecha_cierre,
+                                  society_id, partner_id, manager_id, sqr_id,
+                                  work_order_required, anio_fiscal, end_date, engagement_state_override,
+                                  funcion, practica) VALUES
+    -- EA/EB (aserción 25): socio = u12 (Director). EA presupuestado en Socio, EB en Director.
+    ('70da5c10-0000-4000-8000-000000000021', '60da5c10-0000-4000-8000-000000000001',
+     'DA5C10 EA socio Director, presupuesto en Socio', 'DA5C10-EA', 'active', pg_temp.sh('2027-06-30'),
+     '5ada5c10-0000-4000-8000-000000000001', '50da5c10-0000-4000-8000-000000000012', NULL, NULL, true, NULL, NULL, NULL, 1, 1),
+    ('70da5c10-0000-4000-8000-000000000022', '60da5c10-0000-4000-8000-000000000001',
+     'DA5C10 EB socio Director, presupuesto en Director', 'DA5C10-EB', 'active', pg_temp.sh('2027-06-30'),
+     '5ada5c10-0000-4000-8000-000000000001', '50da5c10-0000-4000-8000-000000000012', NULL, NULL, true, NULL, NULL, NULL, 1, 1),
+    -- EQ1 (Auditoria) y EQ2 (practica 2): socio Y SQR = u13.
+    ('70da5c10-0000-4000-8000-000000000023', '60da5c10-0000-4000-8000-000000000001',
+     'DA5C10 EQ1 socio y SQR, Auditoria', 'DA5C10-EQ1', 'active', pg_temp.sh('2027-06-30'),
+     '5ada5c10-0000-4000-8000-000000000001', '50da5c10-0000-4000-8000-000000000013', NULL, '50da5c10-0000-4000-8000-000000000013', true, NULL, NULL, NULL, 1, 1),
+    ('70da5c10-0000-4000-8000-000000000024', '60da5c10-0000-4000-8000-000000000001',
+     'DA5C10 EQ2 socio y SQR, otra practica', 'DA5C10-EQ2', 'active', pg_temp.sh('2027-06-30'),
+     '5ada5c10-0000-4000-8000-000000000001', '50da5c10-0000-4000-8000-000000000013', NULL, '50da5c10-0000-4000-8000-000000000013', true, NULL, NULL, NULL, 1, 2);
+
+  INSERT INTO public.work_orders (wo_id, engagement_id, currency, season_mode, tax_rate,
+                                  adjustment_amount, approval_status, approved_at, risk_status) VALUES
+    ('d0da5c10-0000-4000-8000-000000000021', '70da5c10-0000-4000-8000-000000000021', 'BOB', 'High', 0.13, 0, 'Approved', (pg_temp.sh('2026-03-01')::timestamp AT TIME ZONE 'UTC'), 'Approved'),
+    ('d0da5c10-0000-4000-8000-000000000022', '70da5c10-0000-4000-8000-000000000022', 'BOB', 'High', 0.13, 0, 'Approved', (pg_temp.sh('2026-03-01')::timestamp AT TIME ZONE 'UTC'), 'Approved'),
+    ('d0da5c10-0000-4000-8000-000000000023', '70da5c10-0000-4000-8000-000000000023', 'BOB', 'High', 0.13, 0, 'Approved', (pg_temp.sh('2026-03-01')::timestamp AT TIME ZONE 'UTC'), 'Approved'),
+    ('d0da5c10-0000-4000-8000-000000000024', '70da5c10-0000-4000-8000-000000000024', 'BOB', 'High', 0.13, 0, 'Approved', (pg_temp.sh('2026-03-01')::timestamp AT TIME ZONE 'UTC'), 'Approved');
+
+  INSERT INTO public.wo_budget_lines (wo_line_id, wo_id, category_id, budgeted_hours, standard_rate) VALUES
+    ('b1da5c10-0000-4000-8000-000000000021', 'd0da5c10-0000-4000-8000-000000000021', 'c0da5c10-0000-4000-8000-000000000001', 10, 100),  -- EA: Socio 10
+    ('b1da5c10-0000-4000-8000-000000000022', 'd0da5c10-0000-4000-8000-000000000022', 'c0da5c10-0000-4000-8000-000000000004', 8, 120),   -- EB: Director 8
+    ('b1da5c10-0000-4000-8000-000000000023', 'd0da5c10-0000-4000-8000-000000000023', 'c0da5c10-0000-4000-8000-000000000001', 10, 100),  -- EQ1: Socio 10
+    ('b1da5c10-0000-4000-8000-000000000024', 'd0da5c10-0000-4000-8000-000000000023', 'c0da5c10-0000-4000-8000-000000000003', 4, 200),   -- EQ1: SQR 4 (200/h)
+    ('b1da5c10-0000-4000-8000-000000000025', 'd0da5c10-0000-4000-8000-000000000024',
+     (SELECT c.category_id FROM public.categories c JOIN public.practicas p ON p.practica_id = c.practica_id
+       WHERE p.code = 2 AND c.category_name = 'Socio'), 6, 80);                                                                              -- EQ2: Socio de la practica 2, 6 (80/h)
+
+  INSERT INTO public.timesheet_periods (period_id, staff_id, week_start_date, week_number, year, submitted_at) VALUES
+    ('11da5c10-0000-4000-8000-000000000401', '50da5c10-0000-4000-8000-000000000012', pg_temp.sh('2026-03-02'), 9, 2026, now()),
+    ('11da5c10-0000-4000-8000-000000000402', '50da5c10-0000-4000-8000-000000000013', pg_temp.sh('2026-03-02'), 9, 2026, now()),
+    ('11da5c10-0000-4000-8000-000000000403', '50da5c10-0000-4000-8000-000000000013', pg_temp.sh('2026-03-09'), 10, 2026, now());
+
+  INSERT INTO public.time_entries (time_id, date_worked, hours_logged, staff_id, engagement_id,
+                                   activity_id, period_id, is_forecast) VALUES
+    -- u12: EA aprobada 4 y EB aprobada 3 (la pendiente de EA, en una 2a actividad, se agrega en la asercion 25)
+    ('13da5c10-0000-4000-8000-000000000401', pg_temp.sh('2026-03-03'), 4, '50da5c10-0000-4000-8000-000000000012',
+     '70da5c10-0000-4000-8000-000000000021', 'acda5c10-0000-4000-8000-000000000001', '11da5c10-0000-4000-8000-000000000401', false),
+    ('13da5c10-0000-4000-8000-000000000403', pg_temp.sh('2026-03-03'), 3, '50da5c10-0000-4000-8000-000000000012',
+     '70da5c10-0000-4000-8000-000000000022', 'acda5c10-0000-4000-8000-000000000001', '11da5c10-0000-4000-8000-000000000401', false),
+    -- u13: EQ1 (SQR) aprobada 5; EQ2 aprobada 3 (periodo 402) y pendiente 1 (periodo 403, enviado)
+    ('13da5c10-0000-4000-8000-000000000404', pg_temp.sh('2026-03-03'), 5, '50da5c10-0000-4000-8000-000000000013',
+     '70da5c10-0000-4000-8000-000000000023', 'acda5c10-0000-4000-8000-000000000001', '11da5c10-0000-4000-8000-000000000402', false),
+    ('13da5c10-0000-4000-8000-000000000405', pg_temp.sh('2026-03-04'), 3, '50da5c10-0000-4000-8000-000000000013',
+     '70da5c10-0000-4000-8000-000000000024', 'acda5c10-0000-4000-8000-000000000001', '11da5c10-0000-4000-8000-000000000402', false),
+    ('13da5c10-0000-4000-8000-000000000406', pg_temp.sh('2026-03-10'), 1, '50da5c10-0000-4000-8000-000000000013',
+     '70da5c10-0000-4000-8000-000000000024', 'acda5c10-0000-4000-8000-000000000001', '11da5c10-0000-4000-8000-000000000403', false);
+
+  INSERT INTO public.timesheet_line_approvals (approval_id, period_id, engagement_id, activity_id, status) VALUES
+    ('12da5c10-0000-4000-8000-000000000401', '11da5c10-0000-4000-8000-000000000401', '70da5c10-0000-4000-8000-000000000021', 'acda5c10-0000-4000-8000-000000000001', 'approved'),
+    ('12da5c10-0000-4000-8000-000000000403', '11da5c10-0000-4000-8000-000000000401', '70da5c10-0000-4000-8000-000000000022', 'acda5c10-0000-4000-8000-000000000001', 'approved'),
+    ('12da5c10-0000-4000-8000-000000000404', '11da5c10-0000-4000-8000-000000000402', '70da5c10-0000-4000-8000-000000000023', 'acda5c10-0000-4000-8000-000000000001', 'approved'),
+    ('12da5c10-0000-4000-8000-000000000405', '11da5c10-0000-4000-8000-000000000402', '70da5c10-0000-4000-8000-000000000024', 'acda5c10-0000-4000-8000-000000000001', 'approved'),
+    ('12da5c10-0000-4000-8000-000000000406', '11da5c10-0000-4000-8000-000000000403', '70da5c10-0000-4000-8000-000000000024', 'acda5c10-0000-4000-8000-000000000001', 'pending');
+
+  EXECUTE 'SET LOCAL ROLE authenticated';
+  PERFORM pg_temp.impersonate(pg_temp.u(13));
+  v := public.partner_overview(pg_temp.p_start(), pg_temp.p_end());
+
+  -- SQR en Auditoria: las 5 h de EQ1 son de SQR y no cuentan como horas de socio.
+  v_s := v->'kpis'->'my_sqr_hours';
+  IF (v_s->>'approved')::numeric IS DISTINCT FROM 5 OR (v_s->>'pending')::numeric IS DISTINCT FROM 0 THEN
+    RAISE EXCEPTION 'FAIL 24: my_sqr_hours esperado approved=5/pending=0 (solo EQ1, de Auditoria; la designacion SQR de EQ2 no aplica fuera de Auditoria), obtuvo %', v_s;
+  END IF;
+  IF (v_s->>'budget')::numeric IS DISTINCT FROM 4 THEN
+    RAISE EXCEPTION 'FAIL 24: my_sqr_hours.budget esperado 4 (linea SQR de EQ1), obtuvo %', v_s->>'budget';
+  END IF;
+  -- Socio del encargo en la otra practica (D57): 3 + 1 h, contra EQ1 10 h + EQ2 6 h de presupuesto de Socio.
+  v_k := v->'kpis'->'my_partner_hours';
+  IF (v_k->>'approved')::numeric IS DISTINCT FROM 3 OR (v_k->>'pending')::numeric IS DISTINCT FROM 1 THEN
+    RAISE EXCEPTION 'FAIL 24: my_partner_hours esperado approved=3/pending=1 (EQ2; las 5 h de EQ1 son de SQR), obtuvo %', v_k;
+  END IF;
+  IF (v_k->>'budget')::numeric IS DISTINCT FROM 16 THEN
+    RAISE EXCEPTION 'FAIL 24: my_partner_hours.budget esperado 16 (Socio de EQ1 10 + Socio de EQ2 6), obtuvo %', v_k->>'budget';
+  END IF;
+  -- Valor en Bs (D58): EQ1 -> 5 h x 200 (linea SQR); EQ2 -> 3 h x 80 aprobadas y 1 h x 80 pendiente
+  -- (tarifa de Socio de ESA OT).
+  v_money := v->'profitability'->'money_bob';
+  IF COALESCE(abs((v_money->>'hours_valued_approved')::numeric - (5*200 + 3*80)), 1) > 0.01 THEN
+    RAISE EXCEPTION 'FAIL 24: hours_valued_approved esperado 1240 (5 h SQR x 200 + 3 h Socio x 80), obtuvo %', v_money->>'hours_valued_approved';
+  END IF;
+  IF COALESCE(abs((v_money->>'hours_valued_pending')::numeric - 80), 1) > 0.01 THEN
+    RAISE EXCEPTION 'FAIL 24: hours_valued_pending esperado 80 (1 h Socio x 80), obtuvo %', v_money->>'hours_valued_pending';
+  END IF;
+  RAISE NOTICE 'OK 24 (S19): socio del encargo que tambien es SQR -- Auditoria: sus horas son de SQR (5 h, 200/h); otra practica: Socio (3+1 h, 80/h de la OT) contra 16 h de presupuesto de Socio';
+
+  -- ── 25. S22: Director socio de dos encargos, EA presupuestado en Socio y EB en Director ────────
+  -- Las horas propias se comparan con el presupuesto de la categoria a la que se imputan en CADA
+  -- encargo: EA -> Socio (10 h), EB -> Director (8 h, su categoria equivalente en la practica del
+  -- encargo). Presupuesto 18 h; ejecutadas 4+3 aprobadas y 2 pendientes (la pendiente de EA va a
+  -- una segunda actividad -- ver abajo).
+  EXECUTE 'RESET ROLE';
+  INSERT INTO public.activity_codes (activity_id, activity_code, description, practica_id) VALUES
+    ('acda5c10-0000-4000-8000-000000000002', 'DA5C10B', 'Actividad B da5c10',
+     (SELECT practica_id FROM public.practicas WHERE code = 1))
+  ON CONFLICT (activity_id) DO NOTHING;
+  INSERT INTO public.time_entries (time_id, date_worked, hours_logged, staff_id, engagement_id,
+                                   activity_id, period_id, is_forecast) VALUES
+    ('13da5c10-0000-4000-8000-000000000402', pg_temp.sh('2026-03-03'), 2, '50da5c10-0000-4000-8000-000000000012',
+     '70da5c10-0000-4000-8000-000000000021', 'acda5c10-0000-4000-8000-000000000002', '11da5c10-0000-4000-8000-000000000401', false);
+  INSERT INTO public.timesheet_line_approvals (approval_id, period_id, engagement_id, activity_id, status) VALUES
+    ('12da5c10-0000-4000-8000-000000000402', '11da5c10-0000-4000-8000-000000000401', '70da5c10-0000-4000-8000-000000000021', 'acda5c10-0000-4000-8000-000000000002', 'pending');
+  EXECUTE 'SET LOCAL ROLE authenticated';
+
+  PERFORM pg_temp.impersonate(pg_temp.u(12));
+  v := public.partner_overview(pg_temp.p_start(), pg_temp.p_end());
+  v_k := v->'kpis'->'my_partner_hours';
+  IF (v_k->>'budget')::numeric <> 18 THEN
+    RAISE EXCEPTION 'FAIL 25: my_partner_hours.budget esperado 18 (Socio de EA 10 + Director de EB 8), obtuvo %', v_k->>'budget';
+  END IF;
+  IF (v_k->>'approved')::numeric <> 7 OR (v_k->>'pending')::numeric <> 2 THEN
+    RAISE EXCEPTION 'FAIL 25: my_partner_hours esperado approved=7 (4+3)/pending=2, obtuvo %', v_k;
+  END IF;
+  -- Valor: EA (Socio, 100/h) 4 h aprobadas + 2 h pendientes; EB (Director, 120/h) 3 h aprobadas.
+  v_money := v->'profitability'->'money_bob';
+  IF abs((v_money->>'hours_valued_approved')::numeric - (4*100 + 3*120)) > 0.01
+     OR abs((v_money->>'hours_valued_pending')::numeric - 2*100) > 0.01 THEN
+    RAISE EXCEPTION 'FAIL 25: valor esperado aprobadas 760 (4 h Socio x 100 + 3 h Director x 120) / pendientes 200, obtuvo %', v_money;
+  END IF;
+  RAISE NOTICE 'OK 25 (S22): Director socio de dos encargos -- presupuesto propio 10 (Socio de EA) + 8 (Director de EB) = 18 h; ejecutadas 7 aprobadas + 2 pendientes; EA se valora a tarifa de Socio y EB a la de Director';
+
+  EXECUTE 'RESET ROLE';
 END $$;
 
 DO $$

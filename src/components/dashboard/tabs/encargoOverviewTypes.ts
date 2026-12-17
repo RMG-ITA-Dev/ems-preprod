@@ -10,6 +10,20 @@ export interface DashboardEngagementItem {
   engagement_name: string;
   client_legal_name: string;
   end_date: string | null;
+  /** 261215-horas_usadas §7.1: el selector pide los finalizados con `p_include_finalized`. */
+  is_finalized?: boolean;
+}
+
+/** 261215-horas_usadas §7.2: modo del rango consultado. `full` = encargo completo (fechas NULL). */
+export type EngagementRangeMode = "full" | "period";
+
+export type EngagementBudgetStatus = "approved" | "none";
+
+/** Horas ejecutadas posteriores al corte (semana actual): el aviso con el botón «Ver» (D41). */
+export interface LaterHours {
+  hours: number;
+  first_date: string;
+  last_date: string;
 }
 
 export interface EngagementOverviewMeta {
@@ -25,6 +39,15 @@ export interface EngagementOverviewMeta {
   period_end: string;
   alert_weeks: number;
   selected_accessible: boolean;
+  range_mode?: EngagementRangeMode;
+  /** Último día incluido en el acumulado (semana actual o fin del encargo). */
+  cumulative_through?: string | null;
+  /** Hay ejecutadas dentro de [inicio, corte] que quedan fuera del rango consultado. */
+  is_partial?: boolean;
+  is_finalized?: boolean;
+  budget_status?: EngagementBudgetStatus;
+  later_hours?: LaterHours | null;
+  wo_id?: string | null;
 }
 
 export interface TeamMember {
@@ -53,29 +76,53 @@ export interface EngagementBreakdownRow {
   variance_hours: number;
 }
 
+/** Total de una categoría (`wo_budget_lines`, D40): el presupuesto vigente y la ejecución
+ * acumulada de toda la OT. `over_budget` marca el sobregiro de la categoría. */
+export interface CategoryTotal {
+  category_id: string | null;
+  category_name: string | null;
+  display_order: number | null;
+  budget_hours: number;
+  cumulative_hours: number;
+  over_budget: boolean;
+}
+
+/** Participante de la vida de la OT. `approved`/`pending` son las del rango consultado;
+ * `reference_hours` es su presupuesto referencial de toda la OT (§3.4). */
 export interface StaffingPerson {
   staff_id: string;
   display_name: string;
+  category_id: string | null;
+  /** Categoría de ejecución (SQR, socio del encargo imputado a Socio, o la profesional). */
   category_name: string | null;
-  assigned_hours: number;
-  zero_week_alert: boolean;
+  /** Categoría profesional de la persona. */
+  own_category_name: string | null;
+  is_sqr: boolean;
+  is_partner_exec: boolean;
+  reference_hours: number;
+  has_assignment: boolean;
+  has_budget: boolean;
+  approved: number;
+  pending: number;
 }
 
 export interface StaffingWeekRow {
   staff_id: string;
-  logged_hours: number;
-  used_hours: number;
+  approved: number;
+  pending: number;
 }
 
+/** Semana actual y cada semana con ejecución (§7.2). El número fiscal NO viaja: sale de
+ * `getWeekDisplayInfo(week_start)`. */
 export interface StaffingWeek {
-  offset: number; // -4..4
   week_start: string;
   week_end: string;
-  week_number: number;
+  is_current: boolean;
   rows: StaffingWeekRow[];
 }
 
 export interface EngagementStaffing {
+  undistributed_hours: number;
   people: StaffingPerson[];
   weeks: StaffingWeek[];
 }
@@ -144,10 +191,26 @@ export interface EngagementOverviewKpis {
   last_approval: { date: string | null; days: number | null };
 }
 
+/** Consumo (§7.2). Sin presupuesto vigente (`budget_status = 'none'`): `budget_hours`,
+ * `remaining_hours` y `consumed_percent` llegan null y `over_budget` es false. */
+export interface EngagementBudgetBlock {
+  budget_hours: number | null;
+  approved_hours: number;
+  pending_hours: number;
+  /** Ejecutadas del período consultado (aprobadas + pendientes). */
+  actual_hours: number;
+  /** Ejecutadas acumuladas de la OT hasta el corte. */
+  cumulative_hours: number;
+  remaining_hours: number | null;
+  consumed_percent: number | null;
+  over_budget: boolean;
+}
+
 export interface EngagementOverviewDetail {
   kpis: EngagementOverviewKpis;
-  budget: { budget_hours: number; actual_hours: number; consumed_percent: number };
+  budget: EngagementBudgetBlock;
   breakdown: EngagementBreakdownRow[];
+  category_totals: CategoryTotal[];
   team: EngagementTeam;
   staffing: EngagementStaffing;
   expenses: EngagementExpenses;
@@ -176,7 +239,62 @@ export function emptyEngagementOverviewPayload(): EngagementOverviewPayload {
       period_end: "",
       alert_weeks: 3,
       selected_accessible: false,
+      range_mode: "full",
+      cumulative_through: null,
+      is_partial: false,
+      is_finalized: false,
+      budget_status: "none",
+      later_hours: null,
+      wo_id: null,
     },
     detail: null,
   };
+}
+
+// ---------------------------------------------------------------------------------------
+// 261215-horas_usadas §7.3: contrato de engagement_hours_detail(p_engagement_id, p_start,
+// p_end). Una fila por persona × categoría de ejecución × actividad × semana.
+// ---------------------------------------------------------------------------------------
+
+export interface HoursDetailMeta {
+  selected_accessible: boolean;
+  engagement_code?: string | null;
+  engagement_name?: string | null;
+  wo_id?: string | null;
+  wo_code?: string | null;
+  /** Rango consultado (los nombres que devuelve engagement_hours_detail). */
+  period_start?: string | null;
+  period_end?: string | null;
+}
+
+export interface HoursDetailRow {
+  staff_id: string;
+  staff_name: string;
+  category_id: string | null;
+  category_name: string | null;
+  category_display_order?: number | null;
+  activity_id: string | null;
+  activity_code: string | null;
+  activity_description: string | null;
+  week_start: string;
+  approved: number;
+  pending: number;
+  rejected: number;
+  own_category_name: string | null;
+  is_partner_exec: boolean;
+  is_sqr?: boolean;
+}
+
+/** Horas D37: enviadas sin línea de aprobación. No suman; se listan para revisión. */
+export interface HoursDetailInconsistency {
+  staff_name: string;
+  activity_code: string | null;
+  date_worked: string;
+  hours: number;
+}
+
+export interface HoursDetailPayload {
+  meta: HoursDetailMeta;
+  rows: HoursDetailRow[];
+  inconsistencies: HoursDetailInconsistency[];
 }

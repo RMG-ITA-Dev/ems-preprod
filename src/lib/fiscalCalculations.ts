@@ -1,4 +1,5 @@
-import { startOfYear, endOfYear, startOfQuarter, endOfQuarter, startOfMonth, endOfMonth, startOfWeek, startOfDay, format, subYears, addMonths, getYear, getQuarter } from 'date-fns';
+import { laPazToday } from '@/lib/fundRequestCalendar';
+import { startOfYear, endOfYear, startOfQuarter, endOfQuarter, startOfMonth, endOfMonth, startOfWeek, endOfWeek, startOfDay, format, subYears, addMonths, getYear, getQuarter } from 'date-fns';
 import { es } from 'date-fns/locale';
 
 export type PeriodType = 'calendar' | 'tax_bolivia' | 'custom';
@@ -15,6 +16,17 @@ export interface FiscalPeriod {
 
 // Fiscal year runs October 1 - September 30
 const FISCAL_YEAR_START_MONTH = 9; // October (0-indexed)
+
+/**
+ * "Hoy" en La Paz como fecha local a medianoche (261215-horas_usadas, plan_v2 §5).
+ * `laPazToday()` devuelve 'YYYY-MM-DD' en America/La_Paz; se arma con el constructor local
+ * (no `new Date('YYYY-MM-DD')`, que sería UTC y correría un día) para que
+ * `getFiscalYearForDate` y las semanas de `date-fns` operen sobre el día correcto.
+ */
+export function getLaPazTodayDate(now: Date = new Date()): Date {
+  const [y, m, d] = laPazToday(now).split('-').map(Number);
+  return new Date(y, m - 1, d);
+}
 
 /**
  * Get calendar year period
@@ -85,10 +97,12 @@ export function getFiscalYearPeriod(fiscalYear: number, quarter?: QuarterType): 
   }
   
   if (quarter === 'ytd') {
-    // Mismo clamp que getCalendarYearPeriod (ver comentario ahí): un año fiscal futuro que
-    // todavía no arrancó tiene YTD vacío, no un rango invertido (endDate < startDate).
-    const today = new Date();
-    const endDate = today < yearStart ? yearStart : today;
+    // 261215-horas_usadas (D30, D35, D36, plan_v2 §5): el acumulado operativo termina el domingo
+    // de la semana actual (hora de La Paz), acotado a [inicio, cierre] del FY. Un FY que todavía
+    // no arrancó tiene YTD vacío (endDate = startDate, nunca un rango invertido: el backend
+    // respondería INVALID_RANGE) y un FY cerrado termina en su propio cierre.
+    const sunday = endOfWeek(getLaPazTodayDate(), { weekStartsOn: 1 });
+    const endDate = sunday < yearStart ? yearStart : sunday > yearEnd ? yearEnd : sunday;
     return {
       startDate: yearStart,
       endDate,

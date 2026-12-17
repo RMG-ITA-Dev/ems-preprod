@@ -14,7 +14,7 @@ import {
   groupMilestones,
   toCarteraViewModel,
 } from "../carteraOverviewAggregation";
-import { emptyCarteraOverviewPayload } from "../carteraOverviewTypes";
+import { emptyCarteraOverviewPayload, type CarteraOverviewPayload } from "../carteraOverviewTypes";
 
 // dash_cartera (bugs/dashboard/cartera/plan_v2.md §9.1, casos CA1-CA12).
 
@@ -111,6 +111,14 @@ describe("categoryBarRows", () => {
     expect(rows.find((r) => r.category_id === "c1")?.show_budget_row).toBe(true);
   });
 
+  it("CA7c: una categoría sin presupuesto ni horas (línea de 0 h) no entra al gráfico", () => {
+    const rows = categoryBarRows([
+      { category_id: "c1", category_name: "Director", display_order: 3, budget_hours: 0, approved_hours: 0, pending_hours: 0 },
+      { category_id: "c2", category_name: "Socio", display_order: 1, budget_hours: 5, approved_hours: 0, pending_hours: 0 },
+    ]);
+    expect(rows.map((r) => r.category_id)).toEqual(["c2"]);
+  });
+
   it("CA7b: display_order nulo va al final, sin importar budget_hours", () => {
     const items = [
       { category_id: "c1", category_name: "Sin categoría", display_order: null, budget_hours: 999, approved_hours: 0, pending_hours: 0 },
@@ -146,16 +154,26 @@ describe("categoryBarRows", () => {
 });
 
 describe("staffingRows", () => {
-  it("CA8: budgeted:null no se convierte en 0; orden por presupuesto desc con nulls al final", () => {
+  it("CA8: budgeted:null no se convierte en 0; orden por categoría (display_order) como Horas por categoría, sin orden al final", () => {
     const items = [
-      { category_id: "c1", category_name: "Senior", budgeted: 2, executed: 1 },
-      { category_id: "c2", category_name: "Sin Requisito", budgeted: null, executed: 4 },
-      { category_id: "c3", category_name: "Gerente", budgeted: 5, executed: 3 },
+      { category_id: "c1", category_name: "Senior", display_order: 6, budgeted: 2, executed: 1 },
+      { category_id: "c2", category_name: "Sin Requisito", display_order: null, budgeted: null, executed: 4 },
+      { category_id: "c3", category_name: "Gerente", display_order: 4, budgeted: 5, executed: 3 },
+      { category_id: "c4", category_name: "Socio", display_order: 1, budgeted: 1, executed: 1 },
     ];
     const rows = staffingRows(items);
-    expect(rows.map((r) => r.category_id)).toEqual(["c3", "c1", "c2"]);
+    expect(rows.map((r) => r.category_id)).toEqual(["c4", "c3", "c1", "c2"]);
     expect(rows.find((r) => r.category_id === "c2")?.budgeted).toBeNull();
     expect(rows.every((r) => r.practica_suffix === null)).toBe(true);
+  });
+
+  it("CA8c: una categoría sin requisito y sin personas que cargaron horas (0/0 o null/0) no se muestra", () => {
+    const rows = staffingRows([
+      { category_id: "c1", category_name: "Director", display_order: 3, budgeted: 0, executed: 0 },
+      { category_id: "c2", category_name: "Supervisor", display_order: 5, budgeted: null, executed: 0 },
+      { category_id: "c3", category_name: "Senior", display_order: 6, budgeted: 2, executed: 0 },
+    ]);
+    expect(rows.map((r) => r.category_id)).toEqual(["c3"]);
   });
 
   it("CA8b: misma desambiguación por práctica que Horas por categoría (BUG 2026-09-20)", () => {
@@ -296,6 +314,14 @@ describe("toCarteraViewModel", () => {
         next_7_days: [
           { installment_id: "i1", wo_id: "w1", engagement_id: "e1", client_legal_name: "C", kind: "collect" as const, date: "2026-09-20", amount_bob: s("250") },
         ],
+        pending: [],
+        pending_total: 0,
+        pending_more: 0,
+        pending_aged: {
+          billing: { count: 0, amount_bob: 0, oldest: null },
+          payment: { count: 0, amount_bob: 0, oldest: null },
+        },
+        invoiced_open: { count: 0, amount_bob: 0 },
         avg_collection_days: s("7"),
       },
       expenses: {
@@ -426,5 +452,44 @@ describe("1214-act-cascada", () => {
       expect(rows.map((r) => r.activity_id)).toEqual(["a", "b", "c", "__total__"]);
       expect(total.cumulative_hours).toBe(c.cumulative_hours);
     });
+  });
+});
+
+describe("toCarteraViewModel: pendientes de facturación y cobro e hitos de cuota", () => {
+  it("conserva código, cuota, estado, días, permiso y los grupos de más de 90 días", () => {
+    const base = emptyCarteraOverviewPayload();
+    const vm = toCarteraViewModel({
+      ...base,
+      collections: {
+        ...base.collections,
+        pending: [
+          { installment_id: "i1", wo_id: "w1", engagement_code: "2026.211.045", installment_number: "2" as unknown as number, client_legal_name: "ARTEX", state: "overdue", date: "2026-12-14", days: "3" as unknown as number, amount_bob: "6214.5" as unknown as number, can_reschedule: true },
+        ],
+        pending_total: 32,
+        pending_more: 18,
+        pending_aged: {
+          billing: { count: 3, amount_bob: 302076, oldest: { installment_id: "o", wo_id: "wo", engagement_code: "2027.111.038", installment_number: 1, client_legal_name: "X", state: "billing_late", date: "2026-05-18", days: 213, amount_bob: 61248, can_reschedule: false } },
+          payment: { count: 0, amount_bob: 0, oldest: null },
+        },
+        invoiced_open: { count: 19, amount_bob: 2066113 },
+      },
+      milestones: [{ kind: "installment_completed", date: "2026-12-15", engagement_id: "e", engagement_code: "2026.111.024", engagement_name: "N", weeks: null, installment_number: 2 }],
+    });
+    expect(vm.collections.pending[0]).toMatchObject({ engagement_code: "2026.211.045", installment_number: 2, days: 3, amount_bob: 6214.5, can_reschedule: true });
+    expect(vm.collections.pending_total).toBe(32);
+    expect(vm.collections.pending_more).toBe(18);
+    expect(vm.collections.pending_aged.billing.oldest).toMatchObject({ engagement_code: "2027.111.038", days: 213, can_reschedule: false });
+    expect(vm.collections.pending_aged.payment).toEqual({ count: 0, amount_bob: 0, oldest: null });
+    expect(vm.collections.invoiced_open).toEqual({ count: 19, amount_bob: 2066113 });
+    expect(vm.milestones[0]).toMatchObject({ kind: "installment_completed", installment_number: 2 });
+  });
+
+  it("un payload viejo sin los campos nuevos no rompe (listas vacías, permiso falso)", () => {
+    const base = emptyCarteraOverviewPayload();
+    const legacy = { ...base, collections: { by_status: base.collections.by_status, next_7_days: [], avg_collection_days: null } } as unknown as CarteraOverviewPayload;
+    const vm = toCarteraViewModel(legacy);
+    expect(vm.collections.pending).toEqual([]);
+    expect(vm.collections.pending_aged.billing.count).toBe(0);
+    expect(vm.collections.invoiced_open.count).toBe(0);
   });
 });

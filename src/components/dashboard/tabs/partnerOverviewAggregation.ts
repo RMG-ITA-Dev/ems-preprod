@@ -87,10 +87,10 @@ export function alertCardTone(overBudgetCount: number, pendingWoCount: number): 
  * Bloque C: línea de tiempo estricta de 7 días. Excluye vencidas (fecha < hoy,
  * que van al chip aparte) y cualquier fecha más allá de hoy+7.
  */
-export function splitNext7Days(
-  items: PartnerOverviewNext7DaysItem[],
+export function splitNext7Days<T extends { date: string } = PartnerOverviewNext7DaysItem>(
+  items: T[],
   today: string,
-): PartnerOverviewNext7DaysItem[] {
+): T[] {
   const todayDate = new Date(`${today}T00:00:00`);
   const limitDate = new Date(todayDate);
   limitDate.setDate(limitDate.getDate() + 7);
@@ -346,4 +346,17 @@ export function toViewModel(payload: PartnerOverviewPayload | null | undefined):
       collected_bob: n(payload.finalized_summary?.collected_bob),
     },
   };
+}
+
+/** Rótulo de un cliente en el gráfico de Top clientes: su nombre corto si lo tiene (si no, la razón
+ * social), recortado a `maxChars` con «…». Recorre por puntos de código para no partir un par
+ * sustituto; un texto que ya cabe se devuelve igual. */
+export function topClientLabel(
+  client: { short_name?: string | null; client_legal_name: string },
+  maxChars: number,
+): string {
+  const text = client.short_name?.trim() || client.client_legal_name || "";
+  const chars = Array.from(text);
+  if (chars.length <= maxChars) return chars.join("");
+  return chars.slice(0, Math.max(1, maxChars - 1)).join("").trimEnd() + "…";
 }

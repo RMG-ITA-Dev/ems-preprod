@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { CalendarIcon } from 'lucide-react';
 import { format } from 'date-fns';
-import { es } from 'date-fns/locale';
+import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Calendar } from '@/components/ui/calendar';
@@ -13,16 +13,19 @@ import {
 import { useDashboard } from '@/contexts/DashboardContext';
 import { getAvailableYears, formatFiscalYear, QuarterType } from '@/lib/fiscalCalculations';
 
-const QUARTERS: { value: QuarterType; label: string }[] = [
-  { value: 'Q1', label: 'Q1' },
-  { value: 'Q2', label: 'Q2' },
-  { value: 'Q3', label: 'Q3' },
-  { value: 'Q4', label: 'Q4' },
-  { value: 'full', label: 'Todo' },
-  { value: 'ytd', label: 'YTD' },
+// 261215-horas_usadas (plan_v2 §5): «Todo» y «YTD» pasan a i18n (YTD = acumulado a la semana
+// actual, D36) y las fechas se muestran dd/MM/yyyy.
+const QUARTERS: { value: QuarterType; labelKey: string | null }[] = [
+  { value: 'Q1', labelKey: null },
+  { value: 'Q2', labelKey: null },
+  { value: 'Q3', labelKey: null },
+  { value: 'Q4', labelKey: null },
+  { value: 'full', labelKey: 'dashboard.period.fullYear' },
+  { value: 'ytd', labelKey: 'dashboard.period.throughCurrentWeek' },
 ];
 
 export function PeriodSelector() {
+  const { t } = useTranslation();
   const {
     period,
     periodType,
@@ -76,7 +79,7 @@ export function PeriodSelector() {
             )}
             onClick={() => setQuarter(q.value)}
           >
-            {q.label}
+            {q.labelKey ? t(q.labelKey) : q.value}
           </Button>
         ))}
       </div>
@@ -97,12 +100,7 @@ export function PeriodSelector() {
               )}
             >
               <CalendarIcon className="h-3 w-3" />
-              {format(period.startDate, 
-                period.startDate.getFullYear() !== period.endDate.getFullYear() 
-                  ? 'dd MMM yyyy' 
-                  : 'dd MMM', 
-                { locale: es }
-              )}
+              {format(period.startDate, 'dd/MM/yyyy')}
             </Button>
           </PopoverTrigger>
           <PopoverContent className="w-auto p-0" align="start">
@@ -138,7 +136,7 @@ export function PeriodSelector() {
                 periodType === 'custom' && 'bg-secondary text-secondary-foreground'
               )}
             >
-              {format(period.endDate, 'dd MMM yyyy', { locale: es })}
+              {format(period.endDate, 'dd/MM/yyyy')}
             </Button>
           </PopoverTrigger>
           <PopoverContent className="w-auto p-0" align="start">

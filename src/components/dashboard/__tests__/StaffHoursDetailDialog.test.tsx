@@ -1,112 +1,87 @@
 import React from "react";
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter } from "react-router-dom";
 import { StaffHoursDetailDialog } from "../StaffHoursDetailDialog";
+import type { HoursDetailPayload, HoursDetailRow } from "@/components/dashboard/tabs/encargoOverviewTypes";
 
-vi.mock('xlsx', () => ({
-  utils: {
-    book_new: vi.fn(() => ({})),
-    aoa_to_sheet: vi.fn((data: unknown[][]) => ({ __data: data })),
-    book_append_sheet: vi.fn(),
-  },
-  writeFile: vi.fn(),
+// 261215-horas_usadas (plan_v2 §5, §7.3, §9; CA-59..68, CA-91, CA-104): el detalle lee UN RPC
+// (useEngagementHoursDetail), abre con todo el rango recibido, muestra rechazadas aparte (no
+// suman), el aviso D37, la indicación de socio del encargo, el orden por categoría y nombre, los
+// selectores que muestran el nombre del filtro y el Excel (RPC de exportación + descarga).
+
+const mockDownloadReport = vi.fn().mockResolvedValue(undefined);
+vi.mock("@/lib/encargoHoursReportXlsx", () => ({
+  downloadHoursReport: (...args: unknown[]) => mockDownloadReport(...args),
 }));
 
-vi.mock('@/lib/encargoHoursDetailExport', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/lib/encargoHoursDetailExport')>();
+const mockExportMutate = vi.fn();
+const mockExportState = { isPending: false };
+vi.mock("@/hooks/useEngagementHoursExport", () => {
+  class HoursExportAccessDeniedError extends Error {}
   return {
-    ...(actual as object),
-    downloadXlsx: vi.fn().mockResolvedValue(undefined),
+    HoursExportAccessDeniedError,
+    useEngagementHoursExport: () => ({ mutateAsync: mockExportMutate, isPending: mockExportState.isPending }),
   };
 });
 
-// Polyfills for Radix UI Select which requires APIs not implemented in jsdom
+// MF-02: perder el acceso con el diálogo abierto invalida la pestaña para que EncargoTab limpie la selección.
+const mockInvalidate = vi.fn();
+vi.mock("@tanstack/react-query", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-query")>()),
+  useQueryClient: () => ({ invalidateQueries: (...args: unknown[]) => mockInvalidate(...args) }),
+}));
+
 if (typeof window !== "undefined") {
-  if (!Element.prototype.hasPointerCapture) {
-    Element.prototype.hasPointerCapture = () => false;
-  }
-  if (!Element.prototype.setPointerCapture) {
-    Element.prototype.setPointerCapture = () => undefined;
-  }
-  if (!Element.prototype.releasePointerCapture) {
-    Element.prototype.releasePointerCapture = () => undefined;
-  }
-  if (!Element.prototype.scrollIntoView) {
-    Element.prototype.scrollIntoView = () => undefined;
-  }
+  if (!Element.prototype.hasPointerCapture) Element.prototype.hasPointerCapture = () => false;
+  if (!Element.prototype.setPointerCapture) Element.prototype.setPointerCapture = () => undefined;
+  if (!Element.prototype.releasePointerCapture) Element.prototype.releasePointerCapture = () => undefined;
+  if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = () => undefined;
 }
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string) => key,
+    t: (key: string, opts?: Record<string, unknown>) =>
+      opts && Object.keys(opts).length > 0
+        ? `${key}(${Object.entries(opts).map(([k, v]) => `${k}=${v}`).join(",")})`
+        : key,
     i18n: { language: "en" },
   }),
 }));
 
-// Local mock overrides the global setup.ts mock for this file
-// mockEqForecast resuelve el resultado de la consulta de horas (los tests le dan mockResolvedValue); la cadena real termina en
-// `.abortSignal(signal)` (regla de AGENTS.md para las consultas del dashboard), así que el resultado también la expone.
-const mockEqForecast = vi.fn();
-const mockEqEngagement = vi.fn(() => ({
-  eq: (...args: unknown[]) => {
-    const p = mockEqForecast(...args);
-    return Object.assign(p, { abortSignal: () => p });
-  },
-}));
-const mockSelect = vi.fn(() => ({ eq: mockEqEngagement }));
-// Consulta de líneas de aprobación del encargo: select → eq → abortSignal.
-const mockLinesResult = vi.fn();
-const linesBuilder = { select: () => ({ eq: () => ({ abortSignal: () => mockLinesResult() }) }) };
-const defaultFrom = (table: unknown) => (table === "timesheet_line_approvals" ? linesBuilder : { select: mockSelect });
-const mockFrom = vi.fn(defaultFrom);
+const mockToastError = vi.fn();
+vi.mock("sonner", () => ({ toast: { error: (...args: unknown[]) => mockToastError(...args) } }));
 
-vi.mock("@/integrations/supabase/client", () => ({
-  supabase: {
-    from: (...args: unknown[]) => mockFrom(...args),
-  },
+const mockHook = vi.fn();
+vi.mock("@/hooks/useEngagementHoursDetail", () => ({
+  useEngagementHoursDetail: (...args: unknown[]) => mockHook(...args),
 }));
 
-function makeRaw(overrides: {
-  staff_id: string;
-  hours_logged?: number;
-  period?: { year: number; week_number: number; week_start_date: string } | null;
-  first_name?: string;
-  last_name?: string;
-  category_name?: string;
-  display_order?: number;
-}) {
+function row(overrides: Partial<HoursDetailRow> & { staff_id: string }): HoursDetailRow {
   return {
-    staff_id: overrides.staff_id,
-    hours_logged: overrides.hours_logged ?? 4.0,
-    period:
-      overrides.period !== undefined
-        ? overrides.period
-        : { year: 2026, week_number: 10, week_start_date: "2026-03-02" },
-    staff: {
-      first_name: overrides.first_name ?? "Ana",
-      last_name: overrides.last_name ?? "Gomez",
-      category: {
-        category_name: overrides.category_name ?? "Senior",
-        display_order: overrides.display_order ?? 3,
-      },
-    },
+    staff_name: "Ana Gomez",
+    category_id: "cat-senior",
+    category_name: "Senior",
+    category_display_order: 3,
+    activity_id: "act-1",
+    activity_code: "A01",
+    activity_description: "Planificación",
+    week_start: "2026-12-07",
+    approved: 8,
+    pending: 2,
+    rejected: 0,
+    own_category_name: "Senior",
+    is_partner_exec: false,
+    ...overrides,
   };
 }
 
-function createWrapper() {
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      queries: { retry: false, gcTime: 0 },
-    },
-  });
-  return ({ children }: { children: React.ReactNode }) => (
-    <QueryClientProvider client={queryClient}>
-      <MemoryRouter>{children}</MemoryRouter>
-    </QueryClientProvider>
-  );
+function payload(rows: HoursDetailRow[], inconsistencies: HoursDetailPayload["inconsistencies"] = []): HoursDetailPayload {
+  return { meta: { selected_accessible: true, engagement_code: "SSU-001", engagement_name: "Banco" }, rows, inconsistencies };
+}
+
+function ok(rows: HoursDetailRow[], inconsistencies: HoursDetailPayload["inconsistencies"] = []) {
+  mockHook.mockReturnValue({ data: payload(rows, inconsistencies), isLoading: false, isError: false, refetch: vi.fn() });
 }
 
 const defaultProps = {
@@ -114,11 +89,10 @@ const defaultProps = {
   onOpenChange: vi.fn(),
   engagementId: "eng-001",
   engagementCode: "SSU-001",
+  start: "2026-10-01",
+  end: "2026-12-20",
 };
 
-// Radix Presence uses async state transitions for dialog animations that fire
-// outside React's act() boundary in jsdom. Suppress these known infrastructure
-// warnings so genuine test failures remain easy to spot.
 const originalConsoleError = console.error.bind(console);
 beforeAll(() => {
   vi.spyOn(console, "error").mockImplementation((msg: unknown, ...rest: unknown[]) => {
@@ -133,595 +107,280 @@ afterAll(() => {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  // Default: return empty data
-  mockEqForecast.mockResolvedValue({ data: [], error: null });
-  mockLinesResult.mockResolvedValue({ data: [], error: null });
-  mockFrom.mockImplementation(defaultFrom);
-  // Re-apply suppressor after clearAllMocks wipes the spy's call history
-  // (mockImplementation is NOT cleared by clearAllMocks, only call history is)
+  mockExportState.isPending = false;
+  mockExportMutate.mockResolvedValue({ meta: { engagement_code: "SSU-001" }, categories: [], entries: [] });
+  mockDownloadReport.mockResolvedValue(undefined);
+  ok([]);
 });
 
-// Helper: find a combobox by its aria-label (which equals the i18n key because t() is mocked)
-function getCombobox(labelKey: string) {
-  return screen.getByRole("combobox", { name: labelKey });
-}
-
-// Test 1
 describe("StaffHoursDetailDialog", () => {
-  it("renders dialog title when open={true}", async () => {
-    render(<StaffHoursDetailDialog {...defaultProps} />, {
-      wrapper: createWrapper(),
-    });
-
-    await vi.waitFor(() => {
-      expect(
-        screen.getByText("dashboard.encargo.hoursDetail.title")
-      ).toBeInTheDocument();
-    });
+  it("renderiza el título con open y no el contenido cerrado", () => {
+    const { rerender } = render(<StaffHoursDetailDialog {...defaultProps} />);
+    expect(screen.getByText("dashboard.encargo.hoursDetail.title")).toBeInTheDocument();
+    rerender(<StaffHoursDetailDialog {...defaultProps} open={false} />);
+    expect(screen.queryByText("dashboard.encargo.hoursDetail.title")).not.toBeInTheDocument();
   });
 
-  // Test 2
-  it("does not render dialog content when open={false}", () => {
-    render(
-      <StaffHoursDetailDialog {...defaultProps} open={false} />,
-      { wrapper: createWrapper() }
-    );
-
-    expect(
-      screen.queryByText("dashboard.encargo.hoursDetail.title")
-    ).not.toBeInTheDocument();
+  it("(CA-60) pide el detalle con el rango recibido y solo al abrir", () => {
+    render(<StaffHoursDetailDialog {...defaultProps} />);
+    expect(mockHook).toHaveBeenCalledWith("eng-001", "2026-10-01", "2026-12-20", true);
+    expect(screen.getByText(/01\/10\/2026–20\/12\/2026/)).toBeInTheDocument();
   });
 
-  // Test 3
-  it("does not call supabase.from when engagementId is null", async () => {
-    render(
-      <StaffHoursDetailDialog {...defaultProps} engagementId={null} />,
-      { wrapper: createWrapper() }
-    );
-
-    // Wait a tick to ensure any async query would have fired
-    await new Promise((r) => setTimeout(r, 50));
-    expect(mockFrom).not.toHaveBeenCalled();
+  it("abre con TODO el rango: sin filtros iniciales, ve todas las semanas", () => {
+    ok([
+      row({ staff_id: "s1", staff_name: "Ana G", week_start: "2026-11-30" }),
+      row({ staff_id: "s2", staff_name: "Luis P", week_start: "2026-12-07" }),
+    ]);
+    render(<StaffHoursDetailDialog {...defaultProps} />);
+    expect(screen.getByText("Ana G")).toBeInTheDocument();
+    expect(screen.getByText("Luis P")).toBeInTheDocument();
   });
 
-  // Test 4 — updated: 2 aggregated rows (Senior + Gerente) → 2 data + 2 subtotal rows + 1 grand total = 6 total
-  it("renders correct table rows for 3 raw entries (2 same staff/week, 1 different)", async () => {
-    const raw = [
-      makeRaw({ staff_id: "s1", hours_logged: 2 }),
-      makeRaw({ staff_id: "s1", hours_logged: 3 }),
-      makeRaw({
-        staff_id: "s2",
-        first_name: "Luis",
-        last_name: "Perez",
-        category_name: "Gerente",
-        display_order: 2,
-      }),
-    ];
-    mockEqForecast.mockResolvedValue({ data: raw, error: null });
-
-    render(<StaffHoursDetailDialog {...defaultProps} />, {
-      wrapper: createWrapper(),
-    });
-
-    await vi.waitFor(() => {
-      // Each data row has 5 cells; subtotal rows are added per category group; plus 1 grand total row
-      const rows = screen.getAllByRole("row");
-      // 1 header + 2 data rows + 2 subtotal rows (one per category) + 1 grand total
-      expect(rows).toHaveLength(6);
-    });
+  it("muestra categoría, actividad, FY y semana FISCAL (07/12/2026 = 11 · FY 2027), rechazadas aparte y ejecutadas", () => {
+    ok([row({ staff_id: "s1", approved: 8, pending: 2.25, rejected: 3 })]);
+    render(<StaffHoursDetailDialog {...defaultProps} />);
+    const data = screen.getByText("Ana Gomez").closest("tr")!;
+    const cells = within(data).getAllByRole("cell").map((c) => c.textContent);
+    expect(cells).toEqual(["Ana Gomez", "Senior", "A01 — Planificación", "2027", "11", "8", "2.25", "3", "10.25"]);
   });
 
-  // Test 5 — uses aria-label to find the category popover trigger among the filter controls
-  it("category filter hides rows that do not match selected category", async () => {
-    const raw = [
-      makeRaw({ staff_id: "s1", first_name: "Ana", last_name: "G", category_name: "Senior", display_order: 3 }),
-      makeRaw({ staff_id: "s2", first_name: "Luis", last_name: "P", category_name: "Gerente", display_order: 2 }),
-    ];
-    mockEqForecast.mockResolvedValue({ data: raw, error: null });
-
-    const user = userEvent.setup();
-    render(<StaffHoursDetailDialog {...defaultProps} />, {
-      wrapper: createWrapper(),
-    });
-
-    // Wait for data to load (auto-init sets year=2026, week=10 — both rows match so 2 data + 2 subtotal rows + 1 grand total)
-    await vi.waitFor(() => {
-      expect(screen.getAllByRole("row")).toHaveLength(6); // header + 2 data + 2 subtotal + 1 grand total
-    });
-
-    // Open the category multi-select popover
-    const trigger = screen.getByRole("button", { name: "dashboard.encargo.hoursDetail.filterByCategory" });
-    await user.click(trigger);
-
-    // Check the "Senior" checkbox to select only Senior
-    const seniorCheckbox = await screen.findByRole("checkbox", { name: "Senior" });
-    await user.click(seniorCheckbox);
-
-    // Only the Senior row + its subtotal + grand total should remain visible
-    await vi.waitFor(() => {
-      const rows = screen.getAllByRole("row");
-      expect(rows).toHaveLength(4); // header + 1 data row + 1 subtotal + 1 grand total
-      expect(screen.getByText("Ana G")).toBeInTheDocument();
-      expect(screen.queryByText("Luis P")).not.toBeInTheDocument();
-    });
+  it("subtotal por categoría y total general suman lo filtrado; las rechazadas no entran en ejecutadas", () => {
+    ok([
+      row({ staff_id: "s1", approved: 8, pending: 2, rejected: 5 }),
+      row({ staff_id: "s2", staff_name: "Luis P", category_name: "Socio", category_display_order: 1, approved: 4, pending: 0, rejected: 1 }),
+    ]);
+    render(<StaffHoursDetailDialog {...defaultProps} />);
+    const total = screen.getByText("dashboard.encargo.hoursDetail.grandTotal").closest("tr")!;
+    expect(within(total).getAllByRole("cell").map((c) => c.textContent)).toEqual(["", "dashboard.encargo.hoursDetail.grandTotal", "—", "—", "12", "2", "6", "14"]);
+    expect(screen.getAllByText(/dashboard\.encargo\.hoursDetail\.subtotal/)).toHaveLength(2);
   });
 
-  // Test 6
-  it("staff name search hides non-matching rows", async () => {
-    const raw = [
-      makeRaw({ staff_id: "s1", first_name: "Ana", last_name: "Gomez" }),
-      makeRaw({ staff_id: "s2", first_name: "Luis", last_name: "Perez", period: { year: 2026, week_number: 10, week_start_date: "2026-03-09" } }),
-    ];
-    mockEqForecast.mockResolvedValue({ data: raw, error: null });
-
-    const user = userEvent.setup();
-    render(<StaffHoursDetailDialog {...defaultProps} />, {
-      wrapper: createWrapper(),
-    });
-
-    // Both rows are Senior in same year/week → 2 data + 1 subtotal row + 1 grand total (one Senior group)
-    await vi.waitFor(() => {
-      expect(screen.getAllByRole("row")).toHaveLength(5); // header + 2 data + 1 subtotal + 1 grand total
-    });
-
-    const searchInput = screen.getByPlaceholderText(
-      "dashboard.encargo.hoursDetail.filterByStaff"
-    );
-    await user.type(searchInput, "Gomez");
-
-    // After filter: 1 data row (Ana) + 1 subtotal (Senior group) + 1 grand total
-    await vi.waitFor(() => {
-      expect(screen.getAllByRole("row")).toHaveLength(4); // header + 1 data + 1 subtotal + 1 grand total
-      expect(screen.getByText("Ana Gomez")).toBeInTheDocument();
-      expect(screen.queryByText("Luis Perez")).not.toBeInTheDocument();
-    });
+  it("(CA-104) el socio del encargo imputado a Socio muestra «Director · socio del encargo»; el resto no", () => {
+    ok([
+      row({ staff_id: "p1", staff_name: "Socio Dir", category_name: "Socio", own_category_name: "Director", is_partner_exec: true }),
+      row({ staff_id: "p2", staff_name: "Otro Dir", category_name: "Director", own_category_name: "Director", is_partner_exec: false }),
+    ]);
+    render(<StaffHoursDetailDialog {...defaultProps} />);
+    expect(screen.getAllByText("dashboard.encargo.partnerCategoryHint(category=Director)")).toHaveLength(1);
+    expect(screen.getByText("Socio Dir").closest("tr")).toHaveTextContent("partnerCategoryHint");
   });
 
-  // Test 7
-  it("renders empty-state text when query returns zero rows", async () => {
-    mockEqForecast.mockResolvedValue({ data: [], error: null });
-
-    render(<StaffHoursDetailDialog {...defaultProps} />, {
-      wrapper: createWrapper(),
-    });
-
-    await vi.waitFor(() => {
-      expect(
-        screen.getByText("dashboard.encargo.hoursDetail.noData")
-      ).toBeInTheDocument();
-    });
-  });
-
-  // Test 8 — updated: exportCsv → exportExcel
-  it("renders the Export Excel button", async () => {
-    render(<StaffHoursDetailDialog {...defaultProps} />, {
-      wrapper: createWrapper(),
-    });
-
-    await vi.waitFor(() => {
-      expect(
-        screen.getByRole("button", {
-          name: /dashboard\.encargo\.hoursDetail\.exportExcel/i,
-        })
-      ).toBeInTheDocument();
-    });
-  });
-
-  // Test 9
-  it("displays — for year and week columns when period is null", async () => {
-    const raw = [makeRaw({ staff_id: "s1", period: null })];
-    mockEqForecast.mockResolvedValue({ data: raw, error: null });
-
-    render(<StaffHoursDetailDialog {...defaultProps} />, {
-      wrapper: createWrapper(),
-    });
-
-    await vi.waitFor(() => {
-      const dashCells = screen.getAllByText("—");
-      // Should appear in Year and Week columns of data row and subtotal row (≥4 cells)
-      expect(dashCells.length).toBeGreaterThanOrEqual(2);
-    });
-  });
-
-  // Test 10 — auto-init: dialog opens showing only the last year/week rows
-  // updated: 1 data row + 1 subtotal row = 3 total (header + 2)
-  it("auto-initializes to the last year and last week on first data load", async () => {
-    const raw = [
-      makeRaw({ staff_id: "s1", first_name: "Ana", last_name: "G", period: { year: 2025, week_number: 9, week_start_date: "2025-02-24" } }),
-      makeRaw({ staff_id: "s2", first_name: "Luis", last_name: "P", period: { year: 2026, week_number: 11, week_start_date: "2026-03-09" } }),
-    ];
-    mockEqForecast.mockResolvedValue({ data: raw, error: null });
-
-    render(<StaffHoursDetailDialog {...defaultProps} />, {
-      wrapper: createWrapper(),
-    });
-
-    // Only the row for year=2026 week=11 should be visible (+ its subtotal row + grand total)
-    await vi.waitFor(() => {
-      expect(screen.getAllByRole("row")).toHaveLength(4); // header + 1 data + 1 subtotal + 1 grand total
-      expect(screen.getByText("Luis P")).toBeInTheDocument();
-      expect(screen.queryByText("Ana G")).not.toBeInTheDocument();
-    });
-  });
-
-  // Test 11 — year filter hides rows of other years; null-year rows hidden when year is active
-  it("year filter hides rows of other years", async () => {
-    const raw = [
-      makeRaw({ staff_id: "s1", first_name: "Ana", last_name: "G", period: { year: 2025, week_number: 9, week_start_date: "2025-02-24" } }),
-      makeRaw({ staff_id: "s2", first_name: "Luis", last_name: "P", period: { year: 2026, week_number: 10, week_start_date: "2026-03-02" } }),
-    ];
-    mockEqForecast.mockResolvedValue({ data: raw, error: null });
-
-    const user = userEvent.setup();
-    render(<StaffHoursDetailDialog {...defaultProps} />, {
-      wrapper: createWrapper(),
-    });
-
-    // Wait for auto-init (2026, week 10 → Luis visible)
-    await vi.waitFor(() => {
-      expect(screen.getByText("Luis P")).toBeInTheDocument();
-    });
-
-    // Change year to 2025
-    const yearTrigger = getCombobox("dashboard.encargo.hoursDetail.filterByYear");
-    await user.click(yearTrigger);
-    const year2025 = await screen.findByRole("option", { name: "2025" });
-    await user.click(year2025);
-
-    await vi.waitFor(() => {
-      expect(screen.getByText("Ana G")).toBeInTheDocument();
-      expect(screen.queryByText("Luis P")).not.toBeInTheDocument();
-    });
-  });
-
-  // Test 12 — week filter hides rows of other weeks
-  it("week filter hides rows of other weeks", async () => {
-    const raw = [
-      makeRaw({ staff_id: "s1", first_name: "Ana", last_name: "G", period: { year: 2026, week_number: 10, week_start_date: "2026-03-02" } }),
-      makeRaw({ staff_id: "s2", first_name: "Luis", last_name: "P", period: { year: 2026, week_number: 11, week_start_date: "2026-03-09" } }),
-    ];
-    mockEqForecast.mockResolvedValue({ data: raw, error: null });
-
-    const user = userEvent.setup();
-    render(<StaffHoursDetailDialog {...defaultProps} />, {
-      wrapper: createWrapper(),
-    });
-
-    // Auto-init → year=2026, week=11 → only Luis visible
-    await vi.waitFor(() => {
-      expect(screen.getByText("Luis P")).toBeInTheDocument();
-      expect(screen.queryByText("Ana G")).not.toBeInTheDocument();
-    });
-
-    // Switch week to 10
-    const weekTrigger = getCombobox("dashboard.encargo.hoursDetail.filterByWeek");
-    await user.click(weekTrigger);
-    const week10 = await screen.findByRole("option", { name: "10" });
-    await user.click(week10);
-
-    await vi.waitFor(() => {
-      expect(screen.getByText("Ana G")).toBeInTheDocument();
-      expect(screen.queryByText("Luis P")).not.toBeInTheDocument();
-    });
-  });
-
-  // Test 13 — changing year resets week when current week doesn't exist in new year
-  it("resets weekFilter when selected week is not available in the new year", async () => {
-    const raw = [
-      // 2025 has only week 9
-      makeRaw({ staff_id: "s1", first_name: "Ana", last_name: "G", period: { year: 2025, week_number: 9, week_start_date: "2025-02-24" } }),
-      // 2026 has week 10 and 11
-      makeRaw({ staff_id: "s2", first_name: "Luis", last_name: "P", period: { year: 2026, week_number: 10, week_start_date: "2026-03-02" } }),
-      makeRaw({ staff_id: "s3", first_name: "Maria", last_name: "R", period: { year: 2026, week_number: 11, week_start_date: "2026-03-09" } }),
-    ];
-    mockEqForecast.mockResolvedValue({ data: raw, error: null });
-
-    const user = userEvent.setup();
-    render(<StaffHoursDetailDialog {...defaultProps} />, {
-      wrapper: createWrapper(),
-    });
-
-    // Auto-init → year=2026, week=11 → only Maria visible
-    await vi.waitFor(() => {
-      expect(screen.getByText("Maria R")).toBeInTheDocument();
-    });
-
-    // Change year to 2025 — week 11 doesn't exist there, so weekFilter resets to __all__
-    const yearTrigger = getCombobox("dashboard.encargo.hoursDetail.filterByYear");
-    await user.click(yearTrigger);
-    const year2025 = await screen.findByRole("option", { name: "2025" });
-    await user.click(year2025);
-
-    // Now year=2025, week=__all__ → Ana (week 9) should be visible
-    await vi.waitFor(() => {
-      expect(screen.getByText("Ana G")).toBeInTheDocument();
-      expect(screen.queryByText("Luis P")).not.toBeInTheDocument();
-      expect(screen.queryByText("Maria R")).not.toBeInTheDocument();
-    });
-  });
-
-  // Test 14 — changing year keeps week when the same week exists in the new year
-  it("keeps weekFilter when the selected week exists in the new year", async () => {
-    const raw = [
-      // 2025 week 10
-      makeRaw({ staff_id: "s1", first_name: "Ana", last_name: "G", period: { year: 2025, week_number: 10, week_start_date: "2025-03-03" } }),
-      // 2026 week 10 and 11
-      makeRaw({ staff_id: "s2", first_name: "Luis", last_name: "P", period: { year: 2026, week_number: 10, week_start_date: "2026-03-02" } }),
-      makeRaw({ staff_id: "s3", first_name: "Maria", last_name: "R", period: { year: 2026, week_number: 11, week_start_date: "2026-03-09" } }),
-    ];
-    mockEqForecast.mockResolvedValue({ data: raw, error: null });
-
-    const user = userEvent.setup();
-    render(<StaffHoursDetailDialog {...defaultProps} />, {
-      wrapper: createWrapper(),
-    });
-
-    // Auto-init → year=2026, week=11 → only Maria visible
-    await vi.waitFor(() => {
-      expect(screen.getByText("Maria R")).toBeInTheDocument();
-    });
-
-    // Set week to 10 (still in 2026) → Luis visible
-    const weekTrigger = getCombobox("dashboard.encargo.hoursDetail.filterByWeek");
-    await user.click(weekTrigger);
-    const week10option = await screen.findByRole("option", { name: "10" });
-    await user.click(week10option);
-
-    await vi.waitFor(() => {
-      expect(screen.getByText("Luis P")).toBeInTheDocument();
-    });
-
-    // Now change year to 2025 — week 10 also exists in 2025, so weekFilter stays
-    const yearTrigger = getCombobox("dashboard.encargo.hoursDetail.filterByYear");
-    await user.click(yearTrigger);
-    const year2025 = await screen.findByRole("option", { name: "2025" });
-    await user.click(year2025);
-
-    // year=2025, week=10 → Ana visible, Luis and Maria hidden
-    await vi.waitFor(() => {
-      expect(screen.getByText("Ana G")).toBeInTheDocument();
-      expect(screen.queryByText("Luis P")).not.toBeInTheDocument();
-      expect(screen.queryByText("Maria R")).not.toBeInTheDocument();
-    });
-  });
-
-  // Test 15 — week selector lists only weeks of the selected year
-  it("week selector shows only weeks available in the selected year", async () => {
-    const raw = [
-      makeRaw({ staff_id: "s1", period: { year: 2025, week_number: 9, week_start_date: "2025-02-24" } }),
-      makeRaw({ staff_id: "s2", period: { year: 2026, week_number: 10, week_start_date: "2026-03-02" } }),
-      makeRaw({ staff_id: "s3", period: { year: 2026, week_number: 11, week_start_date: "2026-03-09" } }),
-    ];
-    mockEqForecast.mockResolvedValue({ data: raw, error: null });
-
-    const user = userEvent.setup();
-    render(<StaffHoursDetailDialog {...defaultProps} />, {
-      wrapper: createWrapper(),
-    });
-
-    // Auto-init to 2026/11
-    await vi.waitFor(() => {
-      expect(mockFrom).toHaveBeenCalled();
-    });
-
-    // Switch to year 2025
-    const yearTrigger = getCombobox("dashboard.encargo.hoursDetail.filterByYear");
-    await user.click(yearTrigger);
-    const year2025 = await screen.findByRole("option", { name: "2025" });
-    await user.click(year2025);
-
-    // Open week selector — should only show week 9, not 10 or 11
-    const weekTrigger = getCombobox("dashboard.encargo.hoursDetail.filterByWeek");
-    await user.click(weekTrigger);
-
-    const weekOptions = await screen.findAllByRole("option");
-    const weekLabels = weekOptions.map(o => o.textContent);
-
-    expect(weekLabels).toContain("9");
-    expect(weekLabels).not.toContain("10");
-    expect(weekLabels).not.toContain("11");
-  });
-
-  // Test 16 — updated: Excel export via XLSX.writeFile (replaces CSV download)
-  it("Excel export button triggers downloadXlsx with correct filename", async () => {
-    const raw = [
-      makeRaw({ staff_id: "s1", first_name: "Ana", last_name: "G", hours_logged: 3, period: { year: 2025, week_number: 9, week_start_date: "2025-02-24" } }),
-      makeRaw({ staff_id: "s2", first_name: "Luis", last_name: "P", hours_logged: 5, period: { year: 2026, week_number: 10, week_start_date: "2026-03-02" } }),
-    ];
-    mockEqForecast.mockResolvedValue({ data: raw, error: null });
-
-    render(<StaffHoursDetailDialog {...defaultProps} />, {
-      wrapper: createWrapper(),
-    });
-
-    // Auto-init → year=2026, week=10 → only Luis visible
-    await vi.waitFor(() => {
-      expect(screen.getByText("Luis P")).toBeInTheDocument();
-      expect(screen.queryByText("Ana G")).not.toBeInTheDocument();
-    });
-
-    const exportBtn = screen.getByRole("button", {
-      name: /dashboard\.encargo\.hoursDetail\.exportExcel/i,
-    });
-    await userEvent.click(exportBtn);
-
-    await vi.waitFor(async () => {
-      const { downloadXlsx } = await import('@/lib/encargoHoursDetailExport');
-      expect(vi.mocked(downloadXlsx)).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.anything(),
-        expect.stringContaining('SSU-001')
-      );
-    });
-  });
-
-  // Test 17 — new: lastWeekOnly checkbox renders checked on dialog open
-  it("lastWeekOnly checkbox renders checked on dialog open", async () => {
-    mockEqForecast.mockResolvedValue({ data: [], error: null });
-
-    render(<StaffHoursDetailDialog {...defaultProps} />, {
-      wrapper: createWrapper(),
-    });
-
-    await vi.waitFor(() => {
-      const checkbox = screen.getByRole("checkbox", {
-        name: /lastWeekOnly/i,
-      });
-      expect(checkbox).toHaveAttribute("aria-checked", "true");
-    });
-  });
-
-  // Test 18 — new: unchecking lastWeekOnly shows all rows across all years
-  it("unchecking lastWeekOnly shows all rows across all years", async () => {
-    const raw = [
-      makeRaw({ staff_id: "s1", first_name: "Ana", last_name: "G", period: { year: 2025, week_number: 9, week_start_date: "2025-02-24" } }),
-      makeRaw({ staff_id: "s2", first_name: "Luis", last_name: "P", period: { year: 2026, week_number: 11, week_start_date: "2026-03-09" } }),
-    ];
-    mockEqForecast.mockResolvedValue({ data: raw, error: null });
-
-    const user = userEvent.setup();
-    render(<StaffHoursDetailDialog {...defaultProps} />, {
-      wrapper: createWrapper(),
-    });
-
-    // Auto-init → year=2026, week=11 → only Luis visible
-    await vi.waitFor(() => {
-      expect(screen.getByText("Luis P")).toBeInTheDocument();
-      expect(screen.queryByText("Ana G")).not.toBeInTheDocument();
-    });
-
-    // Uncheck the checkbox → year and week reset to __all__
-    const checkbox = screen.getByRole("checkbox", { name: /lastWeekOnly/i });
-    await user.click(checkbox);
-
-    // Both rows should now be visible
-    await vi.waitFor(() => {
-      expect(screen.getByText("Ana G")).toBeInTheDocument();
-      expect(screen.getByText("Luis P")).toBeInTheDocument();
-    });
-  });
-
-  // Test 19 — new: re-checking lastWeekOnly restores last-week filter
-  it("checking lastWeekOnly after unchecking restores last-week filter", async () => {
-    const raw = [
-      makeRaw({ staff_id: "s1", first_name: "Ana", last_name: "G", period: { year: 2025, week_number: 9, week_start_date: "2025-02-24" } }),
-      makeRaw({ staff_id: "s2", first_name: "Luis", last_name: "P", period: { year: 2026, week_number: 11, week_start_date: "2026-03-09" } }),
-    ];
-    mockEqForecast.mockResolvedValue({ data: raw, error: null });
-
-    const user = userEvent.setup();
-    render(<StaffHoursDetailDialog {...defaultProps} />, {
-      wrapper: createWrapper(),
-    });
-
-    // Wait for auto-init
-    await vi.waitFor(() => {
-      expect(screen.getByText("Luis P")).toBeInTheDocument();
-    });
-
-    const checkbox = screen.getByRole("checkbox", { name: /lastWeekOnly/i });
-
-    // Uncheck → all rows visible
-    await user.click(checkbox);
-    await vi.waitFor(() => {
-      expect(screen.getByText("Ana G")).toBeInTheDocument();
-    });
-
-    // Re-check → only last week visible again
-    await user.click(checkbox);
-    await vi.waitFor(() => {
-      expect(screen.getByText("Luis P")).toBeInTheDocument();
-      expect(screen.queryByText("Ana G")).not.toBeInTheDocument();
-    });
-  });
-
-  // Test 20 — new: manually changing year dropdown unchecks lastWeekOnly
-  it("manually changing year dropdown unchecks lastWeekOnly", async () => {
-    const raw = [
-      makeRaw({ staff_id: "s1", first_name: "Ana", last_name: "G", period: { year: 2025, week_number: 9, week_start_date: "2025-02-24" } }),
-      makeRaw({ staff_id: "s2", first_name: "Luis", last_name: "P", period: { year: 2026, week_number: 11, week_start_date: "2026-03-09" } }),
-    ];
-    mockEqForecast.mockResolvedValue({ data: raw, error: null });
-
-    const user = userEvent.setup();
-    render(<StaffHoursDetailDialog {...defaultProps} />, {
-      wrapper: createWrapper(),
-    });
-
-    // Wait for auto-init — checkbox should be checked
-    await vi.waitFor(() => {
-      const checkbox = screen.getByRole("checkbox", { name: /lastWeekOnly/i });
-      expect(checkbox).toHaveAttribute("aria-checked", "true");
-    });
-
-    // Change year manually via dropdown
-    const yearTrigger = getCombobox("dashboard.encargo.hoursDetail.filterByYear");
-    await user.click(yearTrigger);
-    const year2025 = await screen.findByRole("option", { name: "2025" });
-    await user.click(year2025);
-
-    // Checkbox should now be unchecked
-    await vi.waitFor(() => {
-      const checkbox = screen.getByRole("checkbox", { name: /lastWeekOnly/i });
-      expect(checkbox).toHaveAttribute("aria-checked", "false");
-    });
-  });
-
-  // B3d — desglose de horas por estado de aprobación
-  it("muestra las horas aprobadas, pendientes y guardadas según la línea de aprobación del encargo", async () => {
-    const sent = "2026-03-06T00:00:00Z";
-    const base = { year: 2026, week_number: 10, week_start_date: "2026-03-02" };
-    const raw = [
-      { ...makeRaw({ staff_id: "s1", hours_logged: 5, period: { ...base, submitted_at: sent } as never }), period_id: "p1", activity_id: "a1" },
-      { ...makeRaw({ staff_id: "s1", hours_logged: 3, period: { ...base, submitted_at: sent } as never }), period_id: "p1", activity_id: "a2" },
-      { ...makeRaw({ staff_id: "s1", hours_logged: 2, period: { ...base, submitted_at: null } as never }), period_id: "p1", activity_id: "a3" },
-      // semana parcialmente aprobada y retirada: submitted_at null pero la línea sigue aprobada
-      { ...makeRaw({ staff_id: "s1", hours_logged: 4, period: { ...base, submitted_at: null } as never }), period_id: "p1", activity_id: "a4" },
-    ];
-    mockEqForecast.mockResolvedValue({ data: raw, error: null });
-    mockLinesResult.mockResolvedValue({
-      data: [
-        { period_id: "p1", activity_id: "a1", status: "approved" },
-        { period_id: "p1", activity_id: "a2", status: "pending" },
-        { period_id: "p1", activity_id: "a4", status: "approved" },
+  it("(CA-91) aviso D37 plegable con las horas enviadas sin línea; no suman al total", () => {
+    ok(
+      [row({ staff_id: "s1", approved: 8, pending: 2 })],
+      [
+        { staff_name: "Ana Gomez", activity_code: "A01", date_worked: "2026-12-08", hours: 1.5 },
+        { staff_name: "Luis P", activity_code: "A02", date_worked: "2026-12-09", hours: 2.5 },
       ],
-      error: null,
-    });
-
-    render(<StaffHoursDetailDialog {...defaultProps} />, { wrapper: createWrapper() });
-
-    await vi.waitFor(() => {
-      const totalRow = screen.getByText("dashboard.encargo.hoursDetail.grandTotal").closest("tr")!;
-      const cells = Array.from(totalRow.querySelectorAll("td")).map((c) => c.textContent);
-      // total, aprobadas (5 + 4), pendientes (3), guardadas (2)
-      expect(cells.slice(4)).toEqual(["14.0", "9.0", "3.0", "2.0"]);
-    });
+    );
+    render(<StaffHoursDetailDialog {...defaultProps} />);
+    expect(screen.getByText("dashboard.encargo.hoursDetail.inconsistencies(hours=4)")).toBeInTheDocument();
+    expect(screen.getByText(/Luis P · A02 · 09\/12\/2026 · 2\.5/)).toBeInTheDocument();
+    const total = screen.getByText("dashboard.encargo.hoursDetail.grandTotal").closest("tr")!;
+    expect(total).toHaveTextContent("10"); // ejecutadas del total: 8 + 2, sin las 4 h
   });
 
-  // B3d — sin las líneas no hay desglose confiable: error con reintento y sin exportar
-  it("si falla la consulta de líneas muestra el error con reintento, no un desglose de «todo guardado», y no exporta", async () => {
-    const base = { year: 2026, week_number: 10, week_start_date: "2026-03-02", submitted_at: "2026-03-06T00:00:00Z" };
-    mockEqForecast.mockResolvedValue({
-      data: [{ ...makeRaw({ staff_id: "s1", hours_logged: 5, period: base as never }), period_id: "p1", activity_id: "a1" }],
-      error: null,
-    });
-    mockLinesResult.mockResolvedValue({ data: null, error: { message: "boom" } });
+  it("sin inconsistencias no hay aviso", () => {
+    ok([row({ staff_id: "s1" })]);
+    render(<StaffHoursDetailDialog {...defaultProps} />);
+    expect(screen.queryByText(/hoursDetail\.inconsistencies/)).not.toBeInTheDocument();
+  });
 
-    render(<StaffHoursDetailDialog {...defaultProps} />, { wrapper: createWrapper() });
+  it("filtra por nombre", async () => {
+    ok([row({ staff_id: "s1", staff_name: "Ana G" }), row({ staff_id: "s2", staff_name: "Luis P" })]);
+    const user = userEvent.setup();
+    render(<StaffHoursDetailDialog {...defaultProps} />);
+    await user.type(screen.getByPlaceholderText("dashboard.encargo.hoursDetail.filterByStaff"), "luis");
+    expect(screen.getByText("Luis P")).toBeInTheDocument();
+    expect(screen.queryByText("Ana G")).not.toBeInTheDocument();
+  });
 
-    await vi.waitFor(() => {
-      expect(screen.getByText("dashboard.encargo.hoursDetail.loadError")).toBeInTheDocument();
-    });
+  it("filtra por actividad y por semana fiscal", async () => {
+    ok([
+      row({ staff_id: "s1", staff_name: "Ana G", activity_id: "act-1", activity_code: "A01", week_start: "2026-11-30" }),
+      row({ staff_id: "s2", staff_name: "Luis P", activity_id: "act-2", activity_code: "A02", activity_description: "Ejecución", week_start: "2026-12-07" }),
+    ]);
+    const user = userEvent.setup();
+    render(<StaffHoursDetailDialog {...defaultProps} />);
+
+    await user.click(screen.getByRole("combobox", { name: "dashboard.encargo.hoursDetail.filterByActivity" }));
+    await user.click(await screen.findByRole("option", { name: "A02 — Ejecución" }));
+    expect(screen.getByText("Luis P")).toBeInTheDocument();
+    expect(screen.queryByText("Ana G")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("combobox", { name: "dashboard.encargo.hoursDetail.filterByActivity" }));
+    await user.click(await screen.findByRole("option", { name: "dashboard.encargo.hoursDetail.all" }));
+    await user.click(screen.getByRole("combobox", { name: "dashboard.encargo.hoursDetail.filterByWeek" }));
+    await user.click(await screen.findByRole("option", { name: "10 · FY 2027" }));
+    expect(screen.getByText("Ana G")).toBeInTheDocument();
+    expect(screen.queryByText("Luis P")).not.toBeInTheDocument();
+  });
+
+  it("(CA-68) error de carga: mensaje con reintento y Excel deshabilitado; no hay desglose", async () => {
+    const refetch = vi.fn();
+    mockHook.mockReturnValue({ data: undefined, isLoading: false, isError: true, refetch });
+    const user = userEvent.setup();
+    render(<StaffHoursDetailDialog {...defaultProps} />);
+    expect(screen.getByText("dashboard.encargo.hoursDetail.loadError")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /exportExcel/ })).toBeDisabled();
     expect(screen.queryByText("dashboard.encargo.hoursDetail.grandTotal")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /dashboard\.encargo\.hoursDetail\.exportExcel/i })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "dashboard.encargo.hoursDetail.retry" }));
+    expect(refetch).toHaveBeenCalledTimes(1);
+  });
 
-    // el reintento vuelve a pedir las líneas y, si ya responden, aparece el desglose
-    mockLinesResult.mockResolvedValue({ data: [{ period_id: "p1", activity_id: "a1", status: "approved" }], error: null });
-    await userEvent.click(screen.getByRole("button", { name: "dashboard.encargo.hoursDetail.retry" }));
-    await vi.waitFor(() => {
-      const totalRow = screen.getByText("dashboard.encargo.hoursDetail.grandTotal").closest("tr")!;
-      const cells = Array.from(totalRow.querySelectorAll("td")).map((c) => c.textContent);
-      expect(cells.slice(4)).toEqual(["5.0", "5.0", "0.0", "0.0"]);
+  it("cargando: Excel deshabilitado y esqueleto", () => {
+    mockHook.mockReturnValue({ data: undefined, isLoading: true, isError: false, refetch: vi.fn() });
+    render(<StaffHoursDetailDialog {...defaultProps} />);
+    expect(screen.getByRole("button", { name: /exportExcel/ })).toBeDisabled();
+  });
+
+  it("sin datos -> noData", () => {
+    render(<StaffHoursDetailDialog {...defaultProps} />);
+    expect(screen.getByText("dashboard.encargo.hoursDetail.noData")).toBeInTheDocument();
+  });
+
+  it("(CA-63) Excel: pide el RPC de exportación con el rango del diálogo (sin los filtros de pantalla) y descarga el reporte", async () => {
+    ok([row({ staff_id: "s1", staff_name: "Ana G" }), row({ staff_id: "s2", staff_name: "Luis P" })]);
+    const user = userEvent.setup();
+    render(<StaffHoursDetailDialog {...defaultProps} />);
+    await user.type(screen.getByPlaceholderText("dashboard.encargo.hoursDetail.filterByStaff"), "luis");
+    // Abrir el diálogo no pide el export: solo el clic.
+    expect(mockExportMutate).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: /exportExcel/ }));
+
+    expect(mockExportMutate).toHaveBeenCalledTimes(1);
+    expect(mockExportMutate).toHaveBeenCalledWith({ engagementId: "eng-001", start: "2026-10-01", end: "2026-12-20" });
+    expect(mockDownloadReport).toHaveBeenCalledTimes(1);
+    const [payload, reportT, lang] = mockDownloadReport.mock.calls[0] as [
+      { meta: { engagement_code: string } },
+      (key: string, vars?: Record<string, string>) => string,
+      string,
+    ];
+    expect(payload.meta.engagement_code).toBe("SSU-001");
+    expect(lang).toBe("en");
+    expect(reportT("title")).toBe("dashboard.encargo.hoursDetail.report.title");
+    expect(mockToastError).not.toHaveBeenCalled();
+  });
+
+  it("Excel: si el RPC falla avisa con un error y no descarga nada", async () => {
+    ok([row({ staff_id: "s1" })]);
+    mockExportMutate.mockRejectedValueOnce(new Error("boom"));
+    const user = userEvent.setup();
+    render(<StaffHoursDetailDialog {...defaultProps} />);
+    await user.click(screen.getByRole("button", { name: /exportExcel/ }));
+    expect(mockDownloadReport).not.toHaveBeenCalled();
+    expect(mockToastError).toHaveBeenCalledWith("dashboard.encargo.hoursDetail.exportError");
+  });
+
+  it("(MF-02) Excel: si el RPC responde «sin acceso» cierra el diálogo, invalida Encargo y no avisa de error ni descarga", async () => {
+    const { HoursExportAccessDeniedError } = await import("@/hooks/useEngagementHoursExport");
+    ok([row({ staff_id: "s1" })]);
+    mockExportMutate.mockRejectedValueOnce(new HoursExportAccessDeniedError());
+    const onOpenChange = vi.fn();
+    const user = userEvent.setup();
+    render(<StaffHoursDetailDialog {...defaultProps} onOpenChange={onOpenChange} />);
+    await user.click(screen.getByRole("button", { name: /exportExcel/ }));
+    expect(mockDownloadReport).not.toHaveBeenCalled();
+    expect(mockToastError).not.toHaveBeenCalled();
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(mockInvalidate).toHaveBeenCalledWith({ queryKey: ["dashboard", "encargo"] });
+  });
+
+  it("(MF-02) el detalle con selected_accessible=false cierra el diálogo e invalida Encargo", () => {
+    mockHook.mockReturnValue({
+      data: { meta: { selected_accessible: false }, rows: [], inconsistencies: [] },
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
     });
+    const onOpenChange = vi.fn();
+    render(<StaffHoursDetailDialog {...defaultProps} onOpenChange={onOpenChange} />);
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(mockInvalidate).toHaveBeenCalledWith({ queryKey: ["dashboard", "encargo"] });
+  });
+
+  it("Excel: mientras el RPC está en curso el botón queda deshabilitado", () => {
+    ok([row({ staff_id: "s1" })]);
+    mockExportState.isPending = true;
+    render(<StaffHoursDetailDialog {...defaultProps} />);
+    expect(screen.getByRole("button", { name: /exportExcel/ })).toBeDisabled();
+  });
+
+  it("(CA-65) las horas fraccionadas se muestran con hasta dos decimales y sin ceros sobrantes", () => {
+    ok([row({ staff_id: "s1", approved: 10.5, pending: 0.25, rejected: 0 })]);
+    render(<StaffHoursDetailDialog {...defaultProps} />);
+    const data = screen.getByText("Ana Gomez").closest("tr")!;
+    const cells = within(data).getAllByRole("cell").map((c) => c.textContent);
+    expect(cells.slice(5)).toEqual(["10.5", "0.25", "0", "10.75"]);
+  });
+
+  it("ordena por categoría (orden del desglose) y por nombre dentro de cada una, no por semana", () => {
+    ok([
+      row({ staff_id: "s1", staff_name: "Zoe", category_name: "Asistente", category_display_order: 8, week_start: "2026-12-07" }),
+      row({ staff_id: "s2", staff_name: "Pepe", category_name: "Socio", category_display_order: 1, week_start: "2026-12-14" }),
+      row({ staff_id: "s3", staff_name: "Ana", category_name: "Asistente", category_display_order: 8, week_start: "2026-12-14" }),
+      row({ staff_id: "s4", staff_name: "Mario", category_name: "Gerente", category_display_order: 4, week_start: "2026-12-07" }),
+    ]);
+    render(<StaffHoursDetailDialog {...defaultProps} />);
+    const order = screen
+      .getAllByText(/^(Zoe|Pepe|Ana|Mario)$/)
+      .map((el) => el.textContent);
+    expect(order).toEqual(["Pepe", "Mario", "Ana", "Zoe"]);
+  });
+
+  it("los selectores muestran el nombre del filtro mientras no hay selección (no «Todos»)", () => {
+    ok([row({ staff_id: "s1" })]);
+    render(<StaffHoursDetailDialog {...defaultProps} />);
+    expect(screen.getByRole("button", { name: "dashboard.encargo.hoursDetail.filterByCategory" })).toHaveTextContent(
+      /^dashboard\.encargo\.hoursDetail\.category$/,
+    );
+    expect(screen.getByRole("combobox", { name: "dashboard.encargo.hoursDetail.filterByActivity" })).toHaveTextContent(
+      /^dashboard\.encargo\.hoursDetail\.activity$/,
+    );
+    expect(screen.getByRole("combobox", { name: "dashboard.encargo.hoursDetail.fiscalYear" })).toHaveTextContent(
+      /^dashboard\.encargo\.hoursDetail\.fiscalYear$/,
+    );
+    expect(screen.getByRole("combobox", { name: "dashboard.encargo.hoursDetail.filterByWeek" })).toHaveTextContent(
+      /^dashboard\.encargo\.hoursDetail\.week$/,
+    );
+  });
+
+  it("actividad: con una selección muestra esa opción; al elegir «Todos» vuelve al nombre del filtro", async () => {
+    ok([row({ staff_id: "s1", activity_id: "act-2", activity_code: "A02", activity_description: "Ejecución" })]);
+    const user = userEvent.setup();
+    render(<StaffHoursDetailDialog {...defaultProps} />);
+    const trigger = () => screen.getByRole("combobox", { name: "dashboard.encargo.hoursDetail.filterByActivity" });
+
+    await user.click(trigger());
+    await user.click(await screen.findByRole("option", { name: "A02 — Ejecución" }));
+    expect(trigger()).toHaveTextContent("A02 — Ejecución");
+
+    await user.click(trigger());
+    await user.click(await screen.findByRole("option", { name: "dashboard.encargo.hoursDetail.all" }));
+    expect(trigger()).toHaveTextContent(/^dashboard\.encargo\.hoursDetail\.activity$/);
+  });
+
+  it("categorías: lista en orden del desglose con fila «Todos»; 1 -> su nombre, varias -> «N categorías», «Todos» limpia", async () => {
+    ok([
+      row({ staff_id: "s1", staff_name: "Ana", category_name: "Asistente", category_display_order: 8 }),
+      row({ staff_id: "s2", staff_name: "Pepe", category_name: "Socio", category_display_order: 1 }),
+      row({ staff_id: "s3", staff_name: "Mario", category_name: "Gerente", category_display_order: 4 }),
+    ]);
+    const user = userEvent.setup();
+    render(<StaffHoursDetailDialog {...defaultProps} />);
+    const trigger = () => screen.getByRole("button", { name: "dashboard.encargo.hoursDetail.filterByCategory" });
+
+    await user.click(trigger());
+    const labels = (await screen.findAllByRole("checkbox")).map((c) => c.closest("div")!.textContent);
+    expect(labels).toEqual(["dashboard.encargo.hoursDetail.all", "Socio", "Gerente", "Asistente"]);
+
+    await user.click(screen.getByRole("checkbox", { name: "Gerente" }));
+    expect(trigger()).toHaveTextContent("Gerente");
+    await user.click(screen.getByRole("checkbox", { name: "Socio" }));
+    expect(trigger()).toHaveTextContent("dashboard.encargo.hoursDetail.nCategoriesSelected(count=2)");
+
+    await user.click(screen.getByRole("checkbox", { name: "dashboard.encargo.hoursDetail.all" }));
+    expect(trigger()).toHaveTextContent(/^dashboard\.encargo\.hoursDetail\.category$/);
   });
 });

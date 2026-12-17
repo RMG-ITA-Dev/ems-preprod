@@ -1,5 +1,5 @@
 import React from "react";
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, act, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
@@ -194,5 +194,50 @@ describe("Dashboard tab active-state readability", () => {
       (el) => el.getAttribute("data-state") !== "active"
     );
     expect(inactiveTriggers.length).toBe(4);
+  });
+});
+
+// 261215-horas_usadas (D30, CA-04..06): el Dashboard abre en el FY vigente de La Paz, con el
+// acumulado hasta el domingo de la semana actual. El contexto de arriba está mockeado, así que
+// el proveedor REAL se carga con importActual.
+describe("Dashboard initial period (FY vigente)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function openAt(iso: string) {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(iso));
+    const actual = await vi.importActual<typeof import("@/contexts/DashboardContext")>("@/contexts/DashboardContext");
+    let ctx!: ReturnType<typeof actual.useDashboard>;
+    function Probe() {
+      ctx = actual.useDashboard();
+      return null;
+    }
+    render(
+      <actual.DashboardProvider>
+        <Probe />
+      </actual.DashboardProvider>,
+    );
+    return () => ctx;
+  }
+
+  it("15/12/2026: FY 2027, 01/10/2026 -> domingo 20/12/2026 (no el año calendario ni la fecha de hoy)", async () => {
+    const ctx = (await openAt("2026-12-15T16:00:00Z"))();
+    expect(ctx.selectedYear).toBe(2027);
+    expect(ctx.selectedQuarter).toBe("ytd");
+    expect(ctx.startDateStr).toBe("2026-10-01");
+    expect(ctx.endDateStr).toBe("2026-12-20");
+  });
+
+  it("el FY 2026 sigue terminando el 30/09/2026 al elegirlo", async () => {
+    const get = await openAt("2026-12-15T16:00:00Z");
+    act(() => get().setYear(2026));
+    expect(get().endDateStr).toBe("2026-09-30");
+  });
+
+  it("usa la fecha de La Paz: lunes 21/12 a las 02:00Z todavía es domingo 20/12 allá (FY 2027, cierre 20/12)", async () => {
+    const ctx = (await openAt("2026-12-21T02:00:00Z"))();
+    expect(ctx.endDateStr).toBe("2026-12-20");
   });
 });
