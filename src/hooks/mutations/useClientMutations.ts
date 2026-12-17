@@ -6,10 +6,11 @@ import { createMutationErrorHandler, handleError, ErrorCode } from "@/lib/error-
 import i18n from "@/i18n";
 import { clientDeletionCode } from "@/lib/clientDeletion";
 import { clientRejectionCode } from "@/lib/clientRejection";
+import { clientDuplicateError } from "@/lib/clientTaxId";
 
-// 1028-211: NIT y razón social ya no son únicos (ETL retiró clients_unique_tax_id_key y
-// clients_client_legal_name_unique), así que no hay 23505 de cliente que traducir. Cualquier otro
-// error —incluido un 23505 de otra tabla, como client_contacts— va al manejador genérico.
+// NIT (salvo 99001) y razón social no se repiten: trg_clients_unique_identity responde con un código estable y el
+// nombre del cliente que ya existe. Cualquier otro error, incluido un 23505 de otra tabla como client_contacts,
+// va al manejador genérico.
 //
 // 1116-237: los rechazos del cliente relacionado (trg_clients_parent_graph) llegan con un código estable en el
 // mensaje y tienen su propio texto; sin esto se verían como un error genérico de restricción.
@@ -22,6 +23,11 @@ const RELATION_ERROR_KEYS: Array<[string, string]> = [
 ];
 
 function handleClientError(error: Error, operation: string) {
+  const duplicate = clientDuplicateError(error);
+  if (duplicate) {
+    toast.error(i18n.t(duplicate.messageKey, { name: duplicate.name }));
+    return;
+  }
   const message = error?.message ?? "";
   const relationKey = RELATION_ERROR_KEYS.find(([code]) => message.includes(code))?.[1];
   if (relationKey) {

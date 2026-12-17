@@ -279,6 +279,15 @@ CREATE TRIGGER trg_clients_parent_graph BEFORE INSERT OR UPDATE OF parent_client
 
 --
 --
+-- Name: clients trg_clients_unique_identity; Type: TRIGGER; Schema: public; Owner: -
+--
+-- NIT (salvo 99001) y razón social sin repetir en lo que se guarda desde la app (ver enforce_client_unique_identity).
+
+CREATE TRIGGER trg_clients_unique_identity BEFORE INSERT OR UPDATE OF client_legal_name, tax_id ON public.clients FOR EACH ROW EXECUTE FUNCTION public.enforce_client_unique_identity();
+
+
+--
+--
 -- Name: time_entries trg_enforce_activity_default; Type: TRIGGER; Schema: public; Owner: -
 --
 

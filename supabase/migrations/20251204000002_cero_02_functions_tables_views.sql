@@ -1746,17 +1746,12 @@ CREATE FUNCTION public.my_society_client_ids() RETURNS SETOF uuid
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'public'
     AS $$
-  -- Un cliente es de mi sociedad si tiene al menos un encargo de ella (con o sin OT). Un cliente compartido lo ven ambas sociedades.
-  SELECT DISTINCT e.client_id FROM public.engagements e WHERE e.engagement_id IN (SELECT public.my_society_engagement_ids())
-  UNION
-  -- 1028-211: un cliente SIN encargos todavía no tiene sociedad; se toma la de quien lo creó, para que Cobranzas y
-  -- Contabilidad de esa sociedad lo encuentren y lo activen. Desde su primer encargo manda la sociedad del encargo.
-  -- Creador sin sociedad o cliente sin creador (carga ETL): no lo ve ningún rol con alcance por sociedad.
-  SELECT c.client_id
-    FROM public.clients c
-    JOIN public.staff s ON s.staff_id = c.created_by_staff_id
-   WHERE s.society_id = public.my_society_id()
-     AND NOT EXISTS (SELECT 1 FROM public.engagements e WHERE e.client_id = c.client_id)
+  -- 2026-12-16 (decisión del operador): los clientes son de toda la firma. Contabilidad y Cobranzas los ven y activan
+  -- todos; la sociedad sigue limitando sus encargos, OT, cuotas y fondos (my_society_engagement_ids y derivados).
+  -- Se conserva la función porque es el único punto que consultan las políticas, la vista y las RPC de clientes.
+  -- Sin ficha (my_society_id() NULL) no se ve nada.
+  SELECT c.client_id FROM public.clients c
+   WHERE (SELECT public.is_society_scoped_role()) AND (SELECT public.my_society_id()) IS NOT NULL
 $$;
 
 --
@@ -11172,7 +11167,7 @@ CREATE FUNCTION public.client_contacts_visible(p_client_id uuid) RETURNS boolean
                      AND c.created_by_staff_id IS NOT NULL
                      AND c.created_by_staff_id = public.get_my_staff_id())
      )
-     -- Alcance por sociedad (2026-10-28): Cobranza solo ve contactos de clientes con encargos de su sociedad.
+     -- Contabilidad y Cobranza: contactos de todos los clientes, si tienen ficha (2026-12-16).
      AND (NOT public.is_society_scoped_role() OR p_client_id IN (SELECT public.my_society_client_ids()));
 $$;
 
@@ -11542,6 +11537,83 @@ $$;
 
 --
 --
+-- Name: client_name_key(text); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- Clientes sin repetir (decisión del operador, 2026-12-16; revierte "NIT y razón social repetibles" de 1028-211 solo
+-- para lo que se guarda desde la app). Clave de comparación de la razón social: sin mayúsculas, tildes, espacios ni
+-- puntuación, así "CREDIFONDO ... INVERSION S.A." y "Credifondo ... Inversión SA" son la misma.
+CREATE FUNCTION public.client_name_key(p_name text) RETURNS text
+    LANGUAGE sql IMMUTABLE
+    SET search_path TO 'public'
+    AS $$
+  SELECT regexp_replace(
+           translate(lower(p_name), 'áéíóúàèìòùäëïöüâêîôûñçÁÉÍÓÚÀÈÌÒÙÄËÏÖÜÂÊÎÔÛÑÇ',
+                                    'aeiouaeiouaeiouaeiouncaeiouaeiouaeiouaeiounc'),
+           '[^[:alnum:]]', '', 'g')
+$$;
+
+
+--
+--
+-- Name: enforce_client_unique_identity(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- NIT y razón social únicos en toda la firma, con códigos estables que la app traduce:
+--   CLIENT_NIT_DUPLICATE   otro cliente ya tiene ese NIT (99001 = "sin NIT", se puede repetir)
+--   CLIENT_NAME_DUPLICATE  otro cliente ya tiene esa razón social
+-- El DETAIL lleva la razón social del cliente existente: ese nombre ya lo ve todo el personal en clients_directory.
+--
+-- Es trigger y no índice único: la carga ETL trajo NIT compartidos a propósito (proyectos, sucursales) y el índice no
+-- se podría crear. Solo actúa al dar de alta o cuando el dato CAMBIA, así una ficha migrada que ya comparte NIT se
+-- sigue pudiendo editar. El sistema sin sesión (ETL, scripts del dueño) queda fuera. El advisory lock serializa las
+-- altas: sin él, dos simultáneas con el mismo NIT pasarían sin verse.
+--
+-- SECURITY DEFINER: compara contra todos los clientes, también los que la RLS le oculta a quien guarda.
+CREATE FUNCTION public.enforce_client_unique_identity() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_tax_id   text := btrim(NEW.tax_id);
+  v_name_key text := public.client_name_key(NEW.client_legal_name);
+  v_existing text;
+BEGIN
+  IF auth.uid() IS NULL THEN
+    RETURN NEW;
+  END IF;
+
+  PERFORM pg_advisory_xact_lock(hashtext('clients.unique_identity'));
+
+  IF v_tax_id <> '99001' AND (TG_OP = 'INSERT' OR v_tax_id IS DISTINCT FROM btrim(OLD.tax_id)) THEN
+    SELECT c.client_legal_name INTO v_existing
+      FROM public.clients c
+     WHERE btrim(c.tax_id) = v_tax_id AND c.client_id <> NEW.client_id
+     ORDER BY c.created_at, c.client_id LIMIT 1;
+    IF FOUND THEN
+      RAISE EXCEPTION 'CLIENT_NIT_DUPLICATE: ya existe un cliente con ese NIT'
+        USING ERRCODE = '23505', DETAIL = v_existing;
+    END IF;
+  END IF;
+
+  IF v_name_key <> '' AND (TG_OP = 'INSERT' OR v_name_key IS DISTINCT FROM public.client_name_key(OLD.client_legal_name)) THEN
+    SELECT c.client_legal_name INTO v_existing
+      FROM public.clients c
+     WHERE public.client_name_key(c.client_legal_name) = v_name_key AND c.client_id <> NEW.client_id
+     ORDER BY c.created_at, c.client_id LIMIT 1;
+    IF FOUND THEN
+      RAISE EXCEPTION 'CLIENT_NAME_DUPLICATE: ya existe un cliente con esa razon social'
+        USING ERRCODE = '23505', DETAIL = v_existing;
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+
+--
+--
 -- Name: enforce_client_parent_graph(); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -11650,8 +11722,8 @@ $$;
 --
 
 -- 1028-211: activar o desactivar un cliente sin abrir client.update (que daria edicion de toda la ficha). Exige
--- client.activate; desactivar, ademas, ser admin (Cobranzas y Contabilidad solo activan). Cobranzas y Contabilidad solo sobre clientes de su sociedad (incluye los que todavia no tienen
--- encargos y los creo alguien de su sociedad); fuera de ella responde como si el cliente no existiera.
+-- client.activate; desactivar, ademas, ser admin (Cobranzas y Contabilidad solo activan). Cobranzas y Contabilidad sobre cualquier cliente de la
+-- firma (2026-12-16); sin ficha de personal responde como si el cliente no existiera.
 CREATE FUNCTION public.set_client_active(p_client_id uuid, p_active boolean) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'public'
@@ -11687,7 +11759,7 @@ $$;
 --
 
 -- Rechazar un cliente Pendiente con motivo (docs/plan-rechazo-cliente-consolidado.md §5). Lo hacen quienes activan
--- (client.activate: admin en toda la firma, Gerente de Contabilidad y Analista de Cobranzas en su sociedad), y solo
+-- (client.activate: admin en toda la firma, Gerente de Contabilidad y Analista de Cobranzas, sobre cualquier cliente), y solo
 -- sobre un Pendiente: is_active false, sin desactivacion y sin rechazo vigente. No toca is_active: no es desactivar.
 -- Retira los avisos client.pending_activation del cliente y sus correos aun pending (un correo ya en sending puede
 -- llegar, misma regla que delete_client). El aviso client.rejected al creador lo emite notify_client_events.
@@ -13012,6 +13084,163 @@ $$;
 
 
 --
+
+--
+-- Name: collections_report_rows; Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- Reporte Excel de Cobranzas (docs/plan-reporte-excel-cobranzas.md). La planilla de Cobranzas
+-- junta las cuatro pestanas en un solo archivo, una fila por cuota, con datos del encargo y de la
+-- OT que la pantalla no trae (oficina, servicio, corte, gestion, socio, honorarios, TC).
+--
+-- Mismo universo que list_collections_installments: misma puerta, mismo alcance por sociedad y
+-- mismos filtros, sin pestana ni paginacion. Si cambia el WHERE de alla, cambia aca tambien: el
+-- reporte tiene que traer exactamente las cuotas que la pantalla muestra con esos filtros.
+--
+-- Devuelve los datos crudos: montos en la moneda de la cuota y los TC por separado. La conversion
+-- a BOB y el armado de columnas se hacen en src/lib/collectionsReport.ts, donde estan probados.
+CREATE FUNCTION public.collections_report_rows(
+  p_society_id uuid DEFAULT NULL,
+  p_practica integer DEFAULT NULL,
+  p_manager_id uuid DEFAULT NULL,
+  p_client_id uuid DEFAULT NULL,
+  p_date_from date DEFAULT NULL,
+  p_date_to date DEFAULT NULL,
+  p_currency text DEFAULT NULL,
+  p_search text DEFAULT NULL,
+  p_include_expense_rows boolean DEFAULT true
+) RETURNS jsonb
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_today date := public.fund_today();
+  v_search text := NULLIF(btrim(COALESCE(p_search, '')), '');
+  v_soc_scoped boolean := public.is_society_scoped_role();
+  v_society uuid := public.my_society_id();
+  v_result jsonb;
+BEGIN
+  IF NOT (public.is_admin() OR public.is_collections_role()) THEN
+    RAISE EXCEPTION 'COLLECTIONS_FORBIDDEN: esta vista es de contabilidad (o de un administrador)';
+  END IF;
+
+  WITH base AS (
+    SELECT
+      i.installment_id,
+      i.installment_number,
+      i.installment_type,
+      i.percentage,
+      i.amount,
+      i.status,
+      i.collection_invoice_date,
+      i.payment_date_actual,
+      i.invoice_exchange_rate,
+      i.payment_exchange_rate,
+      wo.wo_id,
+      wo.currency AS wo_currency,
+      pl.exchange_rate AS plan_exchange_rate,
+      pl.payment_days,
+      ws.fee_with_tax_gross_up,
+      e.engagement_code,
+      e.oficina,
+      e.fecha_cierre,
+      e.anio_fiscal,
+      public.effective_engagement_state(e.engagement_state_override, e.work_order_required, wo.wo_id,
+                                        wo.approval_status::text, wo.risk_status, wo.approved_at,
+                                        e.funcion, e.partner_approval_status) AS engagement_state,
+      sv.name AS service_name,
+      c.client_legal_name,
+      COALESCE(i.currency, wo.currency) AS row_currency,
+      COALESCE(i.current_invoice_date, i.agreed_invoice_date) AS invoice_date_vigente,
+      COALESCE(i.collection_payment_date, i.agreed_payment_date) AS due_date_vigente,
+      public.wo_installment_calendar_state(
+        i.status, i.agreed_invoice_date, i.current_invoice_date,
+        i.agreed_payment_date, i.collection_payment_date, v_today
+      ) AS calendar_state,
+      public.installment_adjustments_total(i.installment_id, COALESCE(i.currency, wo.currency)) AS adjustments_total,
+      NULLIF(btrim(COALESCE(m.first_name, '') || ' ' || COALESCE(m.last_name, '')), '') AS manager_name,
+      NULLIF(btrim(COALESCE(pt.first_name, '') || ' ' || COALESCE(pt.last_name, '')), '') AS partner_name
+    FROM public.wo_payment_installments i
+    JOIN public.wo_payment_plan pl ON pl.plan_id = i.plan_id
+    JOIN public.work_orders wo ON wo.wo_id = i.wo_id
+    JOIN public.engagements e ON e.engagement_id = wo.engagement_id
+    JOIN public.clients c ON c.client_id = e.client_id
+    LEFT JOIN public.work_order_summary ws ON ws.wo_id = wo.wo_id
+    LEFT JOIN public.servicios sv ON sv.taxonomy_id = e.taxonomy_id
+    LEFT JOIN public.staff m ON m.staff_id = e.manager_id
+    LEFT JOIN public.staff pt ON pt.staff_id = e.partner_id
+    WHERE wo.approval_status = 'Approved'
+      AND (e.funcion IS NULL OR e.funcion = 1)
+      AND (p_include_expense_rows OR i.installment_type = 'fee')
+      AND (p_society_id IS NULL OR e.society_id = p_society_id)
+      AND (NOT v_soc_scoped OR e.society_id = v_society)
+      AND (p_practica IS NULL OR e.practica = p_practica)
+      AND (p_manager_id IS NULL OR e.manager_id = p_manager_id)
+      AND (p_client_id IS NULL OR c.client_id = p_client_id)
+      AND (p_currency IS NULL OR COALESCE(i.currency, wo.currency) = p_currency)
+      AND (v_search IS NULL
+           OR c.client_legal_name ILIKE '%' || v_search || '%'
+           OR e.engagement_code ILIKE '%' || v_search || '%'
+           OR e.engagement_name ILIKE '%' || v_search || '%')
+  ),
+  dated AS (
+    SELECT b.*,
+      CASE WHEN b.status = 'Pending' THEN b.invoice_date_vigente ELSE b.due_date_vigente END AS fecha_relevante,
+      -- La pestana en la que la pantalla muestra la cuota. Mismo orden que las cuatro pestanas
+      -- de list_collections_installments, que son disjuntas.
+      CASE
+        WHEN b.status = 'Pending' THEN 'por_facturar'
+        WHEN b.status = 'Completed' THEN 'cobradas'
+        WHEN b.calendar_state = 'overdue' THEN 'en_mora'
+        ELSE 'por_cobrar'
+      END AS tab
+    FROM base b
+  ),
+  filtered AS (
+    SELECT d.* FROM dated d
+    WHERE (p_date_from IS NULL OR d.fecha_relevante >= p_date_from)
+      AND (p_date_to IS NULL OR d.fecha_relevante <= p_date_to)
+  )
+  SELECT jsonb_build_object(
+    'today', v_today,
+    'rows', COALESCE((
+      SELECT jsonb_agg(jsonb_build_object(
+        'installment_id',          f.installment_id,
+        'installment_number',      f.installment_number,
+        'installment_type',        f.installment_type,
+        'wo_id',                   f.wo_id,
+        'engagement_code',         f.engagement_code,
+        'engagement_state',        f.engagement_state,
+        'oficina',                 f.oficina,
+        'service_name',            f.service_name,
+        'fecha_cierre',            f.fecha_cierre,
+        'anio_fiscal',             f.anio_fiscal,
+        'client_legal_name',       f.client_legal_name,
+        'partner_name',            f.partner_name,
+        'manager_name',            f.manager_name,
+        'wo_currency',             f.wo_currency,
+        'payment_days',            f.payment_days,
+        'plan_exchange_rate',      f.plan_exchange_rate,
+        'fee_with_tax',            f.fee_with_tax_gross_up,
+        'percentage',              f.percentage,
+        'amount',                  f.amount,
+        'adjustments_total',       f.adjustments_total,
+        'currency',                f.row_currency,
+        'status',                  f.status,
+        'tab',                     f.tab,
+        'collection_invoice_date', f.collection_invoice_date,
+        'invoice_exchange_rate',   f.invoice_exchange_rate,
+        'payment_date_actual',     f.payment_date_actual,
+        'payment_exchange_rate',   f.payment_exchange_rate
+      ) ORDER BY f.client_legal_name, f.engagement_code, f.wo_id::text, f.installment_number)
+      FROM filtered f
+    ), '[]'::jsonb)
+  ) INTO v_result;
+
+  RETURN v_result;
+END;
+$$;
+
 --
 -- Name: collections_filter_options(); Type: FUNCTION; Schema: public; Owner: -
 --

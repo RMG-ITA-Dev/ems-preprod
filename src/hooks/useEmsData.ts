@@ -818,6 +818,7 @@ export function useClients() {
         .select(`
           client_id,
           client_legal_name,
+          short_name,
           tax_id,
           industry_id,
           address,

@@ -112,7 +112,7 @@ import {
   parseAdministrativeName,
 } from "@/lib/engagementName";
 import { clientNameWithSeq } from "@/lib/clientLabels";
-import { ClientHomonymTag } from "@/components/clients/ClientHomonymTag";
+import { ClientCombobox } from "@/components/clients/ClientCombobox";
 
 interface StaffComboboxProps {
   label: string;
@@ -2201,6 +2201,15 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
                   render={({ field }) => (
                     <FormItem>
                       <FormLabel>{t("engagement.client")} <span className="text-destructive">*</span></FormLabel>
+                      {/* Cliente: lista larga, con buscador. Administrativos: solo los clientes internos. */}
+                      {!isAdministrativeFunction ? (
+                        <ClientCombobox
+                          clients={clientOptions}
+                          value={field.value}
+                          onChange={field.onChange}
+                          disabled={readOnly}
+                        />
+                      ) : (
                       <Select
                         disabled={readOnly || !!singleAdministrativeClientId}
                         // La sociedad la deriva el efecto de arriba, no este handler: derivar acá
@@ -2222,19 +2231,14 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
                         <SelectContent>
                           {visibleClientOptions.map((client) => (
                             <SelectItem key={client.client_id} value={client.client_id}>
-                              {/* 1028-211: el número va ANTES del nombre. Con el selector cerrado el
-                                  trigger muestra una sola línea (line-clamp-1) y corta lo que no entra:
-                                  al final, un nombre largo escondería el número. */}
-                              {homonymSeqOf(client) !== null && (
-                                <ClientHomonymTag seq={homonymSeqOf(client)!} className="mr-2" />
-                              )}
                               {client.client_legal_name}
-                              {isAdministrativeFunction && ` — ${societyOptions.find((society) => society.society_id === administrativeSocietyIdByClientId.get(client.client_id))?.name ?? t("engagement.society")}`}
+                              {` — ${societyOptions.find((society) => society.society_id === administrativeSocietyIdByClientId.get(client.client_id))?.name ?? t("engagement.society")}`}
                               {!client.is_active && ` (${t("status.inactive")})`}
                             </SelectItem>
                           ))}
                         </SelectContent>
                       </Select>
+                      )}
                       {selectedClientInactive && !form.formState.errors.client_id && (
                         <Alert variant="destructive" className="mt-2">
                           <AlertDescription>{t("engagement.clientPendingActivation")}</AlertDescription>

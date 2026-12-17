@@ -342,6 +342,7 @@ CREATE POLICY "society scope" ON public.engagements AS RESTRICTIVE FOR ALL TO au
   USING (NOT (SELECT public.is_society_scoped_role()) OR society_id = (SELECT public.my_society_id()))
   WITH CHECK (NOT (SELECT public.is_society_scoped_role()) OR society_id = (SELECT public.my_society_id()));
 
+-- Clientes y contactos: desde 2026-12-16 my_society_client_ids() devuelve todos los de la firma (nada sin ficha).
 DROP POLICY IF EXISTS "society scope" ON public.clients;
 CREATE POLICY "society scope" ON public.clients AS RESTRICTIVE FOR ALL TO authenticated
   USING (NOT (SELECT public.is_society_scoped_role()) OR client_id IN (SELECT public.my_society_client_ids()))

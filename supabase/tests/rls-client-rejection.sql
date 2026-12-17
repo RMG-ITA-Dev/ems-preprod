@@ -3,7 +3,7 @@
 -- Salida de éxito: "CLIENT REJECTION: ALL CHECKS PASSED (rolled back)".
 --
 -- Bajo prueba (cada llamada con el JWT del usuario y SET LOCAL ROLE authenticated, salvo donde se dice otro rol):
---   1. Quién rechaza: client.activate, con alcance por sociedad; sin sesión, sin permiso o anon, no.
+--   1. Quién rechaza: client.activate, sobre clientes de cualquier sociedad (2026-12-16); sin sesión, sin permiso o anon, no.
 --   2. Payload y estado: motivo obligatorio (1..1000 tras btrim); solo un Pendiente se rechaza.
 --   3. Rechazo: columnas, bandera apagada, aviso client.rejected solo al creador (también admin creador), retiro de
 --      client.pending_activation y de sus correos pending (sending y sent se conservan; otro cliente no se toca).
@@ -222,8 +222,8 @@ BEGIN
     pg_temp.err_role(NULL, 'authenticated', pg_temp.reject(2, 'x')), 'CLIENT_ACTIVATION_FORBIDDEN:%');
   PERFORM pg_temp.expect_like('anon no ejecuta',
     pg_temp.err_role(pg_temp.u(1), 'anon', pg_temp.reject(2, 'x')), 'permission denied for function reject_client%');
-  PERFORM pg_temp.expect_like('Cobranzas de otra sociedad',
-    pg_temp.err_rls(pg_temp.u(5), pg_temp.reject(2, 'x')), 'CLIENT_NOT_FOUND:%');
+  PERFORM pg_temp.expect_like('Cobranzas de otra sociedad encuentra el cliente (el 3 está activo: llega a la regla de estado)',
+    pg_temp.err_rls(pg_temp.u(5), pg_temp.reject(3, 'x')), 'CLIENT_NOT_PENDING:%');
   PERFORM pg_temp.expect_like('cliente inexistente',
     pg_temp.err_rls(pg_temp.u(1), format('SELECT public.reject_client(%L::uuid, %L)', gen_random_uuid(), 'x')),
     'CLIENT_NOT_FOUND:%');

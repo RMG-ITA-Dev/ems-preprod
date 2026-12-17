@@ -218,12 +218,13 @@ BEGIN
   PERFORM pg_temp.expect('cobranza sin ficha no ve OT',           pg_temp.seen(u6, q_wo), '');
   PERFORM pg_temp.expect('control: el gerente ve ambas OT',       pg_temp.short(pg_temp.seen(u4, q_wo)), '0a,0b');
 
-  -- 4. Clientes, contactos y directorio (CN sin encargos no es de nadie) ───────────────────────
-  PERFORM pg_temp.expect('cobranza A: clientes A y compartido',   pg_temp.short(pg_temp.seen(u1, q_cli)), '0a,0c');
-  PERFORM pg_temp.expect('cobranza A: contactos solo de A',       pg_temp.short(pg_temp.seen(u1, q_ctc)), '0a');
-  PERFORM pg_temp.expect('directorio, gerente contable A',        pg_temp.short(pg_temp.seen(u2, q_dir)), '0a,0c');
-  PERFORM pg_temp.expect('directorio, gerente contable B',        pg_temp.short(pg_temp.seen(u5, q_dir)), '0b,0c');
+  -- 4. Clientes, contactos y directorio: toda la firma desde 2026-12-16; sin ficha, nada ──────────
+  PERFORM pg_temp.expect('cobranza A: todos los clientes, también el solo de B', pg_temp.short(pg_temp.seen(u1, q_cli)), '0a,0b,0c,0d');
+  PERFORM pg_temp.expect('cobranza A: contactos de A y de B',      pg_temp.short(pg_temp.seen(u1, q_ctc)), '0a,0b');
+  PERFORM pg_temp.expect('directorio, gerente contable A',        pg_temp.short(pg_temp.seen(u2, q_dir)), '0a,0b,0c,0d');
+  PERFORM pg_temp.expect('directorio, gerente contable B',        pg_temp.short(pg_temp.seen(u5, q_dir)), '0a,0b,0c,0d');
   PERFORM pg_temp.expect('directorio, cobranza sin ficha',        pg_temp.seen(u6, q_dir), '');
+  PERFORM pg_temp.expect('clientes, cobranza sin ficha (nada)', pg_temp.seen(u6, q_cli), '');
   PERFORM pg_temp.expect('control: directorio completo para el gerente',
                                                                   pg_temp.short(pg_temp.seen(u4, q_dir)), '0a,0b,0c,0d');
 
@@ -344,9 +345,22 @@ BEGIN
                               WHERE x->>'engagement_code' LIKE '5C%'$q$), '5C2A,5C2B');
   -- 1110-220: además ve los administrativos de SU sociedad (5C2A), no los de B (5C2B), para abrir la ficha que lista
   -- Encargos Administrativos.
-  PERFORM pg_temp.expect('list_portfolio_engagements: gerente contable A ve lo que creo en A y el administrativo de A, no EB (creado por el en B) ni el administrativo de B',
+  PERFORM pg_temp.expect('list_portfolio_engagements: gerente contable A ve los de Cliente y el administrativo de A, no EB (creado por el en B) ni el administrativo de B',
     pg_temp.rpc_text(u2, $q$SELECT string_agg(x->>'engagement_code', ',' ORDER BY x->>'engagement_code') FROM jsonb_array_elements(public.list_portfolio_engagements()) x
-                              WHERE x->>'engagement_code' LIKE '5C%'$q$), '5C1A,5C2A');
+                              WHERE x->>'engagement_code' LIKE '5C%'$q$), '5C0A,5C1A,5C2A');
+  -- "Encargos del Cliente" (2026-12-16): del cliente compartido (encargo en A y en B) cada uno ve solo el de su sociedad.
+  PERFORM pg_temp.expect('encargos del cliente compartido: cobranza A solo el de A',
+    pg_temp.rpc_text(u1, $q$SELECT string_agg(x->>'engagement_code', ',' ORDER BY x->>'engagement_code') FROM jsonb_array_elements(public.list_portfolio_engagements()) x
+                              WHERE x->>'client_id' = 'c05c0000-0000-4000-8000-00000000000c'$q$), '5C1A');
+  PERFORM pg_temp.expect('encargos del cliente compartido: gerente contable B solo el de B',
+    pg_temp.rpc_text(u5, $q$SELECT string_agg(x->>'engagement_code', ',' ORDER BY x->>'engagement_code') FROM jsonb_array_elements(public.list_portfolio_engagements()) x
+                              WHERE x->>'client_id' = 'c05c0000-0000-4000-8000-00000000000c'$q$), '5C1B');
+  PERFORM pg_temp.expect('cobranza A ve el cliente solo de B, pero ninguno de sus encargos',
+    pg_temp.rpc_text(u1, $q$SELECT string_agg(x->>'engagement_code', ',' ORDER BY x->>'engagement_code') FROM jsonb_array_elements(public.list_portfolio_engagements()) x
+                              WHERE x->>'client_id' = 'c05c0000-0000-4000-8000-00000000000b'$q$), '');
+  PERFORM pg_temp.expect('cobranza A no ve administrativos en el portafolio',
+    pg_temp.rpc_text(u1, $q$SELECT string_agg(x->>'engagement_code', ',' ORDER BY x->>'engagement_code') FROM jsonb_array_elements(public.list_portfolio_engagements()) x
+                              WHERE x->>'engagement_code' LIKE '5C%'$q$), '5C0A,5C1A');
 
   RAISE NOTICE 'SOCIETY SCOPE FASE 2: RPC checks passed';
 END $$;

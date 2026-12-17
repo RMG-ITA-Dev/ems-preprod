@@ -73,7 +73,7 @@ vi.mock("@/components/layout/AppLayout", () => ({
 // DataTable de prueba: pinta la columna nombre con su `render` real (el mismo que usa la tarjeta
 // móvil, por `mobilePriority: 'primary'`) y expone las opciones del filtro de industria.
 vi.mock("@/components/data-table/DataTable", () => ({
-  DataTable: ({ data, columns, onRowClick, filters }: any) => {
+  DataTable: ({ data, columns, onRowClick, filters, searchKeys }: any) => {
     const nameColumn = columns.find((c: any) => c.key === "client_legal_name");
     return (
       <div>
@@ -82,6 +82,7 @@ vi.mock("@/components/data-table/DataTable", () => ({
             {nameColumn.render(r)}
           </div>
         ))}
+        <span data-testid="search-keys">{searchKeys.join(",")}</span>
         <ul data-testid="industry-filter">
           {filters[0].options.map((o: any) => (
             <li key={o.value}>{o.label}</li>
@@ -119,6 +120,11 @@ describe("Clients — homónimos (1028-211)", () => {
     wrap();
     const order = screen.getAllByTestId(/^row-/).map((el) => el.getAttribute("data-testid"));
     expect(order).toEqual([`row-${ID_A}`, `row-${ID_C}`, `row-${ID_B}`, `row-${ID_D}`]);
+  });
+
+  it("el buscador mira razón social, nombre corto y NIT", () => {
+    wrap();
+    expect(screen.getByTestId("search-keys")).toHaveTextContent("client_legal_name,short_name,tax_id");
   });
 
   it("al hacer clic navega por UUID", () => {

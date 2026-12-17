@@ -50,7 +50,9 @@ export function ClientEngagementsTable({ clientId, clientActive = true }: Client
   const navigate = useNavigate();
   const { data: engagements, isLoading } = usePortfolioEngagements();
   const { data: staff } = useStaff();
-  const { can, roleKey } = useAuthorization();
+  const { can, scope, roleKey } = useAuthorization();
+  // Quien no lee todos los encargos de la firma (por asignación o por sociedad) no puede afirmar que el cliente no tenga.
+  const seesAllEngagements = scope("engagement.read") === "firm";
   // 1110-220: quien solo crea encargos no-Cliente no los da de alta desde la ficha del cliente.
   const canCreateEngagement = can("engagement.create") && !isAdministrativeOnlyCreator(roleKey);
 
@@ -82,9 +84,10 @@ export function ClientEngagementsTable({ clientId, clientActive = true }: Client
   }, [clientEngagements, staff, t]);
 
   // Get staff short_name by ID (with fallback to full name)
-  const getStaffName = useCallback((staffId: string | null) => {
-    if (!staffId || !staff) return "-";
-    const member = staff.find((s) => s.staff_id === staffId);
+  // Cobranzas y Contabilidad no leen el directorio de personal: se usa el nombre que trae la RPC.
+  const getStaffName = useCallback((staffId: string | null, embedded?: Engagement["partner"]) => {
+    if (!staffId) return "-";
+    const member = staff?.find((s) => s.staff_id === staffId) ?? embedded;
     return member ? member.short_name || `${member.first_name} ${member.last_name}` : "-";
   }, [staff]);
 
@@ -135,12 +138,12 @@ export function ClientEngagementsTable({ clientId, clientActive = true }: Client
             bVal = b.engagement_name;
             break;
           case "partner":
-            aVal = getStaffName(a.partner_id);
-            bVal = getStaffName(b.partner_id);
+            aVal = getStaffName(a.partner_id, a.partner);
+            bVal = getStaffName(b.partner_id, b.partner);
             break;
           case "manager":
-            aVal = getStaffName(a.manager_id);
-            bVal = getStaffName(b.manager_id);
+            aVal = getStaffName(a.manager_id, a.manager);
+            bVal = getStaffName(b.manager_id, b.manager);
             break;
           case "start_date":
             aVal = a.start_date || "";
@@ -376,7 +379,7 @@ export function ClientEngagementsTable({ clientId, clientActive = true }: Client
             ) : filteredAndSorted.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={8} className="text-center text-muted-foreground py-8">
-                  {t("client.noEngagements")}
+                  {t(clientEngagements.length > 0 || seesAllEngagements ? "client.noEngagements" : "client.noVisibleEngagements")}
                 </TableCell>
               </TableRow>
             ) : (
@@ -388,8 +391,8 @@ export function ClientEngagementsTable({ clientId, clientActive = true }: Client
                 >
                   <TableCell className="font-mono text-sm text-left border-r border-border">{engagement.engagement_code || "-"}</TableCell>
                   <TableCell className="text-left border-r border-border">{engagement.engagement_name}</TableCell>
-                  <TableCell className="text-left border-r border-border">{getStaffName(engagement.partner_id)}</TableCell>
-                  <TableCell className="text-left border-r border-border">{getStaffName(engagement.manager_id)}</TableCell>
+                  <TableCell className="text-left border-r border-border">{getStaffName(engagement.partner_id, engagement.partner)}</TableCell>
+                  <TableCell className="text-left border-r border-border">{getStaffName(engagement.manager_id, engagement.manager)}</TableCell>
                   <TableCell className="text-center border-r border-border">{formatDate(engagement.start_date)}</TableCell>
                   <TableCell className="text-center border-r border-border">{formatDate(engagement.end_date)}</TableCell>
                   <TableCell className="text-center border-r border-border">{formatDate(engagement.fecha_cierre)}</TableCell>

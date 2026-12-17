@@ -220,6 +220,20 @@ export function rutaDeBloqueResumen(bloque: string, items: unknown[] = []): stri
   }
 }
 
+/**
+ * Cuotas para quien entra a Cobranzas (el bloque trae `screen: "collections"`): las pestañas donde están esas cuotas.
+ * Las que no se facturaron a tiempo (`late: "billing"`) y las próximas siguen en "Por facturar"; las de pago vencido,
+ * en "En mora". Una sección con los dos tipos de atraso lleva los dos enlaces.
+ */
+export function rutasDeCobranzas(items: Record<string, unknown>[]): string[] {
+  const enMora = items.some((i) => i.late === "payment");
+  const porFacturar = items.some((i) => i.late !== "payment");
+  return [
+    ...(enMora ? ["/collections?tab=en_mora"] : []),
+    ...(porFacturar ? ["/collections?tab=por_facturar"] : []),
+  ];
+}
+
 /** Ruta relativa a URL absoluta contra el origen de la aplicación. */
 export function urlAbsoluta(base: string, ruta: string | null): string {
   const origen = base.replace(/\/+$/, "");
