@@ -26,7 +26,11 @@ import {
   type CollectionsTab,
 } from "@/hooks/useCollections";
 import { exportCollectionsToExcel } from "@/lib/collectionsExport";
-import { exportCollectionsReport, fetchCollectionsReport } from "@/lib/collectionsReport";
+import {
+  buildCollectionsReportLabels,
+  exportCollectionsReport,
+  fetchCollectionsReport,
+} from "@/lib/collectionsReport";
 
 const TABS: CollectionsTab[] = ["por_facturar", "por_cobrar", "en_mora", "cobradas"];
 type GroupBy = "ot" | "cliente" | "ninguno";
@@ -224,17 +228,16 @@ export default function Collections() {
       if (filters.dateTo) applied.push(`${tEs("collections.filterDateTo")}: ${fmtDate(filters.dateTo)}`);
       if (!filters.includeExpenseRows) applied.push(tEs("collections.reportWithoutExpenses"));
 
+      const generatedAt = new Date().toLocaleString("es-BO", {
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
       await exportCollectionsReport(report.rows, {
         filename: `reporte-cobranzas-${report.today}.xlsx`,
-        generatedAt: new Date().toLocaleString("es-BO", {
-          day: "2-digit",
-          month: "2-digit",
-          year: "numeric",
-          hour: "2-digit",
-          minute: "2-digit",
-        }),
-        filters: applied,
-        labels: { engagementState: (state) => tEs(`engagementState.${state}`) },
+        labels: buildCollectionsReportLabels(tEs, { generatedAt, filters: applied }),
         logoUrl: `${import.meta.env.BASE_URL}logo-oscuro.png`,
       });
     } catch {

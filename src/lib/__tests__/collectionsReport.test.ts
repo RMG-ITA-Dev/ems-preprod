@@ -1,28 +1,33 @@
 import { describe, expect, it } from "vitest";
+import i18next from "i18next";
+import es from "@/locales/es.json";
 import {
   REPORT_COLUMNS,
   OFFICIAL_COLUMNS,
   EXTRA_COLUMNS,
   WORK_ORDER_COLUMN_COUNT,
   appliedExchangeRate,
-  workOrderGroups,
+  buildCollectionsReportLabels,
   buildCollectionsReportRows,
   isoToDate,
+  workOrderGroups,
   type CollectionsReportRow,
+  type ReportColumn,
 } from "../collectionsReport";
 
-const STATE_NAMES: Record<number, string> = {
-  1: "Pendiente",
-  4: "Aprobado",
-  7: "Finalizado",
-};
-const labels = { engagementState: (s: number) => STATE_NAMES[s] ?? `?${s}` };
+/** Un `t` mínimo sobre es.json real: si falta una clave, devuelve la clave y el test lo nota. */
+function tEs(key: string, options?: Record<string, unknown>): string {
+  const value = key.split(".").reduce<unknown>(
+    (node, part) => (node && typeof node === "object" ? (node as Record<string, unknown>)[part] : undefined),
+    es,
+  );
+  if (typeof value !== "string") return key;
+  return value.replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(options?.[name] ?? ""));
+}
 
-const col = (name: string): number => {
-  const i = REPORT_COLUMNS.indexOf(name);
-  if (i < 0) throw new Error(`columna desconocida ${name}`);
-  return i;
-};
+const labels = buildCollectionsReportLabels(tEs, { generatedAt: "17/12/2026 15:00", filters: [] });
+
+const col = (key: ReportColumn): number => REPORT_COLUMNS.indexOf(key);
 
 function row(over: Partial<CollectionsReportRow> = {}): CollectionsReportRow {
   return {
@@ -61,10 +66,42 @@ describe("columnas del reporte", () => {
   it("son las 25 oficiales en su orden, más las 3 del EMS al final", () => {
     expect(OFFICIAL_COLUMNS).toHaveLength(25);
     expect(REPORT_COLUMNS).toHaveLength(28);
-    expect(REPORT_COLUMNS[0]).toBe("ESTADO");
-    expect(REPORT_COLUMNS[24]).toBe("TOTAL POR COBRAR");
     expect(REPORT_COLUMNS.slice(25)).toEqual([...EXTRA_COLUMNS]);
-    expect(EXTRA_COLUMNS).toEqual(["MONEDA DE LA CUOTA", "T/C APLICADO", "DESCUENTO"]);
+    const names = REPORT_COLUMNS.map((c) => labels.columns[c]);
+    expect(names[0]).toBe("ESTADO");
+    expect(names[24]).toBe("TOTAL POR COBRAR");
+    expect(names.slice(25)).toEqual(["MONEDA DE LA CUOTA", "T/C APLICADO", "DESCUENTO"]);
+  });
+
+  it("todos los textos del archivo existen en es.json", () => {
+    for (const c of REPORT_COLUMNS) expect(labels.columns[c]).not.toContain("collections.");
+    for (const v of Object.values(labels.status)) expect(v).not.toContain("collections.");
+    for (const v of Object.values(labels.office)) expect(v).not.toContain("collections.");
+    expect(labels.title).toBe("EMS 2.0 | Reporte de Cobranzas");
+    expect(labels.sheetName).toBe("Cobranzas");
+    expect(labels.dataSheetName).toBe("Datos");
+    expect(labels.generated).toBe("Generado: 17/12/2026 15:00");
+    expect(labels.filters).toBe("Filtros: ninguno");
+    expect(labels.note).not.toContain("collections.");
+    expect(labels.expensePaymentForm).toBe("Gastos ejecutados");
+    expect(labels.engagementState(4)).toBe("Aprobado");
+  });
+
+  it("con i18next real no escapa las barras de la fecha ni de los filtros", async () => {
+    // i18next escapa los valores interpolados por defecto; el archivo no es HTML.
+    const i18n = i18next.createInstance();
+    await i18n.init({ lng: "es", resources: { es: { translation: es } } });
+    const l = buildCollectionsReportLabels(i18n.getFixedT("es"), {
+      generatedAt: "17/12/2026 15:00",
+      filters: ["Desde: 01/12/2026"],
+    });
+    expect(l.generated).toBe("Generado: 17/12/2026 15:00");
+    expect(l.filters).toBe("Filtros: Desde: 01/12/2026");
+  });
+
+  it("los filtros usados van en una línea", () => {
+    const l = buildCollectionsReportLabels(tEs, { generatedAt: "x", filters: ["Moneda: USD", "Gerente: Ana"] });
+    expect(l.filters).toBe("Filtros: Moneda: USD · Gerente: Ana");
   });
 
   it("cada fila tiene una celda por columna", () => {
@@ -77,40 +114,40 @@ describe("datos del encargo y de la OT", () => {
   const [cells] = buildCollectionsReportRows([row()], labels);
 
   it("ESTADO es el estado del encargo con el nombre del EMS", () => {
-    expect(cells[col("ESTADO")]).toBe("Aprobado");
+    expect(cells[col("estado")]).toBe("Aprobado");
   });
 
   it("CIUDAD, CORTE, GESTION y el resto salen tal cual", () => {
-    expect(cells[col("CIUDAD")]).toBe("LA PAZ");
-    expect(cells[col("CLIENTE")]).toBe("ACCL S.A.");
-    expect(cells[col("OT")]).toBe("2026.11.154");
-    expect(cells[col("SERVICIO")]).toBe("Auditoría externa");
-    expect(cells[col("CORTE")]).toEqual(new Date(Date.UTC(2026, 11, 31)));
-    expect(cells[col("GESTION")]).toBe("FY 2027");
-    expect(cells[col("MONEDA CONTRATO")]).toBe("BOB");
-    expect(cells[col("CONDICIONES DE PAGO / DIAS")]).toBe(7);
-    expect(cells[col("SOCIO")]).toBe("Rene Vargas");
-    expect(cells[col("GERENTE")]).toBe("Jorge Gonzales");
+    expect(cells[col("ciudad")]).toBe("LA PAZ");
+    expect(cells[col("cliente")]).toBe("ACCL S.A.");
+    expect(cells[col("ot")]).toBe("2026.11.154");
+    expect(cells[col("servicio")]).toBe("Auditoría externa");
+    expect(cells[col("corte")]).toEqual(new Date(Date.UTC(2026, 11, 31)));
+    expect(cells[col("gestion")]).toBe("FY 2027");
+    expect(cells[col("monedaContrato")]).toBe("BOB");
+    expect(cells[col("condicionesPago")]).toBe(7);
+    expect(cells[col("socio")]).toBe("Rene Vargas");
+    expect(cells[col("gerente")]).toBe("Jorge Gonzales");
   });
 
   it("FECHA CONTRATO va vacía: el EMS no tiene ese dato", () => {
-    expect(cells[col("FECHA CONTRATO")]).toBeNull();
+    expect(cells[col("fechaContrato")]).toBeNull();
   });
 
   it("CIUDAD: oficina Ambos va como AMBOS y Santa Cruz en mayúsculas", () => {
     const [a] = buildCollectionsReportRows([row({ oficina: 0 })], labels);
     const [b] = buildCollectionsReportRows([row({ oficina: 2 })], labels);
-    expect(a[col("CIUDAD")]).toBe("AMBOS");
-    expect(b[col("CIUDAD")]).toBe("SANTA CRUZ");
+    expect(a[col("ciudad")]).toBe("AMBOS");
+    expect(b[col("ciudad")]).toBe("SANTA CRUZ");
   });
 
   it("FORMA DE PAGO es el porcentaje; una fila de gastos lo dice", () => {
-    expect(cells[col("FORMA DE PAGO / CUOTAS / PORCENTAJE")]).toBe("60%");
+    expect(cells[col("formaPago")]).toBe("60%");
     const [g] = buildCollectionsReportRows(
       [row({ installment_type: "expense_reimbursement", percentage: 0 })],
       labels,
     );
-    expect(g[col("FORMA DE PAGO / CUOTAS / PORCENTAJE")]).toBe("Gastos ejecutados");
+    expect(g[col("formaPago")]).toBe("Gastos ejecutados");
   });
 });
 
@@ -124,16 +161,16 @@ describe("HONORARIOS", () => {
       ],
       labels,
     );
-    expect(out[0][col("HONORARIOS IMPORTE BOB")]).toBe(82824);
-    expect(out[1][col("HONORARIOS IMPORTE BOB")]).toBeNull();
-    expect(out[1][col("HONORARIOS IMPORTE USD")]).toBeNull();
-    expect(out[2][col("HONORARIOS IMPORTE BOB")]).toBe(82824);
+    expect(out[0][col("honorariosBob")]).toBe(82824);
+    expect(out[1][col("honorariosBob")]).toBeNull();
+    expect(out[1][col("honorariosUsd")]).toBeNull();
+    expect(out[2][col("honorariosBob")]).toBe(82824);
   });
 
   it("OT en BOB: el BOB es el dato y el USD sale con el TC del plan", () => {
     const [cells] = buildCollectionsReportRows([row({ fee_with_tax: 69600 })], labels);
-    expect(cells[col("HONORARIOS IMPORTE BOB")]).toBe(69600);
-    expect(cells[col("HONORARIOS IMPORTE USD")]).toBe(10000);
+    expect(cells[col("honorariosBob")]).toBe(69600);
+    expect(cells[col("honorariosUsd")]).toBe(10000);
   });
 
   it("OT en USD: el USD es el dato y el BOB sale con el TC del plan", () => {
@@ -141,8 +178,8 @@ describe("HONORARIOS", () => {
       [row({ wo_currency: "USD", currency: "USD", fee_with_tax: 10000, plan_exchange_rate: 6.96 })],
       labels,
     );
-    expect(cells[col("HONORARIOS IMPORTE USD")]).toBe(10000);
-    expect(cells[col("HONORARIOS IMPORTE BOB")]).toBe(69600);
+    expect(cells[col("honorariosUsd")]).toBe(10000);
+    expect(cells[col("honorariosBob")]).toBe(69600);
   });
 });
 
@@ -157,7 +194,7 @@ describe("estado de la cuota y columnas de factura y cobro", () => {
       ],
       labels,
     );
-    expect(out.map((c) => c[col("STATUS DE LA FACTURA")])).toEqual([
+    expect(out.map((c) => c[col("status")])).toEqual([
       "POR FACTURAR",
       "POR COBRAR",
       "EN MORA",
@@ -167,11 +204,11 @@ describe("estado de la cuota y columnas de factura y cobro", () => {
 
   it("por facturar: sin fecha ni importe facturado ni cobrado", () => {
     const [cells] = buildCollectionsReportRows([row({ collection_invoice_date: "2026-07-23" })], labels);
-    expect(cells[col("FECHA DE EMISION")]).toBeNull();
-    expect(cells[col("IMPORTE FACTURADO")]).toBeNull();
-    expect(cells[col("T/C FECHA EMISION")]).toBeNull();
-    expect(cells[col("FECHA DE PAGO")]).toBeNull();
-    expect(cells[col("IMPORTE RECIBIDO")]).toBeNull();
+    expect(cells[col("fechaEmision")]).toBeNull();
+    expect(cells[col("importeFacturado")]).toBeNull();
+    expect(cells[col("tcEmision")]).toBeNull();
+    expect(cells[col("fechaPago")]).toBeNull();
+    expect(cells[col("importeRecibido")]).toBeNull();
   });
 
   it("cobrada: fecha y TC de emisión, importe facturado, fecha de pago e importe recibido", () => {
@@ -188,11 +225,11 @@ describe("estado de la cuota y columnas de factura y cobro", () => {
       ],
       labels,
     );
-    expect(cells[col("FECHA DE EMISION")]).toEqual(new Date(Date.UTC(2026, 6, 23)));
-    expect(cells[col("IMPORTE FACTURADO")]).toBe(49694.4);
-    expect(cells[col("T/C FECHA EMISION")]).toBe(6.96);
-    expect(cells[col("FECHA DE PAGO")]).toEqual(new Date(Date.UTC(2026, 6, 30)));
-    expect(cells[col("IMPORTE RECIBIDO")]).toBe(49694.4);
+    expect(cells[col("fechaEmision")]).toEqual(new Date(Date.UTC(2026, 6, 23)));
+    expect(cells[col("importeFacturado")]).toBe(49694.4);
+    expect(cells[col("tcEmision")]).toBe(6.96);
+    expect(cells[col("fechaPago")]).toEqual(new Date(Date.UTC(2026, 6, 30)));
+    expect(cells[col("importeRecibido")]).toBe(49694.4);
   });
 
   it("cobrada con descuento: IMPORTE RECIBIDO es lo que pagó el cliente, neto del descuento", () => {
@@ -200,10 +237,10 @@ describe("estado de la cuota y columnas de factura y cobro", () => {
       [row({ tab: "cobradas", amount: 10000, adjustments_total: -1000, collection_invoice_date: "2026-07-23" })],
       labels,
     );
-    expect(cells[col("CUOTA")]).toBe(10000);
-    expect(cells[col("IMPORTE FACTURADO")]).toBe(10000);
-    expect(cells[col("IMPORTE RECIBIDO")]).toBe(9000);
-    expect(cells[col("DESCUENTO")]).toBe(1000);
+    expect(cells[col("cuota")]).toBe(10000);
+    expect(cells[col("importeFacturado")]).toBe(10000);
+    expect(cells[col("importeRecibido")]).toBe(9000);
+    expect(cells[col("descuento")]).toBe(1000);
   });
 
   it("cobrada en USD a otro TC: lo facturado va al TC de factura y lo recibido al de pago", () => {
@@ -219,10 +256,10 @@ describe("estado de la cuota y columnas de factura y cobro", () => {
       ],
       labels,
     );
-    expect(cells[col("IMPORTE FACTURADO")]).toBe(6960);
-    expect(cells[col("T/C FECHA EMISION")]).toBe(6.96);
-    expect(cells[col("IMPORTE RECIBIDO")]).toBe(6980);
-    expect(cells[col("T/C APLICADO")]).toBe(6.98);
+    expect(cells[col("importeFacturado")]).toBe(6960);
+    expect(cells[col("tcEmision")]).toBe(6.96);
+    expect(cells[col("importeRecibido")]).toBe(6980);
+    expect(cells[col("tcAplicado")]).toBe(6.98);
   });
 
   it("facturada en USD sin TC de factura: lo facturado cae al TC del plan", () => {
@@ -230,7 +267,7 @@ describe("estado de la cuota y columnas de factura y cobro", () => {
       [row({ currency: "USD", amount: 1000, tab: "por_cobrar", invoice_exchange_rate: null, plan_exchange_rate: 6.96 })],
       labels,
     );
-    expect(cells[col("IMPORTE FACTURADO")]).toBe(6960);
+    expect(cells[col("importeFacturado")]).toBe(6960);
   });
 
   it("facturada sin cobrar: tiene factura pero no pago", () => {
@@ -238,9 +275,9 @@ describe("estado de la cuota y columnas de factura y cobro", () => {
       [row({ tab: "en_mora", collection_invoice_date: "2026-07-23", invoice_exchange_rate: 6.96 })],
       labels,
     );
-    expect(cells[col("IMPORTE FACTURADO")]).toBe(49694.4);
-    expect(cells[col("FECHA DE PAGO")]).toBeNull();
-    expect(cells[col("IMPORTE RECIBIDO")]).toBeNull();
+    expect(cells[col("importeFacturado")]).toBe(49694.4);
+    expect(cells[col("fechaPago")]).toBeNull();
+    expect(cells[col("importeRecibido")]).toBeNull();
   });
 });
 
@@ -254,9 +291,9 @@ describe("saldos por cuota", () => {
       ],
       labels,
     );
-    expect(out.map((c) => c[col("IMPORTE POR FACTURAR")])).toEqual([0, 0, 8282.4]);
-    expect(out.map((c) => c[col("FACTURAS POR COBRAR")])).toEqual([0, 24847.2, 0]);
-    expect(out.map((c) => c[col("TOTAL POR COBRAR")])).toEqual([0, 24847.2, 8282.4]);
+    expect(out.map((c) => c[col("porFacturar")])).toEqual([0, 0, 8282.4]);
+    expect(out.map((c) => c[col("porCobrar")])).toEqual([0, 24847.2, 0]);
+    expect(out.map((c) => c[col("totalPorCobrar")])).toEqual([0, 24847.2, 8282.4]);
   });
 
   it("los saldos van netos del descuento; CUOTA muestra el contrato y DESCUENTO la diferencia", () => {
@@ -264,34 +301,34 @@ describe("saldos por cuota", () => {
       [row({ amount: 10000, adjustments_total: -1000, tab: "por_cobrar" })],
       labels,
     );
-    expect(cells[col("CUOTA")]).toBe(10000);
-    expect(cells[col("DESCUENTO")]).toBe(1000);
-    expect(cells[col("FACTURAS POR COBRAR")]).toBe(9000);
-    expect(cells[col("TOTAL POR COBRAR")]).toBe(9000);
+    expect(cells[col("cuota")]).toBe(10000);
+    expect(cells[col("descuento")]).toBe(1000);
+    expect(cells[col("porCobrar")]).toBe(9000);
+    expect(cells[col("totalPorCobrar")]).toBe(9000);
   });
 
   it("sin descuento, DESCUENTO es 0", () => {
     const [cells] = buildCollectionsReportRows([row()], labels);
-    expect(cells[col("DESCUENTO")]).toBe(0);
+    expect(cells[col("descuento")]).toBe(0);
   });
 });
 
 describe("conversión a BOB", () => {
   it("una cuota en BOB no se convierte y no lleva T/C APLICADO", () => {
     const [cells] = buildCollectionsReportRows([row()], labels);
-    expect(cells[col("CUOTA")]).toBe(49694.4);
-    expect(cells[col("MONEDA DE LA CUOTA")]).toBe("BOB");
-    expect(cells[col("T/C APLICADO")]).toBeNull();
+    expect(cells[col("cuota")]).toBe(49694.4);
+    expect(cells[col("monedaCuota")]).toBe("BOB");
+    expect(cells[col("tcAplicado")]).toBeNull();
   });
 
   it("por facturar en USD: usa el TC del plan", () => {
     const r = row({ currency: "USD", wo_currency: "USD", amount: 1000, plan_exchange_rate: 6.96 });
     expect(appliedExchangeRate(r)).toBe(6.96);
     const [cells] = buildCollectionsReportRows([r], labels);
-    expect(cells[col("CUOTA")]).toBe(6960);
-    expect(cells[col("IMPORTE POR FACTURAR")]).toBe(6960);
-    expect(cells[col("MONEDA DE LA CUOTA")]).toBe("USD");
-    expect(cells[col("T/C APLICADO")]).toBe(6.96);
+    expect(cells[col("cuota")]).toBe(6960);
+    expect(cells[col("porFacturar")]).toBe(6960);
+    expect(cells[col("monedaCuota")]).toBe("USD");
+    expect(cells[col("tcAplicado")]).toBe(6.96);
   });
 
   it("facturada en USD: usa el TC de factura", () => {
@@ -304,7 +341,7 @@ describe("conversión a BOB", () => {
     });
     expect(appliedExchangeRate(r)).toBe(6.97);
     const [cells] = buildCollectionsReportRows([r], labels);
-    expect(cells[col("FACTURAS POR COBRAR")]).toBe(6970);
+    expect(cells[col("porCobrar")]).toBe(6970);
   });
 
   it("cobrada en USD: usa el TC de pago, y si falta cae al de factura y luego al del plan", () => {
@@ -319,16 +356,16 @@ describe("conversión a BOB", () => {
       [row({ currency: "USD", amount: 1000, adjustments_total: -100, plan_exchange_rate: 6.96 })],
       labels,
     );
-    expect(cells[col("DESCUENTO")]).toBe(696);
-    expect(cells[col("IMPORTE POR FACTURAR")]).toBe(6264);
+    expect(cells[col("descuento")]).toBe(696);
+    expect(cells[col("porFacturar")]).toBe(6264);
   });
 });
 
 describe("agrupado por OT", () => {
   it("las columnas que se combinan son las del encargo y la OT: de ESTADO a HONORARIOS IMPORTE BOB", () => {
     expect(WORK_ORDER_COLUMN_COUNT).toBe(14);
-    expect(REPORT_COLUMNS[WORK_ORDER_COLUMN_COUNT - 1]).toBe("HONORARIOS IMPORTE BOB");
-    expect(REPORT_COLUMNS[WORK_ORDER_COLUMN_COUNT]).toBe("FORMA DE PAGO / CUOTAS / PORCENTAJE");
+    expect(REPORT_COLUMNS[WORK_ORDER_COLUMN_COUNT - 1]).toBe("honorariosBob");
+    expect(REPORT_COLUMNS[WORK_ORDER_COLUMN_COUNT]).toBe("formaPago");
   });
 
   it("junta solo las filas seguidas de una misma OT", () => {

@@ -97,50 +97,49 @@ export async function fetchCollectionsReport(filters: CollectionsReportFilters):
   };
 }
 
-/** Las 25 columnas oficiales de Cobranzas, en su orden. */
+/**
+ * Las 25 columnas oficiales de Cobranzas, en su orden, por su clave. El texto de cada encabezado
+ * sale de i18n (`collections.reportFile.col.<clave>`).
+ */
 export const OFFICIAL_COLUMNS = [
-  "ESTADO",
-  "CIUDAD",
-  "CLIENTE",
-  "OT",
-  "SERVICIO",
-  "CORTE",
-  "GESTION",
-  "FECHA CONTRATO",
-  "MONEDA CONTRATO",
-  "CONDICIONES DE PAGO / DIAS",
-  "SOCIO",
-  "GERENTE",
-  "HONORARIOS IMPORTE USD",
-  "HONORARIOS IMPORTE BOB",
-  "FORMA DE PAGO / CUOTAS / PORCENTAJE",
-  "CUOTA",
-  "STATUS DE LA FACTURA",
-  "FECHA DE EMISION",
-  "IMPORTE FACTURADO",
-  "T/C FECHA EMISION",
-  "FECHA DE PAGO",
-  "IMPORTE RECIBIDO",
-  "IMPORTE POR FACTURAR",
-  "FACTURAS POR COBRAR",
-  "TOTAL POR COBRAR",
+  "estado",
+  "ciudad",
+  "cliente",
+  "ot",
+  "servicio",
+  "corte",
+  "gestion",
+  "fechaContrato",
+  "monedaContrato",
+  "condicionesPago",
+  "socio",
+  "gerente",
+  "honorariosUsd",
+  "honorariosBob",
+  "formaPago",
+  "cuota",
+  "status",
+  "fechaEmision",
+  "importeFacturado",
+  "tcEmision",
+  "fechaPago",
+  "importeRecibido",
+  "porFacturar",
+  "porCobrar",
+  "totalPorCobrar",
 ] as const;
 
 /** Las columnas del EMS que van después de las oficiales (D9, D10). */
-export const EXTRA_COLUMNS = ["MONEDA DE LA CUOTA", "T/C APLICADO", "DESCUENTO"] as const;
+export const EXTRA_COLUMNS = ["monedaCuota", "tcAplicado", "descuento"] as const;
 
-export const REPORT_COLUMNS: readonly string[] = [...OFFICIAL_COLUMNS, ...EXTRA_COLUMNS];
+export type ReportColumn = (typeof OFFICIAL_COLUMNS)[number] | (typeof EXTRA_COLUMNS)[number];
 
-export const STATUS_LABELS: Record<CollectionsReportTab, string> = {
-  por_facturar: "POR FACTURAR",
-  por_cobrar: "POR COBRAR",
-  en_mora: "EN MORA",
-  cobradas: "COBRADA",
-};
+export const REPORT_COLUMNS: readonly ReportColumn[] = [...OFFICIAL_COLUMNS, ...EXTRA_COLUMNS];
 
-const OFFICE_LABELS: Record<number, string> = { 0: "AMBOS", 1: "LA PAZ", 2: "SANTA CRUZ" };
+export const REPORT_TABS: readonly CollectionsReportTab[] = ["por_facturar", "por_cobrar", "en_mora", "cobradas"];
 
-export const EXPENSE_PAYMENT_FORM = "Gastos ejecutados";
+/** Las oficinas del encargo (`engagements.oficina`). */
+export const REPORT_OFFICES = [0, 1, 2] as const;
 
 export type ReportCell = string | number | Date | null;
 
@@ -190,9 +189,60 @@ function feeUsdBob(row: CollectionsReportRow): [number | null, number | null] {
   return [round2(fee), rate ? round2(fee * rate) : null];
 }
 
+/** Todos los textos del archivo, ya traducidos. La planilla de Cobranzas se arma en castellano. */
 export interface CollectionsReportLabels {
   /** El nombre del estado del encargo (1..8), tal como lo muestra el EMS (D4). */
   engagementState: (state: number) => string;
+  columns: Record<ReportColumn, string>;
+  /** El estado de la cuota, con el nombre de su pestaña (D5). */
+  status: Record<CollectionsReportTab, string>;
+  /** La ciudad por oficina del encargo (D14). */
+  office: Record<number, string>;
+  /** FORMA DE PAGO de una fila de gastos ejecutados. */
+  expensePaymentForm: string;
+  title: string;
+  sheetName: string;
+  /** La segunda hoja: los mismos datos sin combinar, para filtrar y armar tablas dinámicas. */
+  dataSheetName: string;
+  /** "Generado: {{date}}" ya resuelto con la fecha. */
+  generated: string;
+  /** "Filtros: {{filters}}" ya resuelto, o el texto de "sin filtros". */
+  filters: string;
+  note: string;
+}
+
+type Translate = (key: string, options?: Record<string, unknown>) => string;
+
+/**
+ * Los textos del archivo a partir de un `t` de i18n. La pantalla pasa `i18n.getFixedT("es")`: la
+ * planilla de Cobranzas es en castellano aunque el usuario tenga la interfaz en inglés.
+ */
+export function buildCollectionsReportLabels(
+  t: Translate,
+  context: { generatedAt: string; filters: string[] },
+): CollectionsReportLabels {
+  const k = "collections.reportFile";
+  // El archivo no es HTML: los valores van sin escapar aunque la configuración global cambie.
+  const raw = { interpolation: { escapeValue: false } };
+  return {
+    engagementState: (state) => t(`engagementState.${state}`),
+    columns: Object.fromEntries(REPORT_COLUMNS.map((c) => [c, t(`${k}.col.${c}`)])) as Record<ReportColumn, string>,
+    status: Object.fromEntries(REPORT_TABS.map((tab) => [tab, t(`${k}.status.${tab}`)])) as Record<
+      CollectionsReportTab,
+      string
+    >,
+    office: Object.fromEntries(REPORT_OFFICES.map((o) => [o, t(`${k}.office.${o}`)])),
+    expensePaymentForm: t(`${k}.expensePaymentForm`),
+    title: t(`${k}.title`),
+    sheetName: t(`${k}.sheetName`),
+    dataSheetName: t(`${k}.dataSheetName`),
+    generated: t(`${k}.generated`, { date: context.generatedAt, ...raw }),
+    filters:
+      context.filters.length > 0
+        ? t(`${k}.filters`, { filters: context.filters.join(" · "), ...raw })
+        : t(`${k}.filtersNone`),
+    note: t(`${k}.note`),
+  };
 }
 
 /**
@@ -226,7 +276,7 @@ export function buildCollectionsReportRows(
 
     return [
       row.engagement_state !== null ? labels.engagementState(row.engagement_state) : null,
-      row.oficina !== null ? (OFFICE_LABELS[row.oficina] ?? null) : null,
+      row.oficina !== null ? (labels.office[row.oficina] ?? null) : null,
       row.client_legal_name,
       row.engagement_code,
       row.service_name,
@@ -242,10 +292,10 @@ export function buildCollectionsReportRows(
       feeUsd,
       feeBob,
       row.installment_type === "expense_reimbursement"
-        ? EXPENSE_PAYMENT_FORM
+        ? labels.expensePaymentForm
         : `${Number(row.percentage ?? 0).toLocaleString("es-BO", { maximumFractionDigits: 6 })}%`,
       cuotaBob,
-      STATUS_LABELS[row.tab],
+      labels.status[row.tab],
       invoiced ? isoToDate(row.collection_invoice_date) : null,
       invoiced ? invoicedBob : null,
       invoiced ? row.invoice_exchange_rate : null,
@@ -266,7 +316,7 @@ export function buildCollectionsReportRows(
  * Las columnas con datos del encargo y de la OT, que se repiten en todas sus cuotas: de ESTADO a
  * HONORARIOS IMPORTE BOB. En el archivo se combinan en una celda por OT.
  */
-export const WORK_ORDER_COLUMN_COUNT = OFFICIAL_COLUMNS.indexOf("HONORARIOS IMPORTE BOB") + 1;
+export const WORK_ORDER_COLUMN_COUNT = OFFICIAL_COLUMNS.indexOf("honorariosBob") + 1;
 
 /**
  * Los tramos de filas contiguas de una misma OT, como pares [primera, última] (índices en `rows`).
@@ -284,19 +334,20 @@ export function workOrderGroups(rows: Pick<CollectionsReportRow, "wo_id">[]): Ar
 }
 
 /** Columnas con montos (índices en REPORT_COLUMNS), para darles formato numérico. */
-const AMOUNT_COLUMNS = new Set([
-  "HONORARIOS IMPORTE USD",
-  "HONORARIOS IMPORTE BOB",
-  "CUOTA",
-  "IMPORTE FACTURADO",
-  "IMPORTE RECIBIDO",
-  "IMPORTE POR FACTURAR",
-  "FACTURAS POR COBRAR",
-  "TOTAL POR COBRAR",
-  "DESCUENTO",
+const AMOUNT_COLUMNS = new Set<ReportColumn>([
+  "honorariosUsd",
+  "honorariosBob",
+  "cuota",
+  "importeFacturado",
+  "importeRecibido",
+  "porFacturar",
+  "porCobrar",
+  "totalPorCobrar",
+  "descuento",
 ]);
-const RATE_COLUMNS = new Set(["T/C FECHA EMISION", "T/C APLICADO"]);
-const DATE_COLUMNS = new Set(["CORTE", "FECHA CONTRATO", "FECHA DE EMISION", "FECHA DE PAGO"]);
+const RATE_COLUMNS = new Set<ReportColumn>(["tcEmision", "tcAplicado"]);
+const DATE_COLUMNS = new Set<ReportColumn>(["corte", "fechaContrato", "fechaEmision", "fechaPago"]);
+const WIDE_COLUMNS = new Set<ReportColumn>(["servicio", "socio", "gerente"]);
 
 const NAVY = "FF0B1F5B";
 const OFFICIAL_HEADER = "FF1F3A7A";
@@ -308,10 +359,6 @@ const HEADER_ROW = 6;
 
 export interface CollectionsReportExportOptions {
   filename: string;
-  /** Fecha y hora de generación, ya formateadas. */
-  generatedAt: string;
-  /** Los filtros aplicados, ya en texto ("Sociedad: X"). Vacío = sin filtros. */
-  filters: string[];
   labels: CollectionsReportLabels;
   /** URL del logo blanco para fondo oscuro. */
   logoUrl?: string;
@@ -331,6 +378,63 @@ async function loadLogoBase64(url: string): Promise<string | null> {
   }
 }
 
+/** Escribe el encabezado de columnas en `headerRow`, los datos debajo, el formato y el filtro. */
+function writeTable(
+  ws: import("exceljs").Worksheet,
+  headerRow: number,
+  data: ReportCell[][],
+  labels: CollectionsReportLabels,
+): void {
+  const header = ws.getRow(headerRow);
+  REPORT_COLUMNS.forEach((key, i) => {
+    const cell = header.getCell(i + 1);
+    cell.value = labels.columns[key];
+    cell.font = { name: "Arial", size: 10, bold: true, color: { argb: WHITE } };
+    cell.alignment = { horizontal: "center", vertical: "middle", wrapText: true };
+    cell.fill = {
+      type: "pattern",
+      pattern: "solid",
+      fgColor: { argb: i < OFFICIAL_COLUMNS.length ? OFFICIAL_HEADER : EXTRA_HEADER },
+    };
+  });
+  header.height = 36;
+
+  data.forEach((cells, r) => {
+    const row = ws.getRow(headerRow + 1 + r);
+    cells.forEach((value, c) => {
+      const cell = row.getCell(c + 1);
+      cell.value = value;
+      cell.font = { name: "Arial", size: 10 };
+    });
+  });
+
+  REPORT_COLUMNS.forEach((key, i) => {
+    const col = ws.getColumn(i + 1);
+    if (AMOUNT_COLUMNS.has(key)) {
+      col.numFmt = "#,##0.00";
+      col.width = 16;
+    } else if (RATE_COLUMNS.has(key)) {
+      col.numFmt = "0.00####";
+      col.width = 12;
+    } else if (DATE_COLUMNS.has(key)) {
+      col.numFmt = "dd/mm/yyyy";
+      col.width = 13;
+    } else if (key === "cliente") {
+      col.width = 45;
+    } else if (WIDE_COLUMNS.has(key)) {
+      col.width = 28;
+    } else {
+      col.width = 15;
+    }
+  });
+
+  ws.autoFilter = {
+    from: { row: headerRow, column: 1 },
+    // El rango incluye los datos: con solo el encabezado, Excel muestra los botones pero no filtra.
+    to: { row: headerRow + Math.max(data.length, 1), column: REPORT_COLUMNS.length },
+  };
+}
+
 /** Arma y descarga el archivo. `exceljs` se carga solo acá, y solo cuando alguien exporta. */
 export async function exportCollectionsReport(
   rows: CollectionsReportRow[],
@@ -339,7 +443,8 @@ export async function exportCollectionsReport(
   const ExcelJS = (await import("exceljs")).default;
   const wb = new ExcelJS.Workbook();
   wb.creator = "EMS 2.0";
-  const ws = wb.addWorksheet("Cobranzas", {
+  const labels = options.labels;
+  const ws = wb.addWorksheet(labels.sheetName, {
     views: [{ state: "frozen", ySplit: HEADER_ROW, showGridLines: false }],
   });
 
@@ -348,7 +453,7 @@ export async function exportCollectionsReport(
   // Cabecera: banda azul marino con el logo a la izquierda y el título centrado.
   ws.mergeCells(1, 1, 1, nCols);
   const title = ws.getCell(1, 1);
-  title.value = "EMS 2.0 | Reporte de Cobranzas";
+  title.value = labels.title;
   title.font = { name: "Arial", size: 16, bold: true, color: { argb: WHITE } };
   title.alignment = { horizontal: "center", vertical: "middle" };
   title.fill = { type: "pattern", pattern: "solid", fgColor: { argb: NAVY } };
@@ -368,33 +473,12 @@ export async function exportCollectionsReport(
     cell.value = text;
     cell.font = { name: "Arial", size: 10, italic, color: { argb: "FF333333" } };
   };
-  info(2, `Generado: ${options.generatedAt}`);
-  info(3, `Filtros: ${options.filters.length > 0 ? options.filters.join(" · ") : "ninguno"}`);
-  info(4, "Importes en BOB. Cuotas en otra moneda convertidas con el T/C APLICADO.", true);
+  info(2, labels.generated);
+  info(3, labels.filters);
+  info(4, labels.note, true);
 
-  const header = ws.getRow(HEADER_ROW);
-  REPORT_COLUMNS.forEach((name, i) => {
-    const cell = header.getCell(i + 1);
-    cell.value = name;
-    cell.font = { name: "Arial", size: 10, bold: true, color: { argb: WHITE } };
-    cell.alignment = { horizontal: "center", vertical: "middle", wrapText: true };
-    cell.fill = {
-      type: "pattern",
-      pattern: "solid",
-      fgColor: { argb: i < OFFICIAL_COLUMNS.length ? OFFICIAL_HEADER : EXTRA_HEADER },
-    };
-  });
-  header.height = 36;
-
-  const data = buildCollectionsReportRows(rows, options.labels);
-  data.forEach((cells, r) => {
-    const row = ws.getRow(HEADER_ROW + 1 + r);
-    cells.forEach((value, c) => {
-      const cell = row.getCell(c + 1);
-      cell.value = value;
-      cell.font = { name: "Arial", size: 10 };
-    });
-  });
+  const data = buildCollectionsReportRows(rows, labels);
+  writeTable(ws, HEADER_ROW, data, labels);
 
   // Las cuotas de una misma OT quedan juntas: los datos del encargo y de la OT van en una sola
   // celda combinada por OT, y una línea separa una OT de la siguiente.
@@ -406,35 +490,17 @@ export async function exportCollectionsReport(
     }
     for (let c = 1; c <= WORK_ORDER_COLUMN_COUNT; c++) {
       if (end > start) ws.mergeCells(top, c, bottom, c);
-      ws.getCell(top, c).alignment = { vertical: "middle", wrapText: c === REPORT_COLUMNS.indexOf("CLIENTE") + 1 };
+      ws.getCell(top, c).alignment = { vertical: "middle", wrapText: c === REPORT_COLUMNS.indexOf("cliente") + 1 };
     }
   }
 
-  REPORT_COLUMNS.forEach((name, i) => {
-    const col = ws.getColumn(i + 1);
-    if (AMOUNT_COLUMNS.has(name)) {
-      col.numFmt = "#,##0.00";
-      col.width = 16;
-    } else if (RATE_COLUMNS.has(name)) {
-      col.numFmt = "0.00####";
-      col.width = 12;
-    } else if (DATE_COLUMNS.has(name)) {
-      col.numFmt = "dd/mm/yyyy";
-      col.width = 13;
-    } else if (name === "CLIENTE") {
-      col.width = 45;
-    } else if (name === "SERVICIO" || name === "SOCIO" || name === "GERENTE") {
-      col.width = 28;
-    } else {
-      col.width = 15;
-    }
+  // La hoja "Datos": lo mismo sin combinar, con los datos de la OT repetidos en cada cuota. Es la
+  // que sirve para filtrar por cliente o gerente y para tablas dinámicas: en la hoja principal las
+  // celdas combinadas dejan vacías las cuotas que siguen a la primera de cada OT.
+  const dataWs = wb.addWorksheet(labels.dataSheetName, {
+    views: [{ state: "frozen", ySplit: 1 }],
   });
-
-  ws.autoFilter = {
-    from: { row: HEADER_ROW, column: 1 },
-    // El rango incluye los datos: con solo el encabezado, Excel muestra los botones pero no filtra.
-    to: { row: HEADER_ROW + Math.max(data.length, 1), column: nCols },
-  };
+  writeTable(dataWs, 1, data, labels);
 
   const buffer = await wb.xlsx.writeBuffer();
   const blob = new Blob([buffer], {
