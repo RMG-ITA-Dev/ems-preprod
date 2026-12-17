@@ -172,8 +172,12 @@ export function appliedExchangeRate(row: CollectionsReportRow): number | null {
 
 /** Un monto de la cuota en BOB. `null` si la cuota no es en BOB y no hay TC con que convertirla. */
 function toBob(amount: number, row: CollectionsReportRow): number | null {
+  return convertToBob(amount, row, appliedExchangeRate(row));
+}
+
+/** Un monto de la cuota en BOB con un TC dado. En una cuota en BOB el TC no se usa. */
+function convertToBob(amount: number, row: CollectionsReportRow, rate: number | null): number | null {
   if (row.currency === "BOB") return round2(amount);
-  const rate = appliedExchangeRate(row);
   return rate ? round2(amount * rate) : null;
 }
 
@@ -208,6 +212,10 @@ export function buildCollectionsReportRows(
     const amount = row.amount ?? 0;
     const net = amount + row.adjustments_total;
     const cuotaBob = toBob(amount, row);
+    // Lo facturado va al TC de la factura aunque la cuota ya se haya cobrado a otro TC: la factura
+    // no cambia. Lo recibido va al TC de pago (el aplicado en una cuota cobrada) y neto del
+    // descuento, porque es lo que el cliente pagó.
+    const invoicedBob = convertToBob(amount, row, row.invoice_exchange_rate ?? row.plan_exchange_rate);
     const netBob = toBob(net, row);
     const discountBob = toBob(-row.adjustments_total, row);
     const invoiced = row.tab !== "por_facturar";
@@ -239,10 +247,10 @@ export function buildCollectionsReportRows(
       cuotaBob,
       STATUS_LABELS[row.tab],
       invoiced ? isoToDate(row.collection_invoice_date) : null,
-      invoiced ? cuotaBob : null,
+      invoiced ? invoicedBob : null,
       invoiced ? row.invoice_exchange_rate : null,
       collected ? isoToDate(row.payment_date_actual) : null,
-      collected ? cuotaBob : null,
+      collected ? netBob : null,
       // Saldos por cuota (D7): cada fila lleva lo suyo, neto de descuentos (D10).
       toInvoice,
       toCollect,
@@ -424,7 +432,8 @@ export async function exportCollectionsReport(
 
   ws.autoFilter = {
     from: { row: HEADER_ROW, column: 1 },
-    to: { row: HEADER_ROW, column: nCols },
+    // El rango incluye los datos: con solo el encabezado, Excel muestra los botones pero no filtra.
+    to: { row: HEADER_ROW + Math.max(data.length, 1), column: nCols },
   };
 
   const buffer = await wb.xlsx.writeBuffer();

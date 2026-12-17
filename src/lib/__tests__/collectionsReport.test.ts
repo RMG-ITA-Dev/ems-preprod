@@ -195,6 +195,44 @@ describe("estado de la cuota y columnas de factura y cobro", () => {
     expect(cells[col("IMPORTE RECIBIDO")]).toBe(49694.4);
   });
 
+  it("cobrada con descuento: IMPORTE RECIBIDO es lo que pagó el cliente, neto del descuento", () => {
+    const [cells] = buildCollectionsReportRows(
+      [row({ tab: "cobradas", amount: 10000, adjustments_total: -1000, collection_invoice_date: "2026-07-23" })],
+      labels,
+    );
+    expect(cells[col("CUOTA")]).toBe(10000);
+    expect(cells[col("IMPORTE FACTURADO")]).toBe(10000);
+    expect(cells[col("IMPORTE RECIBIDO")]).toBe(9000);
+    expect(cells[col("DESCUENTO")]).toBe(1000);
+  });
+
+  it("cobrada en USD a otro TC: lo facturado va al TC de factura y lo recibido al de pago", () => {
+    const [cells] = buildCollectionsReportRows(
+      [
+        row({
+          currency: "USD",
+          amount: 1000,
+          tab: "cobradas",
+          invoice_exchange_rate: 6.96,
+          payment_exchange_rate: 6.98,
+        }),
+      ],
+      labels,
+    );
+    expect(cells[col("IMPORTE FACTURADO")]).toBe(6960);
+    expect(cells[col("T/C FECHA EMISION")]).toBe(6.96);
+    expect(cells[col("IMPORTE RECIBIDO")]).toBe(6980);
+    expect(cells[col("T/C APLICADO")]).toBe(6.98);
+  });
+
+  it("facturada en USD sin TC de factura: lo facturado cae al TC del plan", () => {
+    const [cells] = buildCollectionsReportRows(
+      [row({ currency: "USD", amount: 1000, tab: "por_cobrar", invoice_exchange_rate: null, plan_exchange_rate: 6.96 })],
+      labels,
+    );
+    expect(cells[col("IMPORTE FACTURADO")]).toBe(6960);
+  });
+
   it("facturada sin cobrar: tiene factura pero no pago", () => {
     const [cells] = buildCollectionsReportRows(
       [row({ tab: "en_mora", collection_invoice_date: "2026-07-23", invoice_exchange_rate: 6.96 })],
