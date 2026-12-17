@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { AlertTriangle, Download, MessageSquare, CalendarClock, Search, Receipt } from "lucide-react";
+import { AlertTriangle, Download, FileSpreadsheet, Loader2, MessageSquare, CalendarClock, Search, Receipt } from "lucide-react";
+import { toast } from "sonner";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -25,6 +26,11 @@ import {
   type CollectionsTab,
 } from "@/hooks/useCollections";
 import { exportCollectionsToExcel } from "@/lib/collectionsExport";
+import {
+  buildCollectionsReportLabels,
+  exportCollectionsReport,
+  fetchCollectionsReport,
+} from "@/lib/collectionsReport";
 
 const TABS: CollectionsTab[] = ["por_facturar", "por_cobrar", "en_mora", "cobradas"];
 type GroupBy = "ot" | "cliente" | "ninguno";
@@ -62,7 +68,7 @@ const fmtAmount = (amount: number | null, currency: string): string =>
  * nada — en particular, sin reinventar el criterio de mora.
  */
 export default function Collections() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const isMobile = useIsMobile();
   const { roleKey, isLoading: roleLoading, isError: roleError, refetch: refetchRole } = useAuthorization();
@@ -179,6 +185,66 @@ export default function Collections() {
       },
       `cobranzas-${tab}-${data?.today ?? ""}.xlsx`,
     );
+  };
+
+  // Reporte Excel de Cobranzas (docs/plan-reporte-excel-cobranzas.md): las cuatro pestañas juntas
+  // con los filtros de la pantalla. Se pide al servidor recién al hacer clic, sin paginar.
+  const [reportBusy, setReportBusy] = useState(false);
+  const handleReport = async () => {
+    setReportBusy(true);
+    try {
+      const report = await fetchCollectionsReport({
+        societyId: filters.societyId,
+        practica: filters.practica,
+        managerId: filters.managerId,
+        currency: filters.currency,
+        dateFrom: filters.dateFrom,
+        dateTo: filters.dateTo,
+        search: filters.search,
+        includeExpenseRows: filters.includeExpenseRows,
+      });
+      if (report.rows.length === 0) {
+        toast.info(t("collections.reportEmpty"));
+        return;
+      }
+      // La planilla de Cobranzas es en castellano aunque la pantalla esté en inglés.
+      const tEs = i18n.getFixedT("es");
+      const applied: string[] = [];
+      if (filters.search) applied.push(`${tEs("collections.search")}: ${filters.search}`);
+      if (filters.societyId) {
+        const name = options?.societies.find((s) => s.society_id === filters.societyId)?.name;
+        applied.push(`${tEs("collections.filterSociety")}: ${name ?? filters.societyId}`);
+      }
+      if (filters.practica !== null) {
+        const name = options?.practicas.find((p) => p.code === filters.practica)?.name;
+        applied.push(`${tEs("collections.filterPractice")}: ${name ?? filters.practica}`);
+      }
+      if (filters.managerId) {
+        const name = options?.managers.find((m) => m.staff_id === filters.managerId)?.name;
+        applied.push(`${tEs("collections.filterManager")}: ${name ?? filters.managerId}`);
+      }
+      if (filters.currency) applied.push(`${tEs("collections.filterCurrency")}: ${filters.currency}`);
+      if (filters.dateFrom) applied.push(`${tEs("collections.filterDateFrom")}: ${fmtDate(filters.dateFrom)}`);
+      if (filters.dateTo) applied.push(`${tEs("collections.filterDateTo")}: ${fmtDate(filters.dateTo)}`);
+      if (!filters.includeExpenseRows) applied.push(tEs("collections.reportWithoutExpenses"));
+
+      const generatedAt = new Date().toLocaleString("es-BO", {
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+      await exportCollectionsReport(report.rows, {
+        filename: `reporte-cobranzas-${report.today}.xlsx`,
+        labels: buildCollectionsReportLabels(tEs, { generatedAt, filters: applied }),
+        logoUrl: `${import.meta.env.BASE_URL}logo-oscuro.png`,
+      });
+    } catch {
+      toast.error(t("collections.reportFailed"));
+    } finally {
+      setReportBusy(false);
+    }
   };
 
   // Agrupar es presentación sobre la MISMA página que trajo el servidor: no junta filas de
@@ -570,16 +636,32 @@ export default function Collections() {
                   </Label>
                 </div>
               </div>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={rows.length === 0}
-                onClick={handleExport}
-              >
-                <Download className="mr-1 h-4 w-4" />
-                {t("collections.export")}
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={rows.length === 0}
+                  onClick={handleExport}
+                >
+                  <Download className="mr-1 h-4 w-4" />
+                  {t("collections.export")}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={reportBusy}
+                  onClick={() => void handleReport()}
+                >
+                  {reportBusy ? (
+                    <Loader2 className="mr-1 h-4 w-4 animate-spin" />
+                  ) : (
+                    <FileSpreadsheet className="mr-1 h-4 w-4" />
+                  )}
+                  {t("collections.report")}
+                </Button>
+              </div>
             </div>
 
             {isError ? (
