@@ -1,6 +1,6 @@
 import React from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TabErrorBoundary } from "@/components/dashboard/TabErrorBoundary";
 import { emptyCarteraOverviewPayload, type CarteraOverviewPayload } from "../carteraOverviewTypes";
@@ -22,6 +22,12 @@ vi.mock("react-i18next", () => ({
     i18n: { language: "en" },
   }),
 }));
+
+const mockNavigate = vi.fn();
+vi.mock("react-router-dom", async () => {
+  const actual = await vi.importActual<typeof import("react-router-dom")>("react-router-dom");
+  return { ...actual, useNavigate: () => mockNavigate };
+});
 
 const mockSetSelectedCarteraClientId = vi.fn();
 const mockSetSelectedCarteraPracticaId = vi.fn();
@@ -135,6 +141,29 @@ describe("CarteraTab", () => {
     ]) {
       expect(screen.queryByText(key)).not.toBeInTheDocument();
     }
+  });
+
+  it("Facturación y cobranza: la lista de pendientes identifica cada cuota por código y número, y el ícono abre el plan de pagos de la OT", async () => {
+    const base = emptyCarteraOverviewPayload();
+    mockUseCarteraOverview.mockReturnValue({
+      isLoading: false,
+      isError: false,
+      data: payloadWith({
+        collections: {
+          ...base.collections,
+          pending: [
+            { installment_id: "i1", wo_id: "w1", engagement_id: "e1", engagement_code: "2026.211.045", installment_number: 2, client_legal_name: "ARTEX BOLIVIA S.A.", state: "billing_late", date: "2026-12-16", days: 1, amount_bob: 4200, can_reschedule: true },
+          ],
+        },
+      }),
+    });
+    render(<CarteraTab />, { wrapper: createWrapper() });
+    // MF-08: CarteraPendingList se carga bajo demanda (React.lazy).
+    const row = await screen.findByTestId("pending-row");
+    expect(row).toHaveTextContent("2026.211.045 · dashboard.cartera.blocks.collections.installmentShort(number=2)");
+    expect(screen.queryByText("ARTEX BOLIVIA S.A.")).not.toBeInTheDocument(); // el cliente solo va en el title
+    fireEvent.click(within(row).getByRole("button"));
+    expect(mockNavigate).toHaveBeenCalledWith("/work-orders/w1?tab=payment");
   });
 
   it("CT4: KPI2 muestra kpi.clientsServices.value y la variación calculada con pctChange", () => {
@@ -449,7 +478,8 @@ describe("CarteraTab", () => {
       }),
     });
     const { container } = render(<CarteraTab />, { wrapper: createWrapper() });
-    expect(screen.getByText("dashboard.cartera.blocks.approvalQueue.summary(hours=9,people=2)")).toBeInTheDocument();
+    // 261215-horas_usadas (D16): 8,5 h se muestran como 8.5 (antes se redondeaba a 9).
+    expect(screen.getByText("dashboard.cartera.blocks.approvalQueue.summary(hours=8.5,people=2)")).toBeInTheDocument();
     expect(container.querySelector("svg.text-warning")).toBeInTheDocument();
   });
 
@@ -546,7 +576,7 @@ describe("CarteraTab", () => {
     expect(screen.queryByText("dashboard.cartera.kpi.engagements.title")).not.toBeInTheDocument();
   });
 
-  it("CT13: CarteraFilters -- elegir un cliente llama setSelectedCarteraClientId(id); 'Global' -> null", () => {
+  it("CT13: CarteraFilters -- elegir un cliente llama setSelectedCarteraClientId(id); 'Global' -> null", async () => {
     mockUseCarteraOverview.mockReturnValue({
       isLoading: false,
       isError: false,
@@ -557,7 +587,8 @@ describe("CarteraTab", () => {
     render(<CarteraFilters />, { wrapper: createWrapper() });
     // El Select de Radix no abre fácilmente en jsdom sin más setup; se verifica que el
     // trigger existe con la opción "Global" seleccionada por defecto.
-    expect(screen.getByText("dashboard.cartera.filters.clientGlobal")).toBeInTheDocument();
+    // MF-08: el selector con búsqueda (ClientCombobox) se carga bajo demanda.
+    expect(await screen.findByText("dashboard.cartera.filters.clientGlobal")).toBeInTheDocument();
   });
 
   it("CT13b: selector de Práctica -- oculto cuando scope_kind='own', visible cuando 'firm' con opciones", () => {

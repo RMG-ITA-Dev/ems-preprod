@@ -100,4 +100,30 @@ describe("useEncargoOverview", () => {
     expect(view.result.current.data).toBeUndefined();
     expect(view.result.current.isPlaceholderData).toBe(false);
   });
+
+  // 261215-horas_usadas (plan_v2 §7.2): fechas NULL = encargo completo; la clave usa "full".
+  it("(g) fechas NULL -> RPC con p_start/p_end null (encargo completo) y clave «full»", async () => {
+    const { wrapper, qc } = createWrapper();
+    const view = renderHook(() => useEncargoOverview("e1", null, null), { wrapper });
+    await waitFor(() => expect(view.result.current.isLoading).toBe(false));
+    expect(mockRpc).toHaveBeenCalledWith("engagement_overview", { p_engagement_id: "e1", p_start: null, p_end: null });
+    const keys = qc.getQueryCache().findAll({ queryKey: ["dashboard", "encargo", "overview"] }).map((q) => q.queryKey);
+    expect(keys.some((k) => k.includes("full"))).toBe(true);
+  });
+
+  it("(h) «completo» y un período con fechas explícitas no comparten caché (dos consultas)", async () => {
+    const { wrapper } = createWrapper();
+    const view = renderHook(
+      (props: { start: string | null; end: string | null }) => useEncargoOverview("e1", props.start, props.end),
+      { wrapper, initialProps: { start: null as string | null, end: null as string | null } },
+    );
+    await waitFor(() => expect(view.result.current.isLoading).toBe(false));
+    view.rerender({ start: "2026-10-01", end: "2026-12-20" });
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledTimes(2));
+    expect(mockRpc).toHaveBeenLastCalledWith("engagement_overview", {
+      p_engagement_id: "e1",
+      p_start: "2026-10-01",
+      p_end: "2026-12-20",
+    });
+  });
 });

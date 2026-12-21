@@ -1,5 +1,7 @@
-import { type ReactElement } from "react";
+import { Suspense, lazy, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
+import { useNavigate } from "react-router-dom";
+import { formatHours } from "@/lib/formatHours";
 import { useDashboard } from "@/contexts/DashboardContext";
 import { StatCard } from "@/components/dashboard/StatCard";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -26,6 +28,7 @@ import {
   ShieldCheck,
   DollarSign,
   Receipt,
+  CheckCircle2,
 } from "lucide-react";
 import {
   ResponsiveContainer,
@@ -59,10 +62,22 @@ import {
   emptyKind,
   engagementSegmentPct,
   alertCardTone,
-  splitNext7Days,
   formatShortDate,
 } from "./partnerOverviewAggregation";
 import type { CarteraMilestoneKind } from "./carteraOverviewTypes";
+
+// review.md it.1 MF-08 (261215-horas_usadas): el selector de cliente con búsqueda (Popover + cmdk) y la
+// lista de cuotas pendientes solo importan cuando su bloque está en pantalla; se cargan bajo demanda
+// para que el chunk de la pestaña vuelva a la compuerta de peso (documento de rendimiento).
+const ClientCombobox = lazy(() =>
+  import("@/components/dashboard/ClientCombobox").then((m) => ({ default: m.ClientCombobox })),
+);
+const CarteraPendingList = lazy(() =>
+  import("@/components/dashboard/CarteraPendingList").then((m) => ({ default: m.CarteraPendingList })),
+);
+
+// Cada fila tiene su propio gráfico: sin z-index, el tooltip quedaba por debajo de las barras de las filas siguientes.
+const TOOLTIP_WRAPPER_STYLE = { zIndex: 50 } as const;
 
 // dash_cartera (bugs/dashboard/cartera/plan_v2.md §5.5): pestaña Cartera -- 5 KPI + 5 filas
 // de bloques, alimentados por un solo RPC `portfolio_overview`. `CarteraFilters` se exporta
@@ -95,7 +110,8 @@ function ChartContainer({ children, height = "100%" }: { children: ReactElement;
 
 /** Barra bicolor aprobadas (verde) / pendientes (ámbar) sobre el presupuesto. */
 function BicolorBar({ approved, pending, budget }: { approved: number; pending: number; budget: number }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const fh = (n: number) => formatHours(n, i18n.language);
   const total = budget > 0 ? budget : Math.max(approved + pending, 1);
   const data = [{ name: "hours", approved, pending }];
   const pctConsumed = budget > 0 ? Math.round(((approved + pending) / budget) * 100) : null;
@@ -106,15 +122,15 @@ function BicolorBar({ approved, pending, budget }: { approved: number; pending: 
         <BarChart data={data} layout="vertical" margin={{ top: 0, right: 0, bottom: 0, left: 0 }}>
           <XAxis type="number" domain={[0, total]} hide />
           <YAxis type="category" dataKey="name" hide />
-          <Tooltip
+          <Tooltip wrapperStyle={TOOLTIP_WRAPPER_STYLE}
             cursor={{ fill: "hsl(var(--muted))" }}
             content={({ active }) =>
               active ? (
                 <div className="rounded-md border bg-card px-2 py-1.5 text-xs shadow-md space-y-0.5">
-                  {/* Cero decimales en horas (plan_v2.md §8.3) -- MF-05, review.md iteración 1. */}
-                  <p>{t("dashboard.cartera.tooltip.approved")}: {Math.round(approved)}</p>
-                  <p>{t("dashboard.cartera.tooltip.pending")}: {Math.round(pending)}</p>
-                  <p>{t("dashboard.cartera.tooltip.budget")}: {Math.round(budget)}</p>
+                  {/* Horas con hasta 2 decimales (formatHours, 261215-horas_usadas). */}
+                  <p>{t("dashboard.cartera.tooltip.approved")}: {fh(approved)}</p>
+                  <p>{t("dashboard.cartera.tooltip.pending")}: {fh(pending)}</p>
+                  <p>{t("dashboard.cartera.tooltip.budget")}: {fh(budget)}</p>
                   {pctConsumed !== null && <p>{pctConsumed}%</p>}
                 </div>
               ) : null
@@ -182,22 +198,16 @@ export function CarteraFilters() {
           </SelectContent>
         </Select>
       )}
-      <Select
-        value={selectedCarteraClientId ?? "__global__"}
-        onValueChange={(v) => setSelectedCarteraClientId(v === "__global__" ? null : v)}
-      >
-        <SelectTrigger className="h-9 w-[180px] bg-card/80 backdrop-blur-sm">
-          <SelectValue placeholder={t("dashboard.cartera.filters.client")} />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value="__global__">{t("dashboard.cartera.filters.clientGlobal")}</SelectItem>
-          {clients.map((c) => (
-            <SelectItem key={c.client_id} value={c.client_id}>
-              {c.client_legal_name}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+      <Suspense fallback={<Skeleton className="h-10 w-full sm:w-64" />}>
+        <ClientCombobox
+          options={clients}
+          value={selectedCarteraClientId}
+          onChange={setSelectedCarteraClientId}
+          globalLabel={t("dashboard.cartera.filters.clientGlobal")}
+          searchPlaceholder={t("dashboard.cartera.filters.clientSearch")}
+          emptyText={t("dashboard.cartera.filters.clientEmpty")}
+        />
+      </Suspense>
     </div>
   );
 }
@@ -235,6 +245,8 @@ const MILESTONE_ICONS: Record<CarteraMilestoneKind, typeof CalendarCheck> = {
   risk_approved: ShieldCheck,
   assignment: Users,
   lock_deadline: AlertTriangle,
+  installment_invoiced: Receipt,
+  installment_completed: CheckCircle2,
 };
 
 const MILESTONE_LABEL_KEY: Record<CarteraMilestoneKind, string> = {
@@ -244,10 +256,14 @@ const MILESTONE_LABEL_KEY: Record<CarteraMilestoneKind, string> = {
   risk_approved: "dashboard.cartera.blocks.milestones.kind.riskApproved",
   assignment: "dashboard.cartera.blocks.milestones.kind.assignment",
   lock_deadline: "dashboard.cartera.blocks.milestones.kind.lockDeadline",
+  installment_invoiced: "dashboard.cartera.blocks.milestones.kind.installmentInvoiced",
+  installment_completed: "dashboard.cartera.blocks.milestones.kind.installmentCompleted",
 };
 
 export function CarteraTab() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const navigate = useNavigate();
+  const fh = (n: number) => formatHours(n, i18n.language);
   const { setActiveTab, setSelectedEngagementId } = useDashboard();
   const { data, isLoading, isError, error, isPlaceholderData } = useScopedCarteraOverview();
 
@@ -315,7 +331,6 @@ export function CarteraTab() {
   const catRows = categoryBarRows(vm.categories.items);
   const stfRows = staffingRows(vm.staffing);
 
-  const next7 = splitNext7Days(vm.collections.next_7_days, vm.meta.today);
   const consolidatedApprovals = consolidateApprovalQueue(vm.approval_queue.items);
   const approvalsShown = consolidatedApprovals.slice(0, 5);
   // MF-03 (review.md iteración 1): el "+N más" cuenta PERSONAS distintas que quedaron fuera,
@@ -376,8 +391,8 @@ export function CarteraTab() {
               : t("dashboard.cartera.kpi.roleHours.titleGeneric")
           }
           value={t("dashboard.cartera.kpi.hoursOfBudget", {
-            logged: Math.round(vm.kpis.my_role_hours.approved + vm.kpis.my_role_hours.pending),
-            budget: Math.round(vm.kpis.my_role_hours.budget),
+            logged: fh(vm.kpis.my_role_hours.approved + vm.kpis.my_role_hours.pending),
+            budget: fh(vm.kpis.my_role_hours.budget),
           })}
           subtitle={t("dashboard.cartera.fullFiscalYear")}
           icon={<Clock className="h-5 w-5" />}
@@ -397,8 +412,8 @@ export function CarteraTab() {
               : 0
           }%`}
           subtitle={t("dashboard.cartera.kpi.progress.subtitle", {
-            logged: Math.round(vm.kpis.portfolio_progress.approved + vm.kpis.portfolio_progress.pending),
-            budget: Math.round(vm.kpis.portfolio_progress.budget),
+            logged: fh(vm.kpis.portfolio_progress.approved + vm.kpis.portfolio_progress.pending),
+            budget: fh(vm.kpis.portfolio_progress.budget),
           })}
           icon={<TrendingUp className="h-5 w-5" />}
           footer={
@@ -436,7 +451,7 @@ export function CarteraTab() {
           ) : (
             <>
               <div className="h-64 w-full" role="img" aria-label={t("dashboard.cartera.blocks.activities.title")}>
-                <ActivityWaterfallChart rows={waterfall} t={t} totalBudgetHours={vm.activities.total_budget_hours} />
+                <ActivityWaterfallChart rows={waterfall} t={t} lang={i18n.language} totalBudgetHours={vm.activities.total_budget_hours} />
               </div>
               <table className="sr-only">
                 <caption>{t("dashboard.cartera.blocks.activities.tableCaption")}</caption>
@@ -454,9 +469,9 @@ export function CarteraTab() {
                       <td>{row.is_total ? t("dashboard.cartera.blocks.activities.total") : row.description}</td>
                       {/* La tabla es sr-only pero la LEE un lector de pantalla: mismas reglas
                           de formato que la versión visual (cero decimales, §8.3). */}
-                      <td>{Math.round(row.budget_hours)}</td>
-                      <td>{Math.round(row.approved_hours)}</td>
-                      <td>{Math.round(row.pending_hours)}</td>
+                      <td>{fh(row.budget_hours)}</td>
+                      <td>{fh(row.approved_hours)}</td>
+                      <td>{fh(row.pending_hours)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -488,9 +503,9 @@ export function CarteraTab() {
                   const categoryLabel = row.practica_suffix ? `${baseLabel} · ${row.practica_suffix}` : baseLabel;
                   const rowTooltip = [
                     categoryLabel,
-                    `${t("dashboard.cartera.tooltip.budget")}: ${Math.round(row.budget_hours)} h`,
-                    `${t("dashboard.cartera.tooltip.approved")}: ${Math.round(row.approved_hours)} h`,
-                    `${t("dashboard.cartera.tooltip.pending")}: ${Math.round(row.pending_hours)} h`,
+                    `${t("dashboard.cartera.tooltip.budget")}: ${fh(row.budget_hours)} h`,
+                    `${t("dashboard.cartera.tooltip.approved")}: ${fh(row.approved_hours)} h`,
+                    `${t("dashboard.cartera.tooltip.pending")}: ${fh(row.pending_hours)} h`,
                   ].join("\n");
                   return (
                     <div key={row.category_id ?? "uncategorized"} className="space-y-1">
@@ -580,19 +595,12 @@ export function CarteraTab() {
             {vm.collections.avg_collection_days !== null && (
               <p className="text-muted-foreground">{t("dashboard.cartera.blocks.collections.avgDays", { days: Math.round(vm.collections.avg_collection_days) })}</p>
             )}
-            <div className="pt-2 border-t">
-              <p className="font-medium mb-1">{t("dashboard.cartera.blocks.collections.next7Days")}</p>
-              {next7.length === 0 ? (
-                <p className="text-muted-foreground">—</p>
-              ) : (
-                next7.map((item) => (
-                  <div key={item.installment_id} className="flex justify-between">
-                    <span className="truncate">{item.client_legal_name}</span>
-                    <span className="font-mono shrink-0 ml-2">{formatBsCompact(item.amount_bob)}</span>
-                  </div>
-                ))
-              )}
-            </div>
+            <Suspense fallback={null}>
+              <CarteraPendingList
+                collections={vm.collections}
+                onReschedule={(woId) => navigate(`/work-orders/${woId}?tab=payment`)}
+              />
+            </Suspense>
           </CardContent>
         </Card>
 
@@ -649,7 +657,7 @@ export function CarteraTab() {
               <div className="space-y-2">
                 <p className="text-xs text-muted-foreground">
                   {t("dashboard.cartera.blocks.approvalQueue.summary", {
-                    hours: Math.round(vm.approval_queue.total_hours),
+                    hours: fh(vm.approval_queue.total_hours),
                     people: vm.approval_queue.distinct_people,
                   })}
                 </p>
@@ -724,7 +732,7 @@ export function CarteraTab() {
                           <TableCell className="text-xs font-medium">{row.engagement_code ?? row.engagement_name}</TableCell>
                           <TableCell className="text-xs text-muted-foreground truncate max-w-[120px]">{row.client_legal_name}</TableCell>
                           <TableCell className="text-xs text-right font-mono">
-                            {Math.round(totalHours)} / {Math.round(row.budget_hours)}
+                            {fh(totalHours)} / {fh(row.budget_hours)}
                           </TableCell>
                           <TableCell className="text-center">
                             <div className="flex flex-col items-center gap-0.5">
@@ -807,7 +815,13 @@ function MilestoneGroup({
   items,
 }: {
   titleKey: string;
-  items: { kind: CarteraMilestoneKind; date: string; engagement_code: string | null; weeks: number | null }[];
+  items: {
+    kind: CarteraMilestoneKind;
+    date: string;
+    engagement_code: string | null;
+    weeks: number | null;
+    installment_number?: number | null;
+  }[];
 }) {
   const { t, i18n } = useTranslation();
   if (items.length === 0) return null;
@@ -828,6 +842,7 @@ function MilestoneGroup({
               <span className="truncate">
                 {t(MILESTONE_LABEL_KEY[item.kind], {
                   code: item.engagement_code ?? "",
+                  number: item.installment_number ?? "",
                   date: formatShortDate(item.date, i18n.language),
                 })}
               </span>
@@ -879,12 +894,15 @@ export function ActivityAxisTick({
 function ActivityWaterfallChart({
   rows,
   t,
+  lang,
   totalBudgetHours,
 }: {
   rows: CarteraWaterfallRow[];
   t: (key: string, opts?: Record<string, unknown>) => string;
+  lang: string;
   totalBudgetHours: number;
 }) {
+  const fh = (n: number) => formatHours(n, lang);
   // BUG reportado 2026-09-18: Recharts ResponsiveContainer mide su contenedor vía
   // ResizeObserver dentro de un efecto -- bajo React.StrictMode (activo en main.tsx), el
   // doble-invocado de efectos en desarrollo puede perder esa primera medición y el
@@ -923,7 +941,7 @@ function ActivityWaterfallChart({
       />
       <YAxis type="number" domain={[0, 100]} tick={{ fontSize: 10 }} tickFormatter={(v) => `${v}%`} />
       <ReferenceLine x={data.length > 1 ? data[data.length - 2]?.key : undefined} stroke="hsl(var(--border))" />
-      <Tooltip
+      <Tooltip wrapperStyle={TOOLTIP_WRAPPER_STYLE}
         content={({ active, payload }) => {
           if (!active || !payload?.length) return null;
           const row = (payload[0]?.payload as { raw: CarteraWaterfallRow })?.raw;
@@ -931,14 +949,14 @@ function ActivityWaterfallChart({
           return (
             <div className="rounded-md border bg-card px-2 py-1.5 text-xs shadow-md space-y-0.5">
               <p className="font-medium">{row.is_total ? t("dashboard.cartera.blocks.activities.total") : row.description}</p>
-              <p>{t("dashboard.cartera.tooltip.approved")}: {Math.round(row.approved_hours)} h</p>
-              <p>{t("dashboard.cartera.tooltip.pending")}: {Math.round(row.pending_hours)} h</p>
-              <p>{t("dashboard.cartera.tooltip.budget")}: {Math.round(row.budget_hours)} h</p>
+              <p>{t("dashboard.cartera.tooltip.approved")}: {fh(row.approved_hours)} h</p>
+              <p>{t("dashboard.cartera.tooltip.pending")}: {fh(row.pending_hours)} h</p>
+              <p>{t("dashboard.cartera.tooltip.budget")}: {fh(row.budget_hours)} h</p>
               <p>{t("dashboard.cartera.tooltip.ofPortfolio", { pct: Math.round(row.budget_pct) })}</p>
               {/* BUG reportado 2026-09-18: mostraba exec_offset_pct+approved_pct+pending_pct
                   (un %, 0-100) rotulado con sufijo "h" -- ahora usa cumulative_hours (horas
                   reales), coincide con el formato de decisiones.md §5.1.1 ("528 h / 1.200 h"). */}
-              <p>{t("dashboard.cartera.tooltip.cumulative", { cum: Math.round(row.cumulative_hours), total: Math.round(totalBudgetHours) })}</p>
+              <p>{t("dashboard.cartera.tooltip.cumulative", { cum: fh(row.cumulative_hours), total: fh(totalBudgetHours) })}</p>
             </div>
           );
         }}

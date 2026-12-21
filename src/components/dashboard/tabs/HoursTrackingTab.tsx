@@ -1,5 +1,6 @@
 import { useRef, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
+import { formatHours } from "@/lib/formatHours";
 import { useDashboard } from "@/contexts/DashboardContext";
 import { StatCard } from "@/components/dashboard/StatCard";
 import { Badge } from "@/components/ui/badge";
@@ -72,7 +73,6 @@ function ChartContainer({ children, height = "100%" }: { children: ReactElement;
 /** Cuántas personas con semanas adeudadas se listan antes de "Mostrar todos". */
 const PEOPLE_PREVIEW = 10;
 
-const formatHours = (n: number) => n.toFixed(1);
 const formatPct = (n: number) => `${n.toFixed(1)} %`;
 
 function useTrackingOverview() {
@@ -177,7 +177,7 @@ function PersonRow({ person }: { person: HoursTrackingPersonVm }) {
 }
 
 export function HoursTrackingTab() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { data, isError, error, isLoading, refetch, staffError, retryStaff } = useTrackingOverview();
   const [showAllPeople, setShowAllPeople] = useState(false);
 
@@ -294,8 +294,8 @@ export function HoursTrackingTab() {
             <>
               <p className="mb-3 text-sm">
                 {t("dashboard.seguimiento.hours.totals", {
-                  client: formatHours(vm.totalClientHours),
-                  admin: formatHours(vm.totalAdminHours),
+                  client: formatHours(vm.totalClientHours, i18n.language),
+                  admin: formatHours(vm.totalAdminHours, i18n.language),
                 })}
               </p>
               <div className="w-full min-w-0" role="img" aria-label={t("dashboard.seguimiento.hours.title")}>
@@ -310,7 +310,7 @@ export function HoursTrackingTab() {
                     />
                     <Tooltip
                       cursor={{ fill: "hsl(var(--muted))" }}
-                      formatter={(value: number) => formatHours(Number(value))}
+                      formatter={(value: number) => formatHours(Number(value), i18n.language)}
                     />
                     <Legend />
                     <Bar

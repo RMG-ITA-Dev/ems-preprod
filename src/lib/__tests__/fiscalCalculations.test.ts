@@ -146,13 +146,45 @@ describe("getFiscalYearPeriod", () => {
       vi.useRealTimers();
     });
 
-    it("returns fiscal start to today", () => {
-      vi.setSystemTime(new Date(2025, 1, 15)); // Feb 15, 2025
+    // 261215-horas_usadas (D30, D35, D36): "hoy" es la fecha de La Paz (UTC-4) y el acumulado
+    // termina el DOMINGO de esa semana, acotado a [inicio, cierre] del FY. Los instantes se
+    // dan en UTC para no depender de la zona horaria de quien corre la prueba.
+    it("returns fiscal start to the Sunday of the current week (Sat Feb 15, 2025 -> Sun Feb 16)", () => {
+      vi.setSystemTime(new Date("2025-02-15T16:00:00Z")); // 12:00 en La Paz
       const period = getFiscalYearPeriod(2025, "ytd");
       expect(period.startDate.getFullYear()).toBe(2024);
       expect(period.startDate.getMonth()).toBe(9); // Oct 2024
-      expect(period.endDate.getMonth()).toBe(1); // Feb 2025
-      expect(period.endDate.getDate()).toBe(15);
+      expect(formatDateForApi(period.endDate)).toBe("2025-02-16");
+    });
+
+    it("15/12/2026: FY27 = 01/10/2026 -> domingo 20/12/2026; FY26 termina el 30/09/2026", () => {
+      vi.setSystemTime(new Date("2026-12-15T16:00:00Z"));
+      const fy27 = getFiscalYearPeriod(2027, "ytd");
+      expect(formatDateForApi(fy27.startDate)).toBe("2026-10-01");
+      expect(formatDateForApi(fy27.endDate)).toBe("2026-12-20");
+      const fy26 = getFiscalYearPeriod(2026, "ytd");
+      expect(formatDateForApi(fy26.endDate)).toBe("2026-09-30");
+      expect(formatDateForApi(getFiscalYearPeriod(2026, "full").endDate)).toBe("2026-09-30");
+    });
+
+    it("el acumulado de un FY ya cerrado no pasa de su cierre, aunque el domingo caiga después", () => {
+      vi.setSystemTime(new Date("2026-10-04T16:00:00Z")); // domingo 04/10/2026, ya FY27
+      expect(formatDateForApi(getFiscalYearPeriod(2026, "ytd").endDate)).toBe("2026-09-30");
+    });
+
+    it("un FY futuro que no arrancó no queda invertido: endDate = startDate", () => {
+      vi.setSystemTime(new Date("2026-12-15T16:00:00Z"));
+      const fy28 = getFiscalYearPeriod(2028, "ytd");
+      expect(fy28.endDate.getTime()).toBe(fy28.startDate.getTime());
+    });
+
+    it("domingo 23:59 de La Paz sigue en la misma semana; lunes 00:00 de La Paz abre la siguiente", () => {
+      // Dom 20/12/2026 23:59 La Paz = lunes 21/12 03:59Z -> el cierre sigue siendo 20/12.
+      vi.setSystemTime(new Date("2026-12-21T03:59:00Z"));
+      expect(formatDateForApi(getFiscalYearPeriod(2027, "ytd").endDate)).toBe("2026-12-20");
+      // Lun 21/12/2026 00:00 La Paz = 04:00Z -> la semana actual termina el 27/12.
+      vi.setSystemTime(new Date("2026-12-21T04:00:00Z"));
+      expect(formatDateForApi(getFiscalYearPeriod(2027, "ytd").endDate)).toBe("2026-12-27");
     });
 
     it("clamps endDate to startDate for a fiscal year that hasn't started yet (no INVALID_RANGE)", () => {
@@ -160,7 +192,7 @@ describe("getFiscalYearPeriod", () => {
       // termina 30-sep-2026), FY27 arranca 01-oct-2026 -- sin el clamp, YTD de FY27 daba
       // startDate (01-oct-2026) > endDate (hoy), y portfolio_overview() lanzaba
       // INVALID_RANGE (p_start > p_end).
-      vi.setSystemTime(new Date(2026, 8, 18)); // Sep 18, 2026
+      vi.setSystemTime(new Date("2026-09-18T16:00:00Z")); // Sep 18, 2026
       const period = getFiscalYearPeriod(2027, "ytd");
       expect(period.endDate.getTime()).toBe(period.startDate.getTime());
       expect(period.startDate.getTime() <= period.endDate.getTime()).toBe(true);

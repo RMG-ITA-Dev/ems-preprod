@@ -6,6 +6,8 @@ import {
   getFiscalYearPeriod,
   getCustomPeriod,
   formatDateForApi,
+  getFiscalYearForDate,
+  getLaPazTodayDate,
 } from '@/lib/fiscalCalculations';
 
 export type DashboardTab = 'practica' | 'cartera' | 'encargo' | 'personal' | 'socio' | 'seguimiento';
@@ -33,6 +35,11 @@ interface DashboardContextType {
   // Engagement selection (for Encargo tab)
   selectedEngagementId: string | null;
   setSelectedEngagementId: (id: string | null) => void;
+  // 261215-horas_usadas (review.md it.1 SF-01): «Incluir finalizados» vive junto a la selección,
+  // porque la pestaña Encargo se desmonta al cambiar de pestaña y un finalizado seleccionado no
+  // puede sobrevivir con el filtro reiniciado (el selector diría «Seleccionar» con un encargo abajo).
+  includeFinalizedEngagements: boolean;
+  setIncludeFinalizedEngagements: (include: boolean) => void;
 
   // dash_socio: filtros exclusivos de la pestaña Socio. Viven acá (y no en un
   // estado local de PartnerTab) porque la fila de filtros la renderiza Index.tsx
@@ -70,12 +77,10 @@ interface DashboardProviderProps {
 }
 
 export function DashboardProvider({ children, defaultTab = 'personal' }: DashboardProviderProps) {
-  const today = new Date();
-  const currentYear = today.getFullYear(); // Use calendar year (2026)
-  
-  // Period state - default to current calendar year with YTD
+  // 261215-horas_usadas (D30): el Dashboard abre en el FY vigente (hora de La Paz) con su
+  // acumulado a semana actual, no en el año calendario.
   const [periodType, setPeriodType] = useState<PeriodType>('tax_bolivia');
-  const [selectedYear, setSelectedYear] = useState(currentYear);
+  const [selectedYear, setSelectedYear] = useState(() => getFiscalYearForDate(getLaPazTodayDate()));
   const [selectedQuarter, setSelectedQuarter] = useState<QuarterType>('ytd');
   const [customStart, setCustomStart] = useState<Date | null>(null);
   const [customEnd, setCustomEnd] = useState<Date | null>(null);
@@ -85,6 +90,7 @@ export function DashboardProvider({ children, defaultTab = 'personal' }: Dashboa
   
   // Engagement selection
   const [selectedEngagementId, setSelectedEngagementId] = useState<string | null>(null);
+  const [includeFinalizedEngagements, setIncludeFinalizedEngagements] = useState(false);
 
   // dash_socio: filtros Cliente/Sector, exclusivos de la pestaña Socio. El filtro de
   // Gerente se retiró de la UI (2026-09-16/17, review.md iteración 1 NH-01 lo terminó de
@@ -151,6 +157,8 @@ export function DashboardProvider({ children, defaultTab = 'personal' }: Dashboa
     setActiveTab,
     selectedEngagementId,
     setSelectedEngagementId,
+    includeFinalizedEngagements,
+    setIncludeFinalizedEngagements,
     selectedClientId,
     setSelectedClientId,
     selectedIndustryId,
@@ -175,6 +183,7 @@ export function DashboardProvider({ children, defaultTab = 'personal' }: Dashboa
     endDateStr,
     activeTab,
     selectedEngagementId,
+    includeFinalizedEngagements,
     selectedClientId,
     selectedIndustryId,
     selectedSocietyId,

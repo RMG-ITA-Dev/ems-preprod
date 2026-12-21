@@ -16,6 +16,7 @@ import {
   topManagersByEndDate,
   engagementElapsedPct,
   engagementCompliancePp,
+  topClientLabel,
 } from "../partnerOverviewAggregation";
 import {
   emptyPartnerOverviewPayload,
@@ -269,5 +270,20 @@ describe("partnerOverviewAggregation", () => {
       expect(toViewModel(null)).toEqual(emptyPartnerOverviewPayload());
       expect(toViewModel(undefined)).toEqual(emptyPartnerOverviewPayload());
     });
+  });
+});
+
+describe("topClientLabel", () => {
+  it("prefiere el nombre corto y, sin él, la razón social", () => {
+    expect(topClientLabel({ short_name: "Banco Ejemplo", client_legal_name: "BANCO EJEMPLO S.A. - BEJSA" }, 30)).toBe("Banco Ejemplo");
+    expect(topClientLabel({ short_name: null, client_legal_name: "ANTALIS BOLIVIA S.R.L." }, 30)).toBe("ANTALIS BOLIVIA S.R.L.");
+    expect(topClientLabel({ short_name: "  ", client_legal_name: "ANTALIS BOLIVIA S.R.L." }, 30)).toBe("ANTALIS BOLIVIA S.R.L.");
+  });
+  it("recorta con «…» lo que no cabe y no toca lo que cabe", () => {
+    const long = { client_legal_name: "BANCO DE DESARROLLO PRODUCTIVO S.A.M. - FIDEICOMISOS" };
+    const out = topClientLabel(long, 17);
+    expect(Array.from(out)).toHaveLength(17);
+    expect(out.endsWith("…")).toBe(true);
+    expect(topClientLabel({ client_legal_name: "IDEPRO" }, 17)).toBe("IDEPRO");
   });
 });

@@ -156,6 +156,8 @@ export type EngagementSortKey = "start_date" | "end_date" | "progress" | "pendin
 export interface PartnerOverviewTopClient {
   client_id: string;
   client_legal_name: string;
+  /** clients.short_name; NULL si el cliente no tiene. El gráfico lo prefiere sobre la razón social. */
+  short_name?: string | null;
   fee_bob: number;
   engagement_count: number;
   margin_pct: number | null;

@@ -38,19 +38,37 @@ const CommandDialog = ({ children, ...props }: CommandDialogProps) => {
 const CommandInput = React.forwardRef<
   React.ElementRef<typeof CommandPrimitive.Input>,
   React.ComponentPropsWithoutRef<typeof CommandPrimitive.Input>
->(({ className, ...props }, ref) => (
-  <div className="flex items-center border-b px-3" cmdk-input-wrapper="">
-    <Search className="mr-2 h-4 w-4 shrink-0 opacity-50" />
-    <CommandPrimitive.Input
-      ref={ref}
-      className={cn(
-        "flex h-11 w-full rounded-md bg-transparent py-3 text-sm outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50",
-        className,
-      )}
-      {...props}
-    />
-  </div>
-));
+>(({ className, onValueChange, ...props }, ref) => {
+  const wrapperRef = React.useRef<HTMLDivElement>(null);
+
+  // cmdk filtra la lista al escribir pero conserva el scroll que tenía: con la lista ya desplazada,
+  // los primeros resultados quedaban escondidos arriba y la barra aparecía a media altura.
+  // Cada cambio del texto vuelve la lista al inicio (de inmediato y tras el re-render).
+  const handleValueChange = (value: string) => {
+    onValueChange?.(value);
+    const list = wrapperRef.current?.closest("[cmdk-root]")?.querySelector<HTMLElement>("[cmdk-list]");
+    if (!list) return;
+    list.scrollTop = 0;
+    requestAnimationFrame(() => {
+      list.scrollTop = 0;
+    });
+  };
+
+  return (
+    <div ref={wrapperRef} className="flex items-center border-b px-3" cmdk-input-wrapper="">
+      <Search className="mr-2 h-4 w-4 shrink-0 opacity-50" />
+      <CommandPrimitive.Input
+        ref={ref}
+        className={cn(
+          "flex h-11 w-full rounded-md bg-transparent py-3 text-sm outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50",
+          className,
+        )}
+        onValueChange={handleValueChange}
+        {...props}
+      />
+    </div>
+  );
+});
 
 CommandInput.displayName = CommandPrimitive.Input.displayName;
 

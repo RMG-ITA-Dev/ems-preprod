@@ -1,121 +1,108 @@
-// Estado de una hora para el desglose del detalle (B3d): «aprobada» y «pendiente» según su línea de aprobación;
-// «guardada» = sin línea, con la línea rechazada (devuelta al dueño) o con la línea pendiente de un período retirado (sin enviar).
-export type HoursStatus = 'approved' | 'pending' | 'saved';
+import { getWeekDisplayInfo } from "@/lib/timesheetWeekDisplay";
+import { sumHours } from "@/lib/formatHours";
+import { safeNumber } from "@/lib/queryHelpers";
+import type { HoursDetailRow } from "@/components/dashboard/tabs/encargoOverviewTypes";
 
-export interface LineStatusRow {
-  period_id: string;
-  activity_id: string;
-  status: string;
-}
-
-export interface RawTimeEntryRow {
-  staff_id: string;
-  hours_logged: number;
-  activity_id?: string | null;
-  period_id?: string | null;
-  period: { year: number; week_number: number; week_start_date: string; submitted_at?: string | null } | null;
-  hours_status?: HoursStatus;
-  staff: {
-    first_name: string;
-    last_name: string;
-    category: { category_name: string; display_order: number };
-  } | null;
-}
+// 261215-horas_usadas (plan_v2 §5, §7.3, §8; D10, D11, D17): el detalle de horas y su Excel parten
+// de las filas del RPC engagement_hours_detail -- persona × categoría de ejecución × actividad ×
+// semana, ya clasificadas en el servidor con la misma vista que el resumen --. Aquí no se clasifica
+// ni se deduce el estado de ninguna hora (se retiran classifyHoursStatus, buildLineStatusMap y
+// aggregateStaffHours, que lo hacían en el cliente con dos consultas). Ejecutadas = aprobadas +
+// pendientes; las rechazadas se muestran aparte y no suman (D10). El Excel vive en
+// encargoHoursReportXlsx.ts (RPC engagement_hours_export). La numeración de semana y el FY
+// salen siempre de getWeekDisplayInfo(week_start) (CA-01..03), nunca de columnas almacenadas.
 
 export interface StaffHoursReportRow {
   staffId: string;
   staffName: string;
+  /** Categoría de EJECUCIÓN (SQR, Socio del encargo imputado a Socio, o la profesional). */
   categoryName: string;
   categoryDisplayOrder: number;
-  year: number | null;
+  /** Categoría profesional de la persona, para la indicación «socio del encargo» en pantalla. */
+  ownCategoryName: string | null;
+  isPartnerExec: boolean;
+  activityId: string | null;
+  activityCode: string;
+  activityName: string;
+  weekStart: string;
+  fiscalYear: number | null;
   weekNumber: number | null;
-  hoursLoaded: number;
   approvedHours: number;
   pendingHours: number;
-  savedHours: number;
+  rejectedHours: number;
+  executedHours: number;
 }
 
 export interface CategoryGroup {
   categoryName: string;
   rows: StaffHoursReportRow[];
-  subtotal: number;
   approvedSubtotal: number;
   pendingSubtotal: number;
-  savedSubtotal: number;
+  rejectedSubtotal: number;
+  executedSubtotal: number;
 }
 
-// Mapa `period_id:activity_id` → status de la línea de aprobación (las líneas de UN encargo).
-export function buildLineStatusMap(lines: LineStatusRow[]): Map<string, string> {
-  return new Map(lines.map((l) => [`${l.period_id}:${l.activity_id}`, l.status]));
+export interface ReportTotals {
+  approved: number;
+  pending: number;
+  rejected: number;
+  executed: number;
 }
 
-export function classifyHoursStatus(
-  entry: { period_id?: string | null; activity_id?: string | null; period?: { submitted_at?: string | null } | null },
-  lineStatus: Map<string, string>,
-): HoursStatus {
-  if (!entry.period_id || !entry.activity_id) return 'saved';
-  const status = lineStatus.get(`${entry.period_id}:${entry.activity_id}`);
-  // Una línea aprobada manda sobre submitted_at: unsubmit_timesheet_safe limpia submitted_at de una semana PARCIALMENTE aprobada
-  // y conserva sus líneas aprobadas (solo las borra si todas lo estaban); esas horas siguen aprobadas.
-  if (status === 'approved') return 'approved';
-  // Pendiente exige el período enviado: una línea pendiente de una semana retirada es una hora guardada.
-  if (status === 'pending' && entry.period?.submitted_at) return 'pending';
-  return 'saved';
+const NO_VALUE = "—";
+
+/** Filas del RPC -> filas del reporte, agrupadas por categoría (orden del desglose: Socio, SQR,
+ * Director… hasta los especialistas) y, dentro de cada una, por persona, semana y actividad. `unclassifiedLabel` rotula la categoría NULL («Sin clasificar», D21). */
+export function toReportRows(rows: HoursDetailRow[], unclassifiedLabel = "—"): StaffHoursReportRow[] {
+  return rows
+    .map((r): StaffHoursReportRow => {
+      const info = getWeekDisplayInfo(r.week_start);
+      const approved = safeNumber(r.approved);
+      const pending = safeNumber(r.pending);
+      return {
+        staffId: r.staff_id,
+        staffName: r.staff_name ?? "",
+        categoryName: r.category_name ?? unclassifiedLabel,
+        categoryDisplayOrder: r.category_display_order ?? 99,
+        ownCategoryName: r.own_category_name ?? null,
+        isPartnerExec: r.is_partner_exec === true,
+        activityId: r.activity_id ?? null,
+        activityCode: r.activity_code ?? "",
+        activityName: r.activity_description ?? "",
+        weekStart: r.week_start,
+        fiscalYear: info.isValid ? info.fiscalYear : null,
+        weekNumber: info.isValid ? info.weekNumber : null,
+        approvedHours: approved,
+        pendingHours: pending,
+        rejectedHours: safeNumber(r.rejected),
+        executedHours: sumHours([approved, pending]),
+      };
+    })
+    .sort(
+      (a, b) =>
+        a.categoryDisplayOrder - b.categoryDisplayOrder ||
+        a.categoryName.localeCompare(b.categoryName) ||
+        a.staffName.localeCompare(b.staffName) ||
+        a.weekStart.localeCompare(b.weekStart) ||
+        a.activityCode.localeCompare(b.activityCode),
+    );
 }
 
-export function aggregateStaffHours(raw: RawTimeEntryRow[]): StaffHoursReportRow[] {
-  const map = new Map<string, StaffHoursReportRow>();
+/** Etiqueta de actividad: «CÓDIGO — descripción» (o la que exista). */
+export function activityLabel(row: Pick<StaffHoursReportRow, "activityCode" | "activityName">): string {
+  if (row.activityCode && row.activityName) return `${row.activityCode} — ${row.activityName}`;
+  return row.activityCode || row.activityName || NO_VALUE;
+}
 
-  for (const entry of raw) {
-    const year = entry.period?.year ?? null;
-    const weekNumber = entry.period?.week_number ?? null;
-    const key = `${entry.staff_id}_${year ?? 'null'}_${weekNumber ?? 'null'}`;
-
-    if (!map.has(key)) {
-      const firstName = entry.staff?.first_name ?? '';
-      const lastName = entry.staff?.last_name ?? '';
-      map.set(key, {
-        staffId: entry.staff_id,
-        staffName: `${firstName} ${lastName}`.trim(),
-        categoryName: entry.staff?.category?.category_name ?? '',
-        categoryDisplayOrder: entry.staff?.category?.display_order ?? 99,
-        year,
-        weekNumber,
-        hoursLoaded: 0,
-        approvedHours: 0,
-        pendingHours: 0,
-        savedHours: 0,
-      });
-    }
-
-    const row = map.get(key)!;
-    const hours = Number(entry.hours_logged);
-    row.hoursLoaded += hours;
-    if (entry.hours_status === 'approved') row.approvedHours += hours;
-    else if (entry.hours_status === 'pending') row.pendingHours += hours;
-    else row.savedHours += hours;
-  }
-
-  return Array.from(map.values()).sort((a, b) => {
-    // year ASC NULLS LAST
-    if (a.year !== b.year) {
-      if (a.year === null) return 1;
-      if (b.year === null) return -1;
-      return a.year - b.year;
-    }
-    // weekNumber ASC NULLS LAST
-    if (a.weekNumber !== b.weekNumber) {
-      if (a.weekNumber === null) return 1;
-      if (b.weekNumber === null) return -1;
-      return a.weekNumber - b.weekNumber;
-    }
-    // categoryDisplayOrder ASC
-    if (a.categoryDisplayOrder !== b.categoryDisplayOrder) {
-      return a.categoryDisplayOrder - b.categoryDisplayOrder;
-    }
-    // staffName ASC
-    return a.staffName.localeCompare(b.staffName);
-  });
+export function reportTotals(rows: StaffHoursReportRow[]): ReportTotals {
+  const approved = sumHours(rows.map((r) => r.approvedHours));
+  const pending = sumHours(rows.map((r) => r.pendingHours));
+  return {
+    approved,
+    pending,
+    rejected: sumHours(rows.map((r) => r.rejectedHours)),
+    executed: sumHours([approved, pending]),
+  };
 }
 
 export function groupByCategory(rows: StaffHoursReportRow[]): CategoryGroup[] {
@@ -125,68 +112,15 @@ export function groupByCategory(rows: StaffHoursReportRow[]): CategoryGroup[] {
     list.push(row);
     map.set(row.categoryName, list);
   }
-  return Array.from(map.entries()).map(([categoryName, catRows]) => ({
-    categoryName,
-    rows: catRows,
-    subtotal: catRows.reduce((s, r) => s + r.hoursLoaded, 0),
-    approvedSubtotal: catRows.reduce((s, r) => s + (r.approvedHours ?? 0), 0),
-    pendingSubtotal: catRows.reduce((s, r) => s + (r.pendingHours ?? 0), 0),
-    savedSubtotal: catRows.reduce((s, r) => s + (r.savedHours ?? 0), 0),
-  }));
-}
-
-export async function downloadXlsx(
-  rows: StaffHoursReportRow[],
-  headers: {
-    staffName: string;
-    category: string;
-    year: string;
-    week: string;
-    loadedHours: string;
-    subtotal: string;
-    grandTotal: string;
-    sheetName: string;
-    approvedHours?: string;
-    pendingHours?: string;
-    savedHours?: string;
-  },
-  filename: string
-): Promise<void> {
-  const XLSX = await import('xlsx');
-  const withBreakdown = !!(headers.approvedHours && headers.pendingHours && headers.savedHours);
-  const num = (n: number | undefined) => Number((n ?? 0).toFixed(1));
-  const data: (string | number)[][] = [
-    [headers.staffName, headers.category, headers.year, headers.week, headers.loadedHours,
-      ...(withBreakdown ? [headers.approvedHours!, headers.pendingHours!, headers.savedHours!] : [])],
-  ];
-
-  let grandTotal = 0;
-  let grandApproved = 0;
-  let grandPending = 0;
-  let grandSaved = 0;
-  for (const group of groupByCategory(rows)) {
-    for (const row of group.rows) {
-      data.push([
-        row.staffName,
-        row.categoryName,
-        row.year !== null ? row.year : '—',
-        row.weekNumber !== null ? row.weekNumber : '—',
-        Number(row.hoursLoaded.toFixed(1)),
-        ...(withBreakdown ? [num(row.approvedHours), num(row.pendingHours), num(row.savedHours)] : []),
-      ]);
-    }
-    data.push(['', `${group.categoryName} — ${headers.subtotal}`, '—', '—', Number(group.subtotal.toFixed(1)),
-      ...(withBreakdown ? [num(group.approvedSubtotal), num(group.pendingSubtotal), num(group.savedSubtotal)] : [])]);
-    grandTotal += group.subtotal;
-    grandApproved += group.approvedSubtotal;
-    grandPending += group.pendingSubtotal;
-    grandSaved += group.savedSubtotal;
-  }
-  data.push(['', headers.grandTotal, '—', '—', Number(grandTotal.toFixed(1)),
-    ...(withBreakdown ? [num(grandApproved), num(grandPending), num(grandSaved)] : [])]);
-
-  const ws = XLSX.utils.aoa_to_sheet(data);
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, headers.sheetName);
-  XLSX.writeFile(wb, filename);
+  return Array.from(map.entries()).map(([categoryName, catRows]) => {
+    const totals = reportTotals(catRows);
+    return {
+      categoryName,
+      rows: catRows,
+      approvedSubtotal: totals.approved,
+      pendingSubtotal: totals.pending,
+      rejectedSubtotal: totals.rejected,
+      executedSubtotal: totals.executed,
+    };
+  });
 }

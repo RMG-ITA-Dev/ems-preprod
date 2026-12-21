@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict Gtx23OHr0dwb5oNpCcu7otSgTBh0QocUCEZmbJTgjNPz4JDo3a4ChCNflSdhpHj
+\restrict pnjtgLGlQVSFZqmOkct2BCIZ6qNoQQdBXqOPxYA6bKyEldX8Rd7pTJcG2h2IbkM
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.12 (Ubuntu 17.12-1.pgdg26.04+1)
@@ -45,6 +45,13 @@ CREATE EXTENSION IF NOT EXISTS pg_cron WITH SCHEMA pg_catalog;
 --
 
 COMMENT ON EXTENSION pg_cron IS 'Job scheduler for PostgreSQL';
+
+
+--
+-- Name: dashboard_internal; Type: SCHEMA; Schema: -; Owner: -
+--
+
+CREATE SCHEMA dashboard_internal;
 
 
 --
@@ -2104,12 +2111,12 @@ CREATE FUNCTION public.can_read_engagement_dashboard(p_engagement_id uuid) RETUR
                   WHEN 'risk_partner' THEN e.partner_id = public.get_my_staff_id()
                   WHEN 'sqr'          THEN e.partner_id = public.get_my_staff_id()
                   WHEN 'manager'      THEN e.manager_id = public.get_my_staff_id()
-                  WHEN 'ita_manager'  THEN e.manager_id = public.get_my_staff_id()
-                  WHEN 'tax_manager'  THEN e.manager_id = public.get_my_staff_id()
+                  WHEN 'ita_manager'  THEN (e.manager_id = public.get_my_staff_id() OR e.encargado_id = public.get_my_staff_id())
+                  WHEN 'tax_manager'  THEN (e.manager_id = public.get_my_staff_id() OR e.encargado_id = public.get_my_staff_id())
                   WHEN 'senior'       THEN e.encargado_id = public.get_my_staff_id()
                   WHEN 'semisenior'   THEN e.encargado_id = public.get_my_staff_id()
-                  WHEN 'ita_senior'   THEN e.specialist_it_id = public.get_my_staff_id()
-                  WHEN 'tax_senior'   THEN e.specialist_tax_id = public.get_my_staff_id()
+                  WHEN 'ita_senior'   THEN (e.manager_id = public.get_my_staff_id() OR e.encargado_id = public.get_my_staff_id())
+                  WHEN 'tax_senior'   THEN (e.manager_id = public.get_my_staff_id() OR e.encargado_id = public.get_my_staff_id())
                   ELSE false
                 END
           )
@@ -2122,7 +2129,7 @@ $$;
 -- Name: FUNCTION can_read_engagement_dashboard(p_engagement_id uuid); Type: COMMENT; Schema: public; Owner: -
 --
 
-COMMENT ON FUNCTION public.can_read_engagement_dashboard(p_engagement_id uuid) IS 'dash_encargo (decisiones.md §2, plan_v2.md §7.1): única materialización del alcance por rol de la pestaña Encargo. Fail-closed (ELSE false); NUNCA lee authorization_role_permissions.scope_key -- risk_partner se trata igual que partner/director. sqr entra SOLO por partner_id (ser sqr_id de un encargo no da acceso aqui, esas horas ya se ven en Práctica).';
+COMMENT ON FUNCTION public.can_read_engagement_dashboard(p_engagement_id uuid) IS 'dash_encargo (decisiones.md §2, plan_v2.md §7.1; 261215-horas_usadas D43/D52): única materialización del alcance por rol de la pestaña Encargo. Fail-closed (ELSE false); NUNCA lee authorization_role_permissions.scope_key -- risk_partner se trata igual que partner/director. sqr entra SOLO por partner_id. ita_manager/tax_manager/ita_senior/tax_senior entran por ser Gerente (manager_id) o Encargado (encargado_id); designados solo en specialist_it_id/specialist_tax_id pierden el acceso, de modo que el resumen y el detalle de horas muestran el mismo conjunto.';
 
 
 --
@@ -5859,6 +5866,348 @@ $$;
 
 
 --
+-- Name: engagement_hours_detail(uuid, date, date); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.engagement_hours_detail(p_engagement_id uuid, p_start date, p_end date) RETURNS jsonb
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_result jsonb;
+BEGIN
+  IF auth.uid() IS NULL THEN
+    RAISE EXCEPTION 'FORBIDDEN: no session';
+  END IF;
+  IF NOT public.has_permission('dashboard.engagement.read') THEN
+    RAISE EXCEPTION 'FORBIDDEN: dashboard.engagement.read';
+  END IF;
+  IF p_start IS NULL OR p_end IS NULL OR p_start > p_end THEN
+    RAISE EXCEPTION 'INVALID_RANGE';
+  END IF;
+
+  IF NOT public.can_read_engagement_dashboard(p_engagement_id) THEN
+    RETURN jsonb_build_object(
+      'meta', jsonb_build_object('selected_accessible', false),
+      'rows', '[]'::jsonb,
+      'inconsistencies', '[]'::jsonb
+    );
+  END IF;
+
+  v_result := (
+  WITH
+  eng AS (
+    SELECT e.engagement_id, e.engagement_code, e.engagement_name
+    FROM public.engagements e
+    WHERE e.engagement_id = p_engagement_id
+  ),
+  hrs AS (
+    SELECT h.time_id, h.staff_id, h.activity_id, h.date_worked, h.hours_logged, h.bucket,
+           h.is_sqr, h.is_partner_exec, h.exec_category_id, h.staff_category_id,
+           date_trunc('week', h.date_worked)::date AS week_start
+    FROM dashboard_internal.v_execution_hours h
+    WHERE h.engagement_id = p_engagement_id
+      AND h.date_worked BETWEEN p_start AND p_end
+      AND h.bucket IN ('approved', 'pending', 'rejected', 'no_line')
+  ),
+  grouped AS (
+    SELECT hrs.staff_id, hrs.exec_category_id, hrs.activity_id, hrs.week_start,
+           bool_or(hrs.is_sqr) AS is_sqr, bool_or(hrs.is_partner_exec) AS is_partner_exec,
+           MIN(hrs.staff_category_id::text)::uuid AS own_category_id,
+           COALESCE(SUM(hrs.hours_logged) FILTER (WHERE hrs.bucket = 'approved'), 0) AS approved,
+           COALESCE(SUM(hrs.hours_logged) FILTER (WHERE hrs.bucket = 'pending'), 0)  AS pending,
+           COALESCE(SUM(hrs.hours_logged) FILTER (WHERE hrs.bucket = 'rejected'), 0) AS rejected
+    FROM hrs
+    WHERE hrs.bucket IN ('approved', 'pending', 'rejected')
+    GROUP BY hrs.staff_id, hrs.exec_category_id, hrs.activity_id, hrs.week_start
+  ),
+  rows_json AS (
+    SELECT COALESCE(jsonb_agg(jsonb_build_object(
+      'staff_id', g.staff_id,
+      'staff_name', COALESCE(s.short_name, TRIM(BOTH FROM (COALESCE(s.first_name, '') || ' ' || COALESCE(s.last_name, '')))),
+      'category_id', g.exec_category_id,
+      'category_name', xc.category_name,
+      'category_display_order', xc.display_order,
+      'own_category_name', oc.category_name,
+      'is_sqr', g.is_sqr,
+      'is_partner_exec', g.is_partner_exec,
+      'activity_id', g.activity_id,
+      'activity_code', ac.activity_code,
+      'activity_description', ac.description,
+      'week_start', g.week_start,
+      'approved', g.approved,
+      'pending', g.pending,
+      'rejected', g.rejected
+    ) ORDER BY g.week_start, COALESCE(s.short_name, TRIM(BOTH FROM (COALESCE(s.first_name, '') || ' ' || COALESCE(s.last_name, '')))),
+               g.staff_id, ac.activity_code, g.activity_id), '[]'::jsonb) AS items
+    FROM grouped g
+    LEFT JOIN public.staff s ON s.staff_id = g.staff_id
+    LEFT JOIN public.categories xc ON xc.category_id = g.exec_category_id
+    LEFT JOIN public.categories oc ON oc.category_id = g.own_category_id
+    LEFT JOIN public.activity_codes ac ON ac.activity_id = g.activity_id
+    WHERE g.approved > 0 OR g.pending > 0 OR g.rejected > 0
+  ),
+  inconsistencies_json AS (
+    SELECT COALESCE(jsonb_agg(jsonb_build_object(
+      'staff_name', COALESCE(s.short_name, TRIM(BOTH FROM (COALESCE(s.first_name, '') || ' ' || COALESCE(s.last_name, '')))),
+      'activity_code', ac.activity_code,
+      'date_worked', h.date_worked,
+      'hours', h.hours_logged
+    ) ORDER BY h.date_worked, ac.activity_code, h.time_id), '[]'::jsonb) AS items
+    FROM hrs h
+    LEFT JOIN public.staff s ON s.staff_id = h.staff_id
+    LEFT JOIN public.activity_codes ac ON ac.activity_id = h.activity_id
+    WHERE h.bucket = 'no_line' AND h.hours_logged > 0
+  )
+  SELECT jsonb_build_object(
+    'meta', jsonb_build_object(
+      'selected_accessible', true,
+      'engagement_id', eng.engagement_id,
+      'engagement_code', eng.engagement_code,
+      'engagement_name', eng.engagement_name,
+      'wo_id', (SELECT wo.wo_id FROM public.work_orders wo WHERE wo.engagement_id = p_engagement_id LIMIT 1),
+      'period_start', p_start,
+      'period_end', p_end
+    ),
+    'rows', rj.items,
+    'inconsistencies', ij.items
+  )
+  FROM eng
+  CROSS JOIN rows_json rj
+  CROSS JOIN inconsistencies_json ij
+  );
+
+  RETURN COALESCE(v_result, jsonb_build_object(
+    'meta', jsonb_build_object('selected_accessible', false),
+    'rows', '[]'::jsonb,
+    'inconsistencies', '[]'::jsonb
+  ));
+END;
+$$;
+
+
+--
+-- Name: FUNCTION engagement_hours_detail(p_engagement_id uuid, p_start date, p_end date); Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON FUNCTION public.engagement_hours_detail(p_engagement_id uuid, p_start date, p_end date) IS '261215-horas_usadas (plan_v2.md §7.3): detalle de horas del encargo para el diálogo y el Excel. Misma vista y mismas guardas que engagement_overview. rows = persona × categoría de ejecución × actividad × semana con approved/pending/rejected; inconsistencies = horas de boletas enviadas sin línea de aprobación (D37). Sin acceso: {meta:{selected_accessible:false}, rows:[], inconsistencies:[]}.';
+
+
+--
+-- Name: engagement_hours_export(uuid, date, date); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.engagement_hours_export(p_engagement_id uuid, p_start date, p_end date) RETURNS jsonb
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_zero         constant uuid := '00000000-0000-0000-0000-000000000000';
+  v_result       jsonb;
+  v_week_fin     date;
+  v_eng_start    date;
+  v_eng_end      date;
+  v_override     smallint;
+  v_first_exec   date;
+  v_inicio       date;
+  v_corte        date;
+BEGIN
+  IF auth.uid() IS NULL THEN
+    RAISE EXCEPTION 'FORBIDDEN: no session';
+  END IF;
+  IF NOT public.has_permission('dashboard.engagement.read') THEN
+    RAISE EXCEPTION 'FORBIDDEN: dashboard.engagement.read';
+  END IF;
+  IF p_start IS NULL OR p_end IS NULL OR p_start > p_end THEN
+    RAISE EXCEPTION 'INVALID_RANGE';
+  END IF;
+
+  IF NOT public.can_read_engagement_dashboard(p_engagement_id) THEN
+    RETURN jsonb_build_object(
+      'meta', jsonb_build_object('selected_accessible', false),
+      'categories', '[]'::jsonb,
+      'entries', '[]'::jsonb
+    );
+  END IF;
+
+  -- review.md it.1 MF-05: el saldo y el consumo del Excel son contra lo ACUMULADO del encargo
+  -- [inicio, corte], las mismas fechas de corte que engagement_overview (§3.2), no contra lo
+  -- exportado: una exportación de un solo mes no debe decir que sobra casi todo el presupuesto.
+  v_week_fin := date_trunc('week', (now() AT TIME ZONE 'America/La_Paz')::date)::date + 6;
+  SELECT e.start_date, e.end_date, e.engagement_state_override
+    INTO v_eng_start, v_eng_end, v_override
+  FROM public.engagements e WHERE e.engagement_id = p_engagement_id;
+  SELECT MIN(h.date_worked) INTO v_first_exec
+  FROM dashboard_internal.v_execution_hours h
+  WHERE h.engagement_id = p_engagement_id AND h.bucket IN ('approved', 'pending');
+  v_inicio := COALESCE(v_eng_start, v_first_exec, (now() AT TIME ZONE 'America/La_Paz')::date);
+  v_corte := CASE WHEN COALESCE(v_override, 0) = 7 THEN COALESCE(v_eng_end, v_week_fin)
+                  ELSE LEAST(v_week_fin, COALESCE(v_eng_end, v_week_fin)) END;
+  -- Sin GREATEST(inicio, corte): igual que engagement_overview, un encargo que empieza después de
+  -- este domingo tiene acumulado vacío (BETWEEN inicio AND corte no devuelve filas); sus horas
+  -- futuras no consumen presupuesto (review.md it.2 R2-02).
+
+  v_result := (
+  WITH
+  eng AS (
+    SELECT e.engagement_id, e.engagement_code, e.engagement_name, e.start_date, e.end_date,
+           e.partner_id, e.manager_id, cl.client_legal_name, cl.short_name AS client_short_name
+    FROM public.engagements e
+    JOIN public.clients cl ON cl.client_id = e.client_id
+    WHERE e.engagement_id = p_engagement_id
+  ),
+  -- Presupuesto vigente: la misma selección que engagement_overview (cur_ws / budget_cat).
+  cur_ws AS (
+    SELECT aw.id AS worksheet_id, aw.wo_id
+    FROM public.activity_worksheets aw
+    JOIN public.work_orders wo ON wo.wo_id = aw.wo_id AND wo.engagement_id = aw.engagement_id
+    WHERE aw.engagement_id = p_engagement_id
+      AND wo.approval_status = 'Approved'
+      AND aw.status = 'approved'
+    ORDER BY aw.version DESC, aw.updated_at DESC, aw.id DESC
+    LIMIT 1
+  ),
+  budget_cat AS (
+    SELECT bl.category_id, SUM(bl.budgeted_hours) AS budget_hours
+    FROM public.wo_budget_lines bl
+    JOIN cur_ws ON cur_ws.wo_id = bl.wo_id
+    GROUP BY bl.category_id
+  ),
+  hrs AS (
+    SELECT h.time_id, h.staff_id, h.activity_id, h.period_id, h.date_worked, h.hours_logged,
+           h.bucket, h.is_sqr, h.is_partner_exec, h.exec_category_id, h.staff_category_id
+    FROM dashboard_internal.v_execution_hours h
+    WHERE h.engagement_id = p_engagement_id
+      AND h.date_worked BETWEEN p_start AND p_end
+      AND h.bucket IN ('approved', 'pending', 'rejected')
+  ),
+  entry_rows AS (
+    SELECT
+      h.time_id, h.date_worked, date_trunc('week', h.date_worked)::date AS week_start,
+      h.staff_id,
+      COALESCE(NULLIF(TRIM(BOTH FROM (COALESCE(s.first_name, '') || ' ' || COALESCE(s.last_name, ''))), ''), s.short_name) AS staff_name,
+      s.short_name AS staff_short_name,
+      xc.category_name, xc.display_order AS category_display_order,
+      oc.category_name AS own_category_name,
+      h.is_partner_exec, h.is_sqr,
+      h.activity_id, ac.activity_code, ac.description AS activity_description,
+      h.hours_logged AS hours, h.bucket AS state,
+      CASE WHEN h.bucket IN ('approved', 'rejected')
+           THEN COALESCE(NULLIF(TRIM(BOTH FROM (COALESCE(rv.first_name, '') || ' ' || COALESCE(rv.last_name, ''))), ''), rv.short_name)
+      END AS reviewed_by_name,
+      CASE WHEN h.bucket IN ('approved', 'rejected')
+           THEN (tla.approved_at AT TIME ZONE 'America/La_Paz')::date
+      END AS reviewed_at
+    FROM hrs h
+    LEFT JOIN public.staff s ON s.staff_id = h.staff_id
+    LEFT JOIN public.categories xc ON xc.category_id = h.exec_category_id
+    LEFT JOIN public.categories oc ON oc.category_id = h.staff_category_id
+    LEFT JOIN public.activity_codes ac ON ac.activity_id = h.activity_id
+    LEFT JOIN public.timesheet_line_approvals tla
+      ON tla.period_id = h.period_id
+     AND tla.engagement_id = p_engagement_id
+     AND tla.activity_id = h.activity_id
+    LEFT JOIN public.staff rv ON rv.staff_id = tla.approved_by
+  ),
+  entries_json AS (
+    SELECT COALESCE(jsonb_agg(jsonb_build_object(
+      'time_id', er.time_id,
+      'date_worked', er.date_worked,
+      'week_start', er.week_start,
+      'staff_id', er.staff_id,
+      'staff_name', er.staff_name,
+      'staff_short_name', er.staff_short_name,
+      'category_name', er.category_name,
+      'category_display_order', er.category_display_order,
+      'own_category_name', er.own_category_name,
+      'is_partner_exec', er.is_partner_exec,
+      'is_sqr', er.is_sqr,
+      'activity_id', er.activity_id,
+      'activity_code', er.activity_code,
+      'activity_description', er.activity_description,
+      'hours', er.hours,
+      'state', er.state,
+      'reviewed_by_name', er.reviewed_by_name,
+      'reviewed_at', er.reviewed_at
+    ) ORDER BY er.date_worked, er.staff_name, er.activity_code, er.time_id), '[]'::jsonb) AS items
+    FROM entry_rows er
+  ),
+  -- Ejecutadas acumuladas (aprobadas + pendientes) por categoría de ejecución, [inicio, corte].
+  cat_cum AS (
+    SELECT COALESCE(h.exec_category_id, v_zero) AS category_key, SUM(h.hours_logged) AS hours
+    FROM dashboard_internal.v_execution_hours h
+    WHERE h.engagement_id = p_engagement_id
+      AND h.bucket IN ('approved', 'pending')
+      AND h.date_worked BETWEEN v_inicio AND v_corte
+    GROUP BY COALESCE(h.exec_category_id, v_zero)
+    HAVING SUM(h.hours_logged) > 0
+  ),
+  cat_keys AS (
+    SELECT bc.category_id AS category_key FROM budget_cat bc
+    UNION
+    SELECT COALESCE(h.exec_category_id, v_zero) FROM hrs h
+    UNION
+    SELECT cc.category_key FROM cat_cum cc
+  ),
+  categories_json AS (
+    SELECT COALESCE(jsonb_agg(jsonb_build_object(
+      'category_id', NULLIF(k.category_key, v_zero),
+      'category_name', cat.category_name,
+      'display_order', cat.display_order,
+      'budget_hours', COALESCE(bc.budget_hours, 0),
+      'cumulative_hours', COALESCE(cc.hours, 0)
+    ) ORDER BY cat.display_order NULLS LAST, cat.category_name NULLS LAST, k.category_key), '[]'::jsonb) AS items
+    FROM cat_keys k
+    LEFT JOIN public.categories cat ON cat.category_id = k.category_key
+    LEFT JOIN budget_cat bc ON bc.category_id = k.category_key
+    LEFT JOIN cat_cum cc ON cc.category_key = k.category_key
+  )
+  SELECT jsonb_build_object(
+    'meta', jsonb_build_object(
+      'selected_accessible', true,
+      'engagement_id', eng.engagement_id,
+      'engagement_code', eng.engagement_code,
+      'engagement_name', eng.engagement_name,
+      'client_legal_name', eng.client_legal_name,
+      'client_short_name', eng.client_short_name,
+      'partner_name', (SELECT COALESCE(NULLIF(TRIM(BOTH FROM (COALESCE(p.first_name, '') || ' ' || COALESCE(p.last_name, ''))), ''), p.short_name)
+                       FROM public.staff p WHERE p.staff_id = eng.partner_id),
+      'manager_name', (SELECT COALESCE(NULLIF(TRIM(BOTH FROM (COALESCE(m.first_name, '') || ' ' || COALESCE(m.last_name, ''))), ''), m.short_name)
+                       FROM public.staff m WHERE m.staff_id = eng.manager_id),
+      'start_date', eng.start_date,
+      'end_date', eng.end_date,
+      'generated_at', to_char(now() AT TIME ZONE 'America/La_Paz', 'YYYY-MM-DD HH24:MI'),
+      'period_start', p_start,
+      'period_end', p_end,
+      'cumulative_from', v_inicio,
+      'cumulative_through', v_corte,
+      'budget_status', CASE WHEN EXISTS (SELECT 1 FROM cur_ws) THEN 'approved' ELSE 'none' END
+    ),
+    'categories', cj.items,
+    'entries', ej.items
+  )
+  FROM eng
+  CROSS JOIN categories_json cj
+  CROSS JOIN entries_json ej
+  );
+
+  RETURN COALESCE(v_result, jsonb_build_object(
+    'meta', jsonb_build_object('selected_accessible', false),
+    'categories', '[]'::jsonb,
+    'entries', '[]'::jsonb
+  ));
+END;
+$$;
+
+
+--
+-- Name: FUNCTION engagement_hours_export(p_engagement_id uuid, p_start date, p_end date); Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON FUNCTION public.engagement_hours_export(p_engagement_id uuid, p_start date, p_end date) IS '261215-horas_usadas: datos del Excel del detalle de horas. Misma vista de ejecución (dashboard_internal.v_execution_hours) y mismas guardas que engagement_hours_detail; ambas fechas obligatorias (INVALID_RANGE). Devuelve meta (encargo, cliente, socio, gerente, vigencia, generated_at en La Paz, budget_status), categories (presupuesto vigente por categoría de wo_budget_lines, ejecutadas acumuladas [inicio, corte] como engagement_overview —cumulative_hours; meta.cumulative_from/through— y las categorías de las horas) y entries (una fila por carga real approved/pending/rejected con la categoría de ejecución, la actividad, quién revisó y cuándo; reviewed_* solo en aprobadas y rechazadas). Los borradores y las enviadas sin línea (D37) no viajan. Sin acceso al encargo: selected_accessible=false con listas vacías.';
+
+
+--
 -- Name: engagement_in_my_fund_request(uuid); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -5956,12 +6305,24 @@ CREATE FUNCTION public.engagement_overview(p_engagement_id uuid, p_start date, p
     SET search_path TO 'public'
     AS $$
 DECLARE
+  v_zero            constant uuid := '00000000-0000-0000-0000-000000000000';
   v_today           date;
   v_week_start      date;
+  v_week_fin        date;
   v_prev_week_start date;
   v_alert_weeks     int;
   v_role            text;
   v_result          jsonb;
+  v_eng_start       date;
+  v_eng_end         date;
+  v_override        smallint;
+  v_is_finalized    boolean;
+  v_first_exec      date;
+  v_inicio          date;
+  v_corte           date;
+  v_range_mode      text;
+  v_eff_start       date;
+  v_eff_end         date;
 BEGIN
   IF auth.uid() IS NULL THEN
     RAISE EXCEPTION 'FORBIDDEN: no session';
@@ -5969,17 +6330,18 @@ BEGIN
   IF NOT public.has_permission('dashboard.engagement.read') THEN
     RAISE EXCEPTION 'FORBIDDEN: dashboard.engagement.read';
   END IF;
-  IF p_start IS NULL OR p_end IS NULL OR p_start > p_end THEN
+  IF (p_start IS NULL) <> (p_end IS NULL)
+     OR (p_start IS NOT NULL AND p_start > p_end) THEN
     RAISE EXCEPTION 'INVALID_RANGE';
   END IF;
 
   v_today := ((now() AT TIME ZONE 'America/La_Paz')::date);
   v_week_start := date_trunc('week', v_today)::date;
+  v_week_fin := v_week_start + 6;
   v_prev_week_start := v_week_start - 7;
   v_role := public.current_role_key();
 
-  -- Lectura tolerante del setting (plan_v2.md §6.2, R-5): vacío/no numérico/fuera de
-  -- [1,52] -> 3. Nunca lanza (::int sobre 'abc' sí lanzaría sin el regexp_replace).
+  -- Lectura tolerante del setting: vacío/no numérico/fuera de [1,52] -> 3. Nunca lanza.
   v_alert_weeks := COALESCE(
     NULLIF(regexp_replace(
       COALESCE((SELECT setting_value FROM public.global_settings
@@ -6001,6 +6363,35 @@ BEGIN
     );
   END IF;
 
+  -- ── Cortes (§3.2), hora de La Paz ───────────────────────────────────────────────────────
+  --   inicio   = COALESCE(start_date, primera fecha ejecutada, hoy)
+  --   corte    = finalizado (override 7): COALESCE(end_date, semana_fin)
+  --              en curso:                LEAST(semana_fin, COALESCE(end_date, semana_fin))
+  --   completo = [inicio, GREATEST(inicio, corte)]
+  SELECT e.start_date, e.end_date, e.engagement_state_override
+    INTO v_eng_start, v_eng_end, v_override
+  FROM public.engagements e WHERE e.engagement_id = p_engagement_id;
+
+  v_is_finalized := (COALESCE(v_override, 0) = 7);
+
+  SELECT MIN(h.date_worked) INTO v_first_exec
+  FROM dashboard_internal.v_execution_hours h
+  WHERE h.engagement_id = p_engagement_id AND h.bucket IN ('approved', 'pending');
+
+  v_inicio := COALESCE(v_eng_start, v_first_exec, v_today);
+  v_corte := CASE WHEN v_is_finalized THEN COALESCE(v_eng_end, v_week_fin)
+                  ELSE LEAST(v_week_fin, COALESCE(v_eng_end, v_week_fin)) END;
+
+  IF p_start IS NULL THEN
+    v_range_mode := 'full';
+    v_eff_start := v_inicio;
+    v_eff_end := GREATEST(v_inicio, v_corte);
+  ELSE
+    v_range_mode := 'period';
+    v_eff_start := p_start;
+    v_eff_end := p_end;
+  END IF;
+
   v_result := (
   WITH
   -- ── Encargo + cliente ─────────────────────────────────────────────────────────────────
@@ -6011,9 +6402,68 @@ BEGIN
     WHERE e.engagement_id = p_engagement_id
   ),
 
-  -- ── KPI Staffing (§4.1/§7.3): fracción de asignados con Cargado > 0, semana actual y
-  -- semana pasada. Asignaciones vigentes = deleted_at IS NULL, status <> 'CANCELLED', con
-  -- solape [start_date,end_date] contra la semana (D-2). ────────────────────────────────
+  -- ── Ejecución del encargo: aprobadas + pendientes de boletas enviadas, de TODA la vida de
+  -- la OT (los recortes por período o por corte se aplican abajo, sobre este conjunto). ─────
+  ex AS (
+    SELECT h.time_id, h.staff_id, h.activity_id, h.date_worked, h.hours_logged, h.bucket,
+           h.is_sqr, h.is_partner_exec, h.exec_category_id, h.staff_category_id
+    FROM dashboard_internal.v_execution_hours h
+    WHERE h.engagement_id = p_engagement_id AND h.bucket IN ('approved', 'pending')
+  ),
+  period_hours AS (
+    SELECT
+      COALESCE(SUM(hours_logged) FILTER (WHERE bucket = 'approved'), 0) AS approved_hours,
+      COALESCE(SUM(hours_logged) FILTER (WHERE bucket = 'pending'), 0)  AS pending_hours
+    FROM ex WHERE date_worked BETWEEN v_eff_start AND v_eff_end
+  ),
+  cumulative_hours_cte AS (
+    SELECT COALESCE(SUM(hours_logged), 0) AS hours
+    FROM ex WHERE date_worked BETWEEN v_inicio AND v_corte
+  ),
+  later_cte AS (
+    SELECT COALESCE(SUM(hours_logged), 0) AS hours,
+           MIN(date_worked) AS first_date, MAX(date_worked) AS last_date
+    FROM ex WHERE date_worked > v_corte
+  ),
+  partial_cte AS (
+    SELECT EXISTS (
+      SELECT 1 FROM ex
+      WHERE date_worked BETWEEN v_inicio AND v_corte
+        AND NOT (date_worked BETWEEN v_eff_start AND v_eff_end)
+        AND hours_logged > 0
+    ) AS is_partial
+  ),
+
+  -- ── Presupuesto vigente (§3.3): OT Approved Y matriz approved del mismo wo_id/encargo; la
+  -- última por version, updated_at, id. Total y categoría salen de wo_budget_lines (D40);
+  -- la actividad, de las celdas de esa matriz. Sin vigente -> budget_status = 'none'. ───────
+  cur_ws AS (
+    SELECT aw.id AS worksheet_id, aw.wo_id
+    FROM public.activity_worksheets aw
+    JOIN public.work_orders wo ON wo.wo_id = aw.wo_id AND wo.engagement_id = aw.engagement_id
+    WHERE aw.engagement_id = p_engagement_id
+      AND wo.approval_status = 'Approved'
+      AND aw.status = 'approved'
+    ORDER BY aw.version DESC, aw.updated_at DESC, aw.id DESC
+    LIMIT 1
+  ),
+  budget_cat AS (
+    SELECT bl.category_id, SUM(bl.budgeted_hours) AS budget_hours
+    FROM public.wo_budget_lines bl
+    JOIN cur_ws ON cur_ws.wo_id = bl.wo_id
+    GROUP BY bl.category_id
+  ),
+  budget_cell AS (
+    SELECT c.category_id, c.activity_id, c.budget_hours
+    FROM public.activity_worksheet_cells c
+    JOIN cur_ws ON cur_ws.worksheet_id = c.worksheet_id
+  ),
+  budget_state AS (
+    SELECT (SELECT COUNT(*) FROM cur_ws) > 0 AS has_budget,
+           COALESCE((SELECT SUM(budget_hours) FROM budget_cat), 0) AS total_hours
+  ),
+
+  -- ── KPI Staffing: fracción de asignados con carga, semana actual y pasada (sin cambios) ──
   assigned_current AS (
     SELECT DISTINCT ea.staff_id
     FROM public.engagement_assignments ea
@@ -6050,11 +6500,8 @@ BEGIN
       (SELECT COUNT(*) FROM assigned_previous ap JOIN logged_previous lp ON lp.staff_id = ap.staff_id WHERE lp.hours > 0) AS previous_logged
   ),
 
-  -- ── KPI Horas pendientes de aprobación (§4.1): join a timesheet_line_approvals
-  -- status='pending' -- horas sin fila de aprobación NUNCA cuentan acá (R-4). staff_id viaja
-  -- acá (corrección post-ejecución #2) para alimentar approval_queue_* más abajo sin un
-  -- segundo barrido de timesheet_line_approvals -- no cambia kpi_pending, que sigue leyendo
-  -- exactamente las mismas columnas que ya usaba. ─────────────────────────────────────────
+  -- ── KPI Horas pendientes de aprobación y Cola de Aprobación: línea pending Y boleta con
+  -- envío vigente (submitted_at), sin proyecciones (§7.2). staff_id viaja para la cola. ────
   pending_lines AS (
     SELECT tla.approval_id, tp.week_start_date, tp.staff_id, tesum.hours
     FROM public.timesheet_line_approvals tla
@@ -6066,6 +6513,7 @@ BEGIN
         AND te.activity_id = tla.activity_id AND COALESCE(te.is_forecast, false) = false
     ) tesum ON true
     WHERE tla.engagement_id = p_engagement_id AND tla.status = 'pending'
+      AND tp.submitted_at IS NOT NULL
   ),
   kpi_pending AS (
     SELECT
@@ -6073,17 +6521,6 @@ BEGIN
       COALESCE(SUM(hours) FILTER (WHERE FLOOR((v_today - week_start_date) / 7.0) >= v_alert_weeks), 0) AS aged_hours
     FROM pending_lines
   ),
-
-  -- ── Cola de Aprobación por persona (corrección post-ejecución #2, acordada con el
-  -- operador): a diferencia del KPI de arriba (agregado, sin desglose), acá se consolida
-  -- pending_lines POR PERSONA -- horas totales pendientes de esa persona en este encargo
-  -- (suma de TODAS sus líneas pendientes, no solo la más vieja) y weeks_old de su línea más
-  -- antigua (MAX, ya que week_start_date más chico = más vieja = days_old/weeks_old más
-  -- grande). `alert` reutiliza v_alert_weeks -- MISMO umbral que ya usa aged_hours arriba,
-  -- ninguna fuente de verdad nueva (review.md iteración 1, MF-05, decisión del operador:
-  -- "crítico" en el frontend es exactamente este `alert` -- sin un segundo escalón más
-  -- severo; encargoOverviewAggregation.ts no recibe ni calcula ningún umbral adicional).
-  -- ─────────────────────────────────────────────────────────────────────────────────────
   approval_queue_staff AS (
     SELECT pl.staff_id, COALESCE(SUM(pl.hours), 0) AS hours,
       MAX(FLOOR((v_today - pl.week_start_date) / 7.0))::int AS weeks_old
@@ -6111,7 +6548,7 @@ BEGIN
     FROM approval_queue_rows
   ),
 
-  -- ── KPI Última carga / Última aprobación (§4.1) ─────────────────────────────────────
+  -- ── KPI Última carga / Última aprobación (sin cambios) ─────────────────────────────────
   kpi_last_entry AS (
     SELECT MAX(te.date_worked) AS last_date
     FROM public.time_entries te
@@ -6123,40 +6560,70 @@ BEGIN
     WHERE tla.engagement_id = p_engagement_id AND tla.status = 'approved'
   ),
 
-  -- ── Consumo de presupuesto (§4.2, sin cambios) -- mismas fuentes que EncargoTab hoy ──
-  budget_hours_cte AS (
-    SELECT COALESCE(SUM(total_budget_hours), 0) AS hours
-    FROM public.vw_wo_budget_hours_by_category
-    WHERE engagement_id = p_engagement_id
+  -- ── Desglose Categoría -> Actividad: presupuesto de la matriz vigente contra la ejecución
+  -- del PERÍODO. FULL JOIN con clave sin NULL (la categoría NULL = «Sin clasificar» usa el
+  -- uuid cero como llave de unión y sale como NULL). Se ocultan las filas 0/0. ──────────────
+  exec_cat_act AS (
+    SELECT COALESCE(exec_category_id, v_zero) AS category_key, activity_id,
+           SUM(hours_logged) AS hours
+    FROM ex
+    WHERE date_worked BETWEEN v_eff_start AND v_eff_end
+    GROUP BY COALESCE(exec_category_id, v_zero), activity_id
   ),
-  actual_hours_cte AS (
-    SELECT COALESCE(SUM(te.hours_logged), 0) AS hours
-    FROM public.time_entries te
-    WHERE te.engagement_id = p_engagement_id AND COALESCE(te.is_forecast, false) = false
-      AND te.date_worked BETWEEN p_start AND p_end
-  ),
-
-  -- ── Desglose Categoría->Actividad unificado (§4.3): fuente única, sin filtro de fecha,
-  -- ocultando filas 0/0. ──────────────────────────────────────────────────────────────
   breakdown_rows AS (
-    SELECT category_id, category_name, category_display_order, activity_id, activity_code,
-           activity_description, budget_hours, actual_hours, variance_hours
-    FROM public.vw_budget_vs_actual_hours_by_category_activity
-    WHERE engagement_id = p_engagement_id
-      AND NOT (budget_hours = 0 AND actual_hours = 0)
+    SELECT
+      COALESCE(bc.category_id, xa.category_key) AS category_key,
+      COALESCE(bc.activity_id, xa.activity_id)  AS activity_id,
+      COALESCE(bc.budget_hours, 0) AS budget_hours,
+      COALESCE(xa.hours, 0)        AS actual_hours
+    FROM budget_cell bc
+    FULL JOIN exec_cat_act xa
+      ON bc.category_id = xa.category_key AND bc.activity_id = xa.activity_id
   ),
   breakdown_json AS (
     SELECT COALESCE(jsonb_agg(jsonb_build_object(
-      'category_id', category_id, 'category_name', category_name,
-      'category_display_order', category_display_order,
-      'activity_id', activity_id, 'activity_code', activity_code,
-      'activity_description', activity_description,
-      'budget_hours', budget_hours, 'actual_hours', actual_hours, 'variance_hours', variance_hours
-    ) ORDER BY category_display_order NULLS LAST, category_name, activity_code, activity_id), '[]'::jsonb) AS items
-    FROM breakdown_rows
+      'category_id', NULLIF(br.category_key, v_zero), 'category_name', cat.category_name,
+      'category_display_order', cat.display_order,
+      'activity_id', br.activity_id, 'activity_code', ac.activity_code,
+      'activity_description', ac.description,
+      'budget_hours', br.budget_hours, 'actual_hours', br.actual_hours,
+      'variance_hours', br.budget_hours - br.actual_hours
+    ) ORDER BY cat.display_order NULLS LAST, cat.category_name NULLS LAST, ac.activity_code, br.activity_id), '[]'::jsonb) AS items
+    FROM breakdown_rows br
+    LEFT JOIN public.categories cat ON cat.category_id = br.category_key
+    LEFT JOIN public.activity_codes ac ON ac.activity_id = br.activity_id
+    WHERE NOT (br.budget_hours = 0 AND br.actual_hours = 0)
   ),
 
-  -- ── Equipo responsable (§4.4): 6 roles formales, NULL -> "-" en el frontend. ────────
+  -- ── Totales por categoría (D40): presupuesto = wo_budget_lines; ejecución = acumulada
+  -- [inicio, corte]; sobregiro solo con presupuesto vigente y >0 h en la categoría. ─────────
+  cat_cum AS (
+    SELECT COALESCE(exec_category_id, v_zero) AS category_key, SUM(hours_logged) AS hours
+    FROM ex
+    WHERE date_worked BETWEEN v_inicio AND v_corte
+    GROUP BY COALESCE(exec_category_id, v_zero)
+  ),
+  category_totals_rows AS (
+    SELECT
+      COALESCE(bc.category_id, cc.category_key) AS category_key,
+      COALESCE(bc.budget_hours, 0) AS budget_hours,
+      COALESCE(cc.hours, 0)        AS cumulative_hours
+    FROM budget_cat bc
+    FULL JOIN cat_cum cc ON bc.category_id = cc.category_key
+  ),
+  category_totals_json AS (
+    SELECT COALESCE(jsonb_agg(jsonb_build_object(
+      'category_id', NULLIF(ct.category_key, v_zero), 'category_name', cat.category_name,
+      'display_order', cat.display_order,
+      'budget_hours', ct.budget_hours, 'cumulative_hours', ct.cumulative_hours,
+      'over_budget', ((SELECT has_budget FROM budget_state) AND ct.budget_hours > 0
+                      AND ct.cumulative_hours > ct.budget_hours)
+    ) ORDER BY cat.display_order NULLS LAST, cat.category_name NULLS LAST, ct.category_key), '[]'::jsonb) AS items
+    FROM category_totals_rows ct
+    LEFT JOIN public.categories cat ON cat.category_id = ct.category_key
+  ),
+
+  -- ── Equipo responsable (sin cambios): 6 roles formales, NULL -> «-» en el frontend. ───────
   team_raw AS (
     SELECT
       (SELECT jsonb_build_object('staff_id', s.staff_id, 'display_name', COALESCE(s.short_name, TRIM(BOTH FROM (COALESCE(s.first_name, '') || ' ' || COALESCE(s.last_name, '')))))
@@ -6174,156 +6641,103 @@ BEGIN
     FROM eng
   ),
 
-  -- ── Staffing (§4.5/§7.4): universo = FULL JOIN conceptual asignados <-> quienes cargaron
-  -- horas. Una fila por persona. ──────────────────────────────────────────────────────
-  assignments AS (
-    SELECT ea.staff_id, ea.start_date, ea.end_date, ea.hours_per_week, ea.allocation_percent,
-           ea.category_id, ea.updated_at
+  -- ── Staffing (§3.4): participantes = quien tiene alguna ejecutada en la vida de la OT. El
+  -- presupuesto de cada categoría (wo_budget_lines) se reparte en centésimas entre ellos: P/N
+  -- cada uno y las primeras P%N personas, por staff_id ASC, reciben una centésima más. Una
+  -- categoría con presupuesto y sin participantes pasa a «sin distribuir». ──────────────────
+  part AS (
+    SELECT ex.staff_id,
+           MIN(ex.exec_category_id::text)::uuid AS exec_category_id,
+           MIN(ex.staff_category_id::text)::uuid AS own_category_id,
+           bool_or(ex.is_sqr)          AS is_sqr,
+           bool_or(ex.is_partner_exec) AS is_partner_exec,
+           COALESCE(SUM(ex.hours_logged) FILTER (WHERE ex.bucket = 'approved'
+             AND ex.date_worked BETWEEN v_eff_start AND v_eff_end), 0) AS approved,
+           COALESCE(SUM(ex.hours_logged) FILTER (WHERE ex.bucket = 'pending'
+             AND ex.date_worked BETWEEN v_eff_start AND v_eff_end), 0) AS pending
+    FROM ex
+    GROUP BY ex.staff_id
+    HAVING SUM(ex.hours_logged) > 0   -- una carga de 0 h no es participación ni lleva presupuesto
+  ),
+  part_rank AS (
+    SELECT p.*,
+           COALESCE(p.exec_category_id, v_zero) AS category_key,
+           row_number() OVER (PARTITION BY COALESCE(p.exec_category_id, v_zero) ORDER BY p.staff_id) AS rn,
+           count(*)     OVER (PARTITION BY COALESCE(p.exec_category_id, v_zero)) AS n
+    FROM part p
+  ),
+  part_ref AS (
+    SELECT pr.*,
+           bc.budget_hours AS category_budget,
+           CASE WHEN bc.budget_hours IS NULL THEN 0::bigint
+                ELSE (round(bc.budget_hours * 100)::bigint / pr.n)
+                     + CASE WHEN pr.rn <= (round(bc.budget_hours * 100)::bigint % pr.n) THEN 1 ELSE 0 END
+           END AS ref_cents
+    FROM part_rank pr
+    LEFT JOIN budget_cat bc ON bc.category_id = pr.category_key
+  ),
+  undistributed AS (
+    SELECT COALESCE(SUM(bc.budget_hours), 0) AS hours
+    FROM budget_cat bc
+    WHERE NOT EXISTS (SELECT 1 FROM part_rank pr WHERE pr.category_key = bc.category_id)
+  ),
+  assigned_staff AS (
+    SELECT DISTINCT ea.staff_id
     FROM public.engagement_assignments ea
     WHERE ea.engagement_id = p_engagement_id
       AND ea.deleted_at IS NULL AND ea.status <> 'CANCELLED'
   ),
-  staffing_universe AS (
-    SELECT staff_id FROM assignments
-    UNION
-    SELECT te.staff_id
-    FROM public.time_entries te
-    WHERE te.engagement_id = p_engagement_id AND COALESCE(te.is_forecast, false) = false
-  ),
-  -- D-1: "semanas del rango" = semanas calendario tocadas, lunes a lunes.
-  -- review.md dash_encargo iteración 3, G-01 (2026-09-22): hours_per_week YA es el
-  -- compromiso semanal real de la asignación, no una tasa nominal a prorratear -- confirmado
-  -- por personal_overview() ("hours_per_week completo... sin prorrateo") y por
-  -- computeUtilizationBands() del scheduler (suma hours_per_week directo entre asignaciones
-  -- superpuestas). Multiplicar por allocation_percent/100 aquí contaba la dedicación parcial
-  -- dos veces (una asignación real de 20 h/semana al 50% quedaba en 10 h/semana).
-  assignment_hours AS (
-    SELECT staff_id,
-      SUM(hours_per_week *
-        (((date_trunc('week', end_date)::date - date_trunc('week', start_date)::date) / 7) + 1)
-      ) AS assigned_hours
-    FROM assignments
-    GROUP BY staff_id
-  ),
-  -- Alerta binaria de "semana en cero" (§4.5.a): recorre cada semana calendario tocada por
-  -- CUALQUIERA de las asignaciones de la persona (hasta hoy, sin evaluar semanas futuras) y
-  -- marca si esa semana tuvo cero horas cargadas en este encargo.
-  assignment_weeks AS (
-    SELECT a.staff_id, gw.week_start::date AS week_start
-    FROM assignments a
-    CROSS JOIN LATERAL generate_series(
-      date_trunc('week', a.start_date),
-      LEAST(date_trunc('week', a.end_date), date_trunc('week', v_today)),
-      interval '7 days'
-    ) AS gw(week_start)
-  ),
-  zero_week_flags AS (
-    SELECT aw.staff_id, bool_or(COALESCE(wk.hours, 0) = 0) AS has_zero_week
-    FROM assignment_weeks aw
-    LEFT JOIN LATERAL (
-      SELECT SUM(te.hours_logged) AS hours
-      FROM public.time_entries te
-      WHERE te.engagement_id = p_engagement_id AND COALESCE(te.is_forecast, false) = false
-        AND te.staff_id = aw.staff_id AND date_trunc('week', te.date_worked) = aw.week_start
-    ) wk ON true
-    GROUP BY aw.staff_id
-  ),
-  -- Categoría: staff.category_id primero (coincide con el desglose de la misma pantalla);
-  -- fallback a la categoría de la asignación no cancelada más reciente (staff.category_id
-  -- es nullable).
-  staff_category AS (
-    SELECT su.staff_id, COALESCE(cat_own.category_name, cat_fallback.category_name) AS category_name
-    FROM staffing_universe su
-    LEFT JOIN public.staff s ON s.staff_id = su.staff_id
-    LEFT JOIN public.categories cat_own ON cat_own.category_id = s.category_id
-    LEFT JOIN LATERAL (
-      SELECT c.category_name
-      FROM public.engagement_assignments ea2
-      JOIN public.categories c ON c.category_id = ea2.category_id
-      WHERE ea2.staff_id = su.staff_id AND ea2.engagement_id = p_engagement_id
-        AND ea2.status <> 'CANCELLED' AND ea2.deleted_at IS NULL
-      ORDER BY ea2.updated_at DESC
-      LIMIT 1
-    ) cat_fallback ON true
-  ),
-  people_rows AS (
-    SELECT
-      su.staff_id,
-      COALESCE(s.short_name, TRIM(BOTH FROM (COALESCE(s.first_name, '') || ' ' || COALESCE(s.last_name, '')))) AS display_name,
-      sc.category_name,
-      COALESCE(ah.assigned_hours, 0) AS assigned_hours,
-      COALESCE(zwf.has_zero_week, false) AS zero_week_alert
-    FROM staffing_universe su
-    LEFT JOIN public.staff s ON s.staff_id = su.staff_id
-    LEFT JOIN staff_category sc ON sc.staff_id = su.staff_id
-    LEFT JOIN assignment_hours ah ON ah.staff_id = su.staff_id
-    LEFT JOIN zero_week_flags zwf ON zwf.staff_id = su.staff_id
-  ),
   people_json AS (
     SELECT COALESCE(jsonb_agg(jsonb_build_object(
-      'staff_id', staff_id, 'display_name', display_name, 'category_name', category_name,
-      'assigned_hours', assigned_hours, 'zero_week_alert', zero_week_alert
-    ) ORDER BY display_name, staff_id), '[]'::jsonb) AS items
-    FROM people_rows
+      'staff_id', pr.staff_id,
+      'display_name', COALESCE(s.short_name, TRIM(BOTH FROM (COALESCE(s.first_name, '') || ' ' || COALESCE(s.last_name, '')))),
+      'category_id', pr.exec_category_id,
+      'category_name', xc.category_name,
+      'own_category_name', oc.category_name,
+      'is_sqr', pr.is_sqr,
+      'is_partner_exec', pr.is_partner_exec,
+      'reference_hours', (pr.ref_cents / 100.0),
+      'has_assignment', (asg.staff_id IS NOT NULL),
+      'has_budget', COALESCE(pr.category_budget, 0) > 0,
+      'approved', pr.approved,
+      'pending', pr.pending
+    ) ORDER BY COALESCE(s.short_name, TRIM(BOTH FROM (COALESCE(s.first_name, '') || ' ' || COALESCE(s.last_name, '')))), pr.staff_id), '[]'::jsonb) AS items
+    FROM part_ref pr
+    LEFT JOIN public.staff s ON s.staff_id = pr.staff_id
+    LEFT JOIN public.categories xc ON xc.category_id = pr.exec_category_id
+    LEFT JOIN public.categories oc ON oc.category_id = pr.own_category_id
+    LEFT JOIN assigned_staff asg ON asg.staff_id = pr.staff_id
   ),
-  -- Las 9 semanas: offset -4..+4 respecto de la semana actual, precargadas en el payload
-  -- (plan_v2.md §3.1/§4.5: cero requests al navegar el modal).
-  staff_earliest AS (
-    SELECT su.staff_id,
-      COALESCE(
-        (SELECT MIN(date_trunc('week', a.start_date))::date FROM assignments a WHERE a.staff_id = su.staff_id),
-        (SELECT MIN(date_trunc('week', te.date_worked))::date FROM public.time_entries te
-           WHERE te.staff_id = su.staff_id AND te.engagement_id = p_engagement_id AND COALESCE(te.is_forecast, false) = false)
-      ) AS earliest_start
-    FROM staffing_universe su
+  -- Semanas: la actual y cada semana (lunes) con ejecución en la vida de la OT.
+  weeks_all AS (
+    SELECT date_trunc('week', ex.date_worked)::date AS week_start, ex.staff_id,
+           COALESCE(SUM(ex.hours_logged) FILTER (WHERE ex.bucket = 'approved'), 0) AS approved,
+           COALESCE(SUM(ex.hours_logged) FILTER (WHERE ex.bucket = 'pending'), 0)  AS pending
+    FROM ex
+    GROUP BY date_trunc('week', ex.date_worked)::date, ex.staff_id
+    HAVING SUM(ex.hours_logged) > 0
   ),
-  weeks_base AS (
-    SELECT gs AS week_offset,
-           (v_week_start + (gs * 7)) AS week_start,
-           (v_week_start + (gs * 7) + 6) AS week_end,
-           EXTRACT(WEEK FROM (v_week_start + (gs * 7)))::int AS week_number
-    FROM generate_series(-4, 4) gs
-  ),
-  week_rows AS (
-    SELECT
-      wb.week_offset, wb.week_start,
-      su.staff_id,
-      COALESCE(lw.hours, 0) AS logged_hours,
-      COALESCE(uw.hours, 0) AS used_hours
-    FROM weeks_base wb
-    CROSS JOIN staffing_universe su
-    LEFT JOIN staff_earliest se ON se.staff_id = su.staff_id
-    LEFT JOIN LATERAL (
-      SELECT SUM(te.hours_logged) AS hours
-      FROM public.time_entries te
-      WHERE te.engagement_id = p_engagement_id AND COALESCE(te.is_forecast, false) = false
-        AND te.staff_id = su.staff_id AND date_trunc('week', te.date_worked) = wb.week_start
-    ) lw ON true
-    LEFT JOIN LATERAL (
-      SELECT SUM(te.hours_logged) AS hours
-      FROM public.time_entries te
-      WHERE te.engagement_id = p_engagement_id AND COALESCE(te.is_forecast, false) = false
-        AND te.staff_id = su.staff_id
-        AND te.date_worked <= wb.week_end
-        AND (se.earliest_start IS NULL OR te.date_worked >= se.earliest_start)
-    ) uw ON true
+  week_list AS (
+    SELECT week_start FROM weeks_all
+    UNION
+    SELECT v_week_start
   ),
   weeks_json AS (
-    SELECT COALESCE(jsonb_agg(
-      jsonb_build_object(
-        'offset', wb.week_offset, 'week_start', wb.week_start, 'week_end', wb.week_end,
-        'week_number', wb.week_number,
-        'rows', COALESCE((
-          SELECT jsonb_agg(jsonb_build_object('staff_id', wr.staff_id, 'logged_hours', wr.logged_hours, 'used_hours', wr.used_hours) ORDER BY wr.staff_id)
-          FROM week_rows wr WHERE wr.week_offset = wb.week_offset
-        ), '[]'::jsonb)
-      ) ORDER BY wb.week_offset
-    ), '[]'::jsonb) AS items
-    FROM weeks_base wb
+    SELECT COALESCE(jsonb_agg(jsonb_build_object(
+      'week_start', wl.week_start, 'week_end', wl.week_start + 6,
+      'is_current', (wl.week_start = v_week_start),
+      'rows', COALESCE((
+        SELECT jsonb_agg(jsonb_build_object('staff_id', wa.staff_id, 'approved', wa.approved, 'pending', wa.pending) ORDER BY wa.staff_id)
+        FROM weeks_all wa WHERE wa.week_start = wl.week_start
+      ), '[]'::jsonb)
+    ) ORDER BY wl.week_start), '[]'::jsonb) AS items
+    FROM week_list wl
   ),
 
-  -- ── Gastos (§4.6/§7.5): normalizado a BOB, mismo rate_to_bob que dash_cartera/dash_socio.
-  -- Presupuesto solo de OT Approved (D-3); gastos reales de todas las OT del encargo. ────
+  -- ── Gastos (§7.2, D45): normalizado a BOB. Ejecutado, lista de aprobados y solicitudes
+  -- cerradas/rechazadas siguen el PERÍODO; las obligaciones (gastos por aprobar y solicitudes
+  -- abiertas o desembolsadas sin cerrar) se ven SIEMPRE y sin LIMIT. El presupuesto de gastos
+  -- (OT Approved) no cambia. ───────────────────────────────────────────────────────────────
   wo_scope AS (
     SELECT wo.wo_id, wo.currency, wo.approval_status, p.exchange_rate AS plan_exchange_rate
     FROM public.work_orders wo
@@ -6351,7 +6765,8 @@ BEGIN
     JOIN wo_rate wr ON wr.wo_id = fre.wo_id
   ),
   executed_bob_cte AS (
-    SELECT COALESCE(SUM(amount_bob) FILTER (WHERE status = 'revisado_asistente'), 0) AS executed_bob
+    SELECT COALESCE(SUM(amount_bob) FILTER (WHERE status = 'revisado_asistente'
+      AND expense_date BETWEEN v_eff_start AND v_eff_end), 0) AS executed_bob
     FROM expense_amount_bob
   ),
   approved_expenses_json AS (
@@ -6359,21 +6774,25 @@ BEGIN
       'fre_id', fre_id, 'expense_date', expense_date, 'description', description,
       'amount', amount, 'currency', currency, 'amount_bob', amount_bob, 'status', status
     ) ORDER BY expense_date DESC, fre_id DESC), '[]'::jsonb) AS items
-    FROM (SELECT * FROM expense_amount_bob WHERE status = 'revisado_asistente' ORDER BY expense_date DESC, fre_id DESC LIMIT 5) t
+    FROM (
+      SELECT * FROM expense_amount_bob
+      WHERE status = 'revisado_asistente' AND expense_date BETWEEN v_eff_start AND v_eff_end
+      ORDER BY expense_date DESC, fre_id DESC LIMIT 5
+    ) t
   ),
   pending_expenses_json AS (
     SELECT COALESCE(jsonb_agg(jsonb_build_object(
       'fre_id', fre_id, 'expense_date', expense_date, 'description', description,
       'amount', amount, 'currency', currency, 'amount_bob', amount_bob, 'status', status
     ) ORDER BY expense_date DESC, fre_id DESC), '[]'::jsonb) AS items
-    FROM (SELECT * FROM expense_amount_bob WHERE status IN ('pendiente_aprobacion', 'aprobado_gerente') ORDER BY expense_date DESC, fre_id DESC LIMIT 5) t
+    FROM expense_amount_bob
+    WHERE status IN ('pendiente_aprobacion', 'aprobado_gerente')
   ),
-  -- display_status (§4.6/§5.3): pendiente_gerente / aprobado_pendiente_desembolso /
-  -- desembolsado / observado / rechazado. Excluye solicitudes padre en borrador (D-4:
-  -- approval_status='pendiente' por default ahi, y aparecerian falsamente como pendientes).
+  -- display_status: pendiente_gerente / aprobado_pendiente_desembolso / desembolsado /
+  -- observado / rechazado. Excluye solicitudes padre en borrador (D-4).
   requests_raw AS (
     SELECT frwo.fr_wo_id, frwo.fund_request_id, fr.request_number, frwo.allocated_amount,
-      fr.currency,
+      fr.currency, fr.status AS fr_status,
       CASE fr.currency WHEN 'BOB' THEN 1 ELSE COALESCE(wr.rate_to_bob, public.latest_exchange_rate()) END AS rate_to_bob,
       CASE
         WHEN frwo.approval_status = 'pendiente' THEN 'pendiente_gerente'
@@ -6389,6 +6808,14 @@ BEGIN
     JOIN public.fund_requests fr ON fr.fund_request_id = frwo.fund_request_id
     WHERE fr.status <> 'borrador'
   ),
+  requests_sel AS (
+    SELECT rr.*
+    FROM requests_raw rr
+    WHERE (rr.display_status IN ('pendiente_gerente', 'aprobado_pendiente_desembolso', 'observado', 'desembolsado')
+           AND rr.fr_status NOT IN ('cerrado', 'cancelado', 'rechazado'))
+       OR ((rr.fr_status IN ('cerrado', 'cancelado', 'rechazado') OR rr.display_status = 'rechazado')
+           AND ((rr.submitted_at AT TIME ZONE 'America/La_Paz')::date) BETWEEN v_eff_start AND v_eff_end)
+  ),
   requests_json AS (
     SELECT COALESCE(jsonb_agg(jsonb_build_object(
       'fr_wo_id', fr_wo_id, 'fund_request_id', fund_request_id, 'request_number', request_number,
@@ -6396,10 +6823,10 @@ BEGIN
       'allocated_amount_bob', allocated_amount * rate_to_bob,
       'display_status', display_status, 'decided_at', manager_decided_at, 'submitted_at', submitted_at
     ) ORDER BY submitted_at DESC, fr_wo_id DESC), '[]'::jsonb) AS items
-    FROM (SELECT * FROM requests_raw ORDER BY submitted_at DESC, fr_wo_id DESC LIMIT 5) t
+    FROM requests_sel
   )
 
-  -- ── Ensamblado final (plan_v2.md §7.3: forma exacta del payload) ────────────────────
+  -- ── Ensamblado final ────────────────────────────────────────────────────────────────────
   SELECT jsonb_build_object(
     'meta', jsonb_build_object(
       'engagement_id', eng.engagement_id,
@@ -6410,8 +6837,16 @@ BEGIN
       'today', v_today,
       'week_start', v_week_start,
       'prev_week_start', v_prev_week_start,
-      'period_start', p_start,
-      'period_end', p_end,
+      'period_start', v_eff_start,
+      'period_end', v_eff_end,
+      'range_mode', v_range_mode,
+      'cumulative_through', v_corte,
+      'is_partial', pc.is_partial,
+      'is_finalized', v_is_finalized,
+      'budget_status', CASE WHEN bs.has_budget THEN 'approved' ELSE 'none' END,
+      'later_hours', CASE WHEN lc.hours > 0
+                          THEN jsonb_build_object('hours', lc.hours, 'first_date', lc.first_date, 'last_date', lc.last_date)
+                          ELSE NULL::jsonb END,
       'alert_weeks', v_alert_weeks,
       'selected_accessible', true
     ),
@@ -6432,15 +6867,24 @@ BEGIN
         )
       ),
       'budget', jsonb_build_object(
-        'budget_hours', bh.hours, 'actual_hours', ah.hours,
-        'consumed_percent', CASE WHEN bh.hours > 0 THEN (ah.hours / bh.hours) * 100 ELSE 0 END
+        'budget_hours', CASE WHEN bs.has_budget THEN bs.total_hours ELSE NULL END,
+        'approved_hours', ph.approved_hours,
+        'pending_hours', ph.pending_hours,
+        'actual_hours', ph.approved_hours + ph.pending_hours,
+        'cumulative_hours', ch.hours,
+        'remaining_hours', CASE WHEN bs.has_budget THEN bs.total_hours - ch.hours ELSE NULL END,
+        'consumed_percent', CASE WHEN bs.has_budget AND bs.total_hours > 0 THEN (ch.hours / bs.total_hours) * 100 ELSE NULL END,
+        'over_budget', (bs.has_budget AND ch.hours > bs.total_hours)
       ),
       'breakdown', bj.items,
+      'category_totals', ctj.items,
       'team', jsonb_build_object(
         'partner', tr.partner, 'manager', tr.manager, 'encargado', tr.encargado,
         'specialist_it', tr.specialist_it, 'specialist_tax', tr.specialist_tax, 'sqr', tr.sqr
       ),
-      'staffing', jsonb_build_object('people', pj.items, 'weeks', wj.items),
+      'staffing', jsonb_build_object(
+        'undistributed_hours', ud.hours, 'people', pj.items, 'weeks', wj.items
+      ),
       'expenses', jsonb_build_object(
         'budget_bob', ebb.budget_bob, 'executed_bob', ebc.executed_bob,
         'executed_percent', CASE WHEN ebb.budget_bob > 0 THEN (ebc.executed_bob / ebb.budget_bob) * 100 ELSE 0 END,
@@ -6456,10 +6900,15 @@ BEGIN
   CROSS JOIN kpi_pending kp
   CROSS JOIN kpi_last_entry kle
   CROSS JOIN kpi_last_approval kla
-  CROSS JOIN budget_hours_cte bh
-  CROSS JOIN actual_hours_cte ah
+  CROSS JOIN budget_state bs
+  CROSS JOIN period_hours ph
+  CROSS JOIN cumulative_hours_cte ch
+  CROSS JOIN later_cte lc
+  CROSS JOIN partial_cte pc
   CROSS JOIN breakdown_json bj
+  CROSS JOIN category_totals_json ctj
   CROSS JOIN team_raw tr
+  CROSS JOIN undistributed ud
   CROSS JOIN people_json pj
   CROSS JOIN weeks_json wj
   CROSS JOIN expense_budget_bob ebb
@@ -6479,7 +6928,7 @@ $$;
 -- Name: FUNCTION engagement_overview(p_engagement_id uuid, p_start date, p_end date); Type: COMMENT; Schema: public; Owner: -
 --
 
-COMMENT ON FUNCTION public.engagement_overview(p_engagement_id uuid, p_start date, p_end date) IS 'dash_encargo (decisiones.md §4, plan_v2.md §7.3-§7.5; corrección post-ejecución #2): payload completo de la pestaña Encargo (4 KPI sin montos, consumo de presupuesto, desglose Categoría->Actividad, equipo responsable, staffing con 9 semanas precargadas, gastos normalizados a BOB, cola de aprobación por persona) en un único round-trip/instantánea MVCC. Un encargo fuera de alcance o inexistente devuelve selected_accessible=false + detail=null, SIN excepción (no distingue "no existe" de "no es tuyo"). R-1: las vistas vw_* que usa son security_invoker=on pero corren sin RLS dentro de este SECURITY DEFINER -- por eso can_read_engagement_dashboard() corre antes de cualquier CTE y cada CTE que toca una vista filtra por engagement_id. R-3 (heredado, sin cambios): vw_wo_budget_hours_by_category no filtra por version/status de la worksheet, puede doble-contar si un WO tiene mas de una hoja -- mismo comportamiento que la pestaña actual. R-4 (deliberado, decisiones.md §4.1): horas cargadas sin fila en timesheet_line_approvals NUNCA cuentan como "pendientes", pero sí como Cargado/consumo -- también aplica a approval_queue, que se alimenta de la misma pending_lines. D-1: "semanas del rango" para Asignado = semanas calendario tocadas (lunes a lunes), no fracciones. Gastos: "ejecutado" = SOLO revisado_asistente (decisiones.md §4.6, corrige la inconsistencia de portfolio_overview() que sí cuenta aprobado_gerente -- ese bug de Cartera queda fuera de alcance de esta migración). Solicitudes excluyen fund_requests.status=borrador. approval_queue: consolida pending_lines POR PERSONA (staff_id) -- hours es la SUMA de todas sus líneas pendientes en este encargo (no solo la más vieja, a diferencia de portfolio_overview() en dash_cartera), weeks_old es el de su línea más antigua, alert reutiliza el mismo v_alert_weeks que aged_hours (ninguna fuente de verdad nueva); "crítico" en el frontend (review.md iteración 1, MF-05) es exactamente este alert, sin un segundo escalón más severo -- encargoOverviewAggregation.ts no calcula ningún umbral adicional.';
+COMMENT ON FUNCTION public.engagement_overview(p_engagement_id uuid, p_start date, p_end date) IS '261215-horas_usadas (plan_v2.md §3, §7.2): payload completo de la pestaña Encargo en un round-trip. Ejecutadas = aprobadas + pendientes de boletas enviadas, de dashboard_internal.v_execution_hours. p_start/p_end NULL = encargo completo ([inicio, corte]); una sola NULL o rango invertido = INVALID_RANGE. meta trae range_mode, period_start/period_end efectivos, cumulative_through, is_partial, is_finalized, budget_status (approved/none) y later_hours. Presupuesto vigente = OT Approved + matriz approved más reciente; total y categoría salen de wo_budget_lines, actividad de las celdas. Staffing: reparto del presupuesto de cada categoría en centésimas entre quienes tienen ejecutada en la vida de la OT. Gastos: por período; las obligaciones, siempre y sin LIMIT. Un encargo fuera de alcance o inexistente devuelve selected_accessible=false + detail=null, sin excepción.';
 
 
 --
@@ -11523,10 +11972,10 @@ $$;
 
 
 --
--- Name: list_dashboard_engagements(); Type: FUNCTION; Schema: public; Owner: -
+-- Name: list_dashboard_engagements(boolean); Type: FUNCTION; Schema: public; Owner: -
 --
 
-CREATE FUNCTION public.list_dashboard_engagements() RETURNS jsonb
+CREATE FUNCTION public.list_dashboard_engagements(p_include_finalized boolean DEFAULT false) RETURNS jsonb
     LANGUAGE plpgsql STABLE SECURITY DEFINER
     SET search_path TO 'public'
     AS $$
@@ -11550,13 +11999,15 @@ BEGIN
     'engagement_code', e.engagement_code,
     'engagement_name', e.engagement_name,
     'client_legal_name', cl.client_legal_name,
-    'end_date', e.end_date
+    'end_date', e.end_date,
+    'is_finalized', (COALESCE(e.engagement_state_override, 0) = 7)
   ) ORDER BY e.engagement_code NULLS LAST, e.engagement_id), '[]'::jsonb)
   INTO v_result
   FROM public.engagements e
   JOIN public.clients cl ON cl.client_id = e.client_id
   WHERE e.status = 'active'
-    AND COALESCE(e.engagement_state_override, 0) NOT IN (6, 7)
+    AND COALESCE(e.engagement_state_override, 0) <> 6
+    AND (COALESCE(p_include_finalized, false) OR COALESCE(e.engagement_state_override, 0) <> 7)
     AND e.funcion = 1
     AND (
       v_role IN ('admin', 'senior_partner')
@@ -11568,12 +12019,12 @@ BEGIN
               WHEN 'risk_partner' THEN e.partner_id = v_staff
               WHEN 'sqr'          THEN e.partner_id = v_staff
               WHEN 'manager'      THEN e.manager_id = v_staff
-              WHEN 'ita_manager'  THEN e.manager_id = v_staff
-              WHEN 'tax_manager'  THEN e.manager_id = v_staff
+              WHEN 'ita_manager'  THEN (e.manager_id = v_staff OR e.encargado_id = v_staff)
+              WHEN 'tax_manager'  THEN (e.manager_id = v_staff OR e.encargado_id = v_staff)
               WHEN 'senior'       THEN e.encargado_id = v_staff
               WHEN 'semisenior'   THEN e.encargado_id = v_staff
-              WHEN 'ita_senior'   THEN e.specialist_it_id = v_staff
-              WHEN 'tax_senior'   THEN e.specialist_tax_id = v_staff
+              WHEN 'ita_senior'   THEN (e.manager_id = v_staff OR e.encargado_id = v_staff)
+              WHEN 'tax_senior'   THEN (e.manager_id = v_staff OR e.encargado_id = v_staff)
               ELSE false
             END
       )
@@ -11585,10 +12036,10 @@ $$;
 
 
 --
--- Name: FUNCTION list_dashboard_engagements(); Type: COMMENT; Schema: public; Owner: -
+-- Name: FUNCTION list_dashboard_engagements(p_include_finalized boolean); Type: COMMENT; Schema: public; Owner: -
 --
 
-COMMENT ON FUNCTION public.list_dashboard_engagements() IS 'dash_encargo (plan_v2.md §7.2; corrección post-ejecución): alimenta EngagementSelector con el alcance completo de decisiones.md §2 (encargado_id/specialist_it_id/specialist_tax_id incluidos, no solo partner_id/manager_id como el filtro legacy de EngagementSelector.tsx). Mismo mapeo rol->campo que can_read_engagement_dashboard(), inline por rendimiento. Filtro de "activo" idéntico al legacy: status=active y engagement_state_override NOT IN (6,7). Agrega funcion=1 (Cliente, no en can_read_engagement_dashboard() a propósito -- ver comentario en el CREATE) para no listar encargos administrativos, y devuelve end_date (nullable) para que el frontend autoseleccione el encargo con fecha de fin más próxima.';
+COMMENT ON FUNCTION public.list_dashboard_engagements(p_include_finalized boolean) IS '261215-horas_usadas (plan_v2.md §7.1, D44/D47): alimenta EngagementSelector con el alcance de can_read_engagement_dashboard() inline. status=active, funcion=1 (Cliente), nunca cancelados (override 6); los finalizados (override 7) solo con p_include_finalized=true. Cada fila trae is_finalized y end_date. La llamada sin argumentos sigue funcionando (DEFAULT false).';
 
 
 --
@@ -17768,8 +18219,18 @@ BEGIN
     LEFT JOIN public.staff s ON s.staff_id = c.staff_id
     LEFT JOIN public.society soc ON soc.society_id = s.society_id
   ),
+  -- 261215-horas_usadas §7.4: categoria de la ficha del llamante, para resolver "mi categoria
+  -- equivalente en la practica del encargo" en my_partner_budget. LEFT JOIN: siempre 1 fila.
+  caller_category AS (
+    SELECT s.category_id
+    FROM caller c
+    LEFT JOIN public.staff s ON s.staff_id = c.staff_id
+  ),
   now_ctx AS (
-    SELECT ((now() AT TIME ZONE 'America/La_Paz')::date) AS today
+    SELECT ((now() AT TIME ZONE 'America/La_Paz')::date) AS today,
+           -- 261215-horas_usadas §3.2: domingo de la semana actual en La Paz (corte operativo del
+           -- acumulado: D35/D41). `date_trunc('week', ...)` devuelve el lunes.
+           (date_trunc('week', now() AT TIME ZONE 'America/La_Paz')::date + 6) AS week_end
   ),
   default_rate AS (
     SELECT public.latest_exchange_rate() AS rate
@@ -17780,7 +18241,7 @@ BEGIN
     SELECT
       e.engagement_id, e.client_id, e.engagement_name, e.partner_id, e.manager_id, e.sqr_id,
       e.society_id, e.start_date, e.end_date, e.anio_fiscal, e.fecha_cierre, e.funcion,
-      e.work_order_required, e.engagement_state_override,
+      e.work_order_required, e.engagement_state_override, e.practica,
       cl.industry_id,
       wo.wo_id, wo.currency, wo.season_mode, wo.tax_rate, wo.adjustment_amount,
       wo.approval_status, wo.risk_status, wo.approved_at,
@@ -17983,49 +18444,69 @@ BEGIN
   ),
 
   -- ── 9. hours: UN solo scan de time_entries (obs.9), 3 FILTER (periodo/anterior/vida) ─
+  -- 261215-horas_usadas (§3.1, §3.5, §7.4): la hora sale de dashboard_internal.v_execution_hours
+  -- (estado, SQR solo en Auditoria, socio del encargo D54 y categoria de ejecucion ya resueltos).
+  -- Viajan ejecutadas + rechazadas (estas ultimas solo para el tooltip y la fila de rechazadas).
+  --
+  -- Tarifa (§3.5, D58: la tarifa sigue a la categoria de EJECUCION): 1) la linea de la OT
+  -- Approved para exec_category_id -- promedio ponderado por horas presupuestadas si la categoria
+  -- tiene varias lineas --; 2) si no hay linea, o la linea suma 0 horas presupuestadas (DH-03,
+  -- D46/CA-88: «SQR sin presupuesto -> catalogo»), el catalogo de exec_category_id segun moneda y
+  -- temporada. Valor en Bs (D50): horas x tarifa x rate_to_bob de
+  -- la OT, una sola vez: antes se sumaba en la moneda de la OT y se restaba de honorarios en Bs
+  -- (una OT en USD restaba dolares a bolivianos). Sin tipo de cambio el valor queda NULL (no
+  -- suma) y el encargo ya figura en nonconvertible. Sin OT, valor 0.
+  wo_cat_rate AS (
+    SELECT bl.wo_id, bl.category_id,
+           CASE WHEN SUM(bl.budgeted_hours) > 0
+                THEN SUM(bl.budgeted_hours * bl.standard_rate) / SUM(bl.budgeted_hours)
+                ELSE NULL END AS rate   -- review.md it.1 MF-07 (DH-03): línea con 0 h -> catálogo (D46, CA-88)
+    FROM public.wo_budget_lines bl
+    WHERE bl.wo_id IN (SELECT sc.wo_id FROM scope sc WHERE sc.approval_status = 'Approved')
+    GROUP BY bl.wo_id, bl.category_id
+  ),
   hours AS (
     SELECT
-      s.engagement_id,
-      CASE WHEN tla.status = 'approved' THEN 'approved'
-           WHEN tla.status = 'rejected' THEN 'rejected'
-           ELSE 'pending' END AS bucket,
-      te.hours_logged,
-      te.date_worked,
+      s.engagement_id, v.bucket, v.is_sqr, v.hours_logged, v.date_worked,
       CASE WHEN s.wo_id IS NULL THEN 0
-        ELSE COALESCE(bl.standard_rate,
-          CASE WHEN s.currency = 'BOB' THEN
-                 CASE s.season_mode WHEN 'High' THEN cat.rate_high_bob ELSE cat.rate_low_bob END
-               ELSE
-                 CASE s.season_mode WHEN 'High' THEN cat.rate_high_usd ELSE cat.rate_low_usd END
-          END, 0)
-      END AS rate
+        ELSE v.hours_logged * COALESCE(
+               CASE WHEN s.approval_status = 'Approved' THEN wcr.rate END,
+               CASE WHEN s.currency = 'BOB' THEN
+                      CASE s.season_mode WHEN 'High' THEN cat.rate_high_bob ELSE cat.rate_low_bob END
+                    ELSE
+                      CASE s.season_mode WHEN 'High' THEN cat.rate_high_usd ELSE cat.rate_low_usd END
+               END, 0) * w.rate_to_bob
+      END AS value_bob
     FROM scope s
-    JOIN public.time_entries te ON te.engagement_id = s.engagement_id AND COALESCE(te.is_forecast, false) = false
-    LEFT JOIN public.timesheet_line_approvals tla
-      ON tla.engagement_id = te.engagement_id AND tla.period_id = te.period_id AND tla.activity_id = te.activity_id
-    LEFT JOIN public.staff st ON st.staff_id = te.staff_id
-    LEFT JOIN public.wo_budget_lines bl
-      ON bl.wo_id = s.wo_id AND bl.category_id = st.category_id AND s.approval_status = 'Approved'
-    LEFT JOIN public.categories cat ON cat.category_id = st.category_id
+    JOIN dashboard_internal.v_execution_hours v ON v.engagement_id = s.engagement_id
+    LEFT JOIN wo w ON w.engagement_id = s.engagement_id
+    LEFT JOIN wo_cat_rate wcr ON wcr.wo_id = s.wo_id AND wcr.category_id = v.exec_category_id
+    LEFT JOIN public.categories cat ON cat.category_id = v.exec_category_id
+    WHERE v.bucket IN ('approved', 'pending', 'rejected')
   ),
+  -- 261215-horas_usadas §7.4: "periodo anterior" y su valor, solo ejecutadas (antes sumaban todos los
+  -- estados); lifetime_consumed (sobregiro) topa en el domingo de la semana actual.
   hours_totals AS (
     SELECT
       engagement_id,
-      SUM(hours_logged) FILTER (WHERE date_worked BETWEEN p_start AND p_end) AS period_total,
+      SUM(hours_logged) FILTER (WHERE date_worked BETWEEN p_start AND p_end AND bucket IN ('approved', 'pending')) AS period_total,
       SUM(hours_logged) FILTER (WHERE date_worked BETWEEN p_start AND p_end AND bucket = 'approved') AS period_approved,
       SUM(hours_logged) FILTER (WHERE date_worked BETWEEN p_start AND p_end AND bucket = 'pending') AS period_pending,
       SUM(hours_logged) FILTER (WHERE date_worked BETWEEN p_start AND p_end AND bucket = 'rejected') AS period_rejected,
       SUM(hours_logged) FILTER (
         WHERE date_worked BETWEEN (p_start - interval '1 year')::date AND (p_end - interval '1 year')::date
+          AND bucket IN ('approved', 'pending')
       ) AS prior_period_total,
       -- review.md iteracion 1, MF-03: excluye 'rejected' del total de vida usado para
       -- sobregiro (decisiones.md §4.3: rechazadas solo van al tooltip, nunca cuentan como
       -- "cargado"). Antes este total sumaba TODOS los buckets.
-      SUM(hours_logged) FILTER (WHERE bucket IN ('approved', 'pending')) AS lifetime_consumed,
-      SUM(hours_logged * rate) FILTER (WHERE date_worked BETWEEN p_start AND p_end AND bucket = 'approved') AS period_value_approved,
-      SUM(hours_logged * rate) FILTER (WHERE date_worked BETWEEN p_start AND p_end AND bucket = 'pending') AS period_value_pending,
-      SUM(hours_logged * rate) FILTER (
+      SUM(hours_logged) FILTER (WHERE bucket IN ('approved', 'pending')
+                                  AND date_worked <= (SELECT week_end FROM now_ctx)) AS lifetime_consumed,
+      SUM(value_bob) FILTER (WHERE date_worked BETWEEN p_start AND p_end AND bucket = 'approved') AS period_value_approved,
+      SUM(value_bob) FILTER (WHERE date_worked BETWEEN p_start AND p_end AND bucket = 'pending') AS period_value_pending,
+      SUM(value_bob) FILTER (
         WHERE date_worked BETWEEN (p_start - interval '1 year')::date AND (p_end - interval '1 year')::date
+          AND bucket IN ('approved', 'pending')
       ) AS prior_period_value
     FROM hours
     GROUP BY engagement_id
@@ -18183,12 +18664,27 @@ BEGIN
   my_sqr_engagements AS (
     SELECT es.* FROM eng_state es CROSS JOIN caller c
     WHERE es.state IN (4, 5) AND es.funcion = 1 AND c.staff_id IS NOT NULL AND es.sqr_id = c.staff_id
+      -- review.md it.1 SF-02: SQR solo existe en Auditoría (D48; v_execution_hours.is_sqr exige
+      -- practica = 1), así que el denominador (presupuesto SQR, conteo, lista) usa el mismo criterio
+      -- que el numerador (my_sqr_hours).
+      AND es.practica = 1
   ),
+  -- 261215-horas_usadas §7.4 (D54): presupuesto con el que se comparan MIS horas de socio, POR
+  -- ENCARGO: si la OT presupuesta Socio (fila en v_partner_budget_category) son las lineas de
+  -- partner_category_id, que es a donde se imputan mis horas; si no, las de mi categoria
+  -- equivalente en la practica del encargo (v_exec_category_map; sin equivalencia, la propia).
+  -- Antes eran siempre las lineas llamadas 'Socio', aunque mis horas cayeran en Director.
   my_partner_budget AS (
     SELECT COALESCE(SUM(bl.budgeted_hours), 0) AS hours
     FROM my_partner_engagements mpe
-    JOIN public.wo_budget_lines bl ON bl.wo_id = mpe.wo_id AND mpe.approval_status = 'Approved'
-    JOIN public.categories cat ON cat.category_id = bl.category_id AND cat.category_name = 'Socio'
+    CROSS JOIN caller_category cc
+    LEFT JOIN dashboard_internal.v_partner_budget_category pb ON pb.engagement_id = mpe.engagement_id
+    LEFT JOIN dashboard_internal.v_exec_category_map m
+      ON m.practica_code = mpe.practica AND m.staff_category_id = cc.category_id
+    JOIN public.wo_budget_lines bl
+      ON bl.wo_id = mpe.wo_id AND mpe.approval_status = 'Approved'
+     AND bl.category_id = CASE WHEN pb.engagement_id IS NOT NULL THEN pb.partner_category_id
+                               ELSE COALESCE(m.exec_category_id, cc.category_id) END
   ),
   my_sqr_budget AS (
     SELECT COALESCE(SUM(bl.budgeted_hours), 0) AS hours
@@ -18196,29 +18692,30 @@ BEGIN
     JOIN public.wo_budget_lines bl ON bl.wo_id = mse.wo_id AND mse.approval_status = 'Approved'
     JOIN public.categories cat ON cat.category_id = bl.category_id AND cat.category_name = 'SQR'
   ),
+  -- 261215-horas_usadas §7.4: mis horas de socio = las MIAS en mis encargos, sin las que caen en
+  -- SQR (is_sqr: solo Auditoria, D48); las de SQR van a my_sqr_hours. Salen de la fuente unica:
+  -- pendientes = linea pendiente con envio vigente (antes tambien borradores sin linea).
   my_partner_hours AS (
     SELECT
-      COALESCE(SUM(te.hours_logged) FILTER (WHERE te.date_worked BETWEEN p_start AND p_end AND tla.status = 'approved'), 0) AS approved,
-      COALESCE(SUM(te.hours_logged) FILTER (WHERE te.date_worked BETWEEN p_start AND p_end AND (tla.status IS NULL OR tla.status = 'pending')), 0) AS pending,
-      COALESCE(SUM(te.hours_logged) FILTER (WHERE te.date_worked BETWEEN p_start AND p_end AND tla.status = 'rejected'), 0) AS rejected
+      COALESCE(SUM(v.hours_logged) FILTER (WHERE v.date_worked BETWEEN p_start AND p_end AND v.bucket = 'approved'), 0) AS approved,
+      COALESCE(SUM(v.hours_logged) FILTER (WHERE v.date_worked BETWEEN p_start AND p_end AND v.bucket = 'pending'), 0) AS pending,
+      COALESCE(SUM(v.hours_logged) FILTER (WHERE v.date_worked BETWEEN p_start AND p_end AND v.bucket = 'rejected'), 0) AS rejected
     FROM my_partner_engagements mpe
     CROSS JOIN caller c
-    JOIN public.time_entries te
-      ON te.engagement_id = mpe.engagement_id AND te.staff_id = c.staff_id AND COALESCE(te.is_forecast, false) = false
-    LEFT JOIN public.timesheet_line_approvals tla
-      ON tla.engagement_id = te.engagement_id AND tla.period_id = te.period_id AND tla.activity_id = te.activity_id
+    JOIN dashboard_internal.v_execution_hours v
+      ON v.engagement_id = mpe.engagement_id AND v.staff_id = c.staff_id
+    WHERE NOT v.is_sqr
   ),
   my_sqr_hours AS (
     SELECT
-      COALESCE(SUM(te.hours_logged) FILTER (WHERE te.date_worked BETWEEN p_start AND p_end AND tla.status = 'approved'), 0) AS approved,
-      COALESCE(SUM(te.hours_logged) FILTER (WHERE te.date_worked BETWEEN p_start AND p_end AND (tla.status IS NULL OR tla.status = 'pending')), 0) AS pending,
-      COALESCE(SUM(te.hours_logged) FILTER (WHERE te.date_worked BETWEEN p_start AND p_end AND tla.status = 'rejected'), 0) AS rejected
+      COALESCE(SUM(v.hours_logged) FILTER (WHERE v.date_worked BETWEEN p_start AND p_end AND v.bucket = 'approved'), 0) AS approved,
+      COALESCE(SUM(v.hours_logged) FILTER (WHERE v.date_worked BETWEEN p_start AND p_end AND v.bucket = 'pending'), 0) AS pending,
+      COALESCE(SUM(v.hours_logged) FILTER (WHERE v.date_worked BETWEEN p_start AND p_end AND v.bucket = 'rejected'), 0) AS rejected
     FROM my_sqr_engagements mse
     CROSS JOIN caller c
-    JOIN public.time_entries te
-      ON te.engagement_id = mse.engagement_id AND te.staff_id = c.staff_id AND COALESCE(te.is_forecast, false) = false
-    LEFT JOIN public.timesheet_line_approvals tla
-      ON tla.engagement_id = te.engagement_id AND tla.period_id = te.period_id AND tla.activity_id = te.activity_id
+    JOIN dashboard_internal.v_execution_hours v
+      ON v.engagement_id = mse.engagement_id AND v.staff_id = c.staff_id
+    WHERE v.is_sqr
   ),
   my_sqr_engagement_list AS (
     SELECT
@@ -18348,7 +18845,7 @@ BEGIN
   ),
   top_clients_base AS (
     SELECT
-      s.client_id, cl.client_legal_name,
+      s.client_id, cl.client_legal_name, cl.short_name,
       COUNT(*) AS engagement_count,
       COALESCE(SUM(w.fee_net * w.rate_to_bob), 0) AS fee_bob,
       COALESCE(SUM(w.fee_net * w.rate_to_bob), 0)
@@ -18366,12 +18863,12 @@ BEGIN
         SUM(amount_native * payment_rate) FILTER (WHERE status = 'Completed') AS collected_bob
       FROM installments_full GROUP BY engagement_id
     ) ifull ON ifull.engagement_id = s.engagement_id
-    GROUP BY s.client_id, cl.client_legal_name
+    GROUP BY s.client_id, cl.client_legal_name, cl.short_name
   ),
   top_clients_agg AS (
     SELECT COALESCE(
       (SELECT jsonb_agg(jsonb_build_object(
-          'client_id', client_id, 'client_legal_name', client_legal_name, 'fee_bob', fee_bob,
+          'client_id', client_id, 'client_legal_name', client_legal_name, 'short_name', short_name, 'fee_bob', fee_bob,
           'engagement_count', engagement_count,
           'margin_pct', CASE WHEN fee_bob > 0 THEN round((margin_abs / fee_bob) * 100, 2) ELSE NULL END,
           'collected_pct', CASE WHEN to_invoice_bob > 0 THEN round((collected_bob / to_invoice_bob) * 100, 2) ELSE NULL END
@@ -18506,13 +19003,12 @@ BEGIN
     FROM finalized_wo fw
     JOIN public.wo_budget_lines bl ON bl.wo_id = fw.wo_id
   ),
+  -- 261215-horas_usadas §7.4: solo ejecutadas (aprobadas + pendientes de boletas enviadas), vida completa.
   finalized_hours AS (
-    SELECT COALESCE(SUM(te.hours_logged), 0) AS executed_hours
+    SELECT COALESCE(SUM(v.hours_logged), 0) AS executed_hours
     FROM finalized_scope fs
-    JOIN public.time_entries te ON te.engagement_id = fs.engagement_id AND COALESCE(te.is_forecast, false) = false
-    LEFT JOIN public.timesheet_line_approvals tla
-      ON tla.engagement_id = te.engagement_id AND tla.period_id = te.period_id AND tla.activity_id = te.activity_id
-    WHERE tla.status IS DISTINCT FROM 'rejected'
+    JOIN dashboard_internal.v_execution_hours v ON v.engagement_id = fs.engagement_id
+    WHERE v.bucket IN ('approved', 'pending')
   ),
   finalized_collected AS (
     SELECT COALESCE(SUM(
@@ -18646,7 +19142,7 @@ $$;
 -- Name: FUNCTION partner_overview(p_start date, p_end date, p_fiscal_year integer, p_client_id uuid, p_manager_id uuid, p_industry_id uuid, p_society_id uuid); Type: COMMENT; Schema: public; Owner: -
 --
 
-COMMENT ON FUNCTION public.partner_overview(p_start date, p_end date, p_fiscal_year integer, p_client_id uuid, p_manager_id uuid, p_industry_id uuid, p_society_id uuid) IS 'dash_socio (decisiones.md, plan_v2.md §7.1): payload unico del tablero "Practica" (re-etiquetado 2026-09-16, reemplaza visualmente al viejo tab practica/dashboard.practice_financials.read -- ver Index.tsx) con 5 KPI + bloques A-H en un round-trip. Gateado por dashboard.partner.read; alcance por role_key (senior_partner/admin=firma, partner=sociedad, director/sqr/risk_partner=SOLO partner_id = yo -- ser sqr_id ya no basta, ver comentario en role_scope), conjunto base = estado efectivo 4/5 + funcion=1/Cliente (2026-09-17: excluye Administrativo/Capacitacion/Calidad de TODO el tablero, incl. KPI 3/4), filtrado por periodo via solapamiento start_date/end_date u anio_fiscal si el selector es FY completo (revertido 2026-09-17, ver comentario en scope_all). p_society_id (2026-09-17) angosta por sociedad, solo lo setea la UI para admin/senior_partner. El Bloque F ya no viaja en este payload -- ver partner_overview_engagements(). Ver bugs/dashboard/socio/plan_v2.md §7.3 para el contrato exacto del payload.';
+COMMENT ON FUNCTION public.partner_overview(p_start date, p_end date, p_fiscal_year integer, p_client_id uuid, p_manager_id uuid, p_industry_id uuid, p_society_id uuid) IS 'dash_socio (decisiones.md, plan_v2.md §7.1): payload unico del tablero "Practica" (re-etiquetado 2026-09-16, reemplaza visualmente al viejo tab practica/dashboard.practice_financials.read -- ver Index.tsx) con 5 KPI + bloques A-H en un round-trip. Gateado por dashboard.partner.read; alcance por role_key (senior_partner/admin=firma, partner=sociedad, director/sqr/risk_partner=SOLO partner_id = yo -- ser sqr_id ya no basta, ver comentario en role_scope), conjunto base = estado efectivo 4/5 + funcion=1/Cliente (2026-09-17: excluye Administrativo/Capacitacion/Calidad de TODO el tablero, incl. KPI 3/4), filtrado por periodo via solapamiento start_date/end_date u anio_fiscal si el selector es FY completo (revertido 2026-09-17, ver comentario en scope_all). p_society_id (2026-09-17) angosta por sociedad, solo lo setea la UI para admin/senior_partner. El Bloque F ya no viaja en este payload -- ver partner_overview_engagements(). Ver bugs/dashboard/socio/plan_v2.md §7.3 para el contrato exacto del payload. 261215-horas_usadas: las horas salen de dashboard_internal.v_execution_hours (ejecutadas = aprobadas + pendientes de boletas enviadas; SQR solo en Auditoria, D48; socio del encargo imputado a Socio si la OT presupuesta Socio, D54); la tarifa sigue a la categoria de ejecucion y el valor se convierte a Bs con el TC de la OT (D50, D58); el sobregiro topa en el domingo de la semana actual; my_partner_budget usa el presupuesto de la categoria a la que se imputan las horas propias.';
 
 
 --
@@ -18678,6 +19174,10 @@ BEGIN
     SELECT s.staff_id AS resolved_staff_id, s.society_id
     FROM caller c
     LEFT JOIN public.staff s ON s.staff_id = c.staff_id
+  ),
+  -- 261215-horas_usadas §3.2: domingo de la semana actual en La Paz (corte del sobregiro).
+  now_ctx AS (
+    SELECT (date_trunc('week', now() AT TIME ZONE 'America/La_Paz')::date + 6) AS week_end
   ),
   eng_state AS (
     SELECT
@@ -18737,18 +19237,13 @@ BEGIN
     JOIN public.wo_budget_lines bl ON bl.wo_id = s.wo_id AND s.approval_status = 'Approved'
     GROUP BY s.engagement_id
   ),
+  -- 261215-horas_usadas §7.4: misma fuente unica que partner_overview(): ejecutadas + rechazadas.
   hours AS (
     SELECT
-      s.engagement_id,
-      CASE WHEN tla.status = 'approved' THEN 'approved'
-           WHEN tla.status = 'rejected' THEN 'rejected'
-           ELSE 'pending' END AS bucket,
-      te.hours_logged,
-      te.date_worked
+      s.engagement_id, v.bucket, v.hours_logged, v.date_worked
     FROM scope s
-    JOIN public.time_entries te ON te.engagement_id = s.engagement_id AND COALESCE(te.is_forecast, false) = false
-    LEFT JOIN public.timesheet_line_approvals tla
-      ON tla.engagement_id = te.engagement_id AND tla.period_id = te.period_id AND tla.activity_id = te.activity_id
+    JOIN dashboard_internal.v_execution_hours v ON v.engagement_id = s.engagement_id
+    WHERE v.bucket IN ('approved', 'pending', 'rejected')
   ),
   hours_totals AS (
     SELECT
@@ -18759,7 +19254,8 @@ BEGIN
       -- review.md iteracion 1, MF-03: excluye 'rejected' -- decisiones.md §4.3 dice que las
       -- rechazadas solo van al tooltip, nunca cuentan como "cargado" (ni para sobregiro ni
       -- para el % de avance que se muestra en la tabla).
-      SUM(hours_logged) FILTER (WHERE bucket IN ('approved', 'pending')) AS lifetime_consumed
+      SUM(hours_logged) FILTER (WHERE bucket IN ('approved', 'pending')
+                                  AND date_worked <= (SELECT week_end FROM now_ctx)) AS lifetime_consumed  -- 261215 §3.2
     FROM hours
     GROUP BY engagement_id
   ),
@@ -18829,7 +19325,7 @@ $$;
 -- Name: FUNCTION partner_overview_engagements(p_start date, p_end date, p_fiscal_year integer, p_client_id uuid, p_manager_id uuid, p_industry_id uuid, p_society_id uuid, p_sort_key text, p_over_budget_only boolean, p_limit integer, p_offset integer); Type: COMMENT; Schema: public; Owner: -
 --
 
-COMMENT ON FUNCTION public.partner_overview_engagements(p_start date, p_end date, p_fiscal_year integer, p_client_id uuid, p_manager_id uuid, p_industry_id uuid, p_society_id uuid, p_sort_key text, p_over_budget_only boolean, p_limit integer, p_offset integer) IS 'dash_socio (plan_v2.md §7.2, reescrito 2026-09-17): fuente única del Bloque F -- misma llamada sirve la vista compacta (p_limit=10) y "Ver todos" (p_limit mayor); p_sort_key (start_date|end_date|progress|pending_pct) y p_over_budget_only controlan orden/filtro del lado del servidor para que el top-N sea real sobre toda la cartera, no solo sobre un preview recortado. Mismo alcance que partner_overview(): estado 4/5 + funcion=1/Cliente, periodo por solapamiento start_date/end_date o anio_fiscal.';
+COMMENT ON FUNCTION public.partner_overview_engagements(p_start date, p_end date, p_fiscal_year integer, p_client_id uuid, p_manager_id uuid, p_industry_id uuid, p_society_id uuid, p_sort_key text, p_over_budget_only boolean, p_limit integer, p_offset integer) IS 'dash_socio (plan_v2.md §7.2, reescrito 2026-09-17): fuente única del Bloque F -- misma llamada sirve la vista compacta (p_limit=10) y "Ver todos" (p_limit mayor); p_sort_key (start_date|end_date|progress|pending_pct) y p_over_budget_only controlan orden/filtro del lado del servidor para que el top-N sea real sobre toda la cartera, no solo sobre un preview recortado. Mismo alcance que partner_overview(): estado 4/5 + funcion=1/Cliente, periodo por solapamiento start_date/end_date o anio_fiscal. 261215-horas_usadas: horas desde dashboard_internal.v_execution_hours (misma definicion de ejecutada que partner_overview) y sobregiro topado en el domingo de la semana actual de La Paz.';
 
 
 --
@@ -19371,7 +19867,10 @@ BEGIN
     LEFT JOIN public.categories cat ON cat.category_id = s.category_id
   ),
   now_ctx AS (
-    SELECT ((now() AT TIME ZONE 'America/La_Paz')::date) AS today
+    SELECT ((now() AT TIME ZONE 'America/La_Paz')::date) AS today,
+           -- 261215-horas_usadas §3.2: domingo de la semana actual en La Paz (corte operativo del
+           -- acumulado: D35/D41). `date_trunc('week', ...)` devuelve el lunes.
+           (date_trunc('week', now() AT TIME ZONE 'America/La_Paz')::date + 6) AS week_end
   ),
   retro_days_ctx AS (
     SELECT COALESCE(
@@ -19433,7 +19932,9 @@ BEGIN
 
   -- ── 5. Opciones del filtro de Cliente (desde scope_all, antes de aplicar p_client_id) ──
   filters_clients AS (
-    SELECT DISTINCT sa.client_id, sa.client_legal_name FROM scope_all sa
+    SELECT DISTINCT sa.client_id, sa.client_legal_name, cl.tax_id, cl.short_name
+    FROM scope_all sa
+    JOIN public.clients cl ON cl.client_id = sa.client_id
   ),
   -- Selector de Práctica (solo tiene sentido visualmente para admin/senior_partner, cuyo
   -- alcance abarca varias prácticas a la vez -- decisiones.md §5.2 -- pero se arma para
@@ -19449,8 +19950,9 @@ BEGIN
   filters_agg AS (
     SELECT
       COALESCE(
-        (SELECT jsonb_agg(jsonb_build_object('client_id', client_id, 'client_legal_name', client_legal_name)
-                           ORDER BY client_legal_name) FROM filters_clients),
+        (SELECT jsonb_agg(jsonb_build_object('client_id', client_id, 'client_legal_name', client_legal_name,
+                                             'tax_id', tax_id, 'short_name', short_name)
+                           ORDER BY client_legal_name, client_id) FROM filters_clients),
         '[]'::jsonb
       ) AS clients,
       COALESCE(
@@ -19585,43 +20087,36 @@ BEGIN
   -- propia y la fila aparece igual: NUNCA se descarta una hora. La comparación de nombres
   -- ignora mayúsculas y separadores ('Semi-Senior' de AUD == 'Semi Senior' del resto del
   -- catálogo, cero_11), con el match exacto primero para que sea determinista.
+  -- 261215-horas_usadas (§3.1, §7.4): la hora ya NO se clasifica aqui. La lee de la fuente unica
+  -- dashboard_internal.v_execution_hours, que decide estado (bucket), SQR (is_sqr, solo
+  -- Auditoria, D48), socio del encargo (D54) y categoria de ejecucion (exec_category_id, con el
+  -- mapa de categorias de la practica del encargo que antes vivia en este CTE). Solo viajan las
+  -- ejecutadas (aprobadas + pendientes de boletas enviadas): ningun consumidor de este payload
+  -- usa rechazadas, borradores ni envios sin linea. El rango de fechas y el corte semanal los
+  -- aplica cada consumidor.
   hours AS (
     SELECT
-      s.engagement_id, te.activity_id, te.staff_id,
-      COALESCE(engcat.category_id, st.category_id) AS exec_category_id,
-      CASE WHEN tla.status = 'approved' THEN 'approved'
-           WHEN tla.status = 'rejected' THEN 'rejected'
-           ELSE 'pending' END AS bucket,
-      te.hours_logged, te.date_worked, te.period_id
+      s.engagement_id, v.activity_id, v.staff_id,
+      v.exec_category_id, v.bucket, v.is_sqr,
+      v.hours_logged, v.date_worked, v.period_id
     FROM scope s
-    JOIN public.time_entries te ON te.engagement_id = s.engagement_id AND COALESCE(te.is_forecast, false) = false
-    LEFT JOIN public.timesheet_line_approvals tla
-      ON tla.engagement_id = te.engagement_id AND tla.period_id = te.period_id AND tla.activity_id = te.activity_id
-    LEFT JOIN public.staff st ON st.staff_id = te.staff_id
-    LEFT JOIN public.categories stcat ON stcat.category_id = st.category_id
-    LEFT JOIN public.practicas engpr ON engpr.code = s.practica
-    LEFT JOIN LATERAL (
-      SELECT ec.category_id
-      FROM public.categories ec
-      WHERE ec.practica_id = engpr.practica_id
-        AND regexp_replace(lower(ec.category_name), '[^a-z0-9]', '', 'g')
-          = regexp_replace(lower(stcat.category_name), '[^a-z0-9]', '', 'g')
-      ORDER BY (ec.category_name = stcat.category_name) DESC, ec.display_order
-      LIMIT 1
-    ) engcat ON true
+    JOIN dashboard_internal.v_execution_hours v ON v.engagement_id = s.engagement_id
+    WHERE v.bucket IN ('approved', 'pending')
   ),
   engagement_budget_total AS (
     SELECT engagement_id, SUM(hours) AS budget_hours FROM budget_lines GROUP BY engagement_id
   ),
   engagement_lifetime_hours AS (
-    SELECT engagement_id, SUM(hours_logged) FILTER (WHERE bucket IN ('approved', 'pending')) AS lifetime_hours
-    FROM hours GROUP BY engagement_id
-  ),
-  engagement_period_hours AS (
-    SELECT
-      engagement_id,
-      SUM(hours_logged) FILTER (WHERE bucket = 'approved' AND date_worked BETWEEN p_start AND p_end) AS approved_hours,
-      SUM(hours_logged) FILTER (WHERE bucket = 'pending' AND date_worked BETWEEN p_start AND p_end) AS pending_hours
+    -- 261215-horas_usadas §3.2/§7.4: el sobregiro usa las ejecutadas hasta el domingo de la semana actual.
+    -- La tabla «Horas por encargo» usa estas mismas cifras (aprobadas y pendientes por separado):
+    -- muestra las horas ACUMULADAS del encargo, las mismas que ve Encargo, y no las del período.
+    SELECT engagement_id,
+           SUM(hours_logged) FILTER (WHERE bucket IN ('approved', 'pending')
+                                       AND date_worked <= (SELECT week_end FROM now_ctx)) AS lifetime_hours,
+           SUM(hours_logged) FILTER (WHERE bucket = 'approved'
+                                       AND date_worked <= (SELECT week_end FROM now_ctx)) AS lifetime_approved,
+           SUM(hours_logged) FILTER (WHERE bucket = 'pending'
+                                       AND date_worked <= (SELECT week_end FROM now_ctx)) AS lifetime_pending
     FROM hours GROUP BY engagement_id
   ),
 
@@ -19654,25 +20149,39 @@ BEGIN
   -- Respaldo por NOMBRE cuando mi categoría no tiene default_role_key: el backfill de
   -- 20260825000100 deja la columna NULL si el default_app_role mapea a más de un role_key,
   -- y sin este respaldo el KPI volvería a 0/0 justo para las categorías no mapeadas.
+  -- 261215-horas_usadas (D54, §7.4): en los encargos donde soy el socio Y la OT tiene presupuesto en
+  -- Socio (fila en v_partner_budget_category), el presupuesto con el que se comparan mis horas es el
+  -- de esa categoria (a ella se imputan mis horas). En los demas encargos rige la regla de siempre.
+  -- (Si ademas soy el SQR de un encargo de Auditoria mis horas de ese encargo van a SQR y kpi_role_exec
+  -- las excluye; el plan §7.4 no distingue ese caso en el presupuesto y se sigue al pie de la letra.)
   kpi_role_budget AS (
     SELECT COALESCE(SUM(bl.hours), 0) AS budget
     FROM my_role_scope_fy msf
     JOIN budget_lines bl ON bl.engagement_id = msf.engagement_id
+    CROSS JOIN caller c
     CROSS JOIN caller_category cc
+    LEFT JOIN dashboard_internal.v_partner_budget_category pb
+      ON pb.engagement_id = msf.engagement_id
+     AND msf.partner_id = c.staff_id
     WHERE CASE
+            WHEN pb.engagement_id IS NOT NULL THEN bl.category_id = pb.partner_category_id
             WHEN cc.role_key IS NOT NULL THEN bl.default_role_key = cc.role_key
             ELSE regexp_replace(lower(bl.category_name), '[^a-z0-9]', '', 'g')
                = regexp_replace(lower(cc.role_label), '[^a-z0-9]', '', 'g')
           END
   ),
+  -- 261215-horas_usadas §7.4: tope LEAST(p_fy_end, domingo de la semana actual) y sin las horas de
+  -- SQR, salvo que mi propia categoria sea SQR (sus horas de SQR SON su rol).
   kpi_role_exec AS (
     SELECT
       COALESCE(SUM(h.hours_logged) FILTER (WHERE h.bucket = 'approved'), 0) AS approved,
       COALESCE(SUM(h.hours_logged) FILTER (WHERE h.bucket = 'pending'), 0) AS pending
     FROM hours h
     CROSS JOIN caller c
+    CROSS JOIN caller_category cc
     WHERE h.staff_id = c.staff_id
-      AND h.date_worked BETWEEN p_fy_start AND p_fy_end
+      AND h.date_worked BETWEEN p_fy_start AND LEAST(p_fy_end, (SELECT week_end FROM now_ctx))
+      AND (NOT h.is_sqr OR cc.role_key = 'sqr')
       AND h.engagement_id IN (SELECT engagement_id FROM my_role_scope_fy)
   ),
 
@@ -19689,7 +20198,7 @@ BEGIN
       COALESCE(SUM(h.hours_logged) FILTER (WHERE h.bucket = 'approved'), 0) AS approved,
       COALESCE(SUM(h.hours_logged) FILTER (WHERE h.bucket = 'pending'), 0) AS pending
     FROM hours h
-    WHERE h.date_worked BETWEEN p_fy_start AND p_fy_end
+    WHERE h.date_worked BETWEEN p_fy_start AND LEAST(p_fy_end, (SELECT week_end FROM now_ctx))  -- 261215 §7.4
       AND h.engagement_id IN (SELECT engagement_id FROM scope_fy)
   ),
 
@@ -19859,15 +20368,15 @@ BEGIN
     FULL OUTER JOIN staffing_exec se ON se.category_id = sb.category_id
   ),
   staffing_rows AS (
-    SELECT sj.category_id, cat.category_name, pr.abbreviation AS practica_abbr, sj.budgeted, sj.executed
+    SELECT sj.category_id, cat.category_name, cat.display_order, pr.abbreviation AS practica_abbr, sj.budgeted, sj.executed
     FROM staffing_joined sj
     LEFT JOIN public.categories cat ON cat.category_id = sj.category_id
     LEFT JOIN public.practicas pr ON pr.practica_id = cat.practica_id
   ),
   staffing_json AS (
     SELECT COALESCE(jsonb_agg(jsonb_build_object(
-      'category_id', category_id, 'category_name', category_name, 'practica_abbr', practica_abbr,
-      'budgeted', budgeted, 'executed', executed
+      'category_id', category_id, 'category_name', category_name, 'display_order', display_order,
+      'practica_abbr', practica_abbr, 'budgeted', budgeted, 'executed', executed
     ) ORDER BY budgeted DESC NULLS LAST), '[]'::jsonb) AS items
     FROM staffing_rows
   ),
@@ -19876,7 +20385,7 @@ BEGIN
   -- por agreed_invoice_date (a diferencia de dash_socio, que no lo acota) ────────────────
   installments_full AS (
     SELECT
-      i.installment_id, w.wo_id, w.engagement_id, w.plan_id,
+      i.installment_id, i.installment_number, w.wo_id, w.engagement_id, w.plan_id,
       i.status, i.agreed_invoice_date, i.agreed_payment_date,
       i.collection_invoice_date, i.collection_payment_date, i.payment_date_actual,
       -- Cobranzas Fase 1 (issue #352): fechas VIGENTES y estado de calendario, calculados
@@ -19940,6 +20449,7 @@ BEGIN
   collections_next7 AS (
     SELECT COALESCE(jsonb_agg(jsonb_build_object(
         'installment_id', inst.installment_id, 'wo_id', inst.wo_id, 'engagement_id', inst.engagement_id,
+        'engagement_code', e.engagement_code, 'installment_number', inst.installment_number,
         'client_legal_name', cl.client_legal_name,
         'kind', CASE WHEN inst.status IN ('Invoiced', 'Overdue') THEN 'collect' ELSE 'invoice' END,
         'date', CASE WHEN inst.status IN ('Invoiced', 'Overdue') THEN inst.current_due_date ELSE inst.current_invoice_date END,
@@ -19963,6 +20473,99 @@ BEGIN
       OR
       (inst.status = 'Pending'
         AND inst.current_invoice_date BETWEEN (SELECT today FROM now_ctx) AND (SELECT today FROM now_ctx) + 7)
+  ),
+  -- Pendientes de facturación y cobro (hoy, sin depender del período): lo que está atrasado y lo que
+  -- vence en los próximos 7 días, con el código del encargo y el número de cuota. Mismo estado de
+  -- calendario que la pantalla de Cobranzas (installment_calendar_state): billing_late = por facturar con
+  -- la fecha vigente ya pasada; overdue = en mora (vencida, o mora manual); billing_due_soon /
+  -- payment_due_soon = por facturar / por cobrar dentro de la ventana de 7 días. Un atraso NO caduca: dura
+  -- hasta que se factura / cobra o se reprograma. Los de más de 90 días no se listan uno por uno: se agrupan
+  -- (facturación y cobro por separado) y cada grupo trae SU MÁS ANTIGUO a la vista. El monto se valora igual
+  -- que Próximos 7 días (facturadas al TC de su factura). can_reschedule = quien puede editar el plan de
+  -- pagos (admin o gerente del encargo, el mismo criterio de la pantalla y de la RLS).
+  collections_pending_base AS (
+    SELECT
+      inst.installment_id, inst.wo_id, inst.engagement_id, e.engagement_code, inst.installment_number,
+      cl.client_legal_name, inst.calendar_state AS state,
+      CASE WHEN inst.status IN ('Invoiced', 'Overdue') THEN inst.current_due_date ELSE inst.current_invoice_date END AS ref_date,
+      CASE WHEN inst.status IN ('Invoiced', 'Overdue')
+           THEN inst.amount_native * inst.invoice_rate
+           ELSE inst.amount_native * inst.rate_to_bob END AS amount_bob,
+      CASE WHEN inst.calendar_state IN ('billing_late', 'overdue')
+           THEN GREATEST((SELECT today FROM now_ctx) -
+                         CASE WHEN inst.status IN ('Invoiced', 'Overdue') THEN inst.current_due_date ELSE inst.current_invoice_date END, 0)
+           ELSE GREATEST(CASE WHEN inst.status IN ('Invoiced', 'Overdue') THEN inst.current_due_date ELSE inst.current_invoice_date END
+                         - (SELECT today FROM now_ctx), 0) END AS days,
+      CASE inst.calendar_state WHEN 'overdue' THEN 0 WHEN 'billing_late' THEN 1
+                               WHEN 'payment_due_soon' THEN 2 ELSE 3 END AS state_rank,
+      ((SELECT role_key FROM caller) = 'admin' OR e.manager_id = (SELECT staff_id FROM caller)) AS can_reschedule
+    FROM installments_full inst
+    JOIN public.engagements e ON e.engagement_id = inst.engagement_id
+    JOIN public.clients cl ON cl.client_id = e.client_id
+    WHERE inst.calendar_state IN ('billing_late', 'overdue', 'billing_due_soon', 'payment_due_soon')
+  ),
+  collections_pending_flagged AS (
+    SELECT b.*,
+           (b.state IN ('billing_late', 'overdue') AND b.days > 90) AS aged
+    FROM collections_pending_base b
+  ),
+  collections_pending_listed AS (
+    -- Orden de la lista: mora (más días arriba), facturación atrasada (más días arriba) y los próximos por fecha.
+    -- Cupo por tipo (rn_cat <= 4): sin él, la mora (16 cuotas) llenaba la lista y la facturación atrasada
+    -- quedaba escondida detrás de «+N más».
+    SELECT f.*,
+           ROW_NUMBER() OVER (
+             ORDER BY f.state_rank,
+                      CASE WHEN f.state_rank <= 1 THEN f.days END DESC NULLS LAST,
+                      CASE WHEN f.state_rank >= 2 THEN f.ref_date END ASC NULLS LAST,
+                      f.engagement_code, f.installment_number) AS rn,
+           ROW_NUMBER() OVER (
+             PARTITION BY LEAST(f.state_rank, 2)
+             ORDER BY CASE WHEN f.state_rank <= 1 THEN f.days END DESC NULLS LAST,
+                      CASE WHEN f.state_rank >= 2 THEN f.ref_date END ASC NULLS LAST,
+                      f.state_rank, f.engagement_code, f.installment_number) AS rn_cat
+    FROM collections_pending_flagged f
+    WHERE NOT f.aged
+  ),
+  collections_pending AS (
+    SELECT
+      (SELECT COUNT(*) FROM collections_pending_flagged) AS total,
+      (SELECT COUNT(*) FROM collections_pending_listed WHERE rn_cat > 4) AS more,
+      COALESCE((SELECT jsonb_agg(jsonb_build_object(
+          'installment_id', l.installment_id, 'wo_id', l.wo_id, 'engagement_id', l.engagement_id,
+          'engagement_code', l.engagement_code, 'installment_number', l.installment_number,
+          'client_legal_name', l.client_legal_name, 'state', l.state, 'date', l.ref_date,
+          'days', l.days, 'amount_bob', l.amount_bob, 'can_reschedule', l.can_reschedule
+        ) ORDER BY l.rn) FROM collections_pending_listed l WHERE l.rn_cat <= 4), '[]'::jsonb) AS items,
+      (SELECT jsonb_build_object(
+          'count', COUNT(*),
+          'amount_bob', COALESCE(SUM(a.amount_bob), 0),
+          'oldest', (SELECT jsonb_build_object(
+              'installment_id', o.installment_id, 'wo_id', o.wo_id, 'engagement_code', o.engagement_code,
+              'installment_number', o.installment_number, 'client_legal_name', o.client_legal_name,
+              'state', o.state, 'date', o.ref_date, 'days', o.days, 'amount_bob', o.amount_bob,
+              'can_reschedule', o.can_reschedule)
+            FROM collections_pending_flagged o
+            WHERE o.aged AND o.state = 'billing_late'
+            ORDER BY o.days DESC, o.engagement_code, o.installment_number LIMIT 1))
+         FROM collections_pending_flagged a WHERE a.aged AND a.state = 'billing_late') AS aged_billing,
+      (SELECT jsonb_build_object(
+          'count', COUNT(*),
+          'amount_bob', COALESCE(SUM(a.amount_bob), 0),
+          'oldest', (SELECT jsonb_build_object(
+              'installment_id', o.installment_id, 'wo_id', o.wo_id, 'engagement_code', o.engagement_code,
+              'installment_number', o.installment_number, 'client_legal_name', o.client_legal_name,
+              'state', o.state, 'date', o.ref_date, 'days', o.days, 'amount_bob', o.amount_bob,
+              'can_reschedule', o.can_reschedule)
+            FROM collections_pending_flagged o
+            WHERE o.aged AND o.state = 'overdue'
+            ORDER BY o.days DESC, o.engagement_code, o.installment_number LIMIT 1))
+         FROM collections_pending_flagged a WHERE a.aged AND a.state = 'overdue') AS aged_payment,
+      -- Facturadas que aún no se cobran (hoy): para que facturar no borre el rastro de lo que falta cobrar.
+      (SELECT jsonb_build_object(
+          'count', COUNT(*),
+          'amount_bob', COALESCE(SUM(inst.amount_native * inst.invoice_rate), 0))
+         FROM installments_full inst WHERE inst.status IN ('Invoiced', 'Overdue')) AS invoiced_open
   ),
   avg_collection_days_agg AS (
     SELECT AVG(COALESCE(inst.payment_date_actual, inst.collection_payment_date) - inst.collection_invoice_date)
@@ -20038,8 +20641,10 @@ BEGIN
     LEFT JOIN LATERAL (
       SELECT SUM(te.hours_logged) AS hours FROM public.time_entries te
       WHERE te.period_id = tla.period_id AND te.engagement_id = tla.engagement_id AND te.activity_id = tla.activity_id
+        AND COALESCE(te.is_forecast, false) = false  -- 261215 §7.4: sin proyecciones
     ) h ON true
     WHERE tla.status = 'pending'
+      AND tp.submitted_at IS NOT NULL                -- 261215 §7.4: solo boletas con envio vigente
   ),
   approval_queue_derived AS (
     SELECT aqr.*,
@@ -20108,45 +20713,79 @@ BEGIN
     WHERE pe.subject_staff_id = c.staff_id
       AND (pe.occurred_at AT TIME ZONE 'America/La_Paz')::date BETWEEN (nc.today - interval '1 month')::date AND nc.today
   ),
+  -- Un hito por FECHA: la cola de aprobación trae una fila por persona y semana, y varias comparten el
+  -- mismo cierre; sin agrupar, la lista repetía «Plazo de carga» con la misma fecha y ocupaba el tope de 40.
   milestones_lock_deadline AS (
     SELECT 'lock_deadline'::text,
            (aqd.week_start_date + 6 + (SELECT retro_days FROM retro_days_ctx)),
-           NULL::uuid, NULL::text, NULL::text, aqd.weeks_old
+           NULL::uuid, NULL::text, NULL::text, MAX(aqd.weeks_old)
     FROM approval_queue_derived aqd
     CROSS JOIN milestone_window mw
     CROSS JOIN now_ctx nc
     WHERE (aqd.week_start_date + 6 + (SELECT retro_days FROM retro_days_ctx)) BETWEEN nc.today AND mw.win_end
+    GROUP BY (aqd.week_start_date + 6 + (SELECT retro_days FROM retro_days_ctx))
+  ),
+  -- Trazabilidad de cuotas: cuándo se FACTURÓ y cuándo se COBRÓ (último mes). Una cuota facturada y ya cobrada
+  -- muestra solo el hito de cobrada (el de facturada es solo de las que siguen por cobrar). Fecha real:
+  -- collection_invoice_date (facturación) y payment_date_actual (cobro; si falta, la de cobranza).
+  milestones_installments AS (
+    SELECT x.kind, x.date, x.engagement_id, x.engagement_code, x.engagement_name, NULL::int AS weeks, x.installment_number
+    FROM (
+      SELECT CASE WHEN inst.status = 'Completed' THEN 'installment_completed' ELSE 'installment_invoiced' END AS kind,
+             CASE WHEN inst.status = 'Completed'
+                  THEN COALESCE(inst.payment_date_actual, inst.collection_payment_date)
+                  ELSE inst.collection_invoice_date END AS date,
+             s.engagement_id, s.engagement_code, s.engagement_name, inst.installment_number
+      FROM installments_full inst
+      JOIN scope s ON s.engagement_id = inst.engagement_id
+      WHERE inst.status IN ('Invoiced', 'Overdue', 'Completed')
+    ) x
+    CROSS JOIN now_ctx nc
+    WHERE x.date BETWEEN (nc.today - interval '1 month')::date AND nc.today
   ),
   milestones_all AS (
-    SELECT * FROM milestones_closing
-    UNION ALL SELECT * FROM milestones_new_engagement
-    UNION ALL SELECT * FROM milestones_wo_approved
-    UNION ALL SELECT * FROM milestones_risk_approved
-    UNION ALL SELECT * FROM milestones_assignment
-    UNION ALL SELECT * FROM milestones_lock_deadline
+    SELECT m.*, NULL::int AS installment_number FROM (
+      SELECT * FROM milestones_closing
+      UNION ALL SELECT * FROM milestones_new_engagement
+      UNION ALL SELECT * FROM milestones_wo_approved
+      UNION ALL SELECT * FROM milestones_risk_approved
+      UNION ALL SELECT * FROM milestones_assignment
+      UNION ALL SELECT * FROM milestones_lock_deadline
+    ) m
+    UNION ALL SELECT * FROM milestones_installments
   ),
   milestones_json AS (
     SELECT COALESCE(jsonb_agg(jsonb_build_object(
       'kind', kind, 'date', date, 'engagement_id', engagement_id, 'engagement_code', engagement_code,
-      'engagement_name', engagement_name, 'weeks', weeks
-    ) ORDER BY date), '[]'::jsonb) AS items
-    FROM (SELECT * FROM milestones_all ORDER BY date LIMIT 40) m
+      'engagement_name', engagement_name, 'weeks', weeks, 'installment_number', installment_number
+    ) ORDER BY date, kind, engagement_code, installment_number NULLS FIRST, engagement_id), '[]'::jsonb) AS items
+    -- Tope repartido: los 20 pasados más recientes y los 20 próximos más cercanos. Con un solo tope de 40
+    -- por fecha ascendente, una carga masiva (decenas de «Nuevo» el mismo día) dejaba sin lugar a lo que viene.
+    -- Con desempate fijo (kind, código, cuota, id): con más de 20 hitos el mismo día, los mismos 20 siempre.
+    FROM (
+      (SELECT * FROM milestones_all WHERE date < (SELECT today FROM now_ctx)
+         ORDER BY date DESC, kind DESC, engagement_code DESC, installment_number DESC NULLS LAST, engagement_id DESC LIMIT 20)
+      UNION ALL
+      (SELECT * FROM milestones_all WHERE date >= (SELECT today FROM now_ctx)
+         ORDER BY date, kind, engagement_code, installment_number NULLS FIRST, engagement_id LIMIT 20)
+    ) m
   ),
 
-  -- ── 24. Horas por encargo: tabla simple, reacciona a Cliente y Periodo ───────────────
+  -- ── 24. Horas por encargo: tabla simple, reacciona a Cliente; horas ACUMULADAS del encargo ──
+  -- (las mismas que Encargo: aprobadas + pendientes hasta el domingo de la semana actual), no las del
+  -- período: contra el presupuesto TOTAL, las del período daban un % de consumo engañoso.
   engagement_rows_agg AS (
     SELECT
       s.engagement_id, s.engagement_code, s.engagement_name, s.client_legal_name,
       COALESCE(ebt.budget_hours, 0) AS budget_hours,
-      COALESCE(eph.approved_hours, 0) AS approved_hours,
-      COALESCE(eph.pending_hours, 0) AS pending_hours,
+      COALESCE(elh.lifetime_approved, 0) AS approved_hours,
+      COALESCE(elh.lifetime_pending, 0) AS pending_hours,
       (COALESCE(elh.lifetime_hours, 0) > COALESCE(ebt.budget_hours, 0)) AS over_budget,
       CASE WHEN COALESCE(ebt.budget_hours, 0) > 0
-           THEN (COALESCE(eph.approved_hours, 0) + COALESCE(eph.pending_hours, 0)) / ebt.budget_hours
+           THEN (COALESCE(elh.lifetime_approved, 0) + COALESCE(elh.lifetime_pending, 0)) / ebt.budget_hours
            ELSE 0 END AS consumption_ratio
     FROM scope s
     LEFT JOIN engagement_budget_total ebt ON ebt.engagement_id = s.engagement_id
-    LEFT JOIN engagement_period_hours eph ON eph.engagement_id = s.engagement_id
     LEFT JOIN engagement_lifetime_hours elh ON elh.engagement_id = s.engagement_id
   ),
   engagement_rows_json AS (
@@ -20204,13 +20843,13 @@ BEGIN
     FROM finalized_wo fw
     JOIN public.wo_budget_lines bl ON bl.wo_id = fw.wo_id
   ),
+  -- 261215-horas_usadas §7.4: solo las ejecutadas (aprobadas + pendientes de boletas enviadas), de
+  -- vida completa; antes entraban tambien borradores, retiradas y proyecciones sin linea.
   finalized_hours AS (
-    SELECT COALESCE(SUM(te.hours_logged), 0) AS executed_hours
+    SELECT COALESCE(SUM(v.hours_logged), 0) AS executed_hours
     FROM finalized_scope fs
-    JOIN public.time_entries te ON te.engagement_id = fs.engagement_id AND COALESCE(te.is_forecast, false) = false
-    LEFT JOIN public.timesheet_line_approvals tla
-      ON tla.engagement_id = te.engagement_id AND tla.period_id = te.period_id AND tla.activity_id = te.activity_id
-    WHERE tla.status IS DISTINCT FROM 'rejected'
+    JOIN dashboard_internal.v_execution_hours v ON v.engagement_id = fs.engagement_id
+    WHERE v.bucket IN ('approved', 'pending')
   ),
   finalized_expenses AS (
     SELECT COALESCE(SUM(
@@ -20253,7 +20892,10 @@ BEGIN
     'categories', jsonb_build_object('total_budget_hours', ctot.total_budget_hours, 'items', cj.items),
     'staffing', stf.items,
     'collections', jsonb_build_object(
-      'by_status', cbs.by_status, 'next_7_days', n7.items, 'avg_collection_days', acd.avg_days
+      'by_status', cbs.by_status, 'next_7_days', n7.items, 'avg_collection_days', acd.avg_days,
+      'pending', cp.items, 'pending_total', cp.total, 'pending_more', cp.more,
+      'pending_aged', jsonb_build_object('billing', cp.aged_billing, 'payment', cp.aged_payment),
+      'invoiced_open', cp.invoiced_open
     ),
     'expenses', jsonb_build_object(
       'budget_bob', et.budget_bob, 'executed_bob', et.executed_bob,
@@ -20291,6 +20933,7 @@ BEGIN
   CROSS JOIN staffing_json stf
   CROSS JOIN collections_by_status cbs
   CROSS JOIN collections_next7 n7
+  CROSS JOIN collections_pending cp
   CROSS JOIN avg_collection_days_agg acd
   CROSS JOIN expenses_totals et
   CROSS JOIN expenses_top3 et3
@@ -20313,7 +20956,7 @@ $_$;
 -- Name: FUNCTION portfolio_overview(p_start date, p_end date, p_fiscal_year integer, p_fy_start date, p_fy_end date, p_client_id uuid, p_practica_id uuid); Type: COMMENT; Schema: public; Owner: -
 --
 
-COMMENT ON FUNCTION public.portfolio_overview(p_start date, p_end date, p_fiscal_year integer, p_fy_start date, p_fy_end date, p_client_id uuid, p_practica_id uuid) IS 'dash_cartera (decisiones.md §4-§8, plan_v2.md §7.1-§7.3): payload único de la pestaña Cartera (5 KPI + 5 filas de bloques) en un round-trip. Gateado por dashboard.portfolio.read (ya concedido a admin/senior_partner/partner/director/manager/ita_manager/tax_manager/risk_partner, cero_13:323-330 -- esta migración no toca esa tabla). Alcance: admin/senior_partner ven toda la firma; el resto SOLO donde es partner_id o manager_id del encargo (role_scope), sin distinción de rol y SIN leer authorization_role_permissions.scope_key -- risk_partner nunca recibe alcance departamental. Base = estado efectivo 4/5 + funcion=1 (Cliente), SIN filtro de fecha a nivel encargo -- los bloques por periodo filtran horas/cuotas/gastos, no encargos. KPI 3 (2026-09-20, decisión del operador) dejó de ser "Horas como Gerente" fijo -- que para un socio daba 0/0 por construcción -- y se adapta a la categoría de la ficha del llamante: my_role_hours.role_label da el título y role_key dirige el cálculo (encargos donde ocupo ese rol estructural + líneas de presupuesto que comparten mi default_role_key, con respaldo por nombre si la categoría no lo tiene poblado). D-1 sobrevive como mecanismo: un gerente sigue sumando ''Gerente'' + ''Gerente/Asociado Senior'' y excluyendo los especialistas. KPI 4 (Avance de cartera) opera sobre scope_fy completo, contando el encargo si el llamante es su socio O su gerente (D-2). p_practica_id (2026-09-19): filtro de Práctica post-alcance, pedido del operador para admin/senior_partner -- NO es un cambio de autorización, role_scope no lo usa. "Horas por categoría"/"Presupuesto de personal" atribuyen cada hora a la categoría homónima de la práctica DEL ENCARGO (hours.exec_category_id), no a la de la ficha de quien la cargó: sin eso, alguien de otra práctica trabajando el encargo abría una segunda fila con el mismo nombre (BUG 2026-09-20, ver el comentario del CTE `hours`). Cada fila viaja con practica_abbr para que la UI desambigüe los homónimos legítimos de la vista "Todas". La Cola de aprobación se consolida por persona (una fila por staff_id, la línea más antigua) ANTES de su LIMIT 20 y emite staff_id: cortando líneas crudas, una sola persona con 20 pendientes escondía a todas las demás del payload (review.md iteración 1, MF-03). Depende de public.effective_engagement_state() y public.latest_exchange_rate(), creadas por 20260915130000_dash_socio_partner_overview.sql -- debe aplicarse después de esa migración. Ver bugs/dashboard/cartera/plan_v2.md §7.3 para el contrato exacto del payload.';
+COMMENT ON FUNCTION public.portfolio_overview(p_start date, p_end date, p_fiscal_year integer, p_fy_start date, p_fy_end date, p_client_id uuid, p_practica_id uuid) IS 'dash_cartera (decisiones.md §4-§8, plan_v2.md §7.1-§7.3): payload único de la pestaña Cartera (5 KPI + 5 filas de bloques) en un round-trip. Gateado por dashboard.portfolio.read (ya concedido a admin/senior_partner/partner/director/manager/ita_manager/tax_manager/risk_partner, cero_13:323-330 -- esta migración no toca esa tabla). Alcance: admin/senior_partner ven toda la firma; el resto SOLO donde es partner_id o manager_id del encargo (role_scope), sin distinción de rol y SIN leer authorization_role_permissions.scope_key -- risk_partner nunca recibe alcance departamental. Base = estado efectivo 4/5 + funcion=1 (Cliente), SIN filtro de fecha a nivel encargo -- los bloques por periodo filtran horas/cuotas/gastos, no encargos. KPI 3 (2026-09-20, decisión del operador) dejó de ser "Horas como Gerente" fijo -- que para un socio daba 0/0 por construcción -- y se adapta a la categoría de la ficha del llamante: my_role_hours.role_label da el título y role_key dirige el cálculo (encargos donde ocupo ese rol estructural + líneas de presupuesto que comparten mi default_role_key, con respaldo por nombre si la categoría no lo tiene poblado). D-1 sobrevive como mecanismo: un gerente sigue sumando ''Gerente'' + ''Gerente/Asociado Senior'' y excluyendo los especialistas. KPI 4 (Avance de cartera) opera sobre scope_fy completo, contando el encargo si el llamante es su socio O su gerente (D-2). p_practica_id (2026-09-19): filtro de Práctica post-alcance, pedido del operador para admin/senior_partner -- NO es un cambio de autorización, role_scope no lo usa. "Horas por categoría"/"Presupuesto de personal" atribuyen cada hora a la categoría homónima de la práctica DEL ENCARGO (hours.exec_category_id), no a la de la ficha de quien la cargó: sin eso, alguien de otra práctica trabajando el encargo abría una segunda fila con el mismo nombre (BUG 2026-09-20, ver el comentario del CTE `hours`). Cada fila viaja con practica_abbr para que la UI desambigüe los homónimos legítimos de la vista "Todas". La Cola de aprobación se consolida por persona (una fila por staff_id, la línea más antigua) ANTES de su LIMIT 20 y emite staff_id: cortando líneas crudas, una sola persona con 20 pendientes escondía a todas las demás del payload (review.md iteración 1, MF-03). Depende de public.effective_engagement_state() y public.latest_exchange_rate(), creadas por 20260915130000_dash_socio_partner_overview.sql -- debe aplicarse después de esa migración. Ver bugs/dashboard/cartera/plan_v2.md §7.3 para el contrato exacto del payload. 261215-horas_usadas: las horas salen de dashboard_internal.v_execution_hours (ejecutadas = aprobadas + pendientes de boletas enviadas, una vez cada una; SQR solo en Auditoria; el socio del encargo se imputa a Socio si la OT tiene presupuesto en Socio, D54); el sobregiro y los KPI 3/4 de FY topan en el domingo de la semana actual de La Paz; la cola de aprobacion exige submitted_at y excluye proyecciones; kpi_role_budget compara con el presupuesto de Socio en los encargos donde soy el socio y la OT presupuesta Socio.';
 
 
 --
@@ -27810,6 +28453,278 @@ CREATE TABLE auth.webauthn_credentials (
 
 
 --
+-- Name: practicas; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.practicas (
+    practica_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    name text NOT NULL,
+    code smallint NOT NULL,
+    allows_rates_activities boolean DEFAULT false NOT NULL,
+    is_active boolean DEFAULT true NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    abbreviation text,
+    CONSTRAINT practicas_abbreviation_check CHECK ((abbreviation ~ '^[A-Z]{2,5}$'::text)),
+    CONSTRAINT practicas_code_check CHECK (((code >= 0) AND (code <= 9)))
+);
+
+
+--
+-- Name: v_exec_category_map; Type: VIEW; Schema: dashboard_internal; Owner: -
+--
+
+CREATE VIEW dashboard_internal.v_exec_category_map WITH (security_invoker='true') AS
+ SELECT DISTINCT ON (pr.code, sc.category_id) pr.code AS practica_code,
+    sc.category_id AS staff_category_id,
+    ec.category_id AS exec_category_id
+   FROM ((public.practicas pr
+     JOIN public.categories ec ON ((ec.practica_id = pr.practica_id)))
+     JOIN public.categories sc ON ((regexp_replace(lower((ec.category_name)::text), '[^a-z0-9]'::text, ''::text, 'g'::text) = regexp_replace(lower((sc.category_name)::text), '[^a-z0-9]'::text, ''::text, 'g'::text))))
+  ORDER BY pr.code, sc.category_id, ((ec.category_name)::text = (sc.category_name)::text) DESC, ec.display_order, ec.category_id;
+
+
+--
+-- Name: wo_budget_lines; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.wo_budget_lines (
+    wo_line_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    wo_id uuid NOT NULL,
+    category_id uuid NOT NULL,
+    budgeted_hours numeric(10,2) DEFAULT 0 NOT NULL,
+    standard_rate numeric(10,2) NOT NULL,
+    created_at timestamp with time zone DEFAULT now()
+);
+
+
+--
+-- Name: work_orders; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.work_orders (
+    wo_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    engagement_id uuid NOT NULL,
+    currency text NOT NULL,
+    season_mode character varying(4) NOT NULL,
+    tax_rate numeric(5,4) DEFAULT 0.16,
+    adjustment_amount numeric(15,2) DEFAULT 0,
+    notes text,
+    created_at timestamp with time zone DEFAULT now(),
+    updated_at timestamp with time zone DEFAULT now(),
+    approval_status character varying(20) DEFAULT 'Draft'::character varying,
+    approved_by uuid,
+    approved_at timestamp with time zone,
+    ceac_completed_at date,
+    ceac_notes text,
+    san_completed_at date,
+    san_notes text,
+    ceac_number text,
+    san_approval_id text,
+    risk_level text,
+    risk_status text DEFAULT 'Pending'::text,
+    risk_approved_by uuid,
+    risk_approved_at timestamp with time zone,
+    risk_notes text,
+    emergency_deadline_at date,
+    emergency_justification text,
+    emergency_review_by uuid,
+    emergency_review_at timestamp with time zone,
+    emergency_partner_by uuid,
+    emergency_partner_at timestamp with time zone,
+    CONSTRAINT work_orders_approval_status_check CHECK (((approval_status)::text = ANY ((ARRAY['Draft'::character varying, 'Pending_Approval'::character varying, 'Approved'::character varying, 'Rejected'::character varying])::text[]))),
+    CONSTRAINT work_orders_currency_check CHECK ((currency = ANY (ARRAY['USD'::text, 'BOB'::text, 'USDT'::text]))),
+    CONSTRAINT work_orders_risk_level_check CHECK (((risk_level IS NULL) OR (risk_level = ANY (ARRAY['Bajo'::text, 'Moderado'::text, 'Alto'::text])))),
+    CONSTRAINT work_orders_risk_status_check CHECK ((risk_status = ANY (ARRAY['Pending'::text, 'Approved'::text, 'Emergency_Approved'::text, 'Rejected'::text]))),
+    CONSTRAINT work_orders_season_mode_check CHECK (((season_mode)::text = ANY ((ARRAY['High'::character varying, 'Low'::character varying])::text[])))
+);
+
+
+--
+-- Name: v_partner_budget_category; Type: VIEW; Schema: dashboard_internal; Owner: -
+--
+
+CREATE VIEW dashboard_internal.v_partner_budget_category WITH (security_invoker='true') AS
+ SELECT wo.engagement_id,
+    (array_agg(c.category_id ORDER BY bl.budgeted_hours DESC, c.category_id))[1] AS partner_category_id
+   FROM ((public.wo_budget_lines bl
+     JOIN public.work_orders wo ON ((wo.wo_id = bl.wo_id)))
+     JOIN public.categories c ON ((c.category_id = bl.category_id)))
+  WHERE (regexp_replace(lower((c.category_name)::text), '[^a-z0-9]'::text, ''::text, 'g'::text) = 'socio'::text)
+  GROUP BY wo.engagement_id
+ HAVING (sum(bl.budgeted_hours) > (0)::numeric);
+
+
+--
+-- Name: staff; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.staff (
+    staff_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    auth_user_id uuid,
+    first_name character varying(100) NOT NULL,
+    last_name character varying(100) NOT NULL,
+    email character varying(255),
+    category_id uuid,
+    is_active boolean DEFAULT true,
+    created_at timestamp with time zone DEFAULT now(),
+    updated_at timestamp with time zone DEFAULT now(),
+    city character varying,
+    id_number character varying,
+    aud_reg_number character varying,
+    short_name character varying(50),
+    initials character varying(4),
+    deleted_at timestamp with time zone,
+    hire_date date,
+    weekly_capacity_hours numeric DEFAULT 40 NOT NULL,
+    termination_date date,
+    is_blocked boolean DEFAULT false NOT NULL,
+    is_schedulable boolean DEFAULT true NOT NULL,
+    society_id uuid NOT NULL,
+    practica_id uuid NOT NULL,
+    target_utilization_percent numeric DEFAULT 85 NOT NULL,
+    CONSTRAINT chk_termination_after_hire CHECK (((termination_date IS NULL) OR (hire_date IS NULL) OR (termination_date >= hire_date))),
+    CONSTRAINT staff_city_check CHECK (((city)::text = ANY ((ARRAY['La Paz'::character varying, 'Santa Cruz'::character varying])::text[])))
+);
+
+
+--
+-- Name: COLUMN staff.id_number; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.staff.id_number IS 'Documento de identidad. SELECT revocado a `authenticated`: se lee solo por get_staff_full() / staff_id_number_conflict() (SECURITY DEFINER, gated por permiso).';
+
+
+--
+-- Name: COLUMN staff.aud_reg_number; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.staff.aud_reg_number IS 'Registro de auditor. SELECT revocado a `authenticated` — ver id_number.';
+
+
+--
+-- Name: time_entries; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.time_entries (
+    time_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    date_worked date NOT NULL,
+    hours_logged numeric(4,2) NOT NULL,
+    staff_id uuid NOT NULL,
+    engagement_id uuid NOT NULL,
+    activity_id uuid NOT NULL,
+    description text,
+    created_at timestamp with time zone DEFAULT now(),
+    updated_at timestamp with time zone DEFAULT now(),
+    period_id uuid,
+    is_forecast boolean DEFAULT false,
+    etl_split_index smallint DEFAULT 1 NOT NULL,
+    CONSTRAINT time_entries_etl_split_index_check CHECK ((etl_split_index > 0)),
+    CONSTRAINT time_entries_hours_logged_check CHECK ((hours_logged >= (0)::numeric))
+);
+
+
+--
+-- Name: timesheet_line_approvals; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.timesheet_line_approvals (
+    approval_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    period_id uuid NOT NULL,
+    engagement_id uuid NOT NULL,
+    status character varying DEFAULT 'pending'::character varying NOT NULL,
+    approved_by uuid,
+    approved_at timestamp with time zone,
+    review_notes text,
+    created_at timestamp with time zone DEFAULT now(),
+    updated_at timestamp with time zone DEFAULT now(),
+    activity_id uuid NOT NULL,
+    is_reverted boolean DEFAULT false NOT NULL,
+    corrected_at timestamp with time zone,
+    CONSTRAINT timesheet_line_approvals_status_check CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'approved'::character varying, 'rejected'::character varying])::text[])))
+);
+
+
+--
+-- Name: timesheet_periods; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.timesheet_periods (
+    period_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    staff_id uuid NOT NULL,
+    week_start_date date NOT NULL,
+    week_number integer NOT NULL,
+    year integer NOT NULL,
+    deadline date,
+    is_period_locked boolean DEFAULT false,
+    total_hours numeric(6,2) DEFAULT 0,
+    submitted_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now(),
+    updated_at timestamp with time zone DEFAULT now(),
+    import_batch text,
+    imported_at timestamp with time zone,
+    CONSTRAINT timesheet_periods_import_closed_check CHECK (((import_batch IS NULL) OR ((is_period_locked IS TRUE) AND (submitted_at IS NOT NULL)))),
+    CONSTRAINT timesheet_periods_import_provenance_check CHECK (((import_batch IS NULL) = (imported_at IS NULL)))
+);
+
+
+--
+-- Name: v_execution_hours; Type: VIEW; Schema: dashboard_internal; Owner: -
+--
+
+CREATE VIEW dashboard_internal.v_execution_hours WITH (security_invoker='true') AS
+ SELECT time_id,
+    engagement_id,
+    staff_id,
+    activity_id,
+    period_id,
+    date_worked,
+    hours_logged,
+    bucket,
+    is_sqr,
+    is_partner_exec,
+    staff_category_id,
+        CASE
+            WHEN is_sqr THEN sqr_category_id
+            WHEN is_partner_exec THEN partner_category_id
+            ELSE COALESCE(mapped_category_id, staff_category_id)
+        END AS exec_category_id
+   FROM ( SELECT te.time_id,
+            te.engagement_id,
+            te.staff_id,
+            te.activity_id,
+            te.period_id,
+            te.date_worked,
+            te.hours_logged,
+                CASE
+                    WHEN ((tla.status)::text = 'approved'::text) THEN 'approved'::text
+                    WHEN ((tla.status)::text = 'rejected'::text) THEN 'rejected'::text
+                    WHEN (((tla.status)::text = 'pending'::text) AND (tp.submitted_at IS NOT NULL)) THEN 'pending'::text
+                    WHEN ((tla.approval_id IS NULL) AND (tp.submitted_at IS NOT NULL)) THEN 'no_line'::text
+                    ELSE 'saved'::text
+                END AS bucket,
+            COALESCE(((te.staff_id = e.sqr_id) AND (e.practica = 1)), false) AS is_sqr,
+            (COALESCE((te.staff_id = e.partner_id), false) AND (NOT COALESCE(((te.staff_id = e.sqr_id) AND (e.practica = 1)), false)) AND (pb.engagement_id IS NOT NULL)) AS is_partner_exec,
+            st.category_id AS staff_category_id,
+            m.exec_category_id AS mapped_category_id,
+            pb.partner_category_id,
+            sq.category_id AS sqr_category_id
+           FROM (((((((public.time_entries te
+             JOIN public.engagements e ON ((e.engagement_id = te.engagement_id)))
+             LEFT JOIN public.timesheet_periods tp ON ((tp.period_id = te.period_id)))
+             LEFT JOIN public.timesheet_line_approvals tla ON (((tla.period_id = te.period_id) AND (tla.engagement_id = te.engagement_id) AND (tla.activity_id = te.activity_id))))
+             LEFT JOIN public.staff st ON ((st.staff_id = te.staff_id)))
+             LEFT JOIN dashboard_internal.v_exec_category_map m ON (((m.practica_code = e.practica) AND (m.staff_category_id = st.category_id))))
+             LEFT JOIN dashboard_internal.v_partner_budget_category pb ON ((pb.engagement_id = te.engagement_id)))
+             LEFT JOIN ( SELECT c.category_id
+                   FROM (public.categories c
+                     JOIN public.practicas p ON ((p.practica_id = c.practica_id)))
+                  WHERE ((p.code = 1) AND (c.default_role_key = 'sqr'::text))
+                  ORDER BY c.display_order, c.category_id
+                 LIMIT 1) sq ON (true))
+          WHERE (COALESCE(te.is_forecast, false) = false)) b;
+
+
+--
 -- Name: activity_worksheet_cells; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -28164,48 +29079,6 @@ CREATE TABLE public.engagement_assignments (
 
 
 --
--- Name: work_orders; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.work_orders (
-    wo_id uuid DEFAULT gen_random_uuid() NOT NULL,
-    engagement_id uuid NOT NULL,
-    currency text NOT NULL,
-    season_mode character varying(4) NOT NULL,
-    tax_rate numeric(5,4) DEFAULT 0.16,
-    adjustment_amount numeric(15,2) DEFAULT 0,
-    notes text,
-    created_at timestamp with time zone DEFAULT now(),
-    updated_at timestamp with time zone DEFAULT now(),
-    approval_status character varying(20) DEFAULT 'Draft'::character varying,
-    approved_by uuid,
-    approved_at timestamp with time zone,
-    ceac_completed_at date,
-    ceac_notes text,
-    san_completed_at date,
-    san_notes text,
-    ceac_number text,
-    san_approval_id text,
-    risk_level text,
-    risk_status text DEFAULT 'Pending'::text,
-    risk_approved_by uuid,
-    risk_approved_at timestamp with time zone,
-    risk_notes text,
-    emergency_deadline_at date,
-    emergency_justification text,
-    emergency_review_by uuid,
-    emergency_review_at timestamp with time zone,
-    emergency_partner_by uuid,
-    emergency_partner_at timestamp with time zone,
-    CONSTRAINT work_orders_approval_status_check CHECK (((approval_status)::text = ANY ((ARRAY['Draft'::character varying, 'Pending_Approval'::character varying, 'Approved'::character varying, 'Rejected'::character varying])::text[]))),
-    CONSTRAINT work_orders_currency_check CHECK ((currency = ANY (ARRAY['USD'::text, 'BOB'::text, 'USDT'::text]))),
-    CONSTRAINT work_orders_risk_level_check CHECK (((risk_level IS NULL) OR (risk_level = ANY (ARRAY['Bajo'::text, 'Moderado'::text, 'Alto'::text])))),
-    CONSTRAINT work_orders_risk_status_check CHECK ((risk_status = ANY (ARRAY['Pending'::text, 'Approved'::text, 'Emergency_Approved'::text, 'Rejected'::text]))),
-    CONSTRAINT work_orders_season_mode_check CHECK (((season_mode)::text = ANY ((ARRAY['High'::character varying, 'Low'::character varying])::text[])))
-);
-
-
---
 -- Name: engagement_wo_state; Type: VIEW; Schema: public; Owner: -
 --
 
@@ -28357,53 +29230,6 @@ CREATE SEQUENCE public.fund_request_number_seq
     NO MINVALUE
     NO MAXVALUE
     CACHE 1;
-
-
---
--- Name: staff; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.staff (
-    staff_id uuid DEFAULT gen_random_uuid() NOT NULL,
-    auth_user_id uuid,
-    first_name character varying(100) NOT NULL,
-    last_name character varying(100) NOT NULL,
-    email character varying(255),
-    category_id uuid,
-    is_active boolean DEFAULT true,
-    created_at timestamp with time zone DEFAULT now(),
-    updated_at timestamp with time zone DEFAULT now(),
-    city character varying,
-    id_number character varying,
-    aud_reg_number character varying,
-    short_name character varying(50),
-    initials character varying(4),
-    deleted_at timestamp with time zone,
-    hire_date date,
-    weekly_capacity_hours numeric DEFAULT 40 NOT NULL,
-    termination_date date,
-    is_blocked boolean DEFAULT false NOT NULL,
-    is_schedulable boolean DEFAULT true NOT NULL,
-    society_id uuid NOT NULL,
-    practica_id uuid NOT NULL,
-    target_utilization_percent numeric DEFAULT 85 NOT NULL,
-    CONSTRAINT chk_termination_after_hire CHECK (((termination_date IS NULL) OR (hire_date IS NULL) OR (termination_date >= hire_date))),
-    CONSTRAINT staff_city_check CHECK (((city)::text = ANY ((ARRAY['La Paz'::character varying, 'Santa Cruz'::character varying])::text[])))
-);
-
-
---
--- Name: COLUMN staff.id_number; Type: COMMENT; Schema: public; Owner: -
---
-
-COMMENT ON COLUMN public.staff.id_number IS 'Documento de identidad. SELECT revocado a `authenticated`: se lee solo por get_staff_full() / staff_id_number_conflict() (SECURITY DEFINER, gated por permiso).';
-
-
---
--- Name: COLUMN staff.aud_reg_number; Type: COMMENT; Schema: public; Owner: -
---
-
-COMMENT ON COLUMN public.staff.aud_reg_number IS 'Registro de auditor. SELECT revocado a `authenticated` — ver id_number.';
 
 
 --
@@ -28775,23 +29601,6 @@ COMMENT ON TABLE public.portfolio_events IS 'dash_cartera (decisiones.md §7.2, 
 
 
 --
--- Name: practicas; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.practicas (
-    practica_id uuid DEFAULT gen_random_uuid() NOT NULL,
-    name text NOT NULL,
-    code smallint NOT NULL,
-    allows_rates_activities boolean DEFAULT false NOT NULL,
-    is_active boolean DEFAULT true NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    abbreviation text,
-    CONSTRAINT practicas_abbreviation_check CHECK ((abbreviation ~ '^[A-Z]{2,5}$'::text)),
-    CONSTRAINT practicas_code_check CHECK (((code >= 0) AND (code <= 9)))
-);
-
-
---
 -- Name: servicios; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -28886,28 +29695,6 @@ CREATE TABLE public.staff_skills (
 
 
 --
--- Name: time_entries; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.time_entries (
-    time_id uuid DEFAULT gen_random_uuid() NOT NULL,
-    date_worked date NOT NULL,
-    hours_logged numeric(4,2) NOT NULL,
-    staff_id uuid NOT NULL,
-    engagement_id uuid NOT NULL,
-    activity_id uuid NOT NULL,
-    description text,
-    created_at timestamp with time zone DEFAULT now(),
-    updated_at timestamp with time zone DEFAULT now(),
-    period_id uuid,
-    is_forecast boolean DEFAULT false,
-    etl_split_index smallint DEFAULT 1 NOT NULL,
-    CONSTRAINT time_entries_etl_split_index_check CHECK ((etl_split_index > 0)),
-    CONSTRAINT time_entries_hours_logged_check CHECK ((hours_logged >= (0)::numeric))
-);
-
-
---
 -- Name: timer_entries; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -28924,50 +29711,6 @@ CREATE TABLE public.timer_entries (
     imported_to_time_id uuid,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     has_explicit_times boolean DEFAULT true NOT NULL
-);
-
-
---
--- Name: timesheet_line_approvals; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.timesheet_line_approvals (
-    approval_id uuid DEFAULT gen_random_uuid() NOT NULL,
-    period_id uuid NOT NULL,
-    engagement_id uuid NOT NULL,
-    status character varying DEFAULT 'pending'::character varying NOT NULL,
-    approved_by uuid,
-    approved_at timestamp with time zone,
-    review_notes text,
-    created_at timestamp with time zone DEFAULT now(),
-    updated_at timestamp with time zone DEFAULT now(),
-    activity_id uuid NOT NULL,
-    is_reverted boolean DEFAULT false NOT NULL,
-    corrected_at timestamp with time zone,
-    CONSTRAINT timesheet_line_approvals_status_check CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'approved'::character varying, 'rejected'::character varying])::text[])))
-);
-
-
---
--- Name: timesheet_periods; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.timesheet_periods (
-    period_id uuid DEFAULT gen_random_uuid() NOT NULL,
-    staff_id uuid NOT NULL,
-    week_start_date date NOT NULL,
-    week_number integer NOT NULL,
-    year integer NOT NULL,
-    deadline date,
-    is_period_locked boolean DEFAULT false,
-    total_hours numeric(6,2) DEFAULT 0,
-    submitted_at timestamp with time zone,
-    created_at timestamp with time zone DEFAULT now(),
-    updated_at timestamp with time zone DEFAULT now(),
-    import_batch text,
-    imported_at timestamp with time zone,
-    CONSTRAINT timesheet_periods_import_closed_check CHECK (((import_batch IS NULL) OR ((is_period_locked IS TRUE) AND (submitted_at IS NOT NULL)))),
-    CONSTRAINT timesheet_periods_import_provenance_check CHECK (((import_batch IS NULL) = (imported_at IS NULL)))
 );
 
 
@@ -29292,20 +30035,6 @@ CREATE VIEW public.vw_wo_budget_hours_by_category WITH (security_invoker='on') A
      JOIN public.categories c ON ((c.category_id = awc.category_id)))
   WHERE (awc.budget_hours > (0)::numeric)
   GROUP BY wo.wo_id, wo.engagement_id, awc.category_id, c.category_name, c.display_order;
-
-
---
--- Name: wo_budget_lines; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.wo_budget_lines (
-    wo_line_id uuid DEFAULT gen_random_uuid() NOT NULL,
-    wo_id uuid NOT NULL,
-    category_id uuid NOT NULL,
-    budgeted_hours numeric(10,2) DEFAULT 0 NOT NULL,
-    standard_rate numeric(10,2) NOT NULL,
-    created_at timestamp with time zone DEFAULT now()
-);
 
 
 --
@@ -36778,5 +37507,5 @@ CREATE EVENT TRIGGER pgrst_drop_watch ON sql_drop
 -- PostgreSQL database dump complete
 --
 
-\unrestrict Gtx23OHr0dwb5oNpCcu7otSgTBh0QocUCEZmbJTgjNPz4JDo3a4ChCNflSdhpHj
+\unrestrict pnjtgLGlQVSFZqmOkct2BCIZ6qNoQQdBXqOPxYA6bKyEldX8Rd7pTJcG2h2IbkM
 

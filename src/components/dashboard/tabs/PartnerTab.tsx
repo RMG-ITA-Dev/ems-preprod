@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
+import { formatHours } from "@/lib/formatHours";
 import { useNavigate } from "react-router-dom";
 import { useDashboard } from "@/contexts/DashboardContext";
 import { StatCard } from "@/components/dashboard/StatCard";
@@ -56,7 +57,11 @@ import {
   engagementCompliancePp,
   complianceTone,
   engagementSegmentPct,
+  topClientLabel,
 } from "./partnerOverviewAggregation";
+
+// Cada fila tiene su propio gráfico: sin z-index, el tooltip quedaba por debajo de las barras de las filas siguientes.
+const TOOLTIP_WRAPPER_STYLE = { zIndex: 50 } as const;
 
 // dash_socio (bugs/dashboard/socio/plan_v2.md §5.5): pestaña Socio -- 5 KPI +
 // 8 bloques (A-H), alimentados por un solo RPC `partner_overview`. `PartnerFilters`
@@ -143,6 +148,35 @@ function useScopedPartnerOverview() {
 
 /** Barra bicolor aprobadas (verde) / pendientes (ámbar) sobre el presupuesto,
  * como BarChart apilado horizontal con tooltip de desglose al hacer hover. */
+// Rótulo del eje de Top clientes: medalla/posición + nombre corto del cliente (o su razón social),
+// recortado con «…» para que no se monte sobre la fila de al lado; el nombre completo va en el título.
+const TOP_CLIENT_LABEL_MAX_CHARS = 17;
+
+export function TopClientAxisTick({
+  x = 0,
+  y = 0,
+  payload,
+  index = 0,
+  clients,
+}: {
+  x?: number;
+  y?: number;
+  payload?: { value?: string | number };
+  index?: number;
+  clients: { short_name?: string | null; client_legal_name: string }[];
+}) {
+  const client = clients.find((c) => c.client_legal_name === String(payload?.value ?? "")) ?? clients[index];
+  const rank = ["🥇", "🥈", "🥉"][index] ?? `${index + 1}.`;
+  return (
+    <g transform={`translate(${x},${y})`}>
+      <text dy={4} textAnchor="end" fontSize={11} fill="hsl(var(--muted-foreground))">
+        {rank} {client ? topClientLabel(client, TOP_CLIENT_LABEL_MAX_CHARS) : ""}
+        <title>{client?.client_legal_name ?? ""}</title>
+      </text>
+    </g>
+  );
+}
+
 function BicolorBar({
   approved,
   pending,
@@ -152,7 +186,7 @@ function BicolorBar({
   pending: number;
   budget: number;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const total = budget > 0 ? budget : Math.max(approved + pending, 1);
   const data = [{ name: "hours", approved, pending }];
   const pctConsumed = budget > 0 ? Math.round(((approved + pending) / budget) * 100) : null;
@@ -163,14 +197,14 @@ function BicolorBar({
         <BarChart data={data} layout="vertical" margin={{ top: 0, right: 0, bottom: 0, left: 0 }}>
           <XAxis type="number" domain={[0, total]} hide />
           <YAxis type="category" dataKey="name" hide />
-          <Tooltip
+          <Tooltip wrapperStyle={TOOLTIP_WRAPPER_STYLE}
             cursor={{ fill: "hsl(var(--muted))" }}
             content={({ active }) =>
               active ? (
                 <div className="rounded-md border bg-card px-2 py-1.5 text-xs shadow-md space-y-0.5">
-                  <p>{t("dashboard.socio.tooltip.approved")}: {approved.toFixed(1)}</p>
-                  <p>{t("dashboard.socio.tooltip.pending")}: {pending.toFixed(1)}</p>
-                  <p>{t("dashboard.socio.tooltip.budget")}: {budget.toFixed(1)}</p>
+                  <p>{t("dashboard.socio.tooltip.approved")}: {formatHours(approved, i18n.language)}</p>
+                  <p>{t("dashboard.socio.tooltip.pending")}: {formatHours(pending, i18n.language)}</p>
+                  <p>{t("dashboard.socio.tooltip.budget")}: {formatHours(budget, i18n.language)}</p>
                   {pctConsumed !== null && <p>{t("dashboard.socio.tooltip.consumed", { pct: pctConsumed })}</p>}
                 </div>
               ) : null
@@ -196,7 +230,7 @@ function SingleColumnBar({ value, color, name }: { value: number; color: string;
         <BarChart data={data} margin={{ top: 20, right: 8, left: 8, bottom: 4 }}>
           <XAxis dataKey="name" tick={{ fontSize: 10, fill: "hsl(var(--muted-foreground))" }} tickLine={false} axisLine={false} />
           <YAxis type="number" domain={[0, domainMax]} hide />
-          <Tooltip
+          <Tooltip wrapperStyle={TOOLTIP_WRAPPER_STYLE}
             cursor={{ fill: "hsl(var(--muted))" }}
             content={({ active }) =>
               active ? (
@@ -256,7 +290,7 @@ function ExpensesColumnBar({
                 }}
               />
             )}
-            <Tooltip
+            <Tooltip wrapperStyle={TOOLTIP_WRAPPER_STYLE}
               cursor={{ fill: "hsl(var(--muted))" }}
               content={({ active }) =>
                 active ? (
@@ -292,7 +326,7 @@ function ExpensesColumnBar({
  * mismo eje -- la de ejecutadas queda apilada (aprobadas/pendientes) para que
  * la altura relativa muestre el % de consumo de un vistazo. */
 function HoursColumnsBar({ budget, approved, pending }: { budget: number; approved: number; pending: number }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const total = approved + pending;
   const domainMax = Math.max(budget, total, 1);
   const pct = budget > 0 ? Math.round((total / budget) * 100) : null;
@@ -307,14 +341,14 @@ function HoursColumnsBar({ budget, approved, pending }: { budget: number; approv
         <BarChart data={data} margin={{ top: 20, right: 8, left: 8, bottom: 4 }}>
           <XAxis dataKey="name" tick={{ fontSize: 10, fill: "hsl(var(--muted-foreground))" }} tickLine={false} axisLine={false} />
           <YAxis type="number" domain={[0, domainMax]} hide />
-          <Tooltip
+          <Tooltip wrapperStyle={TOOLTIP_WRAPPER_STYLE}
             cursor={{ fill: "hsl(var(--muted))" }}
             content={({ active }) =>
               active ? (
                 <div className="rounded-md border bg-card px-2 py-1.5 text-xs shadow-md space-y-0.5">
-                  <p>{t("dashboard.socio.tooltip.budget")}: {budget.toFixed(1)}</p>
-                  <p>{t("dashboard.socio.tooltip.approved")}: {approved.toFixed(1)}</p>
-                  <p>{t("dashboard.socio.tooltip.pending")}: {pending.toFixed(1)}</p>
+                  <p>{t("dashboard.socio.tooltip.budget")}: {formatHours(budget, i18n.language)}</p>
+                  <p>{t("dashboard.socio.tooltip.approved")}: {formatHours(approved, i18n.language)}</p>
+                  <p>{t("dashboard.socio.tooltip.pending")}: {formatHours(pending, i18n.language)}</p>
                   {pct !== null && <p>{t("dashboard.socio.tooltip.consumed", { pct })}</p>}
                 </div>
               ) : null
@@ -348,7 +382,7 @@ function HoursColumnsBar({ budget, approved, pending }: { budget: number; approv
 /** Bloque F: barra bicolor por encargo con línea de referencia en el 100% del
  * presupuesto (permite ver el sobregiro incluso cuando la barra la sobrepasa). */
 function EngagementHoursBar({ approved, pending, budget }: { approved: number; pending: number; budget: number }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const totalHours = approved + pending;
   const domainMax = Math.max(budget, totalHours, 1);
   const data = [{ name: "hours", approved, pending }];
@@ -361,14 +395,14 @@ function EngagementHoursBar({ approved, pending, budget }: { approved: number; p
           <XAxis type="number" domain={[0, domainMax]} hide />
           <YAxis type="category" dataKey="name" hide />
           {budget > 0 && <ReferenceLine x={budget} stroke="hsl(var(--foreground))" strokeDasharray="3 3" />}
-          <Tooltip
+          <Tooltip wrapperStyle={TOOLTIP_WRAPPER_STYLE}
             cursor={{ fill: "hsl(var(--muted))" }}
             content={({ active }) =>
               active ? (
                 <div className="rounded-md border bg-card px-2 py-1.5 text-xs shadow-md space-y-0.5">
-                  <p>{t("dashboard.socio.tooltip.approved")}: {approved.toFixed(1)}</p>
-                  <p>{t("dashboard.socio.tooltip.pending")}: {pending.toFixed(1)}</p>
-                  <p>{t("dashboard.socio.tooltip.budget")}: {budget.toFixed(1)}</p>
+                  <p>{t("dashboard.socio.tooltip.approved")}: {formatHours(approved, i18n.language)}</p>
+                  <p>{t("dashboard.socio.tooltip.pending")}: {formatHours(pending, i18n.language)}</p>
+                  <p>{t("dashboard.socio.tooltip.budget")}: {formatHours(budget, i18n.language)}</p>
                   {consumptionPct !== null && <p>{t("dashboard.socio.tooltip.consumed", { pct: consumptionPct })}</p>}
                 </div>
               ) : null
@@ -678,8 +712,8 @@ export function PartnerTab() {
             <StatCard
               title={t("dashboard.socio.kpi.partnerHours.title")}
               value={t("dashboard.socio.kpi.hoursOfBudget", {
-                logged: vm.kpis.my_partner_hours.approved + vm.kpis.my_partner_hours.pending,
-                budget: vm.kpis.my_partner_hours.budget,
+                logged: formatHours(vm.kpis.my_partner_hours.approved + vm.kpis.my_partner_hours.pending, i18n.language),
+                budget: formatHours(vm.kpis.my_partner_hours.budget, i18n.language),
               })}
               icon={<Briefcase className="h-5 w-5" />}
               footer={
@@ -694,8 +728,8 @@ export function PartnerTab() {
             <StatCard
               title={t("dashboard.socio.kpi.sqrHours.title")}
               value={t("dashboard.socio.kpi.hoursOfBudget", {
-                logged: vm.kpis.my_sqr_hours.approved + vm.kpis.my_sqr_hours.pending,
-                budget: vm.kpis.my_sqr_hours.budget,
+                logged: formatHours(vm.kpis.my_sqr_hours.approved + vm.kpis.my_sqr_hours.pending, i18n.language),
+                budget: formatHours(vm.kpis.my_sqr_hours.budget, i18n.language),
               })}
               icon={<Search className="h-5 w-5" />}
               subtitle={t("dashboard.socio.kpi.sqrHours.inEngagements", {
@@ -841,7 +875,7 @@ export function PartnerTab() {
                       >
                         <XAxis type="number" hide />
                         <YAxis type="category" dataKey="name" hide />
-                        <Tooltip
+                        <Tooltip wrapperStyle={TOOLTIP_WRAPPER_STYLE}
                           cursor={{ fill: "hsl(var(--muted))" }}
                           content={({ active }) =>
                             active ? (
@@ -977,7 +1011,7 @@ export function PartnerTab() {
                                   />
                                 ))}
                               </Pie>
-                              <Tooltip
+                              <Tooltip wrapperStyle={TOOLTIP_WRAPPER_STYLE}
                                 formatter={(value: number, _name: string, props: { payload?: { industry_id: string; industry_name: string } }) => [
                                   formatBsCompact(value),
                                   props.payload?.industry_id === "others"
@@ -1021,7 +1055,7 @@ export function PartnerTab() {
                                   />
                                 ))}
                               </Pie>
-                              <Tooltip
+                              <Tooltip wrapperStyle={TOOLTIP_WRAPPER_STYLE}
                                 formatter={(value: number, _name: string, props: { payload?: { industry_id: string; industry_name: string } }) => [
                                   value,
                                   props.payload?.industry_id === "others"
@@ -1153,13 +1187,12 @@ export function PartnerTab() {
                         <YAxis
                           type="category"
                           dataKey="client_legal_name"
-                          width={120}
-                          tick={{ fontSize: 11, fill: "hsl(var(--muted-foreground))" }}
+                          width={140}
+                          tick={<TopClientAxisTick clients={topClientsRows} />}
                           axisLine={false}
                           tickLine={false}
-                          tickFormatter={(name: string, index: number) => `${["🥇", "🥈", "🥉"][index] ?? `${index + 1}.`} ${name}`}
                         />
-                        <Tooltip
+                        <Tooltip wrapperStyle={TOOLTIP_WRAPPER_STYLE}
                           cursor={{ fill: "hsl(var(--muted))" }}
                           formatter={(value: number, _name: string, props: { payload?: { fee_bob: number } }) => [
                             t("dashboard.socio.blocks.topClients.ofTotal", {

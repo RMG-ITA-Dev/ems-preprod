@@ -47,13 +47,27 @@ let dashboardState: Record<string, unknown> = {};
 const mockSetSelectedEngagementId = vi.fn((id: string | null) => {
   dashboardState = { ...dashboardState, selectedEngagementId: id };
 });
+// «Incluir finalizados» vive en el contexto (review.md it.1 SF-01): el setter actualiza el estado
+// y fuerza el re-render del componente que llamó useDashboard, como lo haría el contexto real.
+let forceRender: () => void = () => undefined;
+const mockSetIncludeFinalized = vi.fn((include: boolean) => {
+  dashboardState = { ...dashboardState, includeFinalizedEngagements: include };
+  forceRender();
+});
 vi.mock("@/contexts/DashboardContext", () => ({
-  useDashboard: () => dashboardState,
+  useDashboard: () => {
+    const [, force] = React.useReducer((n: number) => n + 1, 0);
+    forceRender = force as () => void;
+    return dashboardState;
+  },
 }));
+
+let mobile = false;
+vi.mock("@/hooks/useMobile", () => ({ useIsMobile: () => mobile }));
 
 const mockUseDashboardEngagements = vi.fn();
 vi.mock("@/hooks/useDashboardEngagements", () => ({
-  useDashboardEngagements: () => mockUseDashboardEngagements(),
+  useDashboardEngagements: (...args: unknown[]) => mockUseDashboardEngagements(...args),
 }));
 
 const mockUseEncargoOverview = vi.fn();
@@ -61,16 +75,15 @@ vi.mock("@/hooks/useEncargoOverview", () => ({
   useEncargoOverview: (...args: unknown[]) => mockUseEncargoOverview(...args),
 }));
 
+// 261215-horas_usadas: el detalle de horas lee un RPC propio (useEngagementHoursDetail); la
+// pestaña lo carga con React.lazy al abrirlo. Se mockea el hook para no tocar Supabase.
+const mockUseEngagementHoursDetail = vi.fn();
+vi.mock("@/hooks/useEngagementHoursDetail", () => ({
+  useEngagementHoursDetail: (...args: unknown[]) => mockUseEngagementHoursDetail(...args),
+}));
+
 vi.mock("@/integrations/supabase/client", () => ({
-  supabase: {
-    from: vi.fn(() => {
-      const chain: Record<string, unknown> = {};
-      chain.select = vi.fn(() => chain);
-      chain.eq = vi.fn(() => chain);
-      chain.then = (resolve: (v: unknown) => unknown) => Promise.resolve({ data: [], error: null }).then(resolve);
-      return chain;
-    }),
-  },
+  supabase: {},
 }));
 
 function createWrapper() {
@@ -86,15 +99,31 @@ function baseDashboardState(overrides: Record<string, unknown> = {}) {
   return {
     selectedEngagementId: "eng-001",
     setSelectedEngagementId: mockSetSelectedEngagementId,
-    startDateStr: "2026-01-01",
-    endDateStr: "2026-12-31",
+    includeFinalizedEngagements: false,
+    setIncludeFinalizedEngagements: mockSetIncludeFinalized,
+    startDateStr: "2026-10-01",
+    endDateStr: "2026-12-20",
     ...overrides,
   };
 }
 
 function payloadWith(detail: EngagementOverviewPayload["detail"], metaOverrides: Partial<EngagementOverviewPayload["meta"]> = {}): EngagementOverviewPayload {
   const base = emptyEngagementOverviewPayload();
-  return { meta: { ...base.meta, engagement_id: "eng-001", selected_accessible: true, ...metaOverrides }, detail };
+  return {
+    meta: {
+      ...base.meta,
+      engagement_id: "eng-001",
+      engagement_code: "E-001",
+      selected_accessible: true,
+      range_mode: "full",
+      period_start: "2026-01-05",
+      period_end: "2026-12-20",
+      cumulative_through: "2026-12-20",
+      budget_status: "approved",
+      ...metaOverrides,
+    },
+    detail,
+  };
 }
 
 const FULL_DETAIL: EngagementOverviewPayload["detail"] = {
@@ -104,7 +133,19 @@ const FULL_DETAIL: EngagementOverviewPayload["detail"] = {
     last_time_entry: { date: "2026-09-21", days: 0 },
     last_approval: { date: "2026-09-20", days: 1 },
   },
-  budget: { budget_hours: 53, actual_hours: 40, consumed_percent: 75.5 },
+  budget: {
+    budget_hours: 53,
+    approved_hours: 30,
+    pending_hours: 10,
+    actual_hours: 40,
+    cumulative_hours: 40,
+    remaining_hours: 13,
+    consumed_percent: 75.5,
+    over_budget: false,
+  },
+  category_totals: [
+    { category_id: "cat-1", category_name: "Senior", display_order: 1, budget_hours: 8, cumulative_hours: 6, over_budget: false },
+  ],
   breakdown: [
     {
       category_id: "cat-1",
@@ -127,9 +168,25 @@ const FULL_DETAIL: EngagementOverviewPayload["detail"] = {
     sqr: { staff_id: "s5", display_name: "Pedro SQR" },
   },
   staffing: {
-    people: [{ staff_id: "s6", display_name: "Worker A", category_name: "Senior", assigned_hours: 120, zero_week_alert: false }],
+    undistributed_hours: 0,
+    people: [
+      {
+        staff_id: "s6",
+        display_name: "Worker A",
+        category_id: "cat-1",
+        category_name: "Senior",
+        own_category_name: "Senior",
+        is_sqr: false,
+        is_partner_exec: false,
+        reference_hours: 120,
+        has_assignment: true,
+        has_budget: true,
+        approved: 30,
+        pending: 8,
+      },
+    ],
     weeks: [
-      { offset: 0, week_start: "2026-09-15", week_end: "2026-09-21", week_number: 38, rows: [{ staff_id: "s6", logged_hours: 38, used_hours: 90 }] },
+      { week_start: "2026-12-14", week_end: "2026-12-20", is_current: true, rows: [{ staff_id: "s6", approved: 3, pending: 1 }] },
     ],
   },
   expenses: {
@@ -159,10 +216,20 @@ const EMPTY_DETAIL: EngagementOverviewPayload["detail"] = {
     last_time_entry: { date: null, days: null },
     last_approval: { date: null, days: null },
   },
-  budget: { budget_hours: 0, actual_hours: 0, consumed_percent: 0 },
+  budget: {
+    budget_hours: 0,
+    approved_hours: 0,
+    pending_hours: 0,
+    actual_hours: 0,
+    cumulative_hours: 0,
+    remaining_hours: 0,
+    consumed_percent: null,
+    over_budget: false,
+  },
+  category_totals: [],
   breakdown: [],
   team: { partner: null, manager: null, encargado: null, specialist_it: null, specialist_tax: null, sqr: null },
-  staffing: { people: [], weeks: [] },
+  staffing: { undistributed_hours: 0, people: [], weeks: [] },
   expenses: { budget_bob: 0, executed_bob: 0, executed_percent: 0, approved: [], pending: [], requests: [] },
   approval_queue: { total_hours: 0, distinct_people: 0, items: [] },
 };
@@ -184,9 +251,16 @@ afterAll(() => {
 describe("EncargoTab", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mobile = false;
     dashboardState = baseDashboardState();
     mockUseDashboardEngagements.mockReturnValue({ data: ENGAGEMENTS, isLoading: false });
     mockUseEncargoOverview.mockReturnValue({ data: payloadWith(FULL_DETAIL), isLoading: false, isError: false, error: null });
+    mockUseEngagementHoursDetail.mockReturnValue({
+      data: { meta: { selected_accessible: true }, rows: [], inconsistencies: [] },
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+    });
   });
 
   it("(a) sin selectedEngagementId -> placeholder noSelection", async () => {
@@ -381,5 +455,293 @@ describe("EncargoTab", () => {
     );
     expect(screen.getByText("dashboard.tabError.retry")).toBeInTheDocument();
     expect(screen.queryByText("dashboard.encargo.noEngagements")).not.toBeInTheDocument();
+  });
+
+  // ───────────────────────── 261215-horas_usadas (plan_v2 §9) ─────────────────────────
+
+  it("(CA-09) abre con el encargo COMPLETO: fechas NULL al RPC, sin tocar el contexto", async () => {
+    render(<EncargoTab />, { wrapper: createWrapper() });
+    await screen.findByText("dashboard.encargo.kpis.staffing");
+    expect(mockUseEncargoOverview).toHaveBeenLastCalledWith("eng-001", null, null);
+    expect(screen.getByRole("button", { name: "dashboard.encargo.range.full" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("05/01/2026–20/12/2026")).toBeInTheDocument();
+  });
+
+  it("(CA-12) vista parcial: aviso con fechas, saldo real y «Ver encargo completo»; al volver NO toca el contexto", async () => {
+    const user = userEvent.setup();
+    mockUseEncargoOverview.mockImplementation((_id: string, start: string | null) =>
+      start === null
+        ? { data: payloadWith(FULL_DETAIL), isLoading: false, isError: false, error: null }
+        : {
+            data: payloadWith(FULL_DETAIL, {
+              range_mode: "period",
+              is_partial: true,
+              period_start: "2026-10-01",
+              period_end: "2026-12-20",
+            }),
+            isLoading: false,
+            isError: false,
+            error: null,
+          },
+    );
+    render(<EncargoTab />, { wrapper: createWrapper() });
+    await screen.findByText("dashboard.encargo.kpis.staffing");
+    expect(screen.queryByText("dashboard.encargo.range.partialTitle")).not.toBeInTheDocument();
+
+    // Pasar a «Período seleccionado»: el RPC recibe las fechas del selector general.
+    await user.click(screen.getByRole("button", { name: "dashboard.encargo.range.selected" }));
+    expect(mockUseEncargoOverview).toHaveBeenLastCalledWith("eng-001", "2026-10-01", "2026-12-20");
+    expect(screen.getByText("dashboard.encargo.range.partialTitle")).toBeInTheDocument();
+    expect(screen.getByText(/partialBody\(start=01\/10\/2026,end=20\/12\/2026\)/)).toBeInTheDocument();
+    expect(screen.getByText(/remainingBody\(hours=13\)/)).toBeInTheDocument();
+    expect(screen.getByText("dashboard.encargo.varianceHint")).toBeInTheDocument();
+
+    // Volver: encargo completo, sin tocar el contexto (las demás pestañas conservan su período).
+    await user.click(screen.getByRole("button", { name: "dashboard.encargo.range.viewFull" }));
+    expect(mockUseEncargoOverview).toHaveBeenLastCalledWith("eng-001", null, null);
+    expect(screen.queryByText("dashboard.encargo.range.partialTitle")).not.toBeInTheDocument();
+    expect(mockSetSelectedEngagementId).not.toHaveBeenCalled();
+  });
+
+  it("cambiar el selector general con la pestaña abierta pasa a «período»", async () => {
+    const { rerender } = render(<EncargoTab />, { wrapper: createWrapper() });
+    await screen.findByText("dashboard.encargo.kpis.staffing");
+    expect(mockUseEncargoOverview).toHaveBeenLastCalledWith("eng-001", null, null);
+
+    dashboardState = baseDashboardState({ startDateStr: "2026-01-01", endDateStr: "2026-03-31" });
+    rerender(<EncargoTab />);
+    await waitFor(() => expect(mockUseEncargoOverview).toHaveBeenLastCalledWith("eng-001", "2026-01-01", "2026-03-31"));
+  });
+
+  it("cambiar de encargo conserva el modo", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<EncargoTab />, { wrapper: createWrapper() });
+    await user.click(await screen.findByRole("button", { name: "dashboard.encargo.range.selected" }));
+    expect(mockUseEncargoOverview).toHaveBeenLastCalledWith("eng-001", "2026-10-01", "2026-12-20");
+    dashboardState = baseDashboardState({ selectedEngagementId: "eng-002" });
+    rerender(<EncargoTab />);
+    expect(mockUseEncargoOverview).toHaveBeenLastCalledWith("eng-002", "2026-10-01", "2026-12-20");
+  });
+
+  it("(CA-90, D41) horas posteriores al corte: aviso y «Ver» abre el detalle con esas fechas, sin cambiar de modo", async () => {
+    const user = userEvent.setup();
+    mockUseEncargoOverview.mockReturnValue({
+      data: payloadWith(FULL_DETAIL, { later_hours: { hours: 80, first_date: "2026-12-28", last_date: "2027-01-10" } }),
+      isLoading: false,
+      isError: false,
+      error: null,
+    });
+    render(<EncargoTab />, { wrapper: createWrapper() });
+    expect(await screen.findByText("dashboard.encargo.range.laterHours(hours=80,date=20/12/2026)")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "dashboard.encargo.range.view" }));
+    await screen.findByText("dashboard.encargo.hoursDetail.title");
+    expect(mockUseEngagementHoursDetail).toHaveBeenLastCalledWith("eng-001", "2026-12-28", "2027-01-10", true);
+    expect(mockUseEncargoOverview).toHaveBeenLastCalledWith("eng-001", null, null);
+  });
+
+  it("«Ver detalle de horas» abre el detalle con el rango efectivo de la vista", async () => {
+    const user = userEvent.setup();
+    render(<EncargoTab />, { wrapper: createWrapper() });
+    await user.click(await screen.findByRole("button", { name: /viewHoursDetail/ }));
+    await screen.findByText("dashboard.encargo.hoursDetail.title");
+    expect(mockUseEngagementHoursDetail).toHaveBeenLastCalledWith("eng-001", "2026-01-05", "2026-12-20", true);
+  });
+
+  it("(D51) sin presupuesto aprobado vigente: aviso, ejecución visible, sin saldo ni porcentaje ni alerta", async () => {
+    mockUseEncargoOverview.mockReturnValue({
+      data: payloadWith(
+        {
+          ...FULL_DETAIL,
+          budget: {
+            budget_hours: null,
+            approved_hours: 30,
+            pending_hours: 10,
+            actual_hours: 40,
+            cumulative_hours: 40,
+            remaining_hours: null,
+            consumed_percent: null,
+            over_budget: false,
+          },
+        },
+        { budget_status: "none" },
+      ),
+      isLoading: false,
+      isError: false,
+      error: null,
+    });
+    render(<EncargoTab />, { wrapper: createWrapper() });
+    expect(await screen.findByText("dashboard.encargo.noApprovedBudget")).toBeInTheDocument();
+    expect(screen.queryByText(/dashboard\.encargo\.remaining/)).not.toBeInTheDocument();
+    expect(screen.queryByText("76%")).not.toBeInTheDocument();
+    expect(screen.getByText(/dashboard\.encargo\.cumulativeExecuted/)).toHaveTextContent("40");
+    expect(screen.queryByText("dashboard.encargo.overBudget")).not.toBeInTheDocument();
+  });
+
+  it("(CA-41) consumo: acumulado 950 de 1.000, saldo real 50, 95 %, y el período con Aprobadas/Pendientes/Ejecutadas", async () => {
+    mockUseEncargoOverview.mockReturnValue({
+      data: payloadWith({
+        ...FULL_DETAIL,
+        budget: {
+          budget_hours: 1000,
+          approved_hours: 100,
+          pending_hours: 50,
+          actual_hours: 150,
+          cumulative_hours: 950,
+          remaining_hours: 50,
+          consumed_percent: 95,
+          over_budget: false,
+        },
+      }),
+      isLoading: false,
+      isError: false,
+      error: null,
+    });
+    render(<EncargoTab />, { wrapper: createWrapper() });
+    expect(await screen.findByText("95%")).toBeInTheDocument();
+    expect(screen.getByText(/dashboard\.encargo\.remaining/)).toHaveTextContent("50");
+    expect(screen.getByText(/cumulativeExecuted/)).toHaveTextContent("950");
+    expect(screen.getByText(/1,000.*dashboard\.encargo\.budgeted/)).toBeInTheDocument();
+    expect(screen.getByText(/dashboard\.encargo\.executed:/)).toHaveTextContent("150");
+  });
+
+  it("sobregiro: marca «Presupuesto excedido» sobre la ejecución acumulada; la barra se limita a 100 % y el número no", async () => {
+    mockUseEncargoOverview.mockReturnValue({
+      data: payloadWith({
+        ...FULL_DETAIL,
+        budget: { ...FULL_DETAIL!.budget, budget_hours: 10, cumulative_hours: 13, remaining_hours: -3, consumed_percent: 130, over_budget: true },
+        category_totals: [
+          { category_id: "cat-1", category_name: "Senior", display_order: 1, budget_hours: 8, cumulative_hours: 13, over_budget: true },
+        ],
+      }),
+      isLoading: false,
+      isError: false,
+      error: null,
+    });
+    render(<EncargoTab />, { wrapper: createWrapper() });
+    expect(await screen.findByText("130%")).toBeInTheDocument();
+    expect(screen.getByText(/dashboard\.encargo\.overBudget · /)).toBeInTheDocument();
+    expect(screen.getAllByLabelText("dashboard.encargo.overBudget").length).toBeGreaterThan(0); // la categoría
+  });
+
+  it("categoría con horas y sin presupuesto: misma alerta del sobregiro pero en amarillo (text-warning)", async () => {
+    mockUseEncargoOverview.mockReturnValue({
+      data: payloadWith({
+        ...FULL_DETAIL,
+        category_totals: [
+          { category_id: "cat-1", category_name: "Senior", display_order: 1, budget_hours: 0, cumulative_hours: 6, over_budget: false },
+        ],
+      }),
+      isLoading: false,
+      isError: false,
+      error: null,
+    });
+    render(<EncargoTab />, { wrapper: createWrapper() });
+    await screen.findByText("dashboard.encargo.categoryActivity.title");
+    const icons = screen.getAllByLabelText("dashboard.encargo.noBudget");
+    expect(icons.length).toBeGreaterThan(0);
+    expect(icons[0].getAttribute("class")).toContain("text-warning");
+    expect(icons[0].getAttribute("class")).not.toContain("text-destructive");
+    expect(screen.queryByLabelText("dashboard.encargo.overBudget")).not.toBeInTheDocument();
+  });
+
+  it("(CA-36) el desglose lleva fila TOTAL que suma cada categoría una vez", async () => {
+    mockUseEncargoOverview.mockReturnValue({
+      data: payloadWith({
+        ...FULL_DETAIL,
+        category_totals: [
+          { category_id: "cat-1", category_name: "Senior", display_order: 1, budget_hours: 100, cumulative_hours: 0, over_budget: false },
+          { category_id: "cat-2", category_name: "Gerente", display_order: 2, budget_hours: 100, cumulative_hours: 0, over_budget: false },
+          { category_id: "cat-3", category_name: "Socio", display_order: 3, budget_hours: 26, cumulative_hours: 0, over_budget: false },
+        ],
+      }),
+      isLoading: false,
+      isError: false,
+      error: null,
+    });
+    render(<EncargoTab />, { wrapper: createWrapper() });
+    await screen.findByText("dashboard.encargo.categoryActivity.title");
+    const totalRow = screen.getAllByText("dashboard.encargo.total")[0].closest("tr")!;
+    expect(totalRow).toHaveTextContent("226"); // 100 + 100 + 26 (no suma las actividades)
+    expect(totalRow).toHaveTextContent("6"); // ejecutadas: 6 h de la actividad de Senior
+  });
+
+  it("Staffing: pestañas «Período» y «Semana actual»; la referencia no cambia, la ejecución sí", async () => {
+    const user = userEvent.setup();
+    render(<EncargoTab />, { wrapper: createWrapper() });
+    await screen.findByText("dashboard.encargo.staffing.titleFull");
+    const rowPeriod = screen.getByText("Worker A").closest("tr")!;
+    expect(rowPeriod).toHaveTextContent("120"); // referencia
+    expect(rowPeriod).toHaveTextContent("30"); // aprobadas del rango
+    expect(rowPeriod).toHaveTextContent("38"); // ejecutadas
+
+    await user.click(screen.getByRole("tab", { name: "dashboard.encargo.staffing.tabWeek" }));
+    // CA-02: la tarjeta de la semana actual lleva el rótulo fiscal (semana, FY y rango), no solo «Semana actual».
+    expect(
+      screen.getByText("dashboard.encargo.staffing.titleWeekFiscal(week=12,fiscalYear=2027,start=14/12/2026,end=20/12/2026)"),
+    ).toBeInTheDocument();
+    const rowWeek = screen.getByText("Worker A").closest("tr")!;
+    expect(rowWeek).toHaveTextContent("120");
+    expect(rowWeek).toHaveTextContent("4"); // 3 + 1 de la semana actual
+  });
+
+  it("«Ver otras semanas» abre el diálogo de Staffing con la semana actual", async () => {
+    const user = userEvent.setup();
+    render(<EncargoTab />, { wrapper: createWrapper() });
+    await user.click(await screen.findByRole("button", { name: "dashboard.encargo.staffing.otherWeeks" }));
+    expect(
+      await screen.findByText("dashboard.encargo.staffing.weekLabel(week=12,fiscalYear=2027,start=14/12/2026,end=20/12/2026)"),
+    ).toBeInTheDocument();
+  });
+
+  it("(R5-02) móvil: el desglose categoría/actividad pasa a tarjetas con los mismos números", async () => {
+    mobile = true;
+    render(<EncargoTab />, { wrapper: createWrapper() });
+    const cards = await screen.findByTestId("category-activity-cards");
+    expect(cards).toHaveTextContent("Senior");
+    expect(cards).toHaveTextContent("Planificacion");
+    expect(cards).toHaveTextContent("+2");
+    expect(cards).toHaveTextContent("dashboard.encargo.total");
+  });
+
+  it("(SF-01) el filtro «Incluir finalizados» sobrevive al desmontaje de la pestaña, junto a la selección", async () => {
+    dashboardState = baseDashboardState({ includeFinalizedEngagements: true });
+    mockUseDashboardEngagements.mockImplementation((include: boolean) => ({
+      data: include ? [{ ...ENGAGEMENTS[0], is_finalized: true }] : [],
+      isLoading: false,
+    }));
+    mockUseEncargoOverview.mockReturnValue({
+      data: payloadWith(FULL_DETAIL, { is_finalized: true }),
+      isLoading: false,
+      isError: false,
+      error: null,
+    });
+    const { unmount } = render(<EncargoTab />, { wrapper: createWrapper() });
+    await screen.findByText("dashboard.encargo.kpis.staffing");
+    expect(mockUseDashboardEngagements).toHaveBeenLastCalledWith(true);
+    unmount();
+    // «Volver» a la pestaña: nace del contexto, no vuelve a false; el selector sigue mostrando el finalizado.
+    render(<EncargoTab />, { wrapper: createWrapper() });
+    await screen.findByText("dashboard.encargo.kpis.staffing");
+    expect(mockUseDashboardEngagements).toHaveBeenLastCalledWith(true);
+    expect(screen.getByRole("checkbox", { name: "dashboard.encargo.selector.includeFinalized" })).toBeChecked();
+  });
+
+  it("(D44) «Incluir finalizados» pide los finalizados; al desmarcar con uno elegido, limpia la selección", async () => {
+    const user = userEvent.setup();
+    mockUseDashboardEngagements.mockImplementation((include: boolean) => ({
+      data: include ? [{ ...ENGAGEMENTS[0], is_finalized: true }] : [],
+      isLoading: false,
+    }));
+    render(<EncargoTab />, { wrapper: createWrapper() });
+    await screen.findByText("dashboard.encargo.kpis.staffing");
+    expect(mockUseDashboardEngagements).toHaveBeenLastCalledWith(false);
+
+    const box = screen.getByRole("checkbox", { name: "dashboard.encargo.selector.includeFinalized" });
+    await user.click(box);
+    expect(mockUseDashboardEngagements).toHaveBeenLastCalledWith(true);
+    expect(mockSetSelectedEngagementId).not.toHaveBeenCalled();
+
+    await user.click(box);
+    expect(mockSetSelectedEngagementId).toHaveBeenCalledWith(null);
   });
 });

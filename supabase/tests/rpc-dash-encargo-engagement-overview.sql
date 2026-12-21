@@ -4,10 +4,19 @@
 --
 -- DONDE CORRE: via supabase/tests/local/run-rls-tests.sh, contra la base scratch local con
 -- el set consolidado + las migraciones incrementales + 20260915130000_dash_socio_partner_
--- overview.sql + 20260918120000_dash_encargo_engagement_overview.sql aplicados. Misma
+-- overview.sql + 20260918120000_dash_encargo_engagement_overview.sql + (261215-horas_usadas)
+-- 20261215120000_261215-horas_usadas_ejecucion_horas.sql aplicados. Misma
 -- convención que rpc-dash-cartera-portfolio-overview.sql: una sola transacción que SIEMPRE
 -- termina en ROLLBACK, un NOTICE por chequeo que pasa, marcador final
 -- 'ENGAGEMENT OVERVIEW RPC: ALL CHECKS PASSED'.
+--
+-- 261215-horas_usadas (plan_v2.md §9 «Suites existentes»): el contrato de engagement_overview
+-- cambió. Una hora solo cuenta si es aprobada o pendiente de una boleta ENVIADA, así que cada
+-- carga del fixture vive en un período con submitted_at y con su línea de aprobación; el
+-- presupuesto vigente exige una OT Approved con wo_budget_lines (además de la matriz); los
+-- especialistas entran por ser Gerente o Encargado (D43/D52) y Staffing ya no trae horas
+-- asignadas sino el reparto referencial de la OT. Los casos nuevos (S1-S22) viven en
+-- rpc-261215-horas-usadas.sql; aquí se conservan los de acceso, selector, KPI, gastos y cola.
 --
 -- Fixture: todos los ids llevan el prefijo e07a60 reconocible. Reutiliza la sociedad/
 -- práctica sembradas UNA VEZ por run-rls-tests.sh fuera de esta transacción
@@ -227,7 +236,14 @@ INSERT INTO public.engagements (engagement_id, client_id, engagement_name, engag
    'E07A60 E Admin', 'E07A60-EADM', 'active', pg_temp.today() + 90,
    (SELECT society_id FROM public.society WHERE name = 'Harness Test Society'),
    '50e07a60-0000-4000-8000-000000000003', NULL, NULL, NULL, NULL, NULL,
-   false, 2026, NULL, 0, NULL)
+   false, 2026, NULL, 0, NULL),
+  -- E_SPEC (261215-horas_usadas, D43/D52): ita_senior (u12) es su ENCARGADO y tax_senior (u13)
+  -- su GERENTE. Sin ser especialista designado de nada aquí, deben entrar igual.
+  ('70e07a60-0000-4000-8000-000000000014', '60e07a60-0000-4000-8000-000000000001',
+   'E07A60 E Spec', 'E07A60-ESPC', 'active', pg_temp.today() + 90,
+   (SELECT society_id FROM public.society WHERE name = 'Harness Test Society'),
+   NULL, '50e07a60-0000-4000-8000-000000000013', NULL, '50e07a60-0000-4000-8000-000000000012', NULL, NULL,
+   false, 2026, NULL, 1, NULL)
 ON CONFLICT (engagement_id) DO NOTHING;
 ALTER TABLE public.engagements ENABLE TRIGGER trg_enforce_administrative_engagement_rules;
 
@@ -272,6 +288,12 @@ INSERT INTO public.activity_worksheet_cells (id, worksheet_id, category_id, acti
    'c0e07a60-0000-4000-8000-000000000001', 'ace07a60-0000-4000-8000-000000000002', 5)
 ON CONFLICT (id) DO NOTHING;
 -- Total presupuestado CategoriaA = 13h.
+-- 261215-horas_usadas (D40): el total de la OT y el de la categoría salen de wo_budget_lines
+-- (la matriz solo da el detalle por actividad). Línea equivalente a la matriz: 13 h.
+INSERT INTO public.wo_budget_lines (wo_line_id, wo_id, category_id, budgeted_hours, standard_rate) VALUES
+  ('b3e07a60-0000-4000-8000-000000000001', 'd0e07a60-0000-4000-8000-000000000001',
+   'c0e07a60-0000-4000-8000-000000000001', 13, 50)
+ON CONFLICT (wo_line_id) DO NOTHING;
 
 -- ── Solicitudes de fondos sobre E1 (5 no-borrador + 1 borrador excluido) -- ANTES de los
 -- gastos: fre_validate_wo_in_request() exige que ya exista una fila en
@@ -365,54 +387,68 @@ INSERT INTO public.engagement_assignments (assignment_id, engagement_id, staff_i
    'CONFIRMED', 'c0e07a60-0000-4000-8000-000000000001', now(), now() + interval '1 second')
 ON CONFLICT (assignment_id) DO NOTHING;
 
--- ── Horas cargadas sobre E1 ───────────────────────────────────────────────────────────────
--- workerA: 10h/semana en EA1, semanas -3,-2,-1,0 (usado para KPI Staffing + used_hours
--- acumulado). workerB: 10h SOLO en semana -2 (semana -1 queda en cero -> alerta). workerC:
--- 6h en semana 0 SIN estar asignado (CategoriaB, EA2 -- sin presupuesto, variance negativa).
+-- ── Períodos enviados + horas + líneas de aprobación sobre E1 (261215-horas_usadas) ─────────
+-- Una hora solo cuenta como ejecutada si su línea es approved, o pending con la boleta ENVIADA
+-- (timesheet_periods.submitted_at). Orden obligatorio: períodos -> cargas -> líneas, porque
+-- protect_approved_time_entries() bloquea INSERT de cargas sobre una línea ya aprobada.
+-- P_recent (semana -1, workerA): línea ACT2 pendiente de 7h + línea ACT1 aprobada de 10h.
+-- P_aged (semana -4, workerA): 4h pendientes, weeks_old=4 -> aged con alert_weeks=3 (default)
+-- pero NO con alert_weeks=5 (aserción del setting tolerante).
+-- P_current (semana 0, workerA): 3h aprobadas HOY (ACT2) + 10h aprobadas (ACT1) -> última
+-- aprobación = hoy (days=0). P_m3/P_m2 (workerA) y P_Bm2 (workerB), P_C0 (workerC): aprobadas.
+INSERT INTO public.timesheet_periods (period_id, staff_id, week_start_date, week_number, year, submitted_at) VALUES
+  ('15e07a60-0000-4000-8000-000000000001', '50e07a60-0000-4000-8000-000000000016', pg_temp.week(-1), 1, 2026, now()),
+  ('15e07a60-0000-4000-8000-000000000002', '50e07a60-0000-4000-8000-000000000016', pg_temp.week(-4), 2, 2026, now()),
+  ('15e07a60-0000-4000-8000-000000000003', '50e07a60-0000-4000-8000-000000000016', pg_temp.week(0), 3, 2026, now()),
+  ('15e07a60-0000-4000-8000-000000000004', '50e07a60-0000-4000-8000-000000000016', pg_temp.week(-3), 4, 2026, now()),
+  ('15e07a60-0000-4000-8000-000000000005', '50e07a60-0000-4000-8000-000000000016', pg_temp.week(-2), 5, 2026, now()),
+  ('15e07a60-0000-4000-8000-000000000006', '50e07a60-0000-4000-8000-000000000017', pg_temp.week(-2), 5, 2026, now()),
+  ('15e07a60-0000-4000-8000-000000000007', '50e07a60-0000-4000-8000-000000000018', pg_temp.week(0), 3, 2026, now())
+ON CONFLICT (period_id) DO NOTHING;
+
+-- Horas cargadas sobre E1 (todas ligadas a un período enviado, salvo el borrador 0b):
+-- workerA: 10h/semana en EA1, semanas -3,-2,-1,0. workerB: 10h SOLO en semana -2. workerC: 6h
+-- en semana 0 SIN estar asignado (CategoriaB, EA2 -- sin presupuesto, variance negativa).
 INSERT INTO public.time_entries (time_id, date_worked, hours_logged, staff_id, engagement_id,
                                  activity_id, period_id, is_forecast) VALUES
-  ('16e07a60-0000-4000-8000-000000000001', pg_temp.week(-3) + 1, 10, '50e07a60-0000-4000-8000-000000000016', '70e07a60-0000-4000-8000-000000000001', 'ace07a60-0000-4000-8000-000000000001', NULL, false),
-  ('16e07a60-0000-4000-8000-000000000002', pg_temp.week(-2) + 1, 10, '50e07a60-0000-4000-8000-000000000016', '70e07a60-0000-4000-8000-000000000001', 'ace07a60-0000-4000-8000-000000000001', NULL, false),
-  ('16e07a60-0000-4000-8000-000000000003', pg_temp.week(-1) + 1, 10, '50e07a60-0000-4000-8000-000000000016', '70e07a60-0000-4000-8000-000000000001', 'ace07a60-0000-4000-8000-000000000001', NULL, false),
+  ('16e07a60-0000-4000-8000-000000000001', pg_temp.week(-3) + 1, 10, '50e07a60-0000-4000-8000-000000000016', '70e07a60-0000-4000-8000-000000000001', 'ace07a60-0000-4000-8000-000000000001', '15e07a60-0000-4000-8000-000000000004', false),
+  ('16e07a60-0000-4000-8000-000000000002', pg_temp.week(-2) + 1, 10, '50e07a60-0000-4000-8000-000000000016', '70e07a60-0000-4000-8000-000000000001', 'ace07a60-0000-4000-8000-000000000001', '15e07a60-0000-4000-8000-000000000005', false),
+  ('16e07a60-0000-4000-8000-000000000003', pg_temp.week(-1) + 1, 10, '50e07a60-0000-4000-8000-000000000016', '70e07a60-0000-4000-8000-000000000001', 'ace07a60-0000-4000-8000-000000000001', '15e07a60-0000-4000-8000-000000000001', false),
   -- Semana 0: usar el lunes exacto (pg_temp.week(0)), NUNCA +N días -- "hoy" puede caer
   -- cualquier día de la semana actual (incluido el lunes mismo), y un +1/+2 empujaría la
   -- fecha al futuro, rompiendo is_forecast=false y el cálculo de "última carga" (=hoy).
-  ('16e07a60-0000-4000-8000-000000000004', pg_temp.week(0),      10, '50e07a60-0000-4000-8000-000000000016', '70e07a60-0000-4000-8000-000000000001', 'ace07a60-0000-4000-8000-000000000001', NULL, false),
-  ('16e07a60-0000-4000-8000-000000000005', pg_temp.week(-2) + 1, 10, '50e07a60-0000-4000-8000-000000000017', '70e07a60-0000-4000-8000-000000000001', 'ace07a60-0000-4000-8000-000000000001', NULL, false),
-  ('16e07a60-0000-4000-8000-000000000006', pg_temp.week(0),       6, '50e07a60-0000-4000-8000-000000000018', '70e07a60-0000-4000-8000-000000000001', 'ace07a60-0000-4000-8000-000000000002', NULL, false)
-ON CONFLICT (time_id) DO NOTHING;
-
--- ── Periodos + aprobaciones (KPI pendientes / última aprobación) ─────────────────────────
--- P_recent (semana -1, workerA): 7h pendientes -> kpis.pending_approval.last_week_hours.
--- P_aged (semana -4, workerA): 4h pendientes, weeks_old=4 -> aged con alert_weeks=3
--- (default) pero NO con alert_weeks=5 (aserción del setting tolerante).
--- P_current (semana 0, workerA): 3h aprobadas HOY -> última aprobación = hoy (days=0).
-INSERT INTO public.timesheet_periods (period_id, staff_id, week_start_date, week_number, year) VALUES
-  ('15e07a60-0000-4000-8000-000000000001', '50e07a60-0000-4000-8000-000000000016', pg_temp.week(-1), 1, 2026),
-  ('15e07a60-0000-4000-8000-000000000002', '50e07a60-0000-4000-8000-000000000016', pg_temp.week(-4), 2, 2026),
-  ('15e07a60-0000-4000-8000-000000000003', '50e07a60-0000-4000-8000-000000000016', pg_temp.week(0), 3, 2026)
-ON CONFLICT (period_id) DO NOTHING;
-
-INSERT INTO public.time_entries (time_id, date_worked, hours_logged, staff_id, engagement_id,
-                                 activity_id, period_id, is_forecast) VALUES
+  ('16e07a60-0000-4000-8000-000000000004', pg_temp.week(0),      10, '50e07a60-0000-4000-8000-000000000016', '70e07a60-0000-4000-8000-000000000001', 'ace07a60-0000-4000-8000-000000000001', '15e07a60-0000-4000-8000-000000000003', false),
+  ('16e07a60-0000-4000-8000-000000000005', pg_temp.week(-2) + 1, 10, '50e07a60-0000-4000-8000-000000000017', '70e07a60-0000-4000-8000-000000000001', 'ace07a60-0000-4000-8000-000000000001', '15e07a60-0000-4000-8000-000000000006', false),
+  ('16e07a60-0000-4000-8000-000000000006', pg_temp.week(0),       6, '50e07a60-0000-4000-8000-000000000018', '70e07a60-0000-4000-8000-000000000001', 'ace07a60-0000-4000-8000-000000000002', '15e07a60-0000-4000-8000-000000000007', false),
   ('16e07a60-0000-4000-8000-000000000007', pg_temp.week(-1) + 2, 7, '50e07a60-0000-4000-8000-000000000016', '70e07a60-0000-4000-8000-000000000001', 'ace07a60-0000-4000-8000-000000000002', '15e07a60-0000-4000-8000-000000000001', false),
   ('16e07a60-0000-4000-8000-000000000008', pg_temp.week(-4) + 2, 4, '50e07a60-0000-4000-8000-000000000016', '70e07a60-0000-4000-8000-000000000001', 'ace07a60-0000-4000-8000-000000000001', '15e07a60-0000-4000-8000-000000000002', false),
   -- ACT2 (no ACT1): workerA ya tiene una entrada en ACT1 fechada hoy si "hoy" cae lunes de
   -- la semana actual (pg_temp.week(0) == pg_temp.today() en ese caso) -- idx_time_entries_
-  -- unique_entry es (staff_id, engagement_id, activity_id, date_worked, is_forecast).
+  -- unique_entry es (staff_id, engagement_id, activity_id, date_worked, is_forecast, etl_split_index).
   ('16e07a60-0000-4000-8000-000000000009', pg_temp.today(), 3, '50e07a60-0000-4000-8000-000000000016', '70e07a60-0000-4000-8000-000000000001', 'ace07a60-0000-4000-8000-000000000002', '15e07a60-0000-4000-8000-000000000003', false),
   -- MF-01 (review.md iteración 1): hora Pronóstico en el MISMO period_id/engagement_id/
-  -- activity_id que la línea pendiente 0007 (workerA, ACT2, semana -1, 7h) -- is_forecast=true
-  -- no debe sumarse en kpis.pending_approval.last_week_hours ni en approval_queue. 50h para
-  -- que, si el filtro faltara, la aserción 15 (esperado 7) fallara de forma inconfundible.
-  ('16e07a60-0000-4000-8000-00000000000a', pg_temp.week(-1) + 2, 50, '50e07a60-0000-4000-8000-000000000016', '70e07a60-0000-4000-8000-000000000001', 'ace07a60-0000-4000-8000-000000000002', '15e07a60-0000-4000-8000-000000000001', true)
+  -- activity_id que la línea pendiente 07 (workerA, ACT2, semana -1, 7h) -- is_forecast=true
+  -- no debe sumarse en kpis.pending_approval.last_week_hours, en approval_queue ni en la
+  -- ejecución. 50h para que, si el filtro faltara, las aserciones 15 y 17 fallaran sin dudas.
+  ('16e07a60-0000-4000-8000-00000000000a', pg_temp.week(-1) + 2, 50, '50e07a60-0000-4000-8000-000000000016', '70e07a60-0000-4000-8000-000000000001', 'ace07a60-0000-4000-8000-000000000002', '15e07a60-0000-4000-8000-000000000001', true),
+  -- Borrador: workerC, SIN período ni línea (2h, ACT1, semana -1). No es ejecutada: ni el
+  -- desglose, ni Staffing, ni la cola de aprobación la ven (R-4 / D37 -- nunca «pendiente»).
+  ('16e07a60-0000-4000-8000-00000000000b', pg_temp.week(-1) + 3, 2, '50e07a60-0000-4000-8000-000000000018', '70e07a60-0000-4000-8000-000000000001', 'ace07a60-0000-4000-8000-000000000001', NULL, false)
 ON CONFLICT (time_id) DO NOTHING;
 
 INSERT INTO public.timesheet_line_approvals (approval_id, period_id, engagement_id, activity_id, status, approved_at) VALUES
   ('17e07a60-0000-4000-8000-000000000001', '15e07a60-0000-4000-8000-000000000001', '70e07a60-0000-4000-8000-000000000001', 'ace07a60-0000-4000-8000-000000000002', 'pending', NULL),
   ('17e07a60-0000-4000-8000-000000000002', '15e07a60-0000-4000-8000-000000000002', '70e07a60-0000-4000-8000-000000000001', 'ace07a60-0000-4000-8000-000000000001', 'pending', NULL),
-  ('17e07a60-0000-4000-8000-000000000003', '15e07a60-0000-4000-8000-000000000003', '70e07a60-0000-4000-8000-000000000001', 'ace07a60-0000-4000-8000-000000000002', 'approved', pg_temp.today()::timestamptz)
+  ('17e07a60-0000-4000-8000-000000000003', '15e07a60-0000-4000-8000-000000000003', '70e07a60-0000-4000-8000-000000000001', 'ace07a60-0000-4000-8000-000000000002', 'approved', pg_temp.today()::timestamptz),
+  ('17e07a60-0000-4000-8000-000000000004', '15e07a60-0000-4000-8000-000000000004', '70e07a60-0000-4000-8000-000000000001', 'ace07a60-0000-4000-8000-000000000001', 'approved', (pg_temp.today() - 1)::timestamptz),
+  ('17e07a60-0000-4000-8000-000000000005', '15e07a60-0000-4000-8000-000000000005', '70e07a60-0000-4000-8000-000000000001', 'ace07a60-0000-4000-8000-000000000001', 'approved', (pg_temp.today() - 1)::timestamptz),
+  ('17e07a60-0000-4000-8000-000000000006', '15e07a60-0000-4000-8000-000000000006', '70e07a60-0000-4000-8000-000000000001', 'ace07a60-0000-4000-8000-000000000001', 'approved', (pg_temp.today() - 1)::timestamptz),
+  ('17e07a60-0000-4000-8000-000000000007', '15e07a60-0000-4000-8000-000000000007', '70e07a60-0000-4000-8000-000000000001', 'ace07a60-0000-4000-8000-000000000002', 'approved', (pg_temp.today() - 1)::timestamptz),
+  ('17e07a60-0000-4000-8000-000000000008', '15e07a60-0000-4000-8000-000000000001', '70e07a60-0000-4000-8000-000000000001', 'ace07a60-0000-4000-8000-000000000001', 'approved', (pg_temp.today() - 1)::timestamptz),
+  ('17e07a60-0000-4000-8000-000000000009', '15e07a60-0000-4000-8000-000000000003', '70e07a60-0000-4000-8000-000000000001', 'ace07a60-0000-4000-8000-000000000001', 'approved', (pg_temp.today() - 1)::timestamptz)
 ON CONFLICT (approval_id) DO NOTHING;
+-- Ejecutadas de E1 (aprobadas + pendientes enviadas): aprobadas 59 (10+10+10+10+10+6+3),
+-- pendientes 11 (7+4) = 70. El pronóstico (50h) y el borrador (2h) no cuentan.
 
 -- ── Helpers de sesión (patrón de rpc-dash-cartera-portfolio-overview.sql) ────────────────
 CREATE FUNCTION pg_temp.impersonate(p_sub text) RETURNS void
@@ -627,26 +663,40 @@ BEGIN
   RAISE NOTICE 'OK 8: senior/semisenior acceden SOLO donde son encargado_id';
 END $$;
 
--- ── 9. ita_senior/tax_senior: SOLO por specialist_it_id/specialist_tax_id, cruzados niegan ─
+-- ── 9. ita_senior/tax_senior (D43/D52): entran por ser GERENTE o ENCARGADO del encargo; ser
+-- solo el especialista designado (specialist_it_id/specialist_tax_id) ya NO da acceso ──────
 DO $$
 BEGIN
-  PERFORM pg_temp.impersonate(pg_temp.u(12));  -- ita_senior, specialist_it_id de E1
-  IF NOT public.can_read_engagement_dashboard(pg_temp.e(1)) THEN
-    RAISE EXCEPTION 'FAIL: ita_senior (u12) debía ver E1 (es specialist_it_id)';
+  PERFORM pg_temp.impersonate(pg_temp.u(12));  -- ita_senior: specialist_it_id de E1, encargado_id de E_SPEC
+  IF public.can_read_engagement_dashboard(pg_temp.e(1)) THEN
+    RAISE EXCEPTION 'FAIL: ita_senior (u12) es solo specialist_it_id de E1 -- ya NO debía ver E1 (D52)';
+  END IF;
+  IF NOT public.can_read_engagement_dashboard(pg_temp.e(14)) THEN
+    RAISE EXCEPTION 'FAIL: ita_senior (u12) debía ver E_SPEC (es encargado_id)';
   END IF;
   IF public.can_read_engagement_dashboard(pg_temp.e(8)) THEN
     RAISE EXCEPTION 'FAIL: ita_senior (u12) NO debía ver E_TAXSENIOR (cruzado)';
   END IF;
 
-  PERFORM pg_temp.impersonate(pg_temp.u(13));  -- tax_senior, specialist_tax_id de E_TAXSENIOR
-  IF NOT public.can_read_engagement_dashboard(pg_temp.e(8)) THEN
-    RAISE EXCEPTION 'FAIL: tax_senior (u13) debía ver E_TAXSENIOR (es specialist_tax_id)';
+  PERFORM pg_temp.impersonate(pg_temp.u(13));  -- tax_senior: specialist_tax_id de E_TAXSENIOR, manager_id de E_SPEC
+  IF public.can_read_engagement_dashboard(pg_temp.e(8)) THEN
+    RAISE EXCEPTION 'FAIL: tax_senior (u13) es solo specialist_tax_id de E_TAXSENIOR -- ya NO debía verlo (D52)';
+  END IF;
+  IF NOT public.can_read_engagement_dashboard(pg_temp.e(14)) THEN
+    RAISE EXCEPTION 'FAIL: tax_senior (u13) debía ver E_SPEC (es manager_id)';
   END IF;
   IF public.can_read_engagement_dashboard(pg_temp.e(1)) THEN
-    RAISE EXCEPTION 'FAIL: tax_senior (u13) NO debía ver E1 (specialist_tax_id de E1 es NULL, cruzado)';
+    RAISE EXCEPTION 'FAIL: tax_senior (u13) NO debía ver E1';
   END IF;
 
-  RAISE NOTICE 'OK 9: ita_senior/tax_senior acceden SOLO por su campo de especialista, cruzados se deniegan';
+  -- ita_manager/tax_manager: además de manager_id, ahora entran por encargado_id. u8 NO es
+  -- encargado de E_SPEC ni manager de él: sigue sin verlo.
+  PERFORM pg_temp.impersonate(pg_temp.u(8));
+  IF public.can_read_engagement_dashboard(pg_temp.e(14)) THEN
+    RAISE EXCEPTION 'FAIL: ita_manager (u8) NO debía ver E_SPEC';
+  END IF;
+
+  RAISE NOTICE 'OK 9: ita_senior/tax_senior entran como Gerente o Encargado; designados solo como especialista pierden el acceso (D43/D52)';
 END $$;
 
 -- ── 10. UUID inexistente y UUID fuera de alcance devuelven EXACTAMENTE lo mismo ──────────
@@ -678,7 +728,24 @@ BEGIN
       RAISE EXCEPTION 'FAIL: excepción inesperada con rango invertido: %', SQLERRM;
     END IF;
   END;
-  RAISE NOTICE 'OK 11: p_start > p_end -> INVALID_RANGE';
+  -- 261215: una sola fecha NULL también es INVALID_RANGE (ambas NULL = encargo completo).
+  BEGIN
+    PERFORM public.engagement_overview(pg_temp.e(1), pg_temp.today(), NULL);
+    RAISE EXCEPTION 'FAIL: p_end NULL con p_start informado debía lanzar INVALID_RANGE';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM NOT LIKE 'INVALID_RANGE%' THEN
+      RAISE EXCEPTION 'FAIL: excepción inesperada con una sola fecha NULL: %', SQLERRM;
+    END IF;
+  END;
+  BEGIN
+    PERFORM public.engagement_overview(pg_temp.e(1), NULL, pg_temp.today());
+    RAISE EXCEPTION 'FAIL: p_start NULL con p_end informado debía lanzar INVALID_RANGE';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM NOT LIKE 'INVALID_RANGE%' THEN
+      RAISE EXCEPTION 'FAIL: excepción inesperada con una sola fecha NULL: %', SQLERRM;
+    END IF;
+  END;
+  RAISE NOTICE 'OK 11: p_start > p_end o una sola fecha NULL -> INVALID_RANGE';
 END $$;
 
 -- ── 12. list_dashboard_engagements(): cada rol ve exactamente lo suyo; excluye cancelado/
@@ -726,7 +793,38 @@ BEGIN
     RAISE EXCEPTION 'FAIL: list_dashboard_engagements(hr_analyst) debía ser [] (rol fuera de la matriz), obtuvo %', v_list;
   END IF;
 
-  RAISE NOTICE 'OK 12: list_dashboard_engagements() respeta el alcance por rol, excluye cancelado/finalizado/inactivo/funcion=0 (Administrativo), y end_date viaja en el payload';
+  -- 261215 (D44): con p_include_finalized=true aparece el finalizado (con is_finalized=true),
+  -- nunca el cancelado; sin el parámetro la llamada sigue sin traer finalizados.
+  PERFORM pg_temp.impersonate(pg_temp.u(3));
+  v_list := public.list_dashboard_engagements(true);
+  SELECT e INTO v_e1 FROM jsonb_array_elements(v_list) e WHERE (e->>'engagement_id')::uuid = pg_temp.e(11);
+  IF v_e1 IS NULL OR (v_e1->>'is_finalized')::boolean IS NOT TRUE THEN
+    RAISE EXCEPTION 'FAIL: list_dashboard_engagements(true) debía incluir E_FINALIZED con is_finalized=true, obtuvo %', v_e1;
+  END IF;
+  IF pg_temp.has_eng(v_list, pg_temp.e(10)) THEN
+    RAISE EXCEPTION 'FAIL: list_dashboard_engagements(true) NO debía incluir el encargo cancelado';
+  END IF;
+  SELECT e INTO v_e1 FROM jsonb_array_elements(v_list) e WHERE (e->>'engagement_id')::uuid = pg_temp.e(1);
+  IF (v_e1->>'is_finalized')::boolean IS NOT FALSE THEN
+    RAISE EXCEPTION 'FAIL: E1 en curso debía traer is_finalized=false, obtuvo %', v_e1;
+  END IF;
+  v_list := public.list_dashboard_engagements();
+  IF pg_temp.has_eng(v_list, pg_temp.e(11)) THEN
+    RAISE EXCEPTION 'FAIL: list_dashboard_engagements() sin parámetros NO debía incluir finalizados';
+  END IF;
+  v_list := public.list_dashboard_engagements(false);
+  IF pg_temp.has_eng(v_list, pg_temp.e(11)) THEN
+    RAISE EXCEPTION 'FAIL: list_dashboard_engagements(false) NO debía incluir finalizados';
+  END IF;
+
+  -- D43/D52: ita_senior (u12) lista exactamente {E_SPEC} -- E1 (solo especialista) ya no.
+  PERFORM pg_temp.impersonate(pg_temp.u(12));
+  v_list := public.list_dashboard_engagements();
+  IF NOT pg_temp.has_eng(v_list, pg_temp.e(14)) OR jsonb_array_length(v_list) <> 1 THEN
+    RAISE EXCEPTION 'FAIL: list_dashboard_engagements(ita_senior) debía ser exactamente {E_SPEC}, obtuvo %', v_list;
+  END IF;
+
+  RAISE NOTICE 'OK 12: list_dashboard_engagements() respeta el alcance por rol, excluye cancelado/inactivo/funcion=0 (Administrativo), finalizados solo con p_include_finalized, end_date e is_finalized viajan en el payload';
 END $$;
 
 -- ══════════════════════════════════════════════════════════════════════════════════════
@@ -801,81 +899,114 @@ BEGIN
     RAISE EXCEPTION 'FAIL: team no resolvió los 6 roles formales correctamente: %', v->'detail'->'team';
   END IF;
 
-  -- ── 20. Staffing.people: assigned_hours/zero_week_alert -- workerA 160/false, workerB
-  -- 80/true, workerC (sin asignación) 0/false, workerD (D-1, parcial) 20/? ───────────────
+  -- ── 20. Staffing.people (§3.4/§7.2): participantes = quien tiene ejecutada en la vida de la
+  -- OT. workerA (CategoriaA) y workerB (CategoriaA) comparten los 13h de CategoriaA: 1300
+  -- centésimas / 2 = 6,5 h cada uno; workerC (CategoriaB, sin presupuesto, sin asignación)
+  -- 0 h y has_budget=false. workerD nunca ejecutó: NO aparece (la asignación no participa).
+  -- Aprobadas/pendientes de people[] son las del PERÍODO consultado (rango amplio = todo). ───
+  IF jsonb_array_length(v->'detail'->'staffing'->'people') <> 3 THEN
+    RAISE EXCEPTION 'FAIL: staffing.people debía traer exactamente 3 participantes (A, B, C), obtuvo %', v->'detail'->'staffing'->'people';
+  END IF;
   IF NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v->'detail'->'staffing'->'people') p
                  WHERE (p->>'staff_id')::uuid = '50e07a60-0000-4000-8000-000000000016'::uuid
-                   AND (p->>'assigned_hours')::numeric = 160 AND (p->>'zero_week_alert')::boolean = false) THEN
-    RAISE EXCEPTION 'FAIL: workerA esperada assigned_hours=160/zero_week_alert=false, obtuvo %', v->'detail'->'staffing'->'people';
+                   AND (p->>'reference_hours')::numeric = 6.5 AND (p->>'approved')::numeric = 43
+                   AND (p->>'pending')::numeric = 11 AND (p->>'has_assignment')::boolean = true
+                   AND (p->>'has_budget')::boolean = true AND p->>'category_name' = 'CategoriaA E07A60'
+                   AND p->>'own_category_name' = 'CategoriaA E07A60'
+                   AND (p->>'is_sqr')::boolean = false AND (p->>'is_partner_exec')::boolean = false) THEN
+    RAISE EXCEPTION 'FAIL: workerA esperada ref=6.5/aprobadas=43/pendientes=11/asignada/con presupuesto, obtuvo %', v->'detail'->'staffing'->'people';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v->'detail'->'staffing'->'people') p
                  WHERE (p->>'staff_id')::uuid = '50e07a60-0000-4000-8000-000000000017'::uuid
-                   AND (p->>'assigned_hours')::numeric = 80 AND (p->>'zero_week_alert')::boolean = true) THEN
-    RAISE EXCEPTION 'FAIL: workerB esperada assigned_hours=80/zero_week_alert=true, obtuvo %', v->'detail'->'staffing'->'people';
+                   AND (p->>'reference_hours')::numeric = 6.5 AND (p->>'approved')::numeric = 10
+                   AND (p->>'pending')::numeric = 0 AND (p->>'has_assignment')::boolean = true) THEN
+    RAISE EXCEPTION 'FAIL: workerB esperada ref=6.5/aprobadas=10/pendientes=0/asignada, obtuvo %', v->'detail'->'staffing'->'people';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v->'detail'->'staffing'->'people') p
                  WHERE (p->>'staff_id')::uuid = '50e07a60-0000-4000-8000-000000000018'::uuid
-                   AND (p->>'assigned_hours')::numeric = 0 AND (p->>'zero_week_alert')::boolean = false) THEN
-    RAISE EXCEPTION 'FAIL: workerC (cargó sin estar asignado) esperada assigned_hours=0/zero_week_alert=false, obtuvo %', v->'detail'->'staffing'->'people';
-  END IF;
-  -- D-1: asignación parcial martes->jueves dentro de UNA semana calendario cuenta como 1
-  -- semana completa: 20h/semana * 1 semana = 20h -- allocation_percent (50) no prorratea
-  -- (iteración 3, G-01). Además la CANCELLED de workerC (asignación 4) no debía sumar nada
-  -- (ya cubierto arriba: workerC da 0).
-  IF NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v->'detail'->'staffing'->'people') p
-                 WHERE (p->>'staff_id')::uuid = '50e07a60-0000-4000-8000-000000000019'::uuid
-                   AND (p->>'assigned_hours')::numeric = 20) THEN
-    RAISE EXCEPTION 'FAIL: workerD (D-1, asignación parcial) esperada assigned_hours=20 (1 semana completa, sin prorratear por allocation_percent), obtuvo %', v->'detail'->'staffing'->'people';
-  END IF;
-  -- SF-02 (review.md iteración 1): el fallback de categoría de workerD debe seguir
-  -- resolviendo CategoriaB (asignación válida), NO CategoriaA (asignación ...0005, más
-  -- reciente pero soft-deleted) -- prueba que el fallback excluye deleted_at IS NOT NULL.
-  IF NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v->'detail'->'staffing'->'people') p
-                 WHERE (p->>'staff_id')::uuid = '50e07a60-0000-4000-8000-000000000019'::uuid
+                   AND (p->>'reference_hours')::numeric = 0 AND (p->>'approved')::numeric = 6
+                   AND (p->>'has_assignment')::boolean = false AND (p->>'has_budget')::boolean = false
                    AND p->>'category_name' = 'CategoriaB E07A60') THEN
-    RAISE EXCEPTION 'FAIL: workerD (SF-02) esperada category_name=CategoriaB E07A60 (fallback debe ignorar la asignación soft-deleted), obtuvo %', v->'detail'->'staffing'->'people';
+    RAISE EXCEPTION 'FAIL: workerC (cargó sin asignación ni presupuesto) esperada ref=0/aprobadas=6/sin asignación/sin presupuesto, obtuvo %', v->'detail'->'staffing'->'people';
+  END IF;
+  IF EXISTS (SELECT 1 FROM jsonb_array_elements(v->'detail'->'staffing'->'people') p
+             WHERE (p->>'staff_id')::uuid = '50e07a60-0000-4000-8000-000000000019'::uuid) THEN
+    RAISE EXCEPTION 'FAIL: workerD (asignada, sin ejecución) NO debía participar de Staffing';
+  END IF;
+  -- Conciliación (CA-53): referencias + sin distribuir = presupuesto total (13).
+  IF (SELECT SUM((p->>'reference_hours')::numeric) FROM jsonb_array_elements(v->'detail'->'staffing'->'people') p)
+       + (v->'detail'->'staffing'->>'undistributed_hours')::numeric <> 13 THEN
+    RAISE EXCEPTION 'FAIL: referencias + sin distribuir debían sumar el presupuesto total (13), obtuvo %', v->'detail'->'staffing';
   END IF;
 
-  -- ── 21. Staffing.weeks: exactamente 9, offsets -4..4, week_start consecutivos de 7 días ─
-  IF jsonb_array_length(v->'detail'->'staffing'->'weeks') <> 9 THEN
-    RAISE EXCEPTION 'FAIL: staffing.weeks debía tener exactamente 9 elementos, tiene %', jsonb_array_length(v->'detail'->'staffing'->'weeks');
+  -- ── 21. Staffing.weeks: la semana actual + cada semana con ejecución (-4,-3,-2,-1,0) ─────
+  IF jsonb_array_length(v->'detail'->'staffing'->'weeks') <> 5 THEN
+    RAISE EXCEPTION 'FAIL: staffing.weeks debía traer 5 semanas (actual + 4 con ejecución), obtuvo %', v->'detail'->'staffing'->'weeks';
   END IF;
   IF EXISTS (
     SELECT 1 FROM (
-      SELECT (w->>'offset')::int AS off, (w->>'week_start')::date AS ws,
-             row_number() OVER (ORDER BY (w->>'offset')::int) AS rn
+      SELECT (w->>'week_start')::date AS ws, (w->>'week_end')::date AS we, (w->>'is_current')::boolean AS cur,
+             row_number() OVER (ORDER BY (w->>'week_start')::date) AS rn
       FROM jsonb_array_elements(v->'detail'->'staffing'->'weeks') w
     ) t
-    WHERE t.off <> (t.rn - 5) OR t.ws <> pg_temp.week(t.off)
+    WHERE t.ws <> pg_temp.week(t.rn::int - 5) OR t.we <> t.ws + 6 OR t.cur IS DISTINCT FROM (t.rn = 5)
   ) THEN
-    RAISE EXCEPTION 'FAIL: staffing.weeks debía ir de offset -4 a +4 con week_start consecutivos de 7 días';
+    RAISE EXCEPTION 'FAIL: staffing.weeks debía ir de la semana -4 a la 0, week_end = +6 y solo la última is_current: %', v->'detail'->'staffing'->'weeks';
   END IF;
 
-  -- ── 22. used_hours: acumulado creciente para workerA a lo largo de las semanas -3..0,
-  -- y las 9 semanas coinciden en staff_id/estructura (people[] separado de weeks[].rows[]) ─
-  DECLARE
-    v_m3 numeric; v_m2 numeric; v_m1 numeric; v_0 numeric; v_p1 numeric;
-  BEGIN
-    SELECT (r->>'used_hours')::numeric INTO v_m3 FROM jsonb_array_elements(v->'detail'->'staffing'->'weeks') w, jsonb_array_elements(w->'rows') r
-      WHERE (w->>'offset')::int = -3 AND (r->>'staff_id')::uuid = '50e07a60-0000-4000-8000-000000000016'::uuid;
-    SELECT (r->>'used_hours')::numeric INTO v_m2 FROM jsonb_array_elements(v->'detail'->'staffing'->'weeks') w, jsonb_array_elements(w->'rows') r
-      WHERE (w->>'offset')::int = -2 AND (r->>'staff_id')::uuid = '50e07a60-0000-4000-8000-000000000016'::uuid;
-    SELECT (r->>'used_hours')::numeric INTO v_m1 FROM jsonb_array_elements(v->'detail'->'staffing'->'weeks') w, jsonb_array_elements(w->'rows') r
-      WHERE (w->>'offset')::int = -1 AND (r->>'staff_id')::uuid = '50e07a60-0000-4000-8000-000000000016'::uuid;
-    SELECT (r->>'used_hours')::numeric INTO v_0 FROM jsonb_array_elements(v->'detail'->'staffing'->'weeks') w, jsonb_array_elements(w->'rows') r
-      WHERE (w->>'offset')::int = 0 AND (r->>'staff_id')::uuid = '50e07a60-0000-4000-8000-000000000016'::uuid;
-    SELECT (r->>'used_hours')::numeric INTO v_p1 FROM jsonb_array_elements(v->'detail'->'staffing'->'weeks') w, jsonb_array_elements(w->'rows') r
-      WHERE (w->>'offset')::int = 1 AND (r->>'staff_id')::uuid = '50e07a60-0000-4000-8000-000000000016'::uuid;
+  -- ── 22. Staffing.weeks[].rows: horas de la semana por persona; la suma de todas las
+  -- semanas = ejecución del encargo completo (70 = 59 aprobadas + 11 pendientes) ───────────
+  IF (SELECT COALESCE(SUM((r->>'approved')::numeric + (r->>'pending')::numeric), 0)
+        FROM jsonb_array_elements(v->'detail'->'staffing'->'weeks') w, jsonb_array_elements(w->'rows') r) <> 70 THEN
+    RAISE EXCEPTION 'FAIL: la suma de las semanas de Staffing debía ser 70, obtuvo %', v->'detail'->'staffing'->'weeks';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM jsonb_array_elements(v->'detail'->'staffing'->'weeks') w, jsonb_array_elements(w->'rows') r
+    WHERE (w->>'week_start')::date = pg_temp.week(-2)
+      AND (r->>'staff_id')::uuid = '50e07a60-0000-4000-8000-000000000017'::uuid
+      AND (r->>'approved')::numeric = 10 AND (r->>'pending')::numeric = 0
+  ) THEN
+    RAISE EXCEPTION 'FAIL: semana -2 debía traer a workerB con 10 aprobadas';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM jsonb_array_elements(v->'detail'->'staffing'->'weeks') w, jsonb_array_elements(w->'rows') r
+    WHERE (w->>'week_start')::date = pg_temp.week(-1)
+      AND (r->>'staff_id')::uuid = '50e07a60-0000-4000-8000-000000000016'::uuid
+      AND (r->>'approved')::numeric = 10 AND (r->>'pending')::numeric = 7
+  ) THEN
+    RAISE EXCEPTION 'FAIL: semana -1 debía traer a workerA con 10 aprobadas y 7 pendientes (sin las 50h de pronóstico)';
+  END IF;
 
-    -- Acumulado de TODAS las horas de workerA en E1 (no solo las semanales de 10h): semana
-    -- -1 suma también las 7h de te_recent (pendiente) y semana 0 las 3h de te_approved --
-    -- used_hours no distingue actividad ni estado de aprobación (decisiones.md §4.5.b).
-    -- te_aged (semana -4) queda ANTES de earliest_start (semana -3, inicio de la asignación
-    -- más temprana) y por eso no acumula.
-    IF v_m3 <> 10 OR v_m2 <> 20 OR v_m1 <> 37 OR v_0 <> 50 OR v_p1 <> 50 THEN
-      RAISE EXCEPTION 'FAIL: used_hours de workerA esperado 10,20,37,50,50 (semanas -3..+1), obtuvo %,%,%,%,%', v_m3, v_m2, v_m1, v_0, v_p1;
-    END IF;
-  END;
+  -- ── 22b. Conciliación gráfica = desglose = Staffing (CA-32/33): 70 en las tres ───────────
+  IF (v->'detail'->'budget'->>'actual_hours')::numeric <> 70
+     OR (v->'detail'->'budget'->>'approved_hours')::numeric <> 59
+     OR (v->'detail'->'budget'->>'pending_hours')::numeric <> 11
+     OR (v->'detail'->'budget'->>'cumulative_hours')::numeric <> 70
+     OR (SELECT SUM((b->>'actual_hours')::numeric) FROM jsonb_array_elements(v->'detail'->'breakdown') b) <> 70
+     OR (SELECT SUM((p->>'approved')::numeric + (p->>'pending')::numeric) FROM jsonb_array_elements(v->'detail'->'staffing'->'people') p) <> 70 THEN
+    RAISE EXCEPTION 'FAIL: gráfica, desglose y Staffing debían conciliar en 70 (59 + 11), obtuvo %', v->'detail'->'budget';
+  END IF;
+  IF (v->'detail'->'budget'->>'remaining_hours')::numeric <> -57
+     OR (v->'detail'->'budget'->>'over_budget')::boolean IS NOT TRUE THEN
+    RAISE EXCEPTION 'FAIL: saldo esperado 13-70 = -57 con sobregiro, obtuvo %', v->'detail'->'budget';
+  END IF;
+  IF v->'meta'->>'range_mode' <> 'period' OR v->'meta'->>'budget_status' <> 'approved'
+     OR (v->'meta'->>'is_finalized')::boolean IS NOT FALSE
+     OR (v->'meta'->>'period_start')::date <> pg_temp.today() - 90
+     OR (v->'meta'->>'period_end')::date <> pg_temp.today() + 10
+     OR (v->'meta'->>'cumulative_through')::date <> pg_temp.week(0) + 6 THEN
+    RAISE EXCEPTION 'FAIL: meta de rango/presupuesto inesperado: %', v->'meta';
+  END IF;
+  -- category_totals: CategoriaA 13 presupuestadas / 64 acumuladas (sobregiro); CategoriaB 0 / 6
+  -- (sin presupuesto: se identifica, sin alerta de sobregiro).
+  IF NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v->'detail'->'category_totals') c
+                 WHERE c->>'category_name' = 'CategoriaA E07A60' AND (c->>'budget_hours')::numeric = 13
+                   AND (c->>'cumulative_hours')::numeric = 64 AND (c->>'over_budget')::boolean = true)
+     OR NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v->'detail'->'category_totals') c
+                 WHERE c->>'category_name' = 'CategoriaB E07A60' AND (c->>'budget_hours')::numeric = 0
+                   AND (c->>'cumulative_hours')::numeric = 6 AND (c->>'over_budget')::boolean = false) THEN
+    RAISE EXCEPTION 'FAIL: category_totals inesperado: %', v->'detail'->'category_totals';
+  END IF;
 
   -- ── 23. Gastos: budget_bob = 1000 USD * 6.96 (TC del plan de la OT); executed_bob = 300
   -- BOB (solo revisado_asistente; los gastos siempre están en BOB por fund_requests_
@@ -934,7 +1065,26 @@ BEGIN
   IF (v->'detail'->'budget'->>'budget_hours')::numeric <> 13 THEN
     RAISE EXCEPTION 'FAIL: budget_hours NO debía cambiar con el rango de fecha (sigue siendo 13), obtuvo %', v->'detail'->'budget'->>'budget_hours';
   END IF;
-  RAISE NOTICE 'OK 26: budget.actual_hours respeta p_start/p_end; budget.budget_hours es de vida completa del encargo';
+  -- 261215: el saldo es de TODA la OT aunque el período no tenga horas (D31), y la consulta
+  -- queda marcada como parcial porque hay ejecución acumulada fuera de la ventana (D41).
+  IF (v->'detail'->'budget'->>'cumulative_hours')::numeric <> 70
+     OR (v->'detail'->'budget'->>'remaining_hours')::numeric <> -57 THEN
+    RAISE EXCEPTION 'FAIL: el acumulado/saldo NO deben cambiar con el período (70 / -57), obtuvo %', v->'detail'->'budget';
+  END IF;
+  IF (v->'meta'->>'is_partial')::boolean IS NOT TRUE OR v->'meta'->>'range_mode' <> 'period' THEN
+    RAISE EXCEPTION 'FAIL: una ventana sin horas debía marcarse parcial, obtuvo %', v->'meta';
+  END IF;
+  -- Ambas fechas NULL = encargo completo: [primera ejecutada, fin de la semana actual], 70 h, no parcial.
+  v := public.engagement_overview(pg_temp.e(1), NULL, NULL);
+  IF v->'meta'->>'range_mode' <> 'full'
+     OR (v->'meta'->>'period_start')::date <> pg_temp.week(-4) + 2
+     OR (v->'meta'->>'period_end')::date <> pg_temp.week(0) + 6
+     OR (v->'meta'->>'is_partial')::boolean IS NOT FALSE
+     OR (v->'detail'->'budget'->>'actual_hours')::numeric <> 70
+     OR (v->'meta'->'later_hours') <> 'null'::jsonb THEN
+    RAISE EXCEPTION 'FAIL: modo completo (NULL, NULL) inesperado: %', v->'meta';
+  END IF;
+  RAISE NOTICE 'OK 26: budget.actual_hours respeta p_start/p_end; budget.budget_hours, el acumulado y el saldo son de la vida completa de la OT; (NULL, NULL) = encargo completo';
 END $$;
 
 -- ── 27. Setting tolerante: '5' cambia el umbral; valor inválido cae a 3; nunca lanza ─────
@@ -975,13 +1125,23 @@ DECLARE v jsonb;
 BEGIN
   PERFORM pg_temp.impersonate(pg_temp.u(1));
   v := public.engagement_overview(pg_temp.e(1), pg_temp.today() - 90, pg_temp.today() + 10);
-  -- Ya cubierto por la aserción 15 (pending_approval no incluye las 6h de workerC) y por la
-  -- 18 (el desglose SÍ las cuenta como actual_hours, categoría B). Se deja como assert
-  -- explícito de que el total de pending_approval no se movió por esas 6h sueltas.
+  -- 261215-horas_usadas: el borrador de workerC (2h, ACT1, semana -1, sin período ni línea) ya
+  -- NO es «Cargado»: no es ejecutada, así que no aparece en el desglose, en Staffing ni en la
+  -- cola de aprobación (R-4 / D37: nunca «pendiente»). Las 6h de workerC que SÍ cuentan son
+  -- las de su período enviado y aprobado (aserciones 18 y 20).
   IF (v->'detail'->'kpis'->'pending_approval'->>'last_week_hours')::numeric <> 7 THEN
     RAISE EXCEPTION 'FAIL: horas sin fila de aprobación no debían alterar pending_approval.last_week_hours (sigue en 7)';
   END IF;
-  RAISE NOTICE 'OK 28: horas sin fila de aprobación (workerC, 6h) no cuentan como pendientes (R-4), pero sí como Cargado/actual (aserción 18)';
+  IF EXISTS (SELECT 1 FROM jsonb_array_elements(v->'detail'->'breakdown') b
+             WHERE b->>'category_name' = 'CategoriaB E07A60' AND (b->>'activity_code') = 'EA1') THEN
+    RAISE EXCEPTION 'FAIL: el borrador de workerC (CategoriaB/EA1, 2h) NO debía aparecer en el desglose';
+  END IF;
+  IF (SELECT SUM((p->>'approved')::numeric + (p->>'pending')::numeric)
+        FROM jsonb_array_elements(v->'detail'->'staffing'->'people') p
+       WHERE (p->>'staff_id')::uuid = '50e07a60-0000-4000-8000-000000000018'::uuid) <> 6 THEN
+    RAISE EXCEPTION 'FAIL: workerC debía tener 6h ejecutadas (las 2h de borrador no cuentan)';
+  END IF;
+  RAISE NOTICE 'OK 28: horas sin envío ni línea de aprobación (borrador de workerC, 2h) no son pendientes ni ejecutadas (R-4/D37)';
 END $$;
 
 -- ── 29. Idempotencia: engagement_overview() es de solo lectura -- 2 llamadas no cambian

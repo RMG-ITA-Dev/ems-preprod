@@ -35,6 +35,20 @@ describe("getWeekDisplayInfo", () => {
     expect(result.fiscalYear).toBe(2027);
   });
 
+  // 261215-horas_usadas (CA-01, CA-02): el Dashboard rotula con ESTA numeración, no con la ISO (50).
+  it('returns week 11, fiscal year 2027 for 2026-12-07 (ISO week would be 50)', () => {
+    const result = getWeekDisplayInfo('2026-12-07');
+    expect(result.isValid).toBe(true);
+    expect(result.weekNumber).toBe(11);
+    expect(result.fiscalYear).toBe(2027);
+  });
+
+  it('returns week 12, fiscal year 2027 for 2026-12-14', () => {
+    const result = getWeekDisplayInfo('2026-12-14');
+    expect(result.weekNumber).toBe(12);
+    expect(result.fiscalYear).toBe(2027);
+  });
+
   // 5-8. Invalid inputs
   it("returns isValid=false for null", () => {
     expect(getWeekDisplayInfo(null)).toEqual({ weekNumber: 0, fiscalYear: 0, isValid: false });

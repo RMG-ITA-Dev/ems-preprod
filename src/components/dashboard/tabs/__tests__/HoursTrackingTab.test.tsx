@@ -160,7 +160,7 @@ describe("HoursTrackingTab", () => {
     expect(screen.getByTestId("submission-block")).toBeTruthy();
     expect(screen.getByTestId("approvals-block")).toBeTruthy();
     // Bloque 1: totales Cliente vs Administrativas (125 / 30)
-    expect(screen.getByText(/dashboard\.seguimiento\.hours\.totals\(client=125\.0,admin=30\.0\)/)).toBeTruthy();
+    expect(screen.getByText(/dashboard\.seguimiento\.hours\.totals\(client=125,admin=30\)/)).toBeTruthy();
     // Bloque 2: KPI de personas
     expect(screen.getByText("10")).toBeTruthy();
     expect(screen.getByText("Ana Pérez")).toBeTruthy();
