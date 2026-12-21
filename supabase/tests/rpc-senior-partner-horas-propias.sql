@@ -64,6 +64,23 @@ EXCEPTION WHEN OTHERS THEN
   EXECUTE 'RESET ROLE';
   RETURN -1;
 END $$;
+-- Como rows_as, pero devuelve la CAUSA: 'SQLSTATE/mensaje' si la sentencia falló, o 'OK/<filas>' si tuvo éxito. Sirve para afirmar POR QUÉ se
+-- rechazó una escritura (Addendum 1, SF-02a): un -1 genérico también lo da un FK o un fixture roto, y la prueba pasaría por la razón equivocada.
+CREATE FUNCTION pg_temp.err_as(p_n integer, p_sql text) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE n bigint; v_state text; v_msg text;
+BEGIN
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', pg_temp.uid(p_n)::text, 'role', 'authenticated')::text, true);
+  EXECUTE 'SET LOCAL ROLE authenticated';
+  EXECUTE p_sql;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  EXECUTE 'RESET ROLE';
+  RETURN 'OK/' || n;
+EXCEPTION WHEN OTHERS THEN
+  GET STACKED DIAGNOSTICS v_state = RETURNED_SQLSTATE;
+  v_msg := SQLERRM;
+  EXECUTE 'RESET ROLE';
+  RETURN v_state || '/' || v_msg;
+END $$;
 -- Filas que VE el usuario (SELECT count).
 CREATE FUNCTION pg_temp.count_as(p_n integer, p_sql text) RETURNS bigint LANGUAGE plpgsql AS $$
 DECLARE n bigint;
@@ -266,6 +283,7 @@ END $$;
 DO $$
 DECLARE
   v_n bigint;
+  v_e text;
 BEGIN
   -- SPA carga borradores como el admin: entradas, cronómetro (con SPC, que no tiene uno abierto), periodo y total_hours.
   v_n := pg_temp.rows_as(1, format($q$INSERT INTO public.time_entries (staff_id, engagement_id, activity_id, date_worked, hours_logged, period_id, is_forecast)
@@ -288,17 +306,39 @@ BEGIN
   PERFORM pg_temp.expect('caso 2: SPA borra sus entradas de borrador', v_n::text, '2');
 
   -- Lo que NO puede: una línea aprobada a su nombre, y marcar un periodo como enviado por API directa (insertándolo o actualizándolo).
-  v_n := pg_temp.rows_as(1, $q$INSERT INTO public.timesheet_line_approvals (period_id, engagement_id, activity_id, status, approved_by)
+  -- Cada rechazo afirma su CAUSA (Addendum 1, SF-02a): la línea aprobada la frena la política RLS; el envío directo y el cambio de titular, el trigger.
+  v_e := pg_temp.err_as(1, $q$INSERT INTO public.timesheet_line_approvals (period_id, engagement_id, activity_id, status, approved_by)
     VALUES ('b05e5e00-0000-4000-8000-000000000002', 'e05e5e00-0000-4000-8000-000000000001', '5e5ac700-0000-4000-8000-000000000001',
             'approved', '5e5e0000-0000-4000-8000-000000000001')$q$);
-  PERFORM pg_temp.expect('caso 2: INSERT de una línea aprobada denegado', v_n::text, '-1');
-  v_n := pg_temp.rows_as(1, $q$UPDATE public.timesheet_periods SET submitted_at = now() WHERE period_id = 'b05e5e00-0000-4000-8000-000000000002'$q$);
-  PERFORM pg_temp.expect('caso 2: marcar un borrador como enviado por UPDATE directo denegado', v_n::text, '-1');
-  v_n := pg_temp.rows_as(1, format($q$INSERT INTO public.timesheet_periods (staff_id, week_start_date, week_number, year, submitted_at)
+  PERFORM pg_temp.expect('caso 2: INSERT de una línea aprobada denegado por la política RLS', v_e,
+    '42501/new row violates row-level security policy for table "timesheet_line_approvals"');
+  v_e := pg_temp.err_as(1, $q$UPDATE public.timesheet_periods SET submitted_at = now() WHERE period_id = 'b05e5e00-0000-4000-8000-000000000002'$q$);
+  PERFORM pg_temp.expect('caso 2: marcar un borrador como enviado por UPDATE directo denegado por el trigger', v_e, '42501/OWN_HOURS_NOT_ALLOWED');
+  v_e := pg_temp.err_as(1, format($q$INSERT INTO public.timesheet_periods (staff_id, week_start_date, week_number, year, submitted_at)
     VALUES ('5e5e0000-0000-4000-8000-000000000001', %L, 1, 2026, now())$q$, pg_temp.w(-5)));
-  PERFORM pg_temp.expect('caso 2: crear un periodo ya enviado por INSERT directo denegado', v_n::text, '-1');
-  v_n := pg_temp.rows_as(1, $q$UPDATE public.timesheet_periods SET submitted_at = NULL WHERE period_id = 'b05e5e00-0000-4000-8000-000000000001'$q$);
-  PERFORM pg_temp.expect('caso 2: retirar el envío de la semana aprobada por UPDATE directo denegado', v_n::text, '-1');
+  PERFORM pg_temp.expect('caso 2: crear un periodo ya enviado por INSERT directo denegado por el trigger', v_e, '42501/OWN_HOURS_NOT_ALLOWED');
+  v_e := pg_temp.err_as(1, $q$UPDATE public.timesheet_periods SET submitted_at = NULL WHERE period_id = 'b05e5e00-0000-4000-8000-000000000001'$q$);
+  PERFORM pg_temp.expect('caso 2: retirar el envío de la semana aprobada por UPDATE directo denegado por el trigger', v_e, '42501/OWN_HOURS_NOT_ALLOWED');
+  -- Addendum 1, MF-03: tampoco puede cambiar la titularidad de un periodo. (a) el suyo, hacia AS1; (b) como Aprobador de horas de E_NC (SPB), el
+  -- periodo ya ENVIADO de AS1 (semana w-3, en la que SPB no tiene periodo propio: sin choque con la unicidad staff+semana) hacia sí mismo, que lo dejaría con un periodo "enviado" propio sin pasar por submit_timesheet_safe.
+  v_e := pg_temp.err_as(1, $q$UPDATE public.timesheet_periods SET staff_id = '5e5e0000-0000-4000-8000-00000000000a'
+    WHERE period_id = 'b05e5e00-0000-4000-8000-000000000002'$q$);
+  PERFORM pg_temp.expect('caso 2: SPA no cede la titularidad de su borrador', v_e, '42501/OWN_HOURS_NOT_ALLOWED');
+  v_e := pg_temp.err_as(2, $q$UPDATE public.timesheet_periods SET staff_id = '5e5e0000-0000-4000-8000-000000000002'
+    WHERE period_id = 'b05e5e00-0000-4000-8000-000000000021'$q$);
+  PERFORM pg_temp.expect('caso 2: SPB (aprobador) no adopta el periodo enviado de AS1', v_e, '42501/OWN_HOURS_NOT_ALLOWED');
+  PERFORM pg_temp.expect('caso 2: el periodo de AS1 conserva su titular, su envío y sus entradas',
+    (SELECT tp.staff_id::text || '/' || (tp.submitted_at IS NOT NULL)::text || '/' ||
+            (SELECT count(*) FROM public.time_entries te WHERE te.period_id = tp.period_id AND te.staff_id = pg_temp.sid(10))::text
+       FROM public.timesheet_periods tp WHERE tp.period_id = 'b05e5e00-0000-4000-8000-000000000021'),
+    pg_temp.sid(10)::text || '/true/5');
+  -- No-vacuidad: el trigger es solo del rol exento; el partner que intenta lo mismo con su periodo falla, pero NO por OWN_HOURS_NOT_ALLOWED
+  -- (la política de periodos propios no deja mover el periodo a otra persona).
+  v_e := pg_temp.err_as(5, $q$UPDATE public.timesheet_periods SET staff_id = '5e5e0000-0000-4000-8000-00000000000a'
+    WHERE period_id = 'b05e5e00-0000-4000-8000-000000000030'$q$);
+  IF v_e = '42501/OWN_HOURS_NOT_ALLOWED' THEN
+    RAISE EXCEPTION 'SP HORAS FAIL — caso 2: el trigger de titularidad tocó al partner (%)', v_e;
+  END IF;
   PERFORM pg_temp.expect('caso 2: SPA sigue con un solo periodo enviado y una línea aprobada',
     (SELECT (SELECT count(*) FROM public.timesheet_periods WHERE staff_id = pg_temp.sid(1) AND submitted_at IS NOT NULL)::text || '/' ||
             (SELECT count(*) FROM public.timesheet_line_approvals WHERE status = 'approved'

@@ -498,10 +498,12 @@ run supabase/migrations/20261209090000_notif_reestructuracion_avisos.sql
 run supabase/migrations/20261215120000_261215-horas_usadas_ejecucion_horas.sql
 run supabase/migrations/20261215120000_261215-horas_usadas_ejecucion_horas.sql
 
-# senior_partner (bugs/EMS/horas/senior_partner/plan_v2.md §6): el rol no registra horas propias (10 permisos revocados, 3 politicas de escritura propia,
-# guards OWN_HOURS_NOT_ALLOWED en 4 RPC, linea propia vetada, concesiones, agregador, resumen diario y baja). Va despues de todas las migraciones que
-# definen esas funciones (B1, 0923-209, notif_reestructuracion) y antes de assert-b5-default-privileges. Tambien DOS veces: CREATE OR REPLACE, DROP POLICY IF
-# EXISTS + CREATE y DELETE acotado tienen que ser idempotentes. Ejercitada por rpc-senior-partner-horas-propias.sql.
+# senior_partner (bugs/EMS/horas/senior_partner/plan_v2.md §6, §19 y §20): el rol no es obligado a registrar horas ni puede ENVIARLAS (Enmienda 1: entra a Hoja y
+# Cronometro como el admin y carga borradores). La migracion revoca 1 permiso (timesheet.create), endurece 1 politica (lineas propias aprobadas), agrega un trigger
+# en timesheet_periods (sin envio directo ni cambio de titular), guards OWN_HOURS_NOT_ALLOWED en 3 RPC (submit, unsubmit, reversion week/line), veta la linea propia en
+# can_approve_timesheet_line y ajusta concesiones, agregador, resumen diario y baja. Va despues de todas las migraciones que definen esas funciones (B1, 0923-209,
+# notif_reestructuracion) y antes de assert-b5-default-privileges. Tambien DOS veces: CREATE OR REPLACE, DROP POLICY/TRIGGER IF EXISTS + CREATE y DELETE acotado tienen
+# que ser idempotentes. Ejercitada por rpc-senior-partner-horas-propias.sql.
 run supabase/migrations/20261221120000_senior_partner_excluir_horas_propias.sql
 run supabase/migrations/20261221120000_senior_partner_excluir_horas_propias.sql
 

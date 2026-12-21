@@ -15,7 +15,8 @@
 --      Las politicas de periodos NO cambian: la hoja crea el periodo y actualiza total_hours al guardar borradores.
 --   D. Guard OWN_HOURS_NOT_ALLOWED (SQLSTATE 42501) en submit_timesheet_safe, unsubmit_timesheet_safe y request_timesheet_reversal
 --      (alcances week/line), mas un trigger sobre timesheet_periods que impide marcar un periodo propio como enviado por API directa
---      (submitted_at es actualizable por el rol authenticated). start_timer_entry NO tiene guard.
+--      (submitted_at es actualizable por el rol authenticated) y cambiar la titularidad (staff_id) de un periodo existente (Addendum 1,
+--      MF-03: un Senior Partner Aprobador de un periodo ajeno ya enviado podia pasarlo a su nombre). start_timer_entry NO tiene guard.
 --   E. can_approve_timesheet_line: el Senior Partner no aprueba la linea de su propio periodo historico.
 --   F. Retira 6 concesiones de avisos de horas propias (+ timesheet.reminder.daily, ya inexistente: no-op).
 --   G. Agregador de horas por aprobar sin la boleta propia.
@@ -710,6 +711,9 @@ $$;
 -- Un trigger cierra la via directa: el rol authenticated puede UPDATE/INSERT timesheet_periods (la hoja crea el periodo y guarda
 -- total_hours), y submitted_at es una columna mas. Sin esto, el Senior Partner podria marcar su semana como enviada sin pasar por
 -- submit_timesheet_safe. Sin sesion (ETL, service_role) current_role_key() es NULL y el trigger no actua.
+-- Tampoco deja cambiar la TITULARIDAD (staff_id) de un periodo existente: como aprobador de un periodo ajeno ya enviado, el rol exento
+-- podria pasarlo a su nombre y quedar con un periodo "enviado" propio sin pasar por submit_timesheet_safe (Addendum 1 del plan, MF-03).
+-- Solo aplica al rol exento; los demas roles no cambian (D-16).
 CREATE OR REPLACE FUNCTION public.tg_exento_no_envia_periodo() RETURNS trigger
     LANGUAGE plpgsql
     SET search_path TO 'public'
@@ -717,7 +721,8 @@ CREATE OR REPLACE FUNCTION public.tg_exento_no_envia_periodo() RETURNS trigger
 BEGIN
   IF public.rol_exento_horas_propias(public.current_role_key())
      AND ((TG_OP = 'INSERT' AND NEW.submitted_at IS NOT NULL)
-          OR (TG_OP = 'UPDATE' AND NEW.submitted_at IS DISTINCT FROM OLD.submitted_at)) THEN
+          OR (TG_OP = 'UPDATE' AND (NEW.submitted_at IS DISTINCT FROM OLD.submitted_at
+                                    OR NEW.staff_id IS DISTINCT FROM OLD.staff_id))) THEN
     RAISE EXCEPTION 'OWN_HOURS_NOT_ALLOWED' USING ERRCODE = '42501';
   END IF;
   RETURN NEW;

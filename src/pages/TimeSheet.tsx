@@ -486,7 +486,9 @@ const TimeSheet = () => {
     // 1113-235: sin el rol cargado la copia omitiría filas válidas de Auditoría.
     && activityRoleContext.ready;
 
+  // Enmienda 1 + Addendum 1: el Senior Partner no retira envios (ninguna rama) ni pide reversiones propias (semana o fila).
   const canUnsubmit = isSubmitted
+    && !cannotSubmitOwnHours
     && !period?.is_period_locked
     && (
       (isFullyApproved && isCurrentWeek && isWithinEditableWindow && canRecallApprovedSheet)
@@ -500,6 +502,7 @@ const TimeSheet = () => {
   // no podría editar ni reenviar (review iteración 15, hallazgo #2; decisión del operador: la
   // reversión y la edición comparten la misma ventana).
   const canOfferReversal = isSubmitted
+    && !cannotSubmitOwnHours
     && isWithinEditableWindow
     && !period?.is_period_locked
     && isFullyApproved
@@ -1023,7 +1026,7 @@ const TimeSheet = () => {
           assignmentWindows={assignmentSegments.data ?? undefined}
           assignedEngagementIds={assignedEngagementIds}
           getLineReversalState={getLineReversalState}
-          onRequestLineReversal={handleOpenLineReversal}
+          onRequestLineReversal={cannotSubmitOwnHours ? undefined : handleOpenLineReversal}
         />
 
         {/* Actions */}
