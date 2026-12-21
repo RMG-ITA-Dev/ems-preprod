@@ -295,16 +295,22 @@ BEGIN
   -- usa ON CONFLICT DO NOTHING, así que el total no cambia: sigue siendo 831 (la unión de ambos cambios es el mismo conjunto).
   -- +4 (10/12/2026, R16): senior, semisenior, ita_senior y tax_senior reciben engagement.owners.changed con alcance own
   -- (solo el aviso de SALIDA de un cargo). 831 + 4 = 835.
-  IF v_grants <> 835 THEN
-    RAISE EXCEPTION 'TEST FAIL — % concesiones, se esperaban 835', v_grants;
+  -- -6 (21/12/2026, senior_partner sin horas propias; bugs/EMS/horas/senior_partner/plan_v2.md §6 F): timesheet.overdue, timesheet.reverted,
+  -- timesheet.pending_approval y los tres veredictos de horas propias salen de senior_partner. 835 - 6 = 829.
+  IF v_grants <> 829 THEN
+    RAISE EXCEPTION 'TEST FAIL — % concesiones, se esperaban 829', v_grants;
   END IF;
   -- 08/12/2026: un gerente al que le rechazan las horas se entera (el ita_manager no recibia nada); los roles que no envian horas siguen sin el aviso.
   IF (SELECT count(*) FROM public.notification_role_types
        WHERE type_key IN ('approval.line_approved', 'approval.line_rejected', 'approval.revision_requested')
-         AND role_key IN ('ita_manager', 'tax_manager', 'manager', 'partner', 'director', 'sqr', 'senior_partner', 'risk_partner')) <> 24
+         AND role_key IN ('ita_manager', 'tax_manager', 'manager', 'partner', 'director', 'sqr', 'risk_partner')) <> 21
+     OR EXISTS (SELECT 1 FROM public.notification_role_types
+                 WHERE role_key = 'senior_partner'
+                   AND type_key IN ('timesheet.overdue', 'timesheet.reverted', 'timesheet.pending_approval',
+                                    'approval.line_approved', 'approval.line_rejected', 'approval.revision_requested'))
      OR EXISTS (SELECT 1 FROM public.notification_role_types
                  WHERE type_key = 'approval.line_rejected' AND role_key IN ('admin', 'hr_manager', 'accounting_manager')) THEN
-    RAISE EXCEPTION 'TEST FAIL — los veredictos de horas propias deben llegar a los 8 roles de gerencia que envian horas y a ningun rol que no las envia';
+    RAISE EXCEPTION 'TEST FAIL — los veredictos de horas propias deben llegar a los 7 roles de gerencia que envian horas y a ningun rol que no las envia (senior_partner tampoco)';
   END IF;
   -- 1110-220: los tres Gerentes de encargos administrativos reciben el envío de horas a aprobar.
   IF (SELECT count(*) FROM public.notification_role_types

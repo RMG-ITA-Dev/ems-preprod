@@ -317,20 +317,30 @@ BEGIN
   END IF;
   RAISE NOTICE 'PASS — S8b: el director se autoaprueba por timesheet.self_approve aunque pase p_is_auto_approved=false';
 
-  -- S8c (1110-221): el senior_partner, igual.
+  -- S8c (plan_v2 senior_partner, D-02): el senior_partner NO registra horas propias. Conserva timesheet.self_approve (DS-1) pero
+  -- submit_timesheet_safe se lo deniega por rol (OWN_HOURS_NOT_ALLOWED, SQLSTATE 42501) y su periodo no queda aprobado.
   PERFORM pg_temp.impersonate('a0b10000-0000-4000-8000-000000000009');
-  v_res := public.submit_timesheet_safe(
-    'b0b10000-0000-4000-8000-000000000009', '50b10000-0000-4000-8000-000000000009',
-    ARRAY['e0b10000-0000-4000-8000-000000000001']::uuid[], ARRAY['acb10000-0000-4000-8000-000000000001']::uuid[], false);
-  SELECT status, approved_by INTO v_status, v_by FROM public.timesheet_line_approvals
-   WHERE period_id = 'b0b10000-0000-4000-8000-000000000009';
-  IF v_status IS DISTINCT FROM 'approved' OR v_by IS DISTINCT FROM '50b10000-0000-4000-8000-000000000009'::uuid
-     OR NOT EXISTS (SELECT 1 FROM public.timesheet_line_approvals
-                     WHERE period_id = 'b0b10000-0000-4000-8000-000000000009' AND approved_at IS NOT NULL)
-     OR (v_res->>'new_auto_approved')::int <> 1 THEN
-    RAISE EXCEPTION 'B1 CALLERS FAIL — S8c: el senior_partner con self_approve no se autoaprobó (status=%, approved_by=%, res=%)', v_status, v_by, v_res;
+  DECLARE
+    v_sp_msg text;
+    v_sp_state text;
+  BEGIN
+    BEGIN
+      v_res := public.submit_timesheet_safe(
+        'b0b10000-0000-4000-8000-000000000009', '50b10000-0000-4000-8000-000000000009',
+        ARRAY['e0b10000-0000-4000-8000-000000000001']::uuid[], ARRAY['acb10000-0000-4000-8000-000000000001']::uuid[], false);
+    EXCEPTION WHEN OTHERS THEN
+      GET STACKED DIAGNOSTICS v_sp_state = RETURNED_SQLSTATE;
+      v_sp_msg := SQLERRM;
+    END;
+    IF v_sp_msg IS DISTINCT FROM 'OWN_HOURS_NOT_ALLOWED' OR v_sp_state IS DISTINCT FROM '42501' THEN
+      RAISE EXCEPTION 'B1 CALLERS FAIL — S8c: el senior_partner debia recibir OWN_HOURS_NOT_ALLOWED/42501 al enviar su hoja (msg=%, state=%, res=%)', v_sp_msg, v_sp_state, v_res;
+    END IF;
+  END;
+  IF EXISTS (SELECT 1 FROM public.timesheet_line_approvals
+              WHERE period_id = 'b0b10000-0000-4000-8000-000000000009' AND status = 'approved') THEN
+    RAISE EXCEPTION 'B1 CALLERS FAIL — S8c: el senior_partner quedó con líneas aprobadas pese al guard';
   END IF;
-  RAISE NOTICE 'PASS — S8c: el senior_partner se autoaprueba por timesheet.self_approve aunque pase p_is_auto_approved=false';
+  RAISE NOTICE 'PASS — S8c: el senior_partner no puede enviar ni autoaprobar horas propias (OWN_HOURS_NOT_ALLOWED / 42501)';
 
   -- S8d (1110-221): el self_approve del director NO salta la validación de feriados. Boleta mixta P8:
   -- la línea de E1 se autoaprueba; la de E3 (HOLIDAY_ENGAGEMENT_ID) con una fecha que no es feriado

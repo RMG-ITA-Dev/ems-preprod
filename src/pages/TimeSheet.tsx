@@ -112,8 +112,10 @@ const TimeSheet = () => {
     () => buildActivityRoleContext(authzStatus, roleKey),
     [authzStatus, roleKey],
   );
-  const canRecallApprovedSheet =
-    isAdmin || roleKey === "partner" || roleKey === "senior_partner";
+  // Enmienda 1 de bugs/EMS/horas/senior_partner: el Senior Partner entra a la hoja y carga borradores como el admin, pero no envia ni
+  // retira envios (espejo de public.rol_exento_horas_propias(); el servidor lo rechaza con OWN_HOURS_NOT_ALLOWED).
+  const cannotSubmitOwnHours = roleKey === "senior_partner";
+  const canRecallApprovedSheet = isAdmin || roleKey === "partner";
 
   // Get policies
   const { data: policies, isPending: policiesPending } = useTimesheetPolicies();
@@ -484,7 +486,9 @@ const TimeSheet = () => {
     // 1113-235: sin el rol cargado la copia omitiría filas válidas de Auditoría.
     && activityRoleContext.ready;
 
+  // Enmienda 1 + Addendum 1: el Senior Partner no retira envios (ninguna rama) ni pide reversiones propias (semana o fila).
   const canUnsubmit = isSubmitted
+    && !cannotSubmitOwnHours
     && !period?.is_period_locked
     && (
       (isFullyApproved && isCurrentWeek && isWithinEditableWindow && canRecallApprovedSheet)
@@ -498,6 +502,7 @@ const TimeSheet = () => {
   // no podría editar ni reenviar (review iteración 15, hallazgo #2; decisión del operador: la
   // reversión y la edición comparten la misma ventana).
   const canOfferReversal = isSubmitted
+    && !cannotSubmitOwnHours
     && isWithinEditableWindow
     && !period?.is_period_locked
     && isFullyApproved
@@ -576,7 +581,7 @@ const TimeSheet = () => {
 
   // BUG #21: Separate "can submit" from "can edit cells"
   // BUG #0213-33: Also gate on weekly limit
-  const canSubmit = !isBeforeHireDate && !isAfterTerminationDate && isWithinEditableWindow && entries.length > 0 &&
+  const canSubmit = !cannotSubmitOwnHours && !isBeforeHireDate && !isAfterTerminationDate && isWithinEditableWindow && entries.length > 0 &&
     !isSubmitted && !period?.is_period_locked && !isWeeklyOutOfBounds && !hasDailyViolations;
 
   // Handle submit
@@ -1021,7 +1026,7 @@ const TimeSheet = () => {
           assignmentWindows={assignmentSegments.data ?? undefined}
           assignedEngagementIds={assignedEngagementIds}
           getLineReversalState={getLineReversalState}
-          onRequestLineReversal={handleOpenLineReversal}
+          onRequestLineReversal={cannotSubmitOwnHours ? undefined : handleOpenLineReversal}
         />
 
         {/* Actions */}

@@ -474,4 +474,79 @@ describe("TimeSheet request-reversal (BUG 0923-209)", () => {
       expect.anything(),
     );
   });
+
+  // ---------------------------------------------------------------------------------------------
+  // Senior Partner (bugs/EMS/horas/senior_partner, Enmienda 1 + Addendum 1): ve la hoja como el admin pero no envia, no retira
+  // envios ni pide reversiones propias (semana o fila). El backend ya lo rechaza con OWN_HOURS_NOT_ALLOWED; la pantalla no lo ofrece.
+  // ---------------------------------------------------------------------------------------------
+
+  it("SP1: hides unsubmit, week reversal and the row reversal menu on a fully approved past week", () => {
+    refs.roleKey = "senior_partner";
+    setPastWeek();
+    renderWithRouter(<TimeSheet />);
+    expect(screen.queryByText("timesheet.unsubmit")).not.toBeInTheDocument();
+    expect(screen.queryByText("timesheet.requestReversal")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("line-reversal-menu")).not.toBeInTheDocument();
+    // Sigue pudiendo consultar la hoja: la fila aprobada conserva su candado.
+    expect(screen.getAllByLabelText("timesheet.lineApproved").length).toBeGreaterThan(0);
+  });
+
+  it("SP2: hides unsubmit and week reversal on a fully approved CURRENT week", () => {
+    refs.roleKey = "senior_partner";
+    renderWithRouter(<TimeSheet />);
+    expect(screen.queryByText("timesheet.unsubmit")).not.toBeInTheDocument();
+    expect(screen.queryByText("timesheet.requestReversal")).not.toBeInTheDocument();
+  });
+
+  // La rama que se escapaba: hoja enviada con lineas pendientes en la semana actual.
+  it("SP3: hides unsubmit on a submitted current week with pending lines (partner control sees it)", () => {
+    refs.lineApprovals = [
+      { approval_id: "a1", status: "approved", engagement_id: "eng-1", activity_id: "act-1", period_id: "p1" },
+      { approval_id: "a2", status: "pending", engagement_id: "eng-2", activity_id: "act-2", period_id: "p1" },
+    ];
+    refs.roleKey = "senior_partner";
+    const { unmount } = renderWithRouter(<TimeSheet />);
+    expect(screen.queryByText("timesheet.unsubmit")).not.toBeInTheDocument();
+    unmount();
+
+    refs.roleKey = "partner";
+    renderWithRouter(<TimeSheet />);
+    expect(screen.getByText("timesheet.unsubmit")).toBeInTheDocument();
+  });
+
+  // La otra rama: lineas rechazadas en una semana pasada.
+  it("SP4: hides unsubmit on a past week with rejected lines (partner control sees it)", () => {
+    refs.lineApprovals = [
+      { approval_id: "a1", status: "approved", engagement_id: "eng-1", activity_id: "act-1", period_id: "p1" },
+      { approval_id: "a2", status: "rejected", engagement_id: "eng-2", activity_id: "act-2", period_id: "p1" },
+    ];
+    refs.roleKey = "senior_partner";
+    setPastWeek();
+    const { unmount } = renderWithRouter(<TimeSheet />);
+    expect(screen.queryByText("timesheet.unsubmit")).not.toBeInTheDocument();
+    unmount();
+
+    refs.roleKey = "partner";
+    setPastWeek();
+    renderWithRouter(<TimeSheet />);
+    expect(screen.getByText("timesheet.unsubmit")).toBeInTheDocument();
+  });
+
+  it("SP5: hides the row reversal menu on a draft week with an approved row (partner control sees it)", () => {
+    refs.submittedAt = null;
+    refs.lineApprovals = [
+      { approval_id: "a1", status: "approved", engagement_id: "eng-1", activity_id: "act-1", period_id: "p1" },
+      { approval_id: "a2", status: "rejected", engagement_id: "eng-2", activity_id: "act-2", period_id: "p1" },
+    ];
+    refs.roleKey = "senior_partner";
+    setPastWeek();
+    const { unmount } = renderWithRouter(<TimeSheet />);
+    expect(screen.queryByTestId("line-reversal-menu")).not.toBeInTheDocument();
+    unmount();
+
+    refs.roleKey = "partner";
+    setPastWeek();
+    renderWithRouter(<TimeSheet />);
+    expect(screen.getAllByTestId("line-reversal-menu").length).toBeGreaterThan(0);
+  });
 });
