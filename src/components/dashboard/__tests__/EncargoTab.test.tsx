@@ -62,6 +62,9 @@ vi.mock("@/contexts/DashboardContext", () => ({
   },
 }));
 
+let mobile = false;
+vi.mock("@/hooks/useMobile", () => ({ useIsMobile: () => mobile }));
+
 const mockUseDashboardEngagements = vi.fn();
 vi.mock("@/hooks/useDashboardEngagements", () => ({
   useDashboardEngagements: (...args: unknown[]) => mockUseDashboardEngagements(...args),
@@ -248,6 +251,7 @@ afterAll(() => {
 describe("EncargoTab", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mobile = false;
     dashboardState = baseDashboardState();
     mockUseDashboardEngagements.mockReturnValue({ data: ENGAGEMENTS, isLoading: false });
     mockUseEncargoOverview.mockReturnValue({ data: payloadWith(FULL_DETAIL), isLoading: false, isError: false, error: null });
@@ -687,6 +691,16 @@ describe("EncargoTab", () => {
     expect(
       await screen.findByText("dashboard.encargo.staffing.weekLabel(week=12,fiscalYear=2027,start=14/12/2026,end=20/12/2026)"),
     ).toBeInTheDocument();
+  });
+
+  it("(R5-02) móvil: el desglose categoría/actividad pasa a tarjetas con los mismos números", async () => {
+    mobile = true;
+    render(<EncargoTab />, { wrapper: createWrapper() });
+    const cards = await screen.findByTestId("category-activity-cards");
+    expect(cards).toHaveTextContent("Senior");
+    expect(cards).toHaveTextContent("Planificacion");
+    expect(cards).toHaveTextContent("+2");
+    expect(cards).toHaveTextContent("dashboard.encargo.total");
   });
 
   it("(SF-01) el filtro «Incluir finalizados» sobrevive al desmontaje de la pestaña, junto a la selección", async () => {

@@ -252,6 +252,24 @@ describe("buildHoursReportModel — revisión 1 (MF-01, MF-03, MF-04, MF-05, SF-
     expect(new Set(m.detail.map((d) => d.person))).toEqual(new Set(m.people.map((p) => p.name)));
   });
 
+  it("R5-01: nombres que solo difieren en mayúsculas son homónimos para Excel: las etiquetas son únicas sin distinguir mayúsculas", () => {
+    const m = buildHoursReportModel(
+      {
+        ...PAYLOAD,
+        entries: [
+          entry({ time_id: "c1", staff_id: "id-a", staff_name: "Ana Soto", staff_short_name: "ASOTO-A", hours: 1 }),
+          entry({ time_id: "c2", staff_id: "id-b", staff_name: "ana soto", staff_short_name: "ASOTO-B", hours: 2 }),
+        ],
+      },
+      t,
+      "es",
+    );
+    const keys = m.people.map((p) => p.name.toLocaleLowerCase());
+    expect(new Set(keys).size).toBe(2);
+    // El detalle usa las mismas etiquetas que la tabla por persona.
+    expect(new Set(m.detail.map((d) => d.person.toLocaleLowerCase()))).toEqual(new Set(keys));
+  });
+
   it("MF-01: homónimos sin nombre corto ni categoría distinta reciben un número", () => {
     const m = buildHoursReportModel(
       {
@@ -670,6 +688,19 @@ describe("createHoursReportBuffer", () => {
       ],
     });
     expect(model.moved[0].role).toBe("remap");
+    const { mismatches } = evaluateWorkbookFormulas(ws);
+    expect(mismatches).toEqual([]);
+  });
+
+  it("R5-01: dos personas que solo difieren en mayúsculas: las fórmulas (sin distinguir mayúsculas, como Excel) recalculan igual que el modelo", async () => {
+    const { model, ws } = await load({
+      ...PAYLOAD,
+      entries: [
+        entry({ time_id: "c1", staff_id: "id-a", staff_name: "Ana Soto", staff_short_name: "ASOTO-A", hours: 5 }),
+        entry({ time_id: "c2", staff_id: "id-b", staff_name: "ana soto", staff_short_name: "ASOTO-B", hours: 3, category_name: "Gerente", category_display_order: 4, own_category_name: "Gerente" }),
+      ],
+    });
+    expect(model.people.map((p) => [p.executed])).toEqual(expect.arrayContaining([[5], [3]]));
     const { mismatches } = evaluateWorkbookFormulas(ws);
     expect(mismatches).toEqual([]);
   });

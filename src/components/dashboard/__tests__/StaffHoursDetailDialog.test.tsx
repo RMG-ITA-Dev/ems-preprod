@@ -49,6 +49,9 @@ vi.mock("react-i18next", () => ({
   }),
 }));
 
+let mobile = false;
+vi.mock("@/hooks/useMobile", () => ({ useIsMobile: () => mobile }));
+
 const mockToastError = vi.fn();
 vi.mock("sonner", () => ({ toast: { error: (...args: unknown[]) => mockToastError(...args) } }));
 
@@ -107,6 +110,7 @@ afterAll(() => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mobile = false;
   mockExportState.isPending = false;
   mockExportMutate.mockResolvedValue({ meta: { engagement_code: "SSU-001" }, categories: [], entries: [] });
   mockDownloadReport.mockResolvedValue(undefined);
@@ -114,6 +118,36 @@ beforeEach(() => {
 });
 
 describe("StaffHoursDetailDialog", () => {
+  it("(R5-02) móvil: tarjetas con los mismos números, subtotal por categoría y TOTAL; sin tabla", () => {
+    mobile = true;
+    ok([
+      row({ staff_id: "s1", staff_name: "Ana G", approved: 8, pending: 2, rejected: 1 }),
+      row({ staff_id: "s2", staff_name: "Luis P", approved: 4, pending: 0, rejected: 0 }),
+    ]);
+    render(<StaffHoursDetailDialog {...defaultProps} />);
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    const cards = screen.getByTestId("hours-detail-cards");
+    const ana = within(cards).getByText("Ana G").closest("div.rounded-md") as HTMLElement;
+    expect(ana).toHaveTextContent("Senior");
+    expect(ana).toHaveTextContent("Planificación");
+    expect(ana).toHaveTextContent("10"); // ejecutadas = 8 + 2
+    const subtotal = within(cards).getByText(/dashboard.encargo.hoursDetail.subtotal/).closest("div.rounded-md") as HTMLElement;
+    expect(subtotal).toHaveTextContent("12"); // aprobadas 8 + 4
+    const total = within(cards).getByText("dashboard.encargo.hoursDetail.grandTotal").closest("div.rounded-md") as HTMLElement;
+    expect(total).toHaveTextContent("14"); // ejecutadas 10 + 4
+  });
+
+  it("(R5-02) móvil: sin datos muestra el mensaje y con error de carga, el reintento", () => {
+    mobile = true;
+    ok([]);
+    const { rerender } = render(<StaffHoursDetailDialog {...defaultProps} />);
+    expect(screen.getByText("dashboard.encargo.hoursDetail.noData")).toBeInTheDocument();
+    mockHook.mockReturnValue({ data: undefined, isLoading: false, isError: true, refetch: vi.fn() });
+    rerender(<StaffHoursDetailDialog {...defaultProps} />);
+    expect(screen.getByText("dashboard.encargo.hoursDetail.loadError")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "dashboard.encargo.hoursDetail.retry" })).toBeInTheDocument();
+  });
+
   it("renderiza el título con open y no el contenido cerrado", () => {
     const { rerender } = render(<StaffHoursDetailDialog {...defaultProps} />);
     expect(screen.getByText("dashboard.encargo.hoursDetail.title")).toBeInTheDocument();

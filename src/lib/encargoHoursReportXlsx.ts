@@ -328,22 +328,25 @@ export function buildHoursReportModel(payload: HoursExportPayload, t: ReportT, l
   // Las personas se identifican por staff_id, no por nombre: dos homónimos no se fusionan. Si un
   // nombre lo llevan varias personas, el rótulo visible se distingue con su nombre corto (o su
   // categoría) y, en último caso, con un número; así los SUMIFS por columna A siguen separándolas.
+  // review.md it.5 R5-01: Excel compara el texto de SUMIFS SIN distinguir mayúsculas, así que los
+  // nombres y las etiquetas se comparan con `labelKey` («Ana Soto» y «ana soto» son la misma etiqueta).
+  const labelKey = (value: string) => value.trim().toLocaleLowerCase();
   const idsByName = new Map<string, Set<string>>();
   const firstEntryById = new Map<string, HoursExportEntry>();
   for (const e of [...payload.entries].sort((a, b) => a.date_worked.localeCompare(b.date_worked))) {
     if (!firstEntryById.has(e.staff_id)) firstEntryById.set(e.staff_id, e);
-    const ids = idsByName.get(e.staff_name) ?? new Set<string>();
+    const ids = idsByName.get(labelKey(e.staff_name)) ?? new Set<string>();
     ids.add(e.staff_id);
-    idsByName.set(e.staff_name, ids);
+    idsByName.set(labelKey(e.staff_name), ids);
   }
   const labelById = new Map<string, string>();
   const usedLabels = new Set<string>();
   for (const [id, first] of [...firstEntryById.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-    const homonyms = (idsByName.get(first.staff_name)?.size ?? 1) > 1;
+    const homonyms = (idsByName.get(labelKey(first.staff_name))?.size ?? 1) > 1;
     const extra = first.staff_short_name?.trim() || first.own_category_name || first.category_name || "";
     let label = homonyms && extra ? `${first.staff_name} (${extra})` : first.staff_name;
-    for (let n = 2; usedLabels.has(label); n++) label = `${first.staff_name} (${extra ? extra + " " : ""}${n})`;
-    usedLabels.add(label);
+    for (let n = 2; usedLabels.has(labelKey(label)); n++) label = `${first.staff_name} (${extra ? extra + " " : ""}${n})`;
+    usedLabels.add(labelKey(label));
     labelById.set(id, label);
   }
   const labelOf = (e: HoursExportEntry) => labelById.get(e.staff_id) ?? e.staff_name;

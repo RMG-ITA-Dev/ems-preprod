@@ -5,6 +5,7 @@ import { ChevronDown, Download, AlertTriangle } from "lucide-react";
 import { useEngagementHoursDetail } from "@/hooks/useEngagementHoursDetail";
 import { useQueryClient } from "@tanstack/react-query";
 import { HoursExportAccessDeniedError, useEngagementHoursExport } from "@/hooks/useEngagementHoursExport";
+import { useIsMobile } from "@/hooks/useMobile";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -55,6 +56,7 @@ export function StaffHoursDetailDialog({ open, onOpenChange, engagementId, engag
 
   const { data, isLoading, isError, refetch } = useEngagementHoursDetail(engagementId, start, end, open);
   const exportReport = useEngagementHoursExport();
+  const isMobile = useIsMobile();
   const queryClient = useQueryClient();
 
   // Pérdida de acceso con el diálogo abierto (detalle o exportación con selected_accessible=false):
@@ -176,6 +178,70 @@ export function StaffHoursDetailDialog({ open, onOpenChange, engagementId, engag
   }
 
   const numCell = "py-2 text-right font-mono";
+
+  // Vista móvil (< md): tarjetas con los mismos números que la tabla de nueve columnas, con el
+  // subtotal por categoría y el TOTAL como tarjetas finales (AGENTS.md; review.md it.5 R5-02).
+  const hours = (label: string, value: number, className = "") => (
+    <div>
+      <dt className="text-muted-foreground">{label}</dt>
+      <dd className={`font-mono ${className}`}>{fmt(value)}</dd>
+    </div>
+  );
+  const hoursGrid = (v: { approved: number; pending: number; rejected: number; executed: number }) => (
+    <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
+      {hours(t("dashboard.encargo.approved"), v.approved)}
+      {hours(t("dashboard.encargo.pending"), v.pending)}
+      {hours(t("dashboard.encargo.rejected"), v.rejected, "text-muted-foreground")}
+      {hours(t("dashboard.encargo.executed"), v.executed, "font-semibold")}
+    </dl>
+  );
+  const mobileView = isLoading ? (
+    <div className="space-y-2">
+      {[...Array(3)].map((_, i) => (
+        <Skeleton key={i} className="h-24 w-full" />
+      ))}
+    </div>
+  ) : loadFailed ? (
+    <div className="text-center py-6">
+      <p className="text-sm text-destructive mb-2">{t("dashboard.encargo.hoursDetail.loadError")}</p>
+      <Button variant="outline" size="sm" onClick={() => void refetch()}>
+        {t("dashboard.encargo.hoursDetail.retry")}
+      </Button>
+    </div>
+  ) : filtered.length === 0 ? (
+    <p className="text-center text-muted-foreground py-6 text-sm">{t("dashboard.encargo.hoursDetail.noData")}</p>
+  ) : (
+    <div className="space-y-2" data-testid="hours-detail-cards">
+      {groupByCategory(filtered).flatMap((group) => [
+        ...group.rows.map((row, idx) => (
+          <div key={`${row.staffId}_${row.activityId}_${row.weekStart}_${idx}`} className="rounded-md border border-border p-3 text-sm">
+            <div className="font-medium">{row.staffName}</div>
+            {row.isPartnerExec && row.ownCategoryName && row.ownCategoryName !== row.categoryName && (
+              <div className="text-xs text-muted-foreground">
+                {t("dashboard.encargo.partnerCategoryHint", { category: row.ownCategoryName })}
+              </div>
+            )}
+            <div className="text-xs text-muted-foreground">
+              {row.categoryName} · {activityLabel(row)}
+            </div>
+            <div className="text-xs text-muted-foreground">
+              {t("dashboard.encargo.hoursDetail.fiscalYear")} {row.fiscalYear ?? "—"} · {t("dashboard.encargo.hoursDetail.week")}{" "}
+              {row.weekNumber ?? "—"}
+            </div>
+            {hoursGrid({ approved: row.approvedHours, pending: row.pendingHours, rejected: row.rejectedHours, executed: row.executedHours })}
+          </div>
+        )),
+        <div key={`subtotal-${group.categoryName}`} className="rounded-md bg-muted/40 p-3 text-sm font-semibold">
+          {group.categoryName} — {t("dashboard.encargo.hoursDetail.subtotal")}
+          {hoursGrid({ approved: group.approvedSubtotal, pending: group.pendingSubtotal, rejected: group.rejectedSubtotal, executed: group.executedSubtotal })}
+        </div>,
+      ])}
+      <div className="rounded-md bg-muted/70 p-3 text-sm font-bold border-t-4 border-border">
+        {t("dashboard.encargo.hoursDetail.grandTotal")}
+        {hoursGrid(totals)}
+      </div>
+    </div>
+  );
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -308,6 +374,9 @@ export function StaffHoursDetailDialog({ open, onOpenChange, engagementId, engag
 
         {/* Table */}
         <div className="flex-1 overflow-auto mt-2">
+          {isMobile ? (
+            mobileView
+          ) : (
           <Table>
             <TableHeader>
               <TableRow className="hover:bg-transparent">
@@ -400,6 +469,7 @@ export function StaffHoursDetailDialog({ open, onOpenChange, engagementId, engag
               )}
             </TableBody>
           </Table>
+          )}
         </div>
       </DialogContent>
     </Dialog>

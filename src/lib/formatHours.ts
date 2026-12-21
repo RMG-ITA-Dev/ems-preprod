@@ -5,6 +5,8 @@
 //   10 -> "10" · 10,5 -> "10,5" · 10,25 -> "10,25" · 1223,75 -> "1.223,75" (es)
 //   10 -> "10" · 10.5 -> "10.5" · 10.25 -> "10.25" · 1223.75 -> "1,223.75" (en)
 
+import { safeNumber } from "@/lib/queryHelpers";
+
 const FORMATTERS = new Map<string, Intl.NumberFormat>();
 
 function formatterFor(lang: string): Intl.NumberFormat {
@@ -23,17 +25,13 @@ function formatterFor(lang: string): Intl.NumberFormat {
 }
 
 export function formatHours(n: number | null | undefined, lang: string): string {
-  const v = Number(n);
-  return formatterFor(lang).format(Number.isFinite(v) ? v : 0);
+  return formatterFor(lang).format(safeNumber(n));
 }
 
 /** Suma exacta de horas con hasta dos decimales: acumula en centésimas enteras para que
  * 0,1 + 0,2 no dé 0,30000000000000004. No redondea para mostrar (eso es de formatHours). */
 export function sumHours(values: Array<number | null | undefined>): number {
   let cents = 0;
-  for (const v of values) {
-    const n = Number(v);
-    if (Number.isFinite(n)) cents += Math.round(n * 100);
-  }
+  for (const v of values) cents += Math.round(safeNumber(v) * 100);
   return cents / 100;
 }

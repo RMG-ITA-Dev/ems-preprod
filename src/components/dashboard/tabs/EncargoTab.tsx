@@ -32,6 +32,7 @@ import { cn } from "@/lib/utils";
 import { safeNumber } from "@/lib/queryHelpers";
 import { formatHours } from "@/lib/formatHours";
 import { fiscalWeekParts } from "@/lib/fiscalWeekLabel";
+import { useIsMobile } from "@/hooks/useMobile";
 import {
   groupBreakdownByCategory,
   breakdownTotals,
@@ -58,6 +59,8 @@ import type {
 const EngagementStaffingDialog = lazy(() =>
   import("@/components/dashboard/EngagementStaffingDialog").then((m) => ({ default: m.EngagementStaffingDialog })),
 );
+// review.md it.5 R5-02: vista de tarjetas del desglose, solo en móvil (no pesa en este chunk).
+const CategoryActivityCards = lazy(() => import("@/components/dashboard/CategoryActivityCards"));
 const StaffHoursDetailDialog = lazy(() =>
   import("@/components/dashboard/StaffHoursDetailDialog").then((m) => ({ default: m.StaffHoursDetailDialog })),
 );
@@ -324,6 +327,7 @@ function EncargoDetail({
   const { t } = useTranslation();
   const [staffingTab, setStaffingTab] = useState<"period" | "week">("period");
   const fmt = (n: number | null | undefined) => formatHours(n, locale);
+  const isMobile = useIsMobile();
   const hoursUnit = t("dashboard.encargo.units.hours");
 
   const { kpis, budget, breakdown, category_totals, team, staffing, expenses, approval_queue } = detail;
@@ -582,6 +586,11 @@ function EncargoDetail({
                 {meta.is_partial && (
                   <p className="px-4 pb-2 text-xs text-muted-foreground">{t("dashboard.encargo.varianceHint")}</p>
                 )}
+                {isMobile ? (
+                  <Suspense fallback={null}>
+                    <CategoryActivityCards groups={groupedBreakdown} total={breakdownSum} />
+                  </Suspense>
+                ) : (
                 <Table>
                   <TableHeader>
                     <TableRow className="hover:bg-transparent">
@@ -662,6 +671,7 @@ function EncargoDetail({
                     </TableRow>
                   </TableBody>
                 </Table>
+                )}
               </>
             ) : (
               <p className="text-center text-muted-foreground py-8 text-sm">{t("dashboard.encargo.noData")}</p>
