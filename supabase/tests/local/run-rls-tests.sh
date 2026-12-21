@@ -498,6 +498,13 @@ run supabase/migrations/20261209090000_notif_reestructuracion_avisos.sql
 run supabase/migrations/20261215120000_261215-horas_usadas_ejecucion_horas.sql
 run supabase/migrations/20261215120000_261215-horas_usadas_ejecucion_horas.sql
 
+# senior_partner (bugs/EMS/horas/senior_partner/plan_v2.md §6): el rol no registra horas propias (10 permisos revocados, 3 politicas de escritura propia,
+# guards OWN_HOURS_NOT_ALLOWED en 4 RPC, linea propia vetada, concesiones, agregador, resumen diario y baja). Va despues de todas las migraciones que
+# definen esas funciones (B1, 0923-209, notif_reestructuracion) y antes de assert-b5-default-privileges. Tambien DOS veces: CREATE OR REPLACE, DROP POLICY IF
+# EXISTS + CREATE y DELETE acotado tienen que ser idempotentes. Ejercitada por rpc-senior-partner-horas-propias.sql.
+run supabase/migrations/20261221120000_senior_partner_excluir_horas_propias.sql
+run supabase/migrations/20261221120000_senior_partner_excluir_horas_propias.sql
+
 # B5 dejo el privilegio POR DEFECTO de funciones del dueño sin EXECUTE para PUBLIC (lo que cree `postgres` nace cerrado). Se verifica AQUI, con el
 # estado de produccion, y despues se restaura SOLO para lo que creen las suites: ellas definen auxiliares en pg_temp (impersonate, try_as...) como
 # `postgres` y los llaman estando en el rol authenticated o anon; sin EXECUTE para PUBLIC darian "permission denied for function impersonate" (fallo
@@ -559,6 +566,7 @@ assert_suite supabase/tests/rpc-dash-encargo-engagement-overview.sql 'ENGAGEMENT
 assert_suite supabase/tests/rpc-261215-horas-usadas.sql '261215 HORAS USADAS: ALL CHECKS PASSED'
 assert_suite supabase/tests/rpc-dash-personal-overview.sql 'PERSONAL OVERVIEW RPC: ALL CHECKS PASSED'
 assert_suite supabase/tests/rpc-dash-seguimiento-horas-overview.sql 'HOURS TRACKING OVERVIEW RPC: ALL CHECKS PASSED'
+assert_suite supabase/tests/rpc-senior-partner-horas-propias.sql 'SENIOR PARTNER HORAS PROPIAS: ALL CHECKS PASSED'
 assert_suite supabase/tests/rpc-check-pending-hours-termination.sql 'CHECK PENDING HOURS TERMINATION: ALL CHECKS PASSED'
 assert_suite supabase/tests/rpc-0722-160-administrative-engagements.sql 'ADMINISTRATIVE ENGAGEMENTS: ALL CHECKS PASSED'
 assert_suite supabase/tests/rls-0922-190-my-assignments-visibility.sql '0922-190 MY ASSIGNMENTS VISIBILITY: ALL CHECKS PASSED'

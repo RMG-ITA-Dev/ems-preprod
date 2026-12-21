@@ -112,8 +112,10 @@ const TimeSheet = () => {
     () => buildActivityRoleContext(authzStatus, roleKey),
     [authzStatus, roleKey],
   );
-  const canRecallApprovedSheet =
-    isAdmin || roleKey === "partner" || roleKey === "senior_partner";
+  // Enmienda 1 de bugs/EMS/horas/senior_partner: el Senior Partner entra a la hoja y carga borradores como el admin, pero no envia ni
+  // retira envios (espejo de public.rol_exento_horas_propias(); el servidor lo rechaza con OWN_HOURS_NOT_ALLOWED).
+  const cannotSubmitOwnHours = roleKey === "senior_partner";
+  const canRecallApprovedSheet = isAdmin || roleKey === "partner";
 
   // Get policies
   const { data: policies, isPending: policiesPending } = useTimesheetPolicies();
@@ -576,7 +578,7 @@ const TimeSheet = () => {
 
   // BUG #21: Separate "can submit" from "can edit cells"
   // BUG #0213-33: Also gate on weekly limit
-  const canSubmit = !isBeforeHireDate && !isAfterTerminationDate && isWithinEditableWindow && entries.length > 0 &&
+  const canSubmit = !cannotSubmitOwnHours && !isBeforeHireDate && !isAfterTerminationDate && isWithinEditableWindow && entries.length > 0 &&
     !isSubmitted && !period?.is_period_locked && !isWeeklyOutOfBounds && !hasDailyViolations;
 
   // Handle submit

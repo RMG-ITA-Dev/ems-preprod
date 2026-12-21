@@ -44,8 +44,10 @@ vi.mock("react-i18next", () => ({
 // TimeSheet decide el retiro de una hoja aprobada por roleKey directo (admin/partner/
 // senior_partner — no por permiso, ver iteración 6 de review.md). Sin este mock,
 // useAuthorization corre de verdad y cae fail-closed (roleKey null).
+// roleKey mutable por test: el Senior Partner no ve Enviar (enmienda 1 de bugs/EMS/horas/senior_partner). Por defecto null, como antes.
+const authzRole = vi.hoisted(() => ({ roleKey: null as string | null }));
 vi.mock("@/hooks/useAuthorization", () => ({
-  useAuthorization: () => ({ can: () => false, scope: () => null, isLoading: false, status: "ready", roleKey: null }),
+  useAuthorization: () => ({ can: () => false, scope: () => null, isLoading: false, status: "ready", roleKey: authzRole.roleKey }),
 }));
 
 vi.mock("@/hooks/useAuth", () => ({
@@ -258,6 +260,25 @@ describe("TimeSheet daily-limit submit gate — Bug 0608-144", () => {
     renderWithRouter(<TimeSheet />);
     expect(screen.getByText("timesheet.submitWeek")).toBeInTheDocument();
     expect(screen.queryByText(/dailyLimitSubmitBlocked/)).not.toBeInTheDocument();
+  });
+
+  it("hides submitWeek for a senior_partner even when the week is valid (8/8/8/8/8 = 40h); a partner still sees it", () => {
+    mockUseTimesheetWeek.mockReturnValue(DAILY_VALID_WEEK);
+    authzRole.roleKey = "senior_partner";
+    try {
+      renderWithRouter(<TimeSheet />);
+      expect(screen.queryByText("timesheet.submitWeek")).not.toBeInTheDocument();
+    } finally {
+      authzRole.roleKey = null;
+    }
+    // Control: con el mismo fixture, otro rol sí lo ve.
+    authzRole.roleKey = "partner";
+    try {
+      renderWithRouter(<TimeSheet />);
+      expect(screen.getByText("timesheet.submitWeek")).toBeInTheDocument();
+    } finally {
+      authzRole.roleKey = null;
+    }
   });
 
   it("shows banner and hides submitWeek for multi-row same-day violation (4h+6h Mon = 10h, Fri=6h, total=40h)", () => {
