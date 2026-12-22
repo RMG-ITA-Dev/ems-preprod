@@ -30,7 +30,7 @@ import { CalendarIcon } from "lucide-react";
 import { useActivityCodes } from "@/hooks/useEmsData";
 import { useManualEntryEngagements } from "@/hooks/useManualEntryEngagements";
 import { useAdminActivityId } from "@/hooks/useAdminActivity";
-import { buildActivityRoleContext, filterActivitiesForEngagement } from "@/lib/activityFilters";
+import { buildActivityRoleContext, filterActivitiesForEngagement, getSpecialistAutoActivityId } from "@/lib/activityFilters";
 import { useAuthorization } from "@/hooks/useAuthorization";
 import { engagementCoversDate } from "@/lib/timesheetEngagementOptions";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -315,7 +315,10 @@ export function ManualEntryDialog({
                 if (engIsActivityNotRequired && adminActivityId) {
                   setActivityId(adminActivityId);
                 } else {
-                  setActivityId("");
+                  // Especialistas ITA/Tax: queda seleccionada su única actividad de Auditoría.
+                  setActivityId(
+                    getSpecialistAutoActivityId(activeActivities, eng?.funcion, eng?.practica, activityRoleContext) ?? "",
+                  );
                 }
               }}
               placeholder={t("tracker.selectEngagement")}

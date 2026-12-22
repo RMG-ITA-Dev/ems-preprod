@@ -208,13 +208,29 @@ describe("TrackerBar: actividades de Auditoría por rol (BUG 1113-235)", () => {
     expect(screen.getByRole("button", { name: /tracker.start/ })).not.toBeDisabled();
   });
 
-  it("al pasar a un encargo de Auditoría limpia la actividad que el rol no permite", () => {
+  it("al pasar a un encargo de Auditoría cambia la actividad que el rol no permite por la de su especialidad", () => {
     authz.roleKey = "tax_senior";
     const onActivityChange = vi.fn();
     render(
       <TrackerBar {...baseProps} engagementId="eng-adm" activityId="aud-1" onActivityChange={onActivityChange} />
     );
     fireEvent.change(screen.getByTestId("engagement-select"), { target: { value: "eng-client" } });
-    expect(onActivityChange).toHaveBeenCalledWith(null);
+    expect(onActivityChange).toHaveBeenCalledTimes(1);
+    expect(onActivityChange).toHaveBeenCalledWith("aud-tax");
+  });
+
+  it.each([
+    ["ita_senior", "ready", "aud-ita"],
+    ["tax_assistant", "ready", "aud-tax"],
+    ["manager", "ready", null],
+    ["ita_senior", "loading", null],
+  ])("al elegir un encargo de Auditoría, %s (%s) comunica %s", (role, status, expected) => {
+    authz.roleKey = role;
+    authz.status = status;
+    const onActivityChange = vi.fn();
+    render(<TrackerBar {...baseProps} onActivityChange={onActivityChange} />);
+    fireEvent.change(screen.getByTestId("engagement-select"), { target: { value: "eng-client" } });
+    expect(onActivityChange).toHaveBeenCalledTimes(1);
+    expect(onActivityChange).toHaveBeenCalledWith(expected);
   });
 });

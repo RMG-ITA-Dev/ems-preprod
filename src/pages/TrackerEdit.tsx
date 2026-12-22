@@ -64,7 +64,7 @@ import { useAdminActivityId } from "@/hooks/useAdminActivity";
 import { useLanguage } from "@/hooks/useLanguage";
 // toast imported at top of file
 import { cn } from "@/lib/utils";
-import { buildActivityRoleContext, filterActivitiesForEngagement } from "@/lib/activityFilters";
+import { buildActivityRoleContext, filterActivitiesForEngagement, getSpecialistAutoActivityId } from "@/lib/activityFilters";
 import { useAuthorization } from "@/hooks/useAuthorization";
 
 const TrackerEdit = () => {
@@ -293,7 +293,10 @@ const TrackerEdit = () => {
         activityRoleContext,
       ).some(a => a.activity_id === activityId);
       if (!stillValid) {
-        setActivityId("");
+        // Especialistas ITA/Tax: queda seleccionada su única actividad de Auditoría.
+        setActivityId(
+          getSpecialistAutoActivityId(activeActivities, newEng?.funcion, newEng?.practica, activityRoleContext) ?? "",
+        );
       }
     }
     setEngagementId(newEngagementId);

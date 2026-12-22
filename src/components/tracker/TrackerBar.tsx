@@ -17,6 +17,7 @@ import { useAdminActivityId } from "@/hooks/useAdminActivity";
 import {
   buildActivityRoleContext,
   filterActivitiesForEngagement,
+  getSpecialistAutoActivityId,
   isAuditActivityAllowedForRole,
   isAuditClientEngagement,
 } from "@/lib/activityFilters";
@@ -144,7 +145,10 @@ export function TrackerBar({
                     activityRoleContext,
                   ).some(a => a.activity_id === activityId);
                   if (!stillValid) {
-                    onActivityChange(null);
+                    // Especialistas ITA/Tax: queda seleccionada su única actividad de Auditoría.
+                    onActivityChange(
+                      getSpecialistAutoActivityId(activeActivities, eng?.funcion, eng?.practica, activityRoleContext),
+                    );
                   }
                 }
               }}
