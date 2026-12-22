@@ -223,6 +223,20 @@ describe("TimesheetGrid: actividad automática para especialistas", () => {
     expect(toast.warning).toHaveBeenCalledWith("timesheet.rowMerged");
   });
 
+  it("fila con horas sin guardar: no se autoselecciona ni se fusiona con la existente", () => {
+    renderGrid("ita_senior", [entry("eng-audit", "aud-ita")], { autoSaveSeconds: 3600 });
+    addRow();
+    chooseInLastRow("eng-adm");
+    // Primera celda de la segunda fila.
+    const typedCell = () => screen.getAllByRole("textbox")[WEEK_DATES.length] as HTMLInputElement;
+    fireEvent.change(typedCell(), { target: { value: "2" } });
+    chooseInLastRow("eng-audit");
+    expect(engagementSelects()).toHaveLength(2);
+    expect(activitySelects().at(-1)!.value).toBe("");
+    expect(typedCell().value).toContain("2");
+    expect(toast.warning).not.toHaveBeenCalled();
+  });
+
   it("si el par ya está aprobado, avisa y la fila no cambia", () => {
     renderGrid("ita_senior", [entry("eng-adm", "adm")], {
       lineApprovals: [

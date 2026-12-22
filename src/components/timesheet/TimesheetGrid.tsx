@@ -809,10 +809,12 @@ export function TimesheetGrid({
     }
 
     // Especialistas ITA/Tax: se selecciona su única actividad de Auditoría. Va antes de los controles de
-    // línea aprobada y duplicados para que también la revisen. No aplica a filas con horas guardadas: este
-    // cambio no se escribe en la base y la pantalla mostraría una actividad que no está guardada.
+    // línea aprobada y duplicados para que también la revisen. No aplica a filas con horas guardadas (este
+    // cambio no se escribe en la base y la pantalla mostraría una actividad que no está guardada) ni con horas
+    // escritas sin guardar: si la fila se fusionara con otra, se perderían su guardado pendiente y su «Reintentar».
     const hasSavedEntries = Object.values(currentRow.entryIds).some(Boolean);
-    if (!activityId && !hasSavedEntries) {
+    const hasTypedHours = Object.values(currentRow.hours).some((h) => h > 0);
+    if (!activityId && !hasSavedEntries && !hasTypedHours) {
       activityId =
         getSpecialistAutoActivityId(
           activities,
