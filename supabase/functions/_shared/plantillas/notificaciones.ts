@@ -20,6 +20,7 @@ import {
 import { fechaDdMmAaaa, montoConMoneda } from "./formato.ts";
 import { rutaDeNotificacion, urlAbsoluta } from "./rutas.ts";
 import { renderizarResumenDiario } from "./resumen.ts";
+import { tablasDeSolicitud } from "./solicitudFacturacion.ts";
 
 export class TipoSinPlantilla extends Error {
   constructor(typeKey: string) {
@@ -39,6 +40,13 @@ export type DatosNotificacion = {
 
 /** El tipo del resumen diario: no tiene texto fijo en `TEXTOS_NOTIFICACION`, lo arma `resumen.ts`. */
 const TIPO_RESUMEN = "digest.daily";
+
+/**
+ * La Solicitud de Facturación lleva, además de la copia, las tablas del Excel que reemplaza
+ * (`./solicitudFacturacion.ts`). El monto va ahí con centavos; en las líneas de detalle no se
+ * repite, porque ahí saldría redondeado.
+ */
+const TIPO_SOLICITUD_FACTURACION = "wo.billing_request.sent";
 
 /** Todos los tipos que este módulo sabe renderizar. Lo usa el test de cobertura. */
 export function tiposConPlantilla(): string[] {
@@ -159,8 +167,10 @@ export function renderizarCorreoNotificacion(datos: DatosNotificacion): CorreoRe
   const ruta = rutaDeNotificacion({ typeKey: datos.typeKey, entityId: datos.entityId, payload });
   const enlace = ruta === null ? null : urlAbsoluta(datos.urlApp, ruta);
 
+  const esSolicitud = datos.typeKey === TIPO_SOLICITUD_FACTURACION;
   return renderizar(copiaDeEvento(datos.typeKey, payload), enlace, {
     nombre: datos.nombre,
-    detalles: detallesDeEvento(payload),
+    detalles: detallesDeEvento(esSolicitud ? { ...payload, amount: null } : payload),
+    tablas: esSolicitud ? tablasDeSolicitud(payload.solicitud) : undefined,
   });
 }

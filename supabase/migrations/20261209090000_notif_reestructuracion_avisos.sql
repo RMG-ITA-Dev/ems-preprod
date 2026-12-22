@@ -46,7 +46,11 @@ INSERT INTO public.notification_types
   ('digest.daily',                      'timesheet_approval', 'notifications.types.digest.daily',                      'email',     115, true, true),
   ('approval.lines_to_approve',         'timesheet_approval', 'notifications.types.approval.lines_to_approve',         'aggregate', 116, true, false),
   ('fund.expense.approval_pending',     'fund_request',       'notifications.types.fund.expense.approval_pending',     'aggregate', 117, true, false),
-  ('wo.risk.review_pending',            'work_order',         'notifications.types.wo.risk.review_pending',            'aggregate', 118, true, false)
+  ('wo.risk.review_pending',            'work_order',         'notifications.types.wo.risk.review_pending',            'aggregate', 118, true, false),
+  -- Solicitud de Facturacion (docs/plan-solicitud-facturacion.md): enviada y devuelta con correo; retirada solo campana.
+  ('wo.billing_request.sent',           'work_order',         'notifications.types.wo.billing_request.sent',           'event',     119, true, true),
+  ('wo.billing_request.returned',       'work_order',         'notifications.types.wo.billing_request.returned',       'event',     120, true, true),
+  ('wo.billing_request.withdrawn',      'work_order',         'notifications.types.wo.billing_request.withdrawn',      'event',     121, true, false)
 ON CONFLICT (type_key) DO UPDATE
    SET module_key    = EXCLUDED.module_key,
        label_key     = EXCLUDED.label_key,
@@ -75,7 +79,7 @@ INSERT INTO public.notification_role_types (role_key, type_key, scope_key) VALUE
   ('risk_partner',   'client.rejected', 'own')
 ON CONFLICT DO NOTHING;
 
--- Con correo individual: exactamente estos 23 (plan_v2 §3.1, más la nota de cuota y sin fund.request.decided, que es solo campana). Todo lo demás (incluidos los dormidos) en false:
+-- Con correo individual: exactamente estos 25 (plan_v2 §3.1, más la nota de cuota y la solicitud de facturación enviada y devuelta, y sin fund.request.decided, que es solo campana). Todo lo demás (incluidos los dormidos) en false:
 -- lo que se multiplica por boleta, cuota, gasto o asignación va en el resumen (D-06). Lo que ninguna
 -- decisión toca se queda como estaba (I-1): auth.role.changed, wo.approval_reverted, wo.emergency.deadline_*,
 -- fund.disbursement.done, fund.settlement.* y fund.expense.expired. (fund.request.decided es solo campana, 10/12/2026.)
@@ -91,7 +95,7 @@ UPDATE public.notification_types nt
          'fund.request.submitted_for_approval', 'fund.disbursement.done',
          'fund.settlement.recorded', 'fund.settlement.confirmed', 'fund.expense.expired',
          'wo.installment.confirmed', 'wo.installment.not_confirmed', 'wo.installment.billed',
-         'wo.installment.note_added', 'digest.daily']))
+         'wo.installment.note_added', 'wo.billing_request.sent', 'wo.billing_request.returned', 'digest.daily']))
  WHERE nt.email_enabled IS DISTINCT FROM (nt.type_key = ANY (ARRAY[
          'auth.role.changed', 'client.pending_activation', 'client.rejected', 'engagement.owners.changed',
          'wo.submitted_partner', 'wo.submitted_risk', 'wo.risk.resubmitted', 'wo.rejected_partner',
@@ -100,7 +104,7 @@ UPDATE public.notification_types nt
          'fund.request.submitted_for_approval', 'fund.disbursement.done',
          'fund.settlement.recorded', 'fund.settlement.confirmed', 'fund.expense.expired',
          'wo.installment.confirmed', 'wo.installment.not_confirmed', 'wo.installment.billed',
-         'wo.installment.note_added', 'digest.daily']));
+         'wo.installment.note_added', 'wo.billing_request.sent', 'wo.billing_request.returned', 'digest.daily']));
 
 -- ---------------------------------------------------------------------
 -- 3) Concesiones
@@ -143,6 +147,21 @@ SELECT DISTINCT nrt.role_key, 'wo.installment.billed', nrt.scope_key
   FROM public.notification_role_types nrt
  WHERE nrt.type_key = 'wo.installment.confirmation_pending'
    AND nrt.role_key NOT IN ('accounting_manager', 'collections_analyst')
+ON CONFLICT DO NOTHING;
+
+-- Solicitud de Facturacion: enviada y retirada van a Cobranzas y al Gerente de Contabilidad (D4); devuelta, al
+-- gerente del encargo (mismos roles que reciben la cuota facturada, D6/D19).
+INSERT INTO public.notification_role_types (role_key, type_key, scope_key) VALUES
+  ('collections_analyst', 'wo.billing_request.sent',      'department'),
+  ('accounting_manager',  'wo.billing_request.sent',      'department'),
+  ('collections_analyst', 'wo.billing_request.withdrawn', 'department'),
+  ('accounting_manager',  'wo.billing_request.withdrawn', 'department')
+ON CONFLICT DO NOTHING;
+
+INSERT INTO public.notification_role_types (role_key, type_key, scope_key)
+SELECT DISTINCT nrt.role_key, 'wo.billing_request.returned', nrt.scope_key
+  FROM public.notification_role_types nrt
+ WHERE nrt.type_key = 'wo.installment.billed'
 ON CONFLICT DO NOTHING;
 
 -- Aviso agrupado de gastos aprobados (D-56): al solicitante, y a Contabilidad cuando aprueba el gerente.
@@ -2268,6 +2287,108 @@ COMMENT ON FUNCTION public.notif_installment_confirmed(public.wo_payment_install
   'D-34: cuota confirmada por el gerente -> Cobranzas de la sociedad de la OT por campana y correo; el gerente va en copia (sin campana). Lo llama record_installment_confirmation() solo en la transicion a confirmada para esa fecha vigente.';
 
 -- ---------------------------------------------------------------------
+-- 5b) Solicitud de Facturacion (docs/plan-solicitud-facturacion.md)
+-- ---------------------------------------------------------------------
+-- Enviada (D4): Analista de Cobranzas y Gerente de Contabilidad de la sociedad de la OT por campana y
+-- correo; el gerente del encargo y el socio, en copia (solo correo). NUNCA el contacto del cliente: sus
+-- datos van en el cuerpo. El payload lleva la foto completa (`solicitud`): el correo arma con ella la
+-- tabla del Excel. Reemplaza a wo.installment.confirmed cuando la confirmacion viene con solicitud.
+CREATE OR REPLACE FUNCTION public.notif_billing_request_sent(p_req public.wo_installment_billing_requests)
+    RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $BODY$
+DECLARE
+  v_eng     uuid;
+  v_partner uuid;
+  v_who     text;
+BEGIN
+  SELECT e.engagement_id, e.partner_id INTO v_eng, v_partner
+    FROM public.work_orders w
+    JOIN public.engagements e ON e.engagement_id = w.engagement_id
+   WHERE w.wo_id = p_req.wo_id;
+
+  SELECT NULLIF(btrim(concat_ws(' ', s.first_name, s.last_name)), '') INTO v_who
+    FROM public.staff s WHERE s.staff_id = p_req.sent_by;
+
+  RETURN public.notif_notify_with_cc(
+    'wo.billing_request.sent',
+    ARRAY(SELECT staff_id FROM public.notif_staff_by_roles_in_society(
+            ARRAY['collections_analyst', 'accounting_manager'], public.wo_society_id(p_req.wo_id))),
+    p_req.wo_id::text,
+    jsonb_build_object('engagement_code',    COALESCE(p_req.engagement_code, ''),
+                       'engagement_id',      v_eng,
+                       'client_name',        p_req.business_name,
+                       'currency',           p_req.currency,
+                       'installment_id',     p_req.installment_id,
+                       'installment_number', p_req.installment_number,
+                       'amount',             p_req.amount,
+                       'request_id',         p_req.request_id,
+                       'version',            p_req.version,
+                       'context',            CASE WHEN p_req.version > 1 THEN 'resent' ELSE 'sent' END,
+                       'sent_by_name',       v_who,
+                       'solicitud',          to_jsonb(p_req)),
+    ARRAY(SELECT x FROM unnest(ARRAY(SELECT m.staff_id FROM public.notif_engagement_managers(v_eng) m) || v_partner) x
+           WHERE x IS NOT NULL));
+END;
+$BODY$;
+
+COMMENT ON FUNCTION public.notif_billing_request_sent(public.wo_installment_billing_requests) IS
+  'Solicitud de Facturacion enviada -> Cobranzas y Gerente de Contabilidad de la sociedad de la OT (campana y correo) con copia al gerente y al socio del encargo. Lo llama submit_billing_request().';
+
+-- Devuelta (D6, D19): solo al gerente del encargo, campana y correo, con el motivo. Retirada (D11): campana a
+-- Cobranzas y Gerente de Contabilidad de la sociedad, salvo a quien la retiro (un admin, por ejemplo).
+CREATE OR REPLACE FUNCTION public.notif_billing_request_closed(p_type_key text, p_req public.wo_installment_billing_requests)
+    RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $BODY$
+DECLARE
+  v_eng        uuid;
+  v_actor      uuid := public.get_my_staff_id();
+  v_who        text;
+  v_recipients uuid[];
+BEGIN
+  SELECT e.engagement_id INTO v_eng
+    FROM public.work_orders w
+    JOIN public.engagements e ON e.engagement_id = w.engagement_id
+   WHERE w.wo_id = p_req.wo_id;
+
+  SELECT NULLIF(btrim(concat_ws(' ', s.first_name, s.last_name)), '') INTO v_who
+    FROM public.staff s WHERE s.staff_id = v_actor;
+
+  IF p_type_key = 'wo.billing_request.returned' THEN
+    v_recipients := ARRAY(SELECT m.staff_id FROM public.notif_engagement_managers(v_eng) m);
+  ELSIF p_type_key = 'wo.billing_request.withdrawn' THEN
+    v_recipients := ARRAY(SELECT a.staff_id FROM public.notif_staff_by_roles_in_society(
+                            ARRAY['collections_analyst', 'accounting_manager'], public.wo_society_id(p_req.wo_id)) a
+                           WHERE v_actor IS NULL OR a.staff_id <> v_actor);
+  ELSE
+    RAISE EXCEPTION 'notif_billing_request_closed: tipo no soportado %', p_type_key;
+  END IF;
+
+  RETURN public.notif_notify_with_cc(
+    p_type_key,
+    v_recipients,
+    p_req.wo_id::text,
+    jsonb_build_object('engagement_code',    COALESCE(p_req.engagement_code, ''),
+                       'engagement_id',      v_eng,
+                       'client_name',        p_req.business_name,
+                       'currency',           p_req.currency,
+                       'installment_id',     p_req.installment_id,
+                       'installment_number', p_req.installment_number,
+                       'amount',             p_req.amount,
+                       'request_id',         p_req.request_id,
+                       'reason',             p_req.close_reason,
+                       'closed_by_name',     v_who),
+    '{}'::uuid[]);
+END;
+$BODY$;
+
+COMMENT ON FUNCTION public.notif_billing_request_closed(text, public.wo_installment_billing_requests) IS
+  'Solicitud de Facturacion devuelta (al gerente, campana y correo, con el motivo) o retirada (campana a Cobranzas y Gerente de Contabilidad de la sociedad, salvo quien la retiro).';
+
+-- ---------------------------------------------------------------------
 -- 6) Contadores por OT de "Pendientes" (D-08) y felicitación (D-51, D-66)
 -- ---------------------------------------------------------------------
 -- Horas que le toca aprobar a p_staff_id, por encargo. Una boleta = persona + semana + encargo (un retiro deja
@@ -3353,6 +3474,8 @@ COMMENT ON FUNCTION public.notif_emit_daily_digest(date, boolean) IS
 REVOKE ALL ON FUNCTION public.notif_attach_cc(uuid, uuid[]) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.notif_notify_with_cc(text, uuid[], text, jsonb, uuid[]) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.notif_installment_confirmed(public.wo_payment_installments) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.notif_billing_request_sent(public.wo_installment_billing_requests) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.notif_billing_request_closed(text, public.wo_installment_billing_requests) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.notif_agg_timesheet_lines_to_approve_by_wo(uuid, date, date, boolean) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.notif_agg_fund_expense_approval_pending(uuid) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.notif_agg_wo_risk_review_pending(uuid) FROM PUBLIC, anon, authenticated;
@@ -3363,6 +3486,8 @@ REVOKE ALL ON FUNCTION public.notif_hito_habil(date) FROM PUBLIC, anon, authenti
 GRANT EXECUTE ON FUNCTION public.notif_attach_cc(uuid, uuid[]) TO service_role;
 GRANT EXECUTE ON FUNCTION public.notif_notify_with_cc(text, uuid[], text, jsonb, uuid[]) TO service_role;
 GRANT EXECUTE ON FUNCTION public.notif_installment_confirmed(public.wo_payment_installments) TO service_role;
+GRANT EXECUTE ON FUNCTION public.notif_billing_request_sent(public.wo_installment_billing_requests) TO service_role;
+GRANT EXECUTE ON FUNCTION public.notif_billing_request_closed(text, public.wo_installment_billing_requests) TO service_role;
 GRANT EXECUTE ON FUNCTION public.notif_agg_timesheet_lines_to_approve_by_wo(uuid, date, date, boolean) TO service_role;
 GRANT EXECUTE ON FUNCTION public.notif_agg_fund_expense_approval_pending(uuid) TO service_role;
 GRANT EXECUTE ON FUNCTION public.notif_agg_wo_risk_review_pending(uuid) TO service_role;

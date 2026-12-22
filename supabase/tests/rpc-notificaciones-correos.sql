@@ -74,11 +74,11 @@ BEGIN
   DELETE FROM public.notification_emails;
   DELETE FROM public.notifications;
 
-  -- 18.a notif (plan_v2 §3.1): con correo individual, exactamente estos 23 tipos. El resto va a campana o al
+  -- 18.a notif (plan_v2 §3.1): con correo individual, exactamente estos 25 tipos. El resto va a campana o al
   -- resumen diario (digest.daily, el unico con delivery = 'email' que sigue activo).
   SELECT COUNT(*) INTO v_n FROM public.notification_types WHERE email_enabled;
-  IF v_n <> 23 THEN
-    RAISE EXCEPTION 'TEST FAIL - hay % tipos con email_enabled, se esperaban 23', v_n;
+  IF v_n <> 25 THEN
+    RAISE EXCEPTION 'TEST FAIL - hay % tipos con email_enabled, se esperaban 25', v_n;
   END IF;
   SELECT COUNT(*) INTO v_n
     FROM public.notification_types
@@ -91,8 +91,8 @@ BEGIN
        'fund.request.submitted_for_approval', 'fund.disbursement.done',
        'fund.settlement.recorded', 'fund.settlement.confirmed', 'fund.expense.expired',
        'wo.installment.confirmed', 'wo.installment.not_confirmed', 'wo.installment.billed',
-       'wo.installment.note_added', 'digest.daily']);
-  IF v_n <> 23 THEN
+       'wo.installment.note_added', 'wo.billing_request.sent', 'wo.billing_request.returned', 'digest.daily']);
+  IF v_n <> 25 THEN
     RAISE EXCEPTION 'TEST FAIL - la lista de tipos con correo no es la aprobada (coinciden %)', v_n;
   END IF;
   -- Lo que se multiplica por boleta/gasto/asignacion NO manda correo por evento.
@@ -118,7 +118,7 @@ BEGIN
   IF v_n <> 0 THEN
     RAISE EXCEPTION 'TEST FAIL - un recordatorio retirado conserva concesiones (%)', v_n;
   END IF;
-  RAISE NOTICE 'PASS - el seed trae 23 tipos con correo individual y un solo resumen diario';
+  RAISE NOTICE 'PASS - el seed trae 25 tipos con correo individual y un solo resumen diario';
 
   -- 18.b Un tipo marcado, con destinatario de alcance `own`: campana Y correo.
   v_id := public.notify_staff('auth.role.changed', c_own, 'ent-1', '{}'::jsonb);

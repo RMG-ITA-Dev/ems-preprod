@@ -1486,6 +1486,27 @@ ALTER TABLE public.wo_installment_note_versions ENABLE ROW LEVEL SECURITY;
 
 --
 --
+-- Name: wo_installment_billing_requests wo_installment_billing_requests_select; Type: POLICY; Schema: public; Owner: -
+--
+
+-- Solicitud de Facturacion: se lee igual que la cuota a la que pertenece (mismo patron que
+-- wo_installment_events: el EXISTS evalua la RLS de wo_payment_installments para el mismo
+-- usuario, incluida la restriccion por sociedad). Sin politica de INSERT, UPDATE ni DELETE
+-- para NADIE: la escriben solo las RPC y el trigger.
+CREATE POLICY wo_installment_billing_requests_select ON public.wo_installment_billing_requests FOR SELECT TO authenticated USING ((EXISTS ( SELECT 1
+   FROM public.wo_payment_installments i
+  WHERE (i.installment_id = wo_installment_billing_requests.installment_id))));
+
+
+--
+--
+-- Name: wo_installment_billing_requests; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.wo_installment_billing_requests ENABLE ROW LEVEL SECURITY;
+
+
+--
 -- Name: wo_installment_events wo_installment_events_select; Type: POLICY; Schema: public; Owner: -
 --
 

@@ -16,7 +16,15 @@ vi.mock("react-i18next", () => ({
 }));
 
 const mockUpdateExchangeRate = vi.hoisted(() => vi.fn());
+// Solicitud de Facturacion: sin solicitudes (las cubre WorkOrderPaymentPlanSection.billingRequest.test.tsx).
+vi.mock("@/hooks/useBillingRequests", () => ({
+  useBillingRequests: () => ({ data: [] }),
+  useBillingRequestPreview: () => ({ data: undefined, error: null, isFetching: false }),
+}));
 vi.mock("@/hooks/mutations", () => ({
+  useSubmitBillingRequest: () => ({ mutate: vi.fn(), isPending: false }),
+  useWithdrawBillingRequest: () => ({ mutate: vi.fn(), isPending: false }),
+  useReturnBillingRequest: () => ({ mutate: vi.fn(), isPending: false }),
   useUpdateInstallmentStatus: () => ({ mutate: vi.fn(), isPending: false }),
   useUpdateCollectionDate: () => ({ mutateAsync: vi.fn(), isPending: false }),
   // Los guardados de TC por celda salen por mutateAsync (encolados por celda, 1028-214).

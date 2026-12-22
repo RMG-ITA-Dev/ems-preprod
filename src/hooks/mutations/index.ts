@@ -76,6 +76,9 @@ export {
   useAddInstallmentAdjustment,
   useDeleteInstallmentAdjustment,
   useSetInstallmentCurrency,
+  useSubmitBillingRequest,
+  useWithdrawBillingRequest,
+  useReturnBillingRequest,
 } from "./useWorkOrderPaymentPlanMutations";
 
 // Services

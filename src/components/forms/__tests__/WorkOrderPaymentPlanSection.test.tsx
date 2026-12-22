@@ -46,7 +46,15 @@ const mockAddNote = vi.fn();
 const mockRecordConfirmation = vi.fn();
 
 const mockUpdateStatus = vi.hoisted(() => vi.fn());
+// Solicitud de Facturacion: sin solicitudes (las cubre WorkOrderPaymentPlanSection.billingRequest.test.tsx).
+vi.mock("@/hooks/useBillingRequests", () => ({
+  useBillingRequests: () => ({ data: [] }),
+  useBillingRequestPreview: () => ({ data: undefined, error: null, isFetching: false }),
+}));
 vi.mock("@/hooks/mutations", () => ({
+  useSubmitBillingRequest: () => ({ mutate: vi.fn(), isPending: false }),
+  useWithdrawBillingRequest: () => ({ mutate: vi.fn(), isPending: false }),
+  useReturnBillingRequest: () => ({ mutate: vi.fn(), isPending: false }),
   useUpdateInstallmentStatus: () => ({ mutate: mockUpdateStatus, isPending: false }),
   useUpdateCollectionDate: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useUpdateInstallmentExchangeRate: () => ({ mutate: vi.fn(), mutateAsync: vi.fn().mockResolvedValue(undefined), isPending: false }),
@@ -427,7 +435,8 @@ describe("WorkOrderPaymentPlanSection — installment row generation", () => {
       makeInstallment({ installment_number: 2, percentage: 50 }),
     ];
     const container = renderSection({ installments });
-    expect(container.querySelectorAll("tbody tr")).toHaveLength(2);
+    // Cada cuota guardada lleva debajo su franja de gestión (otra <tr>): se cuentan solo las filas de cuota.
+    expect(container.querySelectorAll("tbody tr:not([data-testid^='installment-flow-'])")).toHaveLength(2);
   });
 
   it("PP6: initial row produced by + has percentage summing to 100", () => {
@@ -1167,7 +1176,7 @@ describe("WorkOrderPaymentPlanSection — la bitácora de la cuota (2026-10-21)"
     mockEvents = [evento({ actor: null, actor_staff_id: null })];
     renderSection({ installments: [inst()] });
     fireEvent.click(screen.getByText("workOrders.paymentPlan.historyCount"));
-    expect(screen.getByText("workOrders.paymentPlan.historyUnknownActor")).toBeInTheDocument();
+    expect(screen.getByText(/workOrders.paymentPlan.historyUnknownActor/)).toBeInTheDocument();
   });
 });
 

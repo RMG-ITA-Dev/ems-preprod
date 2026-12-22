@@ -597,6 +597,16 @@ CREATE TRIGGER tr_wo_installment_log_event AFTER UPDATE ON public.wo_payment_ins
 
 --
 --
+-- Name: wo_payment_installments tr_wo_installment_close_billing_request; Type: TRIGGER; Schema: public; Owner: -
+--
+
+-- Solicitud de Facturacion: al facturar la cuota se cierra su solicitud enviada, sea por
+-- invoice_installment o por un UPDATE directo de Cobranzas.
+CREATE TRIGGER tr_wo_installment_close_billing_request AFTER UPDATE OF status ON public.wo_payment_installments FOR EACH ROW EXECUTE FUNCTION public.wo_installment_close_billing_request();
+
+
+--
+--
 -- Name: wo_payment_installments update_wo_payment_installments_updated_at; Type: TRIGGER; Schema: public; Owner: -
 --
 
@@ -1435,6 +1445,45 @@ ALTER TABLE ONLY public.wo_installment_note_versions
 
 ALTER TABLE ONLY public.wo_installment_note_versions
     ADD CONSTRAINT wo_installment_note_versions_edited_by_staff_id_fkey FOREIGN KEY (edited_by_staff_id) REFERENCES public.staff(staff_id) ON DELETE SET NULL;
+
+
+--
+-- Name: wo_installment_billing_requests wo_installment_billing_requests_installment_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+-- Solicitud de Facturacion. CASCADE igual que la bitacora: la cuota solo se puede borrar
+-- Pending y SIN solicitud enviada (wo_payment_installments_guard_delete); si desaparece, su
+-- historial de solicitudes deja de tener sujeto.
+ALTER TABLE ONLY public.wo_installment_billing_requests
+    ADD CONSTRAINT wo_installment_billing_requests_installment_id_fkey FOREIGN KEY (installment_id) REFERENCES public.wo_payment_installments(installment_id) ON DELETE CASCADE;
+
+
+--
+--
+-- Name: wo_installment_billing_requests wo_installment_billing_requests_wo_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.wo_installment_billing_requests
+    ADD CONSTRAINT wo_installment_billing_requests_wo_id_fkey FOREIGN KEY (wo_id) REFERENCES public.work_orders(wo_id) ON DELETE CASCADE;
+
+
+--
+--
+-- Name: wo_installment_billing_requests wo_installment_billing_requests_sent_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+-- SET NULL: dar de baja a una persona no borra lo que pidio ni queda bloqueado por ello.
+ALTER TABLE ONLY public.wo_installment_billing_requests
+    ADD CONSTRAINT wo_installment_billing_requests_sent_by_fkey FOREIGN KEY (sent_by) REFERENCES public.staff(staff_id) ON DELETE SET NULL;
+
+
+--
+--
+-- Name: wo_installment_billing_requests wo_installment_billing_requests_closed_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.wo_installment_billing_requests
+    ADD CONSTRAINT wo_installment_billing_requests_closed_by_fkey FOREIGN KEY (closed_by) REFERENCES public.staff(staff_id) ON DELETE SET NULL;
 
 
 --

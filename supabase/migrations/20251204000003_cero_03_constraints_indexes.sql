@@ -721,6 +721,41 @@ CREATE INDEX idx_wo_installment_note_versions_note ON public.wo_installment_note
 
 
 --
+-- Name: wo_installment_billing_requests wo_installment_billing_requests_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.wo_installment_billing_requests
+    ADD CONSTRAINT wo_installment_billing_requests_pkey PRIMARY KEY (request_id);
+
+
+--
+-- Name: wo_installment_billing_requests wo_installment_billing_requests_version_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.wo_installment_billing_requests
+    ADD CONSTRAINT wo_installment_billing_requests_version_key UNIQUE (installment_id, version);
+
+
+--
+--
+-- Name: uq_wo_installment_billing_requests_open; Type: INDEX; Schema: public; Owner: -
+--
+
+-- Solicitud de Facturacion: como mucho UNA solicitud enviada por cuota. Es lo que impide que
+-- un doble clic o dos pestanas manden dos solicitudes de la misma cuota a Cobranzas.
+CREATE UNIQUE INDEX uq_wo_installment_billing_requests_open ON public.wo_installment_billing_requests USING btree (installment_id) WHERE (status = 'enviada'::text);
+
+
+--
+--
+-- Name: idx_wo_installment_billing_requests_wo; Type: INDEX; Schema: public; Owner: -
+--
+
+-- La bandeja de Cobranzas y la RLS resuelven por OT y estado.
+CREATE INDEX idx_wo_installment_billing_requests_wo ON public.wo_installment_billing_requests USING btree (wo_id, status);
+
+
+--
 -- Name: wo_installment_events wo_installment_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 

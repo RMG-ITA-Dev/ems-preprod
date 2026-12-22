@@ -1479,6 +1479,7 @@ export function WorkOrderForm({
           isEditable={isEditable}
           isStatusEditable={isStatusEditable}
           collectionsApprovalStatus={collectionsOnly ? approvalStatus : null}
+          woApproved={approvalStatus === "Approved"}
           canWriteNotes={canWriteNotes}
           currentStaffId={currentStaffId}
           isAdminViewer={isAdminViewer}

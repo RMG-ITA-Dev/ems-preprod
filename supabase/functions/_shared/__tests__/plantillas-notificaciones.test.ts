@@ -19,7 +19,7 @@ const base = (parche: Record<string, unknown> = {}) => ({
 
 /**
  * Los tipos con correo, tal como los fija la migración 20261209090000 (bugs/notif-ot/plan_v2.md
- * §3.1): exactamente estos 23 tienen `email_enabled = true`. Es una lista EXPLÍCITA a propósito:
+ * §3.1): exactamente estos 25 tienen `email_enabled = true`. Es una lista EXPLÍCITA a propósito:
  * antes se infería del seed 02, que ya no describe el catálogo final. Si la migración cambia qué
  * tipos mandan correo, se cambia esta lista y las plantillas en el mismo commit.
  */
@@ -46,6 +46,8 @@ const TIPOS_CON_CORREO = [
   "wo.installment.not_confirmed",
   "wo.installment.billed",
   "wo.installment.note_added",
+  "wo.billing_request.sent",
+  "wo.billing_request.returned",
   "digest.daily",
 ];
 
@@ -82,9 +84,9 @@ const TIPOS_SIN_CORREO = [
 ];
 
 describe("cobertura contra el catálogo final", () => {
-  it("son 23 tipos y no hay repetidos", () => {
-    expect(TIPOS_CON_CORREO).toHaveLength(23);
-    expect(new Set(TIPOS_CON_CORREO).size).toBe(23);
+  it("son 25 tipos y no hay repetidos", () => {
+    expect(TIPOS_CON_CORREO).toHaveLength(25);
+    expect(new Set(TIPOS_CON_CORREO).size).toBe(25);
   });
 
   it("todo tipo con correo tiene plantilla y no sobra ninguna", () => {
@@ -812,5 +814,87 @@ describe("rutas", () => {
     expect(urlAbsoluta("https://ems.ruizmier.com/", "/timesheet")).toBe(
       "https://ems.ruizmier.com/timesheet",
     );
+  });
+});
+
+describe("solicitud de facturación (docs/plan-solicitud-facturacion.md)", () => {
+  const solicitud = {
+    contacts: [{ name: "Romy Cordero", email: "romy@cliente.test" }],
+    cc_contacts: [
+      { name: "Ariel Miranda", email: "ariel@cliente.test" },
+      { name: "Eddy Robles", email: "eddy@cliente.test" },
+    ],
+    business_name: "Cliente <S.A.>",
+    nit: "480265027",
+    glosa: "Honorarios profesionales.\nCorresponde a: segunda cuota.",
+    engagement_code: "2026.211.045",
+    service_name: "Auditoría Externa",
+    manager_name: "Ana Pérez",
+    fiscal_close_date: "2026-12-31",
+    installment_number: 2,
+    installment_count: 3,
+    percentage: 33.333333,
+    currency: "USD",
+    amount: 7536,
+    wo_total: 22608.5,
+    exchange_rate: 11.96,
+    rate_date: "2026-12-19",
+    amount_bob: 90130.56,
+    payment_days: 60,
+  };
+  const correo = (payload: Record<string, unknown>) =>
+    renderizarCorreoNotificacion(
+      base({ typeKey: "wo.billing_request.sent", entityId: "wo-9", payload: { engagement_code: "2026.211.045", ...payload } }),
+    );
+
+  it("arma las tablas del Excel con centavos, TC y condición", () => {
+    const { cuerpoTexto } = correo({ solicitud, amount: 7536, currency: "USD" });
+    for (const esperado of [
+      "Datos del contacto",
+      "- Nombre y apellido: Romy Cordero",
+      "- Correo: romy@cliente.test",
+      "- Con copia a: Ariel Miranda <ariel@cliente.test>; Eddy Robles <eddy@cliente.test>",
+      "Datos de la factura",
+      "- NIT: 480265027",
+      "- Importe USD (incluye impuestos): 7.536,00",
+      "- Importe BOB (incluye impuestos): 90.130,56",
+      "- Tipo de cambio: 11,96 (BCB, 19/12/2026)",
+      "- Cuota: 2 de 3 (33,33 %)",
+      "- Cierre del ejercicio: 31/12/2026",
+      "- Honorario total de la OT: USD 22.608,50",
+      "- Pago: En 60 días de emitida la factura fiscal",
+    ]) {
+      expect(cuerpoTexto).toContain(esperado);
+    }
+    // El monto no se repite redondeado en las líneas de detalle.
+    expect(cuerpoTexto).not.toContain("Monto: USD 7.536");
+  });
+
+  it("la glosa conserva los saltos de línea y el HTML escapa", () => {
+    const { cuerpoTexto, cuerpoHtml } = correo({ solicitud });
+    expect(cuerpoTexto).toContain("- Glosa: Honorarios profesionales.\n    Corresponde a: segunda cuota.");
+    expect(cuerpoHtml).toContain("Honorarios profesionales.<br />Corresponde a: segunda cuota.");
+    expect(cuerpoHtml).toContain("Cliente &lt;S.A.&gt;");
+    expect(cuerpoHtml).not.toContain("Cliente <S.A.>");
+  });
+
+  it("una cuota en BOB no muestra conversión", () => {
+    const { cuerpoTexto } = correo({
+      solicitud: { ...solicitud, currency: "BOB", amount: 5000, exchange_rate: null, amount_bob: null, rate_date: null },
+    });
+    expect(cuerpoTexto).toContain("- Importe BOB (incluye impuestos): 5.000,00");
+    expect(cuerpoTexto).not.toContain("Tipo de cambio");
+  });
+
+  it("el reenvío tiene su propio asunto y lleva al plan de pagos", () => {
+    const r = correo({ solicitud, context: "resent" });
+    expect(r.asunto).toBe("Solicitud de facturación (reenvío)");
+    expect(r.cuerpoTexto).toContain("/work-orders/wo-9");
+  });
+
+  it("sin foto no rompe: queda el aviso sin tablas", () => {
+    const r = correo({});
+    expect(r.asunto).toBe("Solicitud de facturación");
+    expect(r.cuerpoTexto).not.toContain("Datos del contacto");
   });
 });

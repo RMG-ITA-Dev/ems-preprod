@@ -261,6 +261,13 @@ BEGIN
   IF OLD.installment_type = 'expense_reimbursement' THEN
     RAISE EXCEPTION 'EXPENSE_ROW_INVALID: la fila de gastos facturados no se puede eliminar';
   END IF;
+  -- Solicitud de Facturacion (V3): guardar el plan (sync_wo_payment_installments) borra las
+  -- cuotas que la pantalla no manda. Una con solicitud enviada no se borra: Cobranzas puede
+  -- estar facturandola. Primero se retira la solicitud.
+  IF EXISTS (SELECT 1 FROM public.wo_installment_billing_requests r
+              WHERE r.installment_id = OLD.installment_id AND r.status = 'enviada') THEN
+    RAISE EXCEPTION 'BILLING_REQUEST_OPEN: la cuota tiene una solicitud de facturacion enviada a Cobranzas; retirela antes de eliminarla';
+  END IF;
   RETURN OLD;
 END;
 $$;

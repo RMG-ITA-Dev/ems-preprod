@@ -6,6 +6,7 @@ import i18n from "@/i18n";
 import type { PaymentPlanInput, PaymentInstallmentInput, PaymentInstallmentStatus } from "@/types/workOrderPaymentPlan";
 import { computePaymentDate, todayInLaPaz } from "@/lib/workOrderPaymentPlan";
 import { rpcUntyped } from "@/lib/rpcUntyped";
+import { billingRequestErrorKey } from "@/lib/billingRequest";
 
 // 0722-156b (Fase 2): trg_wo_payment_plan_guard_exchange_rate / trg_wo_payment_
 // installments_guard_exchange_rate (migración 20260905172820) rechazan un cambio de
@@ -165,6 +166,13 @@ function isExchangeRateUnavailableError(error: unknown): boolean {
 }
 
 function handlePaymentPlanError(error: unknown, operation: string): void {
+  // Solicitud de Facturacion: sus tokens (BILLING_REQUEST_*) tambien llegan al facturar y al
+  // reprogramar, por el candado del guard.
+  const billingKey = billingRequestErrorKey(errorMessageOf(error));
+  if (billingKey) {
+    toast.error(i18n.t(billingKey));
+    return;
+  }
   if (isInstallmentStaleError(error)) {
     toast.error(i18n.t("workOrders.paymentPlan.errorInstallmentStale"));
     return;
@@ -275,6 +283,9 @@ function invalidateInstallmentViews(
   queryClient.invalidateQueries({ queryKey: ["work_order", woId] });
   queryClient.invalidateQueries({ queryKey: ["installment_events", woId] });
   queryClient.invalidateQueries({ queryKey: ["collections"] });
+  // Facturar cierra la solicitud enviada (trigger), asi que el chip de la fila tambien cambia.
+  queryClient.invalidateQueries({ queryKey: ["billing_requests", woId] });
+  queryClient.invalidateQueries({ queryKey: ["billing_request"] });
 }
 
 // Create or update the plan header row.
@@ -590,6 +601,80 @@ export function useRecordInstallmentConfirmation() {
       queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     },
     onError: (error: unknown) => handlePaymentPlanError(error, "recording installment confirmation"),
+  });
+}
+
+// ── Solicitud de Facturacion (docs/plan-solicitud-facturacion.md) ───────────────────────
+// Enviar y retirar son del gerente del encargo (o admin, D13); devolver, de Cobranzas (o admin).
+// El servidor arma la foto: la pantalla manda solo la glosa y la fecha del TC. Enviar tambien
+// confirma la cuota con el cliente, en el mismo paso.
+
+export function useSubmitBillingRequest() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      installmentId,
+      expectedInvoiceDate,
+      glosa,
+      rateDate,
+    }: {
+      installmentId: string;
+      /** La fecha vigente que la pantalla tenia al abrir: control de concurrencia (INSTALLMENT_STALE). */
+      expectedInvoiceDate: string | null;
+      glosa: string;
+      rateDate: string | null;
+      woId: string;
+    }) => {
+      const { error } = await rpcUntyped("submit_billing_request", {
+        p_installment_id: installmentId,
+        p_expected_invoice_date: expectedInvoiceDate,
+        p_glosa: glosa,
+        p_rate_date: rateDate,
+      });
+      if (error) throw error;
+    },
+    onSuccess: (_data, variables) => {
+      invalidateInstallmentViews(queryClient, variables.woId);
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      toast.success(i18n.t("workOrders.billingRequest.sentToast"));
+    },
+    onError: (error: unknown) => handlePaymentPlanError(error, "sending billing request"),
+  });
+}
+
+export function useWithdrawBillingRequest() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ requestId, reason }: { requestId: string; reason?: string; woId: string }) => {
+      const { error } = await rpcUntyped("withdraw_billing_request", {
+        p_request_id: requestId,
+        p_reason: reason?.trim() ? reason.trim() : null,
+      });
+      if (error) throw error;
+    },
+    onSuccess: (_data, variables) => {
+      invalidateInstallmentViews(queryClient, variables.woId);
+      toast.success(i18n.t("workOrders.billingRequest.withdrawnToast"));
+    },
+    onError: (error: unknown) => handlePaymentPlanError(error, "withdrawing billing request"),
+  });
+}
+
+export function useReturnBillingRequest() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ requestId, reason }: { requestId: string; reason: string; woId: string }) => {
+      const { error } = await rpcUntyped("return_billing_request", {
+        p_request_id: requestId,
+        p_reason: reason,
+      });
+      if (error) throw error;
+    },
+    onSuccess: (_data, variables) => {
+      invalidateInstallmentViews(queryClient, variables.woId);
+      toast.success(i18n.t("workOrders.billingRequest.returnedToast"));
+    },
+    onError: (error: unknown) => handlePaymentPlanError(error, "returning billing request"),
   });
 }
 

@@ -299,6 +299,8 @@ const WorkOrderEdit = () => {
             invoice_exchange_rate_date: i.invoice_exchange_rate_date,
             payment_exchange_rate_date: i.payment_exchange_rate_date,
             installment_type: i.installment_type ?? "fee",
+            // Solicitud de Facturacion (P9). Todavia no esta en types.ts (se regenera contra el proyecto).
+            billing_request_exempt: (i as { billing_request_exempt?: boolean }).billing_request_exempt ?? false,
             net_amount: i.net_amount !== null && i.net_amount !== undefined ? Number(i.net_amount) : null,
           }));
         // Cobranzas Fase 7: las filas de gastos ejecutados NO son parte del plan de

@@ -2234,6 +2234,24 @@ GRANT EXECUTE ON FUNCTION public.record_installment_confirmation(p_installment_i
 -- Guarda interna de las dos anteriores (gerente del encargo o admin): no la llama el cliente.
 REVOKE EXECUTE ON FUNCTION public.wo_installment_assert_manager(p_installment_id uuid) FROM PUBLIC, anon, authenticated;
 
+-- Solicitud de Facturacion (docs/plan-solicitud-facturacion.md). La tabla es de solo lectura
+-- para quien pase la RLS; la escriben las 3 RPC y el trigger, que corren como el dueño.
+REVOKE ALL ON TABLE public.wo_installment_billing_requests FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON TABLE public.wo_installment_billing_requests TO authenticated;
+GRANT ALL ON TABLE public.wo_installment_billing_requests TO service_role;
+REVOKE EXECUTE ON FUNCTION public.submit_billing_request(p_installment_id uuid, p_expected_invoice_date date, p_glosa text, p_rate_date date) FROM PUBLIC, anon;
+REVOKE EXECUTE ON FUNCTION public.withdraw_billing_request(p_request_id uuid, p_reason text) FROM PUBLIC, anon;
+REVOKE EXECUTE ON FUNCTION public.return_billing_request(p_request_id uuid, p_reason text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.submit_billing_request(p_installment_id uuid, p_expected_invoice_date date, p_glosa text, p_rate_date date) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.withdraw_billing_request(p_request_id uuid, p_reason text) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.return_billing_request(p_request_id uuid, p_reason text) TO authenticated, service_role;
+REVOKE EXECUTE ON FUNCTION public.preview_billing_request(p_installment_id uuid, p_rate_date date) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.preview_billing_request(p_installment_id uuid, p_rate_date date) TO authenticated, service_role;
+-- Guarda interna, foto y funcion de trigger: no las llama el cliente.
+REVOKE EXECUTE ON FUNCTION public.wo_installment_billing_request_assert(p_installment_id uuid, p_manager boolean) FROM PUBLIC, anon, authenticated;
+REVOKE EXECUTE ON FUNCTION public.billing_request_snapshot(p_row public.wo_payment_installments, p_rate_date date) FROM PUBLIC, anon, authenticated;
+REVOKE EXECUTE ON FUNCTION public.wo_installment_close_billing_request() FROM PUBLIC, anon, authenticated;
+
 -- Cobranzas Fase 4: notas entre gerente/socio y Contabilidad (issue #352).
 -- Solo lectura para quien pase la RLS; se escriben por las 3 RPC, que corren como el dueño y
 -- son las que verifican autoría y guardan la versión anterior.
@@ -2307,8 +2325,8 @@ GRANT EXECUTE ON FUNCTION public.set_expense_reimbursement_amount(p_installment_
 
 -- Cobranzas Fase 8: la vista de Cobranzas. La funcion verifica el rol por dentro
 -- (is_admin() o is_collections_role()); el GRANT solo la hace alcanzable.
-REVOKE EXECUTE ON FUNCTION public.list_collections_installments(p_tab text, p_society_id uuid, p_practica integer, p_manager_id uuid, p_client_id uuid, p_date_from date, p_date_to date, p_currency text, p_search text, p_include_expense_rows boolean, p_order text, p_limit integer, p_offset integer) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.list_collections_installments(p_tab text, p_society_id uuid, p_practica integer, p_manager_id uuid, p_client_id uuid, p_date_from date, p_date_to date, p_currency text, p_search text, p_include_expense_rows boolean, p_order text, p_limit integer, p_offset integer) TO authenticated, service_role;
+REVOKE EXECUTE ON FUNCTION public.list_collections_installments(p_tab text, p_society_id uuid, p_practica integer, p_manager_id uuid, p_client_id uuid, p_date_from date, p_date_to date, p_currency text, p_search text, p_include_expense_rows boolean, p_order text, p_limit integer, p_offset integer, p_billing_request text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.list_collections_installments(p_tab text, p_society_id uuid, p_practica integer, p_manager_id uuid, p_client_id uuid, p_date_from date, p_date_to date, p_currency text, p_search text, p_include_expense_rows boolean, p_order text, p_limit integer, p_offset integer, p_billing_request text) TO authenticated, service_role;
 REVOKE EXECUTE ON FUNCTION public.collections_report_rows(p_society_id uuid, p_practica integer, p_manager_id uuid, p_client_id uuid, p_date_from date, p_date_to date, p_currency text, p_search text, p_include_expense_rows boolean) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.collections_report_rows(p_society_id uuid, p_practica integer, p_manager_id uuid, p_client_id uuid, p_date_from date, p_date_to date, p_currency text, p_search text, p_include_expense_rows boolean) TO authenticated, service_role;
 REVOKE EXECUTE ON FUNCTION public.collections_filter_options() FROM PUBLIC, anon;

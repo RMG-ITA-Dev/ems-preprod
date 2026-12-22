@@ -96,6 +96,22 @@ vi.mock("@/hooks/useCollections", async (importOriginal) => {
   };
 });
 
+// Solicitud de Facturacion (Fase 3): la solicitud se lee por id; los dialogos son dobles que
+// exponen que se abrio y con que acciones.
+const billing = vi.hoisted(() => ({ request: null as null | Record<string, unknown>, lastId: null as string | null }));
+vi.mock("@/hooks/useBillingRequests", () => ({
+  useBillingRequest: (id: string | null) => {
+    billing.lastId = id;
+    return { data: id ? billing.request : undefined };
+  },
+}));
+vi.mock("@/components/forms/BillingRequestDialog", () => ({
+  BillingRequestViewDialog: ({ request, actions }: { request: { request_id: string } | null; actions?: React.ReactNode }) =>
+    request ? <div data-testid="view-dialog" data-request={request.request_id}>{actions}</div> : null,
+  BillingRequestReturnDialog: ({ request }: { request: { request_id: string } | null }) =>
+    request ? <div data-testid="return-dialog" data-request={request.request_id} /> : null,
+}));
+
 import Collections from "@/pages/Collections";
 
 const renderPage = (url = "/collections") =>
@@ -391,5 +407,82 @@ describe("Collections — alcance por sociedad", () => {
     renderPage("/collections?sociedad=s1");
     expect(screen.getByText("collections.filterSociety")).toBeInTheDocument();
     expect(lastFilters?.societyId).toBe("s1");
+  });
+});
+
+describe("Collections — solicitud de facturación (Fase 3)", () => {
+  const pendingRow = (over: Record<string, unknown> = {}) => ({
+    installment_id: "i1", installment_number: 1, installment_type: "fee" as const,
+    wo_id: "wo1", engagement_id: "e1", engagement_code: "RM-001", engagement_name: "Auditoría",
+    client_id: "c1", client_legal_name: "Cliente Uno", unique_tax_id: "1",
+    society_id: "s1", practica: 1, manager_id: "m1", manager_name: "Ana",
+    amount: 1000, adjustments_total: 0, amount_effective: 1000, exchange_difference_bob: 0,
+    currency: "BOB", status: "Pending" as const, calendar_state: "billing_due_soon",
+    confirmation_status: "confirmada", agreed_invoice_date: "2026-06-20", agreed_payment_date: "2026-07-20",
+    invoice_date_vigente: "2026-06-20", due_date_vigente: "2026-07-20",
+    collection_invoice_date: null, payment_date_actual: null,
+    fecha_relevante: "2026-06-20", days_overdue: 0, was_rescheduled: false, has_notes: false,
+    contact: null, billing_request_id: "req-1", billing_request_status: "enviada" as const,
+    billing_request_exempt: false,
+    ...over,
+  });
+
+  beforeEach(() => {
+    billing.request = null;
+    billing.lastId = null;
+  });
+
+  it("el filtro 'Solo con solicitud enviada' viaja al servidor y queda en la URL", () => {
+    renderPage();
+    expect(lastFilters?.billingRequest).toBeNull();
+    fireEvent.click(screen.getByTestId("collections-only-requested"));
+    expect(lastFilters?.billingRequest).toBe("enviada");
+    expect(screen.getByTestId("location-search").textContent).toContain("solicitud=enviada");
+  });
+
+  it("fuera de 'Por facturar' el filtro no aplica ni se ofrece", () => {
+    renderPage("/collections?tab=por_cobrar&solicitud=enviada");
+    expect(lastFilters?.billingRequest).toBeNull();
+    expect(screen.queryByTestId("collections-only-requested")).not.toBeInTheDocument();
+  });
+
+  it("la fila muestra el estado de la solicitud y abre la solicitud con Devolver e Ir a la OT", () => {
+    result = { ...emptyResult, total_count: 1, rows: [pendingRow()] };
+    billing.request = { request_id: "req-1", wo_id: "wo1", status: "enviada" };
+    renderPage("/collections?agrupar=ninguno");
+    const chip = screen.getByTestId("collections-billing-chip-i1");
+    expect(chip).toHaveTextContent("workOrders.billingRequest.chip_enviada");
+    fireEvent.click(chip);
+    // El clic en la solicitud no navega a la OT (la fila sí lo haría).
+    expect(screen.getByTestId("location-search").textContent).not.toContain("wo1");
+    expect(billing.lastId).toBe("req-1");
+    expect(screen.getByTestId("view-dialog")).toHaveAttribute("data-request", "req-1");
+
+    fireEvent.click(screen.getByTestId("collections-billing-return"));
+    expect(screen.getByTestId("return-dialog")).toHaveAttribute("data-request", "req-1");
+    expect(screen.queryByTestId("view-dialog")).not.toBeInTheDocument();
+  });
+
+  it("una solicitud ya devuelta se puede ver, pero sin acciones", () => {
+    result = { ...emptyResult, total_count: 1, rows: [pendingRow({ billing_request_status: "devuelta" })] };
+    billing.request = { request_id: "req-1", wo_id: "wo1", status: "devuelta" };
+    renderPage("/collections?agrupar=ninguno");
+    fireEvent.click(screen.getByTestId("collections-billing-chip-i1"));
+    expect(screen.getByTestId("view-dialog")).toBeInTheDocument();
+    expect(screen.queryByTestId("collections-billing-return")).not.toBeInTheDocument();
+  });
+
+  it("sin solicitud dice 'Sin solicitud'; exenta o de gastos no muestra nada", () => {
+    result = {
+      ...emptyResult,
+      total_count: 3,
+      rows: [
+        pendingRow({ billing_request_id: null, billing_request_status: null }),
+        pendingRow({ installment_id: "i2", billing_request_id: null, billing_request_status: null, billing_request_exempt: true }),
+        pendingRow({ installment_id: "i3", installment_type: "expense_reimbursement", billing_request_id: null, billing_request_status: null }),
+      ],
+    };
+    renderPage("/collections?agrupar=ninguno");
+    expect(screen.getAllByText("workOrders.billingRequest.chip_none")).toHaveLength(1);
   });
 });

@@ -1199,6 +1199,15 @@ describe("notificationLabelKey (gastos enviados a aprobación, agrupados)", () =
   });
 });
 
+describe("notificationLabelKey (solicitud de facturación)", () => {
+  const base = { type_key: "wo.billing_request.sent", label_key: "notifications.types.wo.billing_request.sent" };
+  it("el reenvío usa su propio texto; el primer envío, el de siempre", () => {
+    expect(notificationLabelKey({ ...base, payload: { context: "resent", installment_number: 2 } })).toBe(`${base.label_key}_resent`);
+    expect(notificationLabelKey({ ...base, payload: { context: "sent", installment_number: 2 } })).toBe(base.label_key);
+    expect(notificationLabelKey({ ...base, payload: null })).toBe(base.label_key);
+  });
+});
+
 describe("notificationLabelKey (nota de cuota vs nota del plan)", () => {
   const base = { type_key: "wo.installment.note_added", label_key: "notifications.types.wo.installment.note_added" };
 
