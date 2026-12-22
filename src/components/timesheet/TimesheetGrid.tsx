@@ -37,7 +37,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { cn } from "@/lib/utils";
 import { normalizeActivityForEngagement } from "@/lib/timesheetActivityRules";
-import { filterActivitiesForEngagement, type ActivityRoleContext } from "@/lib/activityFilters";
+import { filterActivitiesForEngagement, getSpecialistAutoActivityId, type ActivityRoleContext } from "@/lib/activityFilters";
 import { toast } from "sonner";
 import { logger } from "@/lib/logger";
 import { buildGridRows, cellKeyOf, mergeGridRows, type GridRow } from "@/lib/timesheetGridRows";
@@ -806,6 +806,22 @@ export function TimesheetGrid({
       if (!stillValid) {
         activityId = "";
       }
+    }
+
+    // Especialistas ITA/Tax: se selecciona su única actividad de Auditoría. Va antes de los controles de
+    // línea aprobada y duplicados para que también la revisen. No aplica a filas con horas guardadas (este
+    // cambio no se escribe en la base y la pantalla mostraría una actividad que no está guardada) ni con horas
+    // escritas sin guardar: si la fila se fusionara con otra, se perderían su guardado pendiente y su «Reintentar».
+    const hasSavedEntries = Object.values(currentRow.entryIds).some(Boolean);
+    const hasTypedHours = Object.values(currentRow.hours).some((h) => h > 0);
+    if (!activityId && !hasSavedEntries && !hasTypedHours) {
+      activityId =
+        getSpecialistAutoActivityId(
+          activities,
+          engagementObj?.funcion,
+          engagementObj?.practica,
+          activityRoleContext,
+        ) ?? "";
     }
 
     // BUG 0508-106 Plan v3: block only the specific (engagement, activity) pair if approved.

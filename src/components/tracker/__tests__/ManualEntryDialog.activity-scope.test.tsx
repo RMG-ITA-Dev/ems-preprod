@@ -89,6 +89,8 @@ vi.mock("@/components/ui/select", () => ({
       disabled={disabled}
       onChange={(e) => onValueChange?.(e.target.value)}
     >
+      {/* Sin opción vacía jsdom muestra la primera aunque el valor sea "". */}
+      <option value="" />
       {children}
     </select>
   ),
@@ -165,6 +167,33 @@ describe("ManualEntryDialog: actividades de Auditoría por rol (BUG 1113-235)", 
     render(<ManualEntryDialog open onOpenChange={vi.fn()} onSubmit={vi.fn()} />);
     fireEvent.change(screen.getByTestId("engagement-select"), { target: { value: "eng-client" } });
     expect(optionValues(screen.getByTestId("activity-select") as HTMLSelectElement)).toEqual([]);
+  });
+
+  it.each([
+    ["ita_senior", "aud-ita"],
+    ["tax_assistant", "aud-tax"],
+  ])("%s: al elegir un encargo de Auditoría queda y se envía %s", (role, expected) => {
+    authz.roleKey = role;
+    const onSubmit = vi.fn();
+    render(<ManualEntryDialog open onOpenChange={vi.fn()} onSubmit={onSubmit} />);
+    fireEvent.change(screen.getByTestId("engagement-select"), { target: { value: "eng-client" } });
+    expect((screen.getByTestId("activity-select") as HTMLSelectElement).value).toBe(expected);
+    fireEvent.click(screen.getByRole("button", { name: "tracker.addEntry" }));
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ engagement_id: "eng-client", activity_id: expected }),
+    );
+  });
+
+  it.each([
+    ["senior", "ready"],
+    ["ita_senior", "loading"],
+  ])("%s (%s): la actividad queda vacía y no se puede enviar", (role, status) => {
+    authz.roleKey = role;
+    authz.status = status;
+    render(<ManualEntryDialog open onOpenChange={vi.fn()} onSubmit={vi.fn()} />);
+    fireEvent.change(screen.getByTestId("engagement-select"), { target: { value: "eng-client" } });
+    expect((screen.getByTestId("activity-select") as HTMLSelectElement).value).toBe("");
+    expect(screen.getByRole("button", { name: "tracker.addEntry" })).toBeDisabled();
   });
 
   it("encargo administrativo sin cambios para un especialista", () => {

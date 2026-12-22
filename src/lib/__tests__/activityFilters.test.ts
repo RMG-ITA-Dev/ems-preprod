@@ -3,6 +3,7 @@ import {
   buildActivityRoleContext,
   filterActivitiesForEngagement,
   filterWorksheetActivitiesByPractice,
+  getSpecialistAutoActivityId,
   isAuditActivityAllowedForRole,
   isAuditClientEngagement,
 } from "@/lib/activityFilters";
@@ -235,5 +236,53 @@ describe("isAuditActivityAllowedForRole / helpers (1113-235)", () => {
     expect(buildActivityRoleContext("no-role", null)).toEqual({ ready: true, roleKey: null });
     expect(buildActivityRoleContext("loading", undefined)).toEqual({ ready: false, roleKey: null });
     expect(buildActivityRoleContext("error", "ita_senior")).toEqual({ ready: false, roleKey: "ita_senior" });
+  });
+});
+
+describe("getSpecialistAutoActivityId", () => {
+  const act = (activity_id: string, code: number | null, specialty: string | null = null) => ({
+    activity_id,
+    is_system: code === null,
+    service: code === null ? null : { code },
+    specialty,
+  });
+  const catalog = [act("adm", null), act("a1", 1), act("a5", 1, "ita"), act("a6", 1, "tax"), act("tax-a1", 3)];
+  const ready = (roleKey: string | null) => ({ ready: true, roleKey });
+
+  it.each([
+    ["ita_manager", "a5"],
+    ["ita_senior", "a5"],
+    ["ita_assistant", "a5"],
+    ["tax_manager", "a6"],
+    ["tax_senior", "a6"],
+    ["tax_assistant", "a6"],
+  ])("%s en cliente de Auditoría: %s", (role, expected) => {
+    expect(getSpecialistAutoActivityId(catalog, 1, 1, ready(role))).toBe(expected);
+  });
+
+  it.each(["manager", "senior", "admin", null])("%s: null, aunque solo se ofrezca una actividad", (role) => {
+    expect(getSpecialistAutoActivityId([act("a1", 1)], 1, 1, ready(role))).toBeNull();
+  });
+
+  it.each([
+    [1, 3],
+    [1, null],
+    [0, 1],
+    [2, 1],
+    [3, 1],
+    [null, 1],
+    [undefined, undefined],
+  ])("funcion=%s practica=%s: null", (funcion, practica) => {
+    expect(getSpecialistAutoActivityId(catalog, funcion, practica, ready("ita_senior"))).toBeNull();
+  });
+
+  it("rol sin cargar o sin contexto: null", () => {
+    expect(getSpecialistAutoActivityId(catalog, 1, 1, { ready: false, roleKey: "ita_senior" })).toBeNull();
+    expect(getSpecialistAutoActivityId(catalog, 1, 1, undefined)).toBeNull();
+  });
+
+  it("con ninguna o con varias actividades de la especialidad: null", () => {
+    expect(getSpecialistAutoActivityId([act("a1", 1)], 1, 1, ready("ita_senior"))).toBeNull();
+    expect(getSpecialistAutoActivityId([...catalog, act("a7", 1, "ita")], 1, 1, ready("ita_senior"))).toBeNull();
   });
 });

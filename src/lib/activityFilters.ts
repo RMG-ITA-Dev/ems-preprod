@@ -21,6 +21,13 @@ export function buildActivityRoleContext(
   return { ready: status === "ready" || status === "no-role", roleKey: roleKey ?? null };
 }
 
+/** Especialidad de Auditoría del rol: `ita_*` → 'ita', `tax_*` → 'tax', cualquier otro → null. */
+function auditSpecialtyForRole(roleKey: string | null | undefined): "ita" | "tax" | null {
+  if (roleKey?.startsWith("ita_")) return "ita";
+  if (roleKey?.startsWith("tax_")) return "tax";
+  return null;
+}
+
 /**
  * Regla de actividades de Auditoría por rol (1113-235). Espejo exacto de la función SQL
  * `audit_activity_allowed_for_role` (cero_02), que aplica el trigger `enforce_audit_activity_role`.
@@ -34,8 +41,7 @@ export function isAuditActivityAllowedForRole(
   roleKey: string | null | undefined,
 ): boolean {
   if (roleKey === "admin") return true;
-  const roleSpecialty = roleKey?.startsWith("ita_") ? "ita" : roleKey?.startsWith("tax_") ? "tax" : null;
-  return (specialty ?? null) === roleSpecialty;
+  return (specialty ?? null) === auditSpecialtyForRole(roleKey);
 }
 
 /** ¿El encargo es de cliente de Auditoría, donde aplica la regla por rol? */
@@ -102,6 +108,30 @@ export function filterActivitiesForEngagement<
     );
   }
   return activities.filter((act) => act.activity_id === currentActivityId);
+}
+
+/**
+ * Actividad que se selecciona sola cuando un especialista (`ita_*` / `tax_*`) elige un encargo de
+ * cliente de Auditoría: la única que `filterActivitiesForEngagement` le ofrece. Devuelve null si no
+ * aplica (otro rol, otra práctica o función, rol sin cargar) o si no hay exactamente una.
+ */
+export function getSpecialistAutoActivityId<
+  T extends {
+    activity_id: string;
+    is_system: boolean;
+    service?: { code: number } | null;
+    specialty?: string | null;
+  }
+>(
+  activities: T[],
+  funcion: number | null | undefined,
+  practica: number | null | undefined,
+  roleContext: ActivityRoleContext | undefined,
+): string | null {
+  if (!isAuditClientEngagement(funcion, practica)) return null;
+  if (!roleContext?.ready || !auditSpecialtyForRole(roleContext.roleKey)) return null;
+  const allowed = filterActivitiesForEngagement(activities, funcion, practica, undefined, roleContext);
+  return allowed.length === 1 ? allowed[0].activity_id : null;
 }
 
 /**

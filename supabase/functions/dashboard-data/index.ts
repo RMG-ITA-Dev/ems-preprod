@@ -1,5 +1,11 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import {
+  capacidadSemanalAplicable,
+  esRolExentoHorasPropias,
+  estadoSemanasVacio,
+  excluirExentosDeHorasPropias,
+} from "../_shared/horasPropias.ts";
 
 // Allowed origins for CORS
 const allowedOrigins = [
@@ -233,10 +239,10 @@ serve(async (req) => {
         result = await getPartnerLeaderboard(supabase, startDate, endDate);
         break;
       case "my-week":
-        result = await getMyWeek(supabase, staffId);
+        result = await getMyWeek(supabase, staffId, verifiedRoleKey);
         break;
       case "timesheet-status":
-        result = await getTimesheetStatus(supabase, staffId);
+        result = await getTimesheetStatus(supabase, staffId, verifiedRoleKey);
         break;
       case "practice-pulse":
         result = await getPracticePulse(supabase, startDate, endDate);
@@ -637,7 +643,7 @@ async function getStaffUtilization(
   // Get staff info (includes weekly_capacity_hours)
   let staffQuery = supabase
     .from("staff")
-    .select("staff_id, first_name, last_name, short_name, category_id, weekly_capacity_hours, categories!staff_category_id_fkey(category_name, display_order)")
+    .select("staff_id, auth_user_id, first_name, last_name, short_name, category_id, weekly_capacity_hours, categories!staff_category_id_fkey(category_name, display_order)")
     .eq("is_active", true);
 
   // Alcance por permiso — ver nota en getTimeValue(). A diferencia de esa función, acá no hay un
@@ -648,7 +654,23 @@ async function getStaffUtilization(
   }
 
   const { data: staffList } = await staffQuery;
-  const typedStaffList = (staffList || []) as (StaffMember & { weekly_capacity_hours?: number })[];
+  const todoElStaff = (staffList || []) as (StaffMember & { weekly_capacity_hours?: number; auth_user_id?: string | null })[];
+
+  // Los roles que no registran horas propias (senior_partner, decisiones.md D-13) no cuentan como capacidad obligatoria con
+  // cero horas registradas: se excluyen ANTES de sumar capacidad y horas, tanto en la fila individual como en el resumen por categoría.
+  const authIds = todoElStaff.map((s) => s.auth_user_id).filter((id): id is string => !!id);
+  const rolePorAuthUser: Record<string, string | null> = {};
+  if (authIds.length > 0) {
+    const { data: roleRows, error: roleError } = await supabase
+      .from("user_roles")
+      .select("user_id, role_key")
+      .in("user_id", authIds);
+    if (roleError) throw roleError;
+    for (const r of (roleRows || []) as { user_id: string; role_key: string | null }[]) {
+      rolePorAuthUser[r.user_id] = r.role_key;
+    }
+  }
+  const typedStaffList = excluirExentosDeHorasPropias(todoElStaff, rolePorAuthUser);
 
   // Build capacity map directly from staff records
   const capacityByStaff: Record<string, number> = {};
@@ -842,7 +864,8 @@ async function getPartnerLeaderboard(
 // ACTION: my-week - Current week hours/utilization for individual
 async function getMyWeek(
   supabase: SupabaseClient,
-  staffId: string
+  staffId: string,
+  roleKey: string | null = null
 ) {
   const { weekStart, weekEnd } = getCurrentWeekBounds();
 
@@ -877,15 +900,19 @@ async function getMyWeek(
 
   const weeklyLimit = settings?.setting_value ? Number(settings.setting_value) : 40;
 
+  // senior_partner (decisiones.md D-13): sin capacidad obligatoria de registro, así que no hay porcentaje de utilización ni
+  // capacidad restante. Las horas que figuren se siguen devolviendo tal cual (historia real).
+  const capacidadAplicable = capacidadSemanalAplicable(roleKey, Number(weeklyCapacity));
+
   return {
     week_start: weekStart,
     week_end: weekEnd,
     hours_logged: hoursLogged,
-    weekly_capacity: weeklyCapacity,
+    weekly_capacity: capacidadAplicable,
     weekly_limit: weeklyLimit,
-    utilization_pct: weeklyCapacity > 0 ? (hoursLogged / weeklyCapacity) * 100 : 0,
+    utilization_pct: capacidadAplicable === null ? null : capacidadAplicable > 0 ? (hoursLogged / capacidadAplicable) * 100 : 0,
     engagements_touched: uniqueEngagements,
-    remaining_capacity: Math.max(0, weeklyCapacity - hoursLogged),
+    remaining_capacity: capacidadAplicable === null ? null : Math.max(0, capacidadAplicable - hoursLogged),
   };
 }
 
@@ -894,8 +921,12 @@ async function getMyWeek(
 // submitted_at + timesheet_line_approvals (Amendment A4).
 async function getTimesheetStatus(
   supabase: SupabaseClient,
-  staffId: string
+  staffId: string,
+  roleKey: string | null = null
 ) {
+  // senior_partner (decisiones.md D-04): no tiene semanas propias que cumplir, así que no hay estado de semanas ni adeudos.
+  if (esRolExentoHorasPropias(roleKey)) return estadoSemanasVacio();
+
   const today = new Date();
   // Last 12 weeks
   const startDate = new Date(today);

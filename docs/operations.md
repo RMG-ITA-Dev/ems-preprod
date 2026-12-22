@@ -91,7 +91,7 @@ Activation order: migrate the target Supabase → verify schema/RLS contract →
 |----------|---------|
 | `assign-user-role` | Atomic first-user-admin role assignment during bootstrap |
 | `exchange-rate-sync` | Fetches the TC Ruizmier microservice (USD/BOB oficial BCB) and upserts `exchange_rate_history`; sync mode is unauthenticated by design (future Railway cron), test mode is admin-gated in-handler (BUG 0722-156, Fase 1) |
-| `dashboard-data` | Aggregates dashboard analytics (utilization, hours, budget vs actual). **No frontend caller today; NOT deployed to production (xcdc).** Kept in the repo until the caller audit of `docs/plans/LATE_STAGE_S-09_AND_S-11_PLAN.md` §2 is documented (S-11) |
+| `dashboard-data` | Aggregates dashboard analytics (utilization, hours, budget vs actual). **No frontend caller today; NOT deployed to production (xcdc).** Kept in the repo until the caller audit of `docs/plans/LATE_STAGE_S-09_AND_S-11_PLAN.md` §2 is documented (S-11). Utilization, `my-week` and `timesheet-status` exclude the roles that do not log their own hours (`senior_partner`, `_shared/horasPropias.ts`, mirror of `public.rol_exento_horas_propias()`) |
 | `manage-auth-user` | Auth user management (create, update, delete) |
 | `secure-signin` | Sole legitimate caller of the account-lockout RPCs (`check_login_allowed`, `record_failed_login`); fronts sign-in so `anon` can no longer trip lockout directly (BUG 0514-115) |
 | `scheduler-data` | Scheduler L1/staff-load/staff-timeline read-only queries, scoped by role visibility and effective engagement state (Fase 3) |
