@@ -261,6 +261,13 @@ interface SubmitTarget {
   number: number;
   /** La fecha vigente que la pantalla tenia al abrir: viaja como control de concurrencia. */
   expectedInvoiceDate: string | null;
+  /**
+   * Solo cuando la fecha vigente ya paso (2026-12-22): la fecha real de facturacion que eligio el
+   * gerente. Al enviar, la cuota se reprograma a esta fecha.
+   */
+  newInvoiceDate?: string;
+  /** Dias de pago del plan: con la fecha nueva, la RPC necesita tambien la fecha de pago prevista. */
+  paymentDays?: number;
 }
 
 /**
@@ -327,6 +334,8 @@ export function BillingRequestSubmitDialog({
         expectedInvoiceDate: target.expectedInvoiceDate,
         glosa,
         rateDate: data?.currency === "USD" ? rateDate : null,
+        newInvoiceDate: target.newInvoiceDate,
+        paymentDays: target.paymentDays,
         woId,
       },
       { onSuccess: onClose },
@@ -345,6 +354,17 @@ export function BillingRequestSubmitDialog({
 
         {/* Cabecera y botones fijos; solo el contenido se desplaza. */}
         <div className="-mx-4 min-h-0 flex-1 space-y-4 overflow-y-auto px-4 sm:-mx-6 sm:px-6">
+        {target?.newInvoiceDate && (
+          <Alert className="border-info/40 bg-info/10" data-testid="billing-request-new-date">
+            <Info className="h-4 w-4" />
+            <AlertDescription>
+              {t("workOrders.billingRequest.newDateNote", {
+                date: fmtDate(target.newInvoiceDate),
+                previous: fmtDate(target.expectedInvoiceDate),
+              })}
+            </AlertDescription>
+          </Alert>
+        )}
         {returned && (
           <Alert className="border-warning/40 bg-warning/10 text-warning">
             <AlertTriangle className="h-4 w-4" />

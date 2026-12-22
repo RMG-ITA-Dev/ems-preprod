@@ -372,6 +372,9 @@ BEGIN
   PERFORM pg_temp.expect('caso 8: el gerente no recibe campana de la confirmacion',
     (SELECT COUNT(*)::text FROM public.notifications
       WHERE type_key = 'wo.installment.confirmed' AND recipient_staff_id = pg_temp.sid(1)), '0');
+  PERFORM pg_temp.expect('caso 8 (2026-12-22): el aviso nombra al cliente por su razon social',
+    (SELECT string_agg(DISTINCT payload->>'client_name', ',') FROM public.notifications
+      WHERE type_key = 'wo.installment.confirmed'), 'NR Cliente');
   PERFORM pg_temp.expect('caso 8: correo a los dos analistas',
     (SELECT COUNT(*)::text FROM public.notification_emails WHERE type_key = 'wo.installment.confirmed'), '2');
   PERFORM pg_temp.expect('caso 8 y 19: el gerente queda en cc_staff_ids de la primera fila',
@@ -409,6 +412,9 @@ BEGIN
   PERFORM pg_temp.expect('caso 9: con la fecha nueva',
     (SELECT COUNT(*)::text FROM public.notifications
       WHERE type_key = 'wo.installment.not_confirmed' AND COALESCE(payload->>'new_date', '') <> ''), '2');
+  PERFORM pg_temp.expect('caso 9 (2026-12-22): con el cliente',
+    (SELECT COUNT(*)::text FROM public.notifications
+      WHERE type_key = 'wo.installment.not_confirmed' AND payload->>'client_name' = 'NR Cliente'), '2');
   PERFORM pg_temp.expect('caso 9: y ningun rescheduled',
     (SELECT COUNT(*)::text FROM public.notifications WHERE type_key = 'wo.installment.rescheduled'), '0');
   PERFORM pg_temp.expect('caso 9: correo con copia al gerente',

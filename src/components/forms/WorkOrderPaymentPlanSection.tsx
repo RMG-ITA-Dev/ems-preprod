@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { Trash2, ArrowLeft, AlertTriangle, Plus, Minus, CalendarClock, Check, CheckCircle2, X, MessageSquare, Percent, History, Send, Undo2, FileText, type LucideIcon } from "lucide-react";
+import { Trash2, ArrowLeft, ArrowRight, Info, AlertTriangle, Plus, Minus, CalendarClock, Check, CheckCircle2, X, MessageSquare, Percent, History, Send, Undo2, FileText, type LucideIcon } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import {
@@ -312,8 +312,18 @@ export function WorkOrderPaymentPlanSection({
   const { data: billingRequests } = useBillingRequests(woId || undefined);
   const withdrawBillingRequest = useWithdrawBillingRequest();
   const [billingSubmit, setBillingSubmit] = useState<
-    { installmentId: string; number: number; expectedInvoiceDate: string | null } | null
+    {
+      installmentId: string;
+      number: number;
+      expectedInvoiceDate: string | null;
+      newInvoiceDate?: string;
+      paymentDays?: number;
+    } | null
   >(null);
+  // 2026-12-22 (reporte de Cobranzas): confirmar una cuota cuya fecha de facturacion ya paso pide antes la
+  // fecha real (de hoy en adelante). `mode` dice a donde sigue: la solicitud o la confirmacion simple.
+  const [pastDateDialog, setPastDateDialog] = useState<{ idx: number; mode: "billing" | "confirm" } | null>(null);
+  const [pastDateValue, setPastDateValue] = useState("");
   const [billingView, setBillingView] = useState<BillingRequest | null>(null);
   const [billingWithdraw, setBillingWithdraw] = useState<BillingRequest | null>(null);
   const [billingWithdrawReason, setBillingWithdrawReason] = useState("");
@@ -1377,7 +1387,7 @@ export function WorkOrderPaymentPlanSection({
   };
 
   /** "Confirmar y solicitar facturacion", y tambien reenviar tras una devolucion o un retiro. */
-  const openBillingSubmit = (idx: number) => {
+  const openBillingSubmit = (idx: number, newInvoiceDate?: string) => {
     if (blockIfPlanDirty()) return;
     const inst = installments[idx];
     if (!inst?.installment_id) return;
@@ -1385,7 +1395,34 @@ export function WorkOrderPaymentPlanSection({
       installmentId: inst.installment_id,
       number: idx + 1,
       expectedInvoiceDate: currentInvoiceDate(inst),
+      ...(newInvoiceDate ? { newInvoiceDate, paymentDays: currentPlan.payment_days } : {}),
     });
+  };
+
+  /**
+   * 2026-12-22 (reporte de Cobranzas): el SIAT no emite facturas con fecha anterior, asi que confirmar una
+   * fecha que ya paso deja un dato que nunca se cumple. Con la fecha vencida, primero se pide la fecha real
+   * (hoy en adelante) y la RPC reprograma y confirma en un paso. El admin queda libre para corregir datos.
+   */
+  const startConfirm = (idx: number, mode: "billing" | "confirm") => {
+    const inst = installments[idx];
+    const current = inst ? currentInvoiceDate(inst) : null;
+    if (!isAdminViewer && current && current < today) {
+      if (blockIfPlanDirty()) return;
+      setPastDateValue("");
+      setPastDateDialog({ idx, mode });
+      return;
+    }
+    if (mode === "billing") openBillingSubmit(idx);
+    else handleConfirmClient(idx);
+  };
+
+  const handlePastDateContinue = () => {
+    if (!pastDateDialog || !pastDateValue || pastDateValue < today) return;
+    const { idx, mode } = pastDateDialog;
+    setPastDateDialog(null);
+    if (mode === "billing") openBillingSubmit(idx, pastDateValue);
+    else handleConfirmClient(idx, pastDateValue);
   };
 
   const openBillingWithdraw = (request: BillingRequest) => {
@@ -1402,7 +1439,7 @@ export function WorkOrderPaymentPlanSection({
     );
   };
 
-  const handleConfirmClient = (idx: number) => {
+  const handleConfirmClient = (idx: number, newInvoiceDate?: string) => {
     if (blockIfPlanDirty()) return;
     const inst = installments[idx];
     if (!inst?.installment_id) return;
@@ -1410,6 +1447,7 @@ export function WorkOrderPaymentPlanSection({
       installmentId: inst.installment_id,
       confirmed: true,
       expectedInvoiceDate: currentInvoiceDate(inst),
+      newInvoiceDate,
       paymentDays: currentPlan.payment_days,
       woId,
     });
@@ -2629,7 +2667,7 @@ export function WorkOrderPaymentPlanSection({
                                                 size="sm"
                                                 variant="outline"
                                                 className="h-7 px-2.5 text-xs"
-                                                onClick={() => openBillingSubmit(idx)}
+                                                onClick={() => startConfirm(idx, "billing")}
                                                 data-testid={`billing-request-confirm-${idx}`}
                                               >
                                                 <Send className="h-3 w-3 mr-1" />
@@ -2641,7 +2679,8 @@ export function WorkOrderPaymentPlanSection({
                                                 size="sm"
                                                 variant="outline"
                                                 className="h-7 px-2.5 text-xs"
-                                                onClick={() => handleConfirmClient(idx)}
+                                                onClick={() => startConfirm(idx, "confirm")}
+                                                data-testid={`installment-confirm-${idx}`}
                                               >
                                                 <Check className="h-3 w-3 mr-1" />
                                                 {t("workOrders.paymentPlan.confirmYes")}
@@ -2685,7 +2724,7 @@ export function WorkOrderPaymentPlanSection({
                                               size="sm"
                                               variant="outline"
                                               className="h-7 px-2.5 text-xs"
-                                              onClick={() => openBillingSubmit(idx)}
+                                              onClick={() => startConfirm(idx, "billing")}
                                               data-testid={`billing-request-send-${idx}`}
                                             >
                                               <Send className="h-3 w-3 mr-1" />
@@ -3224,7 +3263,18 @@ export function WorkOrderPaymentPlanSection({
         <div className="space-y-3">
           <div className="space-y-1.5">
             <Label htmlFor="reschedule-date">{t("workOrders.paymentPlan.rescheduleNewDate")}</Label>
-            <DateField id="reschedule-date" value={scheduleDate} onChange={setScheduleDate} />
+            {/* 2026-12-22: de hoy en adelante (el SIAT no emite facturas con fecha anterior). El admin
+                queda libre para corregir datos. El servidor lo exige igual. */}
+            <DateField
+              id="reschedule-date"
+              testId="reschedule-date"
+              value={scheduleDate}
+              onChange={setScheduleDate}
+              minDate={isAdminViewer ? undefined : today}
+            />
+            {!isAdminViewer && (
+              <p className="text-xs text-muted-foreground">{t("workOrders.paymentPlan.rescheduleMinHint")}</p>
+            )}
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="reschedule-reason">{t("workOrders.paymentPlan.rescheduleReason")}</Label>
@@ -3245,10 +3295,90 @@ export function WorkOrderPaymentPlanSection({
             /* Motivo y fecha son obligatorios: sin ellos la cuota quedaría marcada como
                problemática sin decir qué pasa ni para cuándo, que es justo el vacío que
                describe el issue. El servidor los exige igual. */
-            disabled={!scheduleDate || !scheduleReason.trim()}
+            disabled={
+              !scheduleDate || !scheduleReason.trim() || (!isAdminViewer && scheduleDate < today)
+            }
             onClick={handleScheduleSubmit}
           >
             {t("workOrders.paymentPlan.rescheduleAction")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
+    {/* 2026-12-22 (reporte de Cobranzas): confirmar una cuota con la fecha de facturacion vencida pide
+        la fecha real, de hoy en adelante. Despues sigue a la solicitud o a la confirmacion simple. */}
+    <Dialog open={!!pastDateDialog} onOpenChange={(open) => { if (!open) setPastDateDialog(null); }}>
+      <DialogContent className="max-w-md" data-testid="past-date-dialog">
+        <DialogHeader className="pr-6">
+          <div className="flex items-start gap-3">
+            <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-warning/15 text-warning">
+              <CalendarClock className="h-5 w-5" />
+            </span>
+            <div className="space-y-1 text-left">
+              <DialogTitle>{t("workOrders.paymentPlan.pastDateTitle")}</DialogTitle>
+              <DialogDescription>
+                {t("workOrders.paymentPlan.pastDateDesc", {
+                  number: (pastDateDialog?.idx ?? 0) + 1,
+                  date: fmtDate(
+                    pastDateDialog && installments[pastDateDialog.idx]
+                      ? currentInvoiceDate(installments[pastDateDialog.idx])
+                      : null,
+                  ),
+                })}
+              </DialogDescription>
+            </div>
+          </div>
+        </DialogHeader>
+
+        {/* Antes y despues: la fecha vencida, tachada, y la nueva que elige el gerente. */}
+        <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-[auto_auto_minmax(0,1fr)]">
+          <div className="space-y-1.5">
+            <span className="text-xs font-medium text-muted-foreground">
+              {t("workOrders.paymentPlan.pastDateExpired")}
+            </span>
+            <div
+              className="flex h-10 items-center rounded-md border border-dashed border-warning/50 bg-warning/5 px-3 text-sm text-muted-foreground line-through"
+              data-testid="past-date-expired"
+            >
+              {fmtDate(
+                pastDateDialog && installments[pastDateDialog.idx]
+                  ? currentInvoiceDate(installments[pastDateDialog.idx])
+                  : null,
+              )}
+            </div>
+          </div>
+          <ArrowRight className="mb-3 hidden h-4 w-4 text-muted-foreground sm:block" aria-hidden />
+          <div className="space-y-1.5">
+            <Label htmlFor="past-date-value" className="text-xs">
+              {t("workOrders.paymentPlan.pastDateLabel")}
+            </Label>
+            <DateField
+              id="past-date-value"
+              testId="past-date-value"
+              value={pastDateValue}
+              onChange={setPastDateValue}
+              minDate={today}
+            />
+          </div>
+        </div>
+
+        <div className="flex items-start gap-2 rounded-md bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
+          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+          <span>{t("workOrders.paymentPlan.pastDateNote")}</span>
+        </div>
+
+        <DialogFooter className="gap-2">
+          <Button variant="cancel" onClick={() => setPastDateDialog(null)}>
+            {t("common.cancel")}
+          </Button>
+          <Button
+            disabled={!pastDateValue || pastDateValue < today}
+            onClick={handlePastDateContinue}
+            data-testid="past-date-continue"
+          >
+            {t("workOrders.paymentPlan.pastDateContinue")}
+            <ArrowRight className="h-4 w-4" aria-hidden />
           </Button>
         </DialogFooter>
       </DialogContent>

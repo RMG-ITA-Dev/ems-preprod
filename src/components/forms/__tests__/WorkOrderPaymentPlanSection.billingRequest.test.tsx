@@ -9,8 +9,18 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // cuota se abrio.
 
 vi.mock("@/components/forms/DateField", () => ({
-  DateField: ({ value, onChange }: { value: string; onChange: (v: string) => void }) => (
-    <input type="date" value={value} onChange={(e) => onChange(e.target.value)} />
+  DateField: ({
+    value,
+    onChange,
+    testId,
+    minDate,
+  }: {
+    value: string;
+    onChange: (v: string) => void;
+    testId?: string;
+    minDate?: string;
+  }) => (
+    <input type="date" data-testid={testId} min={minDate} value={value} onChange={(e) => onChange(e.target.value)} />
   ),
 }));
 
@@ -35,7 +45,13 @@ vi.mock("@/components/forms/BillingRequestDialog", () => ({
     target,
     lastRequest,
   }: {
-    target: { installmentId: string; number: number; expectedInvoiceDate: string | null } | null;
+    target: {
+      installmentId: string;
+      number: number;
+      expectedInvoiceDate: string | null;
+      newInvoiceDate?: string;
+      paymentDays?: number;
+    } | null;
     lastRequest: { status: string } | null;
   }) =>
     target ? (
@@ -43,6 +59,8 @@ vi.mock("@/components/forms/BillingRequestDialog", () => ({
         data-testid="submit-dialog"
         data-installment={target.installmentId}
         data-expected={target.expectedInvoiceDate ?? ""}
+        data-new-date={target.newInvoiceDate ?? ""}
+        data-payment-days={target.paymentDays ?? ""}
         data-last-status={lastRequest?.status ?? ""}
       />
     ) : null,
@@ -448,5 +466,75 @@ describe("Seguimiento de cuotas: franja y resumen", () => {
     renderSection({ woApproved: false });
     expect(screen.queryByTestId("installment-flow-summary")).not.toBeInTheDocument();
     expect(screen.queryByTestId("installment-flow-next-0")).not.toBeInTheDocument();
+  });
+});
+
+// 2026-12-22 (reporte de Cobranzas): el SIAT no emite facturas con fecha anterior. Confirmar una cuota
+// con la fecha de facturación vencida pide antes la fecha real, de hoy en adelante.
+describe("Fecha de facturación vencida", () => {
+  const vencida = () => installment({ agreed_invoice_date: dayOffset(-8), agreed_payment_date: dayOffset(52) });
+
+  it("el gerente no confirma la fecha pasada: primero indica la fecha real y sigue a la solicitud con ella", () => {
+    renderSection({ installments: [vencida()] });
+    fireEvent.click(screen.getByTestId("billing-request-confirm-0"));
+    expect(screen.queryByTestId("submit-dialog")).not.toBeInTheDocument();
+    expect(screen.getByText("workOrders.paymentPlan.pastDateTitle")).toBeInTheDocument();
+
+    const field = screen.getByTestId("past-date-value");
+    expect(field).toHaveAttribute("min", dayOffset(0));
+    const continuar = screen.getByTestId("past-date-continue");
+    expect(continuar).toBeDisabled();
+    fireEvent.change(field, { target: { value: dayOffset(-1) } });
+    expect(continuar).toBeDisabled();
+    fireEvent.change(field, { target: { value: dayOffset(2) } });
+    fireEvent.click(continuar);
+
+    const dialog = screen.getByTestId("submit-dialog");
+    expect(dialog).toHaveAttribute("data-expected", dayOffset(-8));
+    expect(dialog).toHaveAttribute("data-new-date", dayOffset(2));
+    expect(dialog).toHaveAttribute("data-payment-days", "60");
+    expect(h.recordConfirmation).not.toHaveBeenCalled();
+  });
+
+  it("sin solicitud (OT sin aprobar) confirma con la fecha real", () => {
+    renderSection({ installments: [vencida()], woApproved: false });
+    fireEvent.click(screen.getByTestId("installment-confirm-0"));
+    expect(h.recordConfirmation).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByTestId("past-date-value"), { target: { value: dayOffset(0) } });
+    fireEvent.click(screen.getByTestId("past-date-continue"));
+    expect(h.recordConfirmation).toHaveBeenCalledWith(
+      expect.objectContaining({ confirmed: true, expectedInvoiceDate: dayOffset(-8), newInvoiceDate: dayOffset(0) }),
+    );
+  });
+
+  it("con la fecha vigente de hoy en adelante no pregunta nada", () => {
+    renderSection();
+    fireEvent.click(screen.getByTestId("billing-request-confirm-0"));
+    expect(screen.queryByText("workOrders.paymentPlan.pastDateTitle")).not.toBeInTheDocument();
+    expect(screen.getByTestId("submit-dialog")).toHaveAttribute("data-new-date", "");
+  });
+
+  it("el admin queda libre: confirma la fecha vigente aunque haya pasado", () => {
+    renderSection({ installments: [vencida()], isAdminViewer: true });
+    fireEvent.click(screen.getByTestId("billing-request-confirm-0"));
+    expect(screen.queryByText("workOrders.paymentPlan.pastDateTitle")).not.toBeInTheDocument();
+    expect(screen.getByTestId("submit-dialog")).toHaveAttribute("data-new-date", "");
+  });
+
+  it("reprogramar solo acepta fechas de hoy en adelante", () => {
+    renderSection({ installments: [installment({ confirmation_status: "confirmada" })] });
+    fireEvent.click(screen.getByText("workOrders.paymentPlan.rescheduleAction"));
+    const field = screen.getByTestId("reschedule-date");
+    expect(field).toHaveAttribute("min", dayOffset(0));
+    expect(screen.getByText("workOrders.paymentPlan.rescheduleMinHint")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("workOrders.paymentPlan.rescheduleReason"), {
+      target: { value: "el cliente pidió otra fecha" },
+    });
+    fireEvent.change(field, { target: { value: dayOffset(-1) } });
+    const dialog = screen.getAllByRole("dialog").find((d) => within(d).queryByTestId("reschedule-date"))!;
+    const submit = within(dialog).getByRole("button", { name: "workOrders.paymentPlan.rescheduleAction" });
+    expect(submit).toBeDisabled();
+    fireEvent.change(field, { target: { value: dayOffset(1) } });
+    expect(submit).toBeEnabled();
   });
 });

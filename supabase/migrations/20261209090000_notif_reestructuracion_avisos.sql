@@ -1283,11 +1283,14 @@ DECLARE
   v_sent  integer := 0;
   -- record_installment_confirmation(false) lo enciende en su transaccion: la reprogramacion es del "no confirma".
   v_nc    constant boolean := COALESCE(current_setting('app.installment_not_confirmed', true), '') = 'on';
+  v_client text;
 BEGIN
-  SELECT e.engagement_id, COALESCE(e.engagement_code, ''), w.currency
-    INTO v_eng, v_code, v_curr
+  -- 2026-12-22 (pedido de Cobranzas): el correo de la cuota nombra al cliente (razon social).
+  SELECT e.engagement_id, COALESCE(e.engagement_code, ''), w.currency, cl.client_legal_name
+    INTO v_eng, v_code, v_curr, v_client
     FROM public.work_orders w
     JOIN public.engagements e ON e.engagement_id = w.engagement_id
+    LEFT JOIN public.clients cl ON cl.client_id = e.client_id
    WHERE w.wo_id = p_row.wo_id;
 
   -- D-35: "cliente no confirma" = UN aviso con la fecha nueva, a Cobranzas, con copia al gerente. No se emite
@@ -1299,6 +1302,7 @@ BEGIN
       p_row.wo_id::text,
       jsonb_build_object('engagement_code',    v_code,
                          'engagement_id',      v_eng,
+                         'client_name',        v_client,
                          'currency',           v_curr,
                          'installment_id',     p_row.installment_id,
                          'installment_number', p_row.installment_number,
@@ -1320,6 +1324,7 @@ BEGIN
          p_row.wo_id::text,
          jsonb_build_object('engagement_code',    v_code,
                             'engagement_id',      v_eng,
+                            'client_name',        v_client,
                             'currency',           v_curr,
                             'installment_id',     p_row.installment_id,
                             'installment_number', p_row.installment_number,
@@ -1349,15 +1354,18 @@ DECLARE
   -- disparador de FONDOS de este mismo archivo, SI sigue siendo gerente + analista contable.
   c_contabilidad constant text[] := ARRAY['accounting_manager', 'collections_analyst'];
   v_actor uuid := public.get_my_staff_id();
+  v_client text;
 BEGIN
   IF NEW.status IS NOT DISTINCT FROM OLD.status THEN
     RETURN NULL;
   END IF;
 
-  SELECT COALESCE(e.engagement_code, ''), w.currency
-    INTO v_code, v_curr
+  -- 2026-12-22 (pedido de Cobranzas): el correo de la cuota nombra al cliente (razon social).
+  SELECT COALESCE(e.engagement_code, ''), w.currency, cl.client_legal_name
+    INTO v_code, v_curr, v_client
     FROM public.work_orders w
     JOIN public.engagements e ON e.engagement_id = w.engagement_id
+    LEFT JOIN public.clients cl ON cl.client_id = e.client_id
    WHERE w.wo_id = NEW.wo_id;
 
   -- entity_id = wo_id, no installment_id: la cuota no tiene pantalla propia, se edita dentro
@@ -1375,6 +1383,7 @@ BEGIN
               NEW.wo_id::text,
               jsonb_build_object(
                 'engagement_code',     v_code,
+                'client_name',         v_client,
                 'currency',            v_curr,
                 'installment_id',      NEW.installment_id,
                 'installment_number',  NEW.installment_number,
@@ -1392,6 +1401,7 @@ BEGIN
               (SELECT w2.engagement_id FROM public.work_orders w2 WHERE w2.wo_id = NEW.wo_id)) m),
       NEW.wo_id::text,
       jsonb_build_object('engagement_code',    v_code,
+                         'client_name',        v_client,
                          'currency',           v_curr,
                          'installment_id',     NEW.installment_id,
                          'installment_number', NEW.installment_number,
@@ -1417,6 +1427,7 @@ DECLARE
   v_row public.wo_payment_installments;
   v_current date;
   v_ya boolean;
+  v_today constant date := (now() AT TIME ZONE 'America/La_Paz')::date;
 BEGIN
   v_row := public.wo_installment_assert_manager(p_installment_id);
   v_current := COALESCE(v_row.current_invoice_date, v_row.agreed_invoice_date);
@@ -1428,6 +1439,19 @@ BEGIN
   IF p_confirmed THEN
     IF v_current IS NULL THEN
       RAISE EXCEPTION 'INSTALLMENT_DATE_REQUIRED: la cuota no tiene fecha de facturacion que confirmar';
+    END IF;
+
+    -- 2026-12-22 (reporte de Cobranzas): no se confirma una fecha que ya paso. El SIAT no emite facturas con
+    -- fecha anterior, asi que esa fecha nunca se cumple. El gerente indica la fecha real (de hoy en adelante):
+    -- la cuota se reprograma con motivo automatico y se confirma la fecha nueva, en la misma transaccion.
+    -- El admin queda libre para corregir datos.
+    IF v_current < v_today AND public.current_role_key() IS DISTINCT FROM 'admin' THEN
+      IF p_new_invoice_date IS NULL THEN
+        RAISE EXCEPTION 'INSTALLMENT_DATE_PAST: la fecha de facturacion % ya paso; indique la fecha real de facturacion', v_current;
+      END IF;
+      v_row := public.reschedule_installment(p_installment_id, p_new_invoice_date, p_new_payment_due_date,
+                                             'Fecha de facturación vencida al confirmar', v_current);
+      v_current := p_new_invoice_date;
     END IF;
 
     -- La fila ya viene bloqueada (wo_installment_assert_manager: FOR UPDATE). Confirmar dos veces la misma fecha
@@ -2257,11 +2281,14 @@ DECLARE
   v_curr  text;
   v_eng   uuid;
   v_who   text;
+  v_client text;
 BEGIN
-  SELECT e.engagement_id, COALESCE(e.engagement_code, ''), w.currency
-    INTO v_eng, v_code, v_curr
+  -- 2026-12-22 (pedido de Cobranzas): el correo de la cuota nombra al cliente (razon social).
+  SELECT e.engagement_id, COALESCE(e.engagement_code, ''), w.currency, cl.client_legal_name
+    INTO v_eng, v_code, v_curr, v_client
     FROM public.work_orders w
     JOIN public.engagements e ON e.engagement_id = w.engagement_id
+    LEFT JOIN public.clients cl ON cl.client_id = e.client_id
    WHERE w.wo_id = p_row.wo_id;
 
   SELECT NULLIF(btrim(concat_ws(' ', s.first_name, s.last_name)), '') INTO v_who
@@ -2273,6 +2300,7 @@ BEGIN
     p_row.wo_id::text,
     jsonb_build_object('engagement_code',    v_code,
                        'engagement_id',      v_eng,
+                       'client_name',        v_client,
                        'currency',           v_curr,
                        'installment_id',     p_row.installment_id,
                        'installment_number', p_row.installment_number,
@@ -2644,11 +2672,14 @@ DECLARE
   v_num   integer;
   v_rec   record;
   v_sent  integer := 0;
+  v_client text;
 BEGIN
-  SELECT e.engagement_id, COALESCE(e.engagement_code, ''), w.currency
-    INTO v_eng, v_code, v_curr
+  -- 2026-12-22 (pedido de Cobranzas): el correo de la cuota nombra al cliente (razon social).
+  SELECT e.engagement_id, COALESCE(e.engagement_code, ''), w.currency, cl.client_legal_name
+    INTO v_eng, v_code, v_curr, v_client
     FROM public.work_orders w
     JOIN public.engagements e ON e.engagement_id = w.engagement_id
+    LEFT JOIN public.clients cl ON cl.client_id = e.client_id
    WHERE w.wo_id = p_note.wo_id;
 
   IF p_note.installment_id IS NOT NULL THEN
@@ -2676,6 +2707,7 @@ BEGIN
          jsonb_strip_nulls(jsonb_build_object(
                             'engagement_code',    v_code,
                             'engagement_id',      v_eng,
+                            'client_name',        v_client,
                             'currency',           v_curr,
                             'note_id',            p_note.note_id,
                             'installment_id',     p_note.installment_id,

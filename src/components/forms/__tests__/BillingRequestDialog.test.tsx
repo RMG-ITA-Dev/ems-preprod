@@ -147,6 +147,28 @@ describe("BillingRequestSubmitDialog", () => {
     });
   });
 
+  it("con la fecha vencida avisa la fecha real y la manda con los días de pago (2026-12-22)", async () => {
+    const user = userEvent.setup();
+    render(
+      <BillingRequestSubmitDialog
+        target={{ ...target, newInvoiceDate: "2026-12-23", paymentDays: 60 }}
+        woId="wo-1"
+        lastRequest={null}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("billing-request-new-date")).toHaveTextContent("workOrders.billingRequest.newDateNote");
+    await user.click(screen.getByTestId("billing-request-send"));
+    expect(h.submit.mock.calls[0][0]).toEqual(
+      expect.objectContaining({ expectedInvoiceDate: "2026-12-21", newInvoiceDate: "2026-12-23", paymentDays: 60 }),
+    );
+  });
+
+  it("sin fecha nueva no muestra el aviso", () => {
+    renderSubmit();
+    expect(screen.queryByTestId("billing-request-new-date")).not.toBeInTheDocument();
+  });
+
   it("sin glosa no se puede enviar, y Restablecer sugerencia la recupera", async () => {
     const user = userEvent.setup();
     renderSubmit();

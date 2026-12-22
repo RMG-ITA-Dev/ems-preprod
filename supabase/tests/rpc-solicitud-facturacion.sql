@@ -420,8 +420,8 @@ BEGIN
   RAISE NOTICE 'PASS - reenvio como version nueva; retiro con aviso de campana';
 
   -- Retirada: ya se puede reprogramar.
-  PERFORM public.reschedule_installment(v_i1, v_today - 1, v_today + 59, 'Pide factura antes', v_today);
-  v_req2 := public.submit_billing_request(v_i1, v_today - 1, 'Glosa final', v_today);
+  PERFORM public.reschedule_installment(v_i1, v_today + 1, v_today + 59, 'Pide factura un dia despues', v_today);
+  v_req2 := public.submit_billing_request(v_i1, v_today + 1, 'Glosa final', v_today);
   IF v_req2.version <> 3 THEN
     RAISE EXCEPTION 'TEST FAIL - tercera version esperada (es %)', v_req2.version;
   END IF;
@@ -467,6 +467,30 @@ BEGIN
   PERFORM public.invoice_installment(v_i3, 'Pending', v_today + 60, v_today, 6.97);
   RAISE NOTICE 'PASS - D17 el admin factura sin solicitud';
 
+  -- ══ 7b. Fecha de facturacion vencida (2026-12-22, reporte de Cobranzas) ═══════════
+  -- El admin deja la cuota de la OT 2 con fecha pasada (puede: corrige datos) y aprueba la OT.
+  PERFORM pg_temp.impersonate(c_admin);
+  PERFORM public.reschedule_installment(v_draft, v_today - 4, v_today + 26, 'correccion de datos', v_today);
+  UPDATE public.work_orders SET approval_status = 'Approved' WHERE wo_id = c_wo2;
+  PERFORM pg_temp.impersonate(c_manager);
+  PERFORM pg_temp.expect_err('fecha vencida: sin la fecha real no se envia',
+    format($q$SELECT public.submit_billing_request(%L, %L, 'glosa')$q$, v_draft, v_today - 4), 'INSTALLMENT_DATE_PAST');
+  v_req := public.submit_billing_request(v_draft, v_today - 4, 'glosa', NULL, v_today + 1, v_today + 31);
+  IF v_req.status <> 'enviada' THEN
+    RAISE EXCEPTION 'TEST FAIL - con la fecha real la solicitud no salio';
+  END IF;
+  IF (SELECT current_invoice_date FROM public.wo_payment_installments WHERE installment_id = v_draft) <> v_today + 1
+     OR (SELECT confirmed_for_date FROM public.wo_payment_installments WHERE installment_id = v_draft) <> v_today + 1 THEN
+    RAISE EXCEPTION 'TEST FAIL - la cuota no quedo movida y confirmada para la fecha real';
+  END IF;
+  SELECT COUNT(*) INTO v_n FROM public.wo_installment_events
+   WHERE installment_id = v_draft AND action = 'rescheduled' AND old_date = v_today - 4 AND new_date = v_today + 1
+     AND reason = 'Fecha de facturación vencida al confirmar';
+  IF v_n <> 1 THEN
+    RAISE EXCEPTION 'TEST FAIL - falta la reprogramacion automatica en la bitacora';
+  END IF;
+  RAISE NOTICE 'PASS - fecha vencida: la solicitud pide la fecha real, reprograma y confirma en un paso';
+
   -- ══ 8. Privilegios ════════════════════════════════════════════════════════════════
   IF has_table_privilege('anon', 'public.wo_installment_billing_requests', 'SELECT') THEN
     RAISE EXCEPTION 'TEST FAIL - anon no lee la tabla';
@@ -476,7 +500,7 @@ BEGIN
      OR has_table_privilege('authenticated', 'public.wo_installment_billing_requests', 'DELETE') THEN
     RAISE EXCEPTION 'TEST FAIL - authenticated solo lee la tabla';
   END IF;
-  IF has_function_privilege('anon', 'public.submit_billing_request(uuid, date, text, date)', 'EXECUTE')
+  IF has_function_privilege('anon', 'public.submit_billing_request(uuid, date, text, date, date, date)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.withdraw_billing_request(uuid, text)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.return_billing_request(uuid, text)', 'EXECUTE') THEN
     RAISE EXCEPTION 'TEST FAIL - anon no ejecuta las RPC';

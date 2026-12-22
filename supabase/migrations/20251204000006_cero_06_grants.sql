@@ -2239,10 +2239,10 @@ REVOKE EXECUTE ON FUNCTION public.wo_installment_assert_manager(p_installment_id
 REVOKE ALL ON TABLE public.wo_installment_billing_requests FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON TABLE public.wo_installment_billing_requests TO authenticated;
 GRANT ALL ON TABLE public.wo_installment_billing_requests TO service_role;
-REVOKE EXECUTE ON FUNCTION public.submit_billing_request(p_installment_id uuid, p_expected_invoice_date date, p_glosa text, p_rate_date date) FROM PUBLIC, anon;
+REVOKE EXECUTE ON FUNCTION public.submit_billing_request(p_installment_id uuid, p_expected_invoice_date date, p_glosa text, p_rate_date date, p_new_invoice_date date, p_new_payment_due_date date) FROM PUBLIC, anon;
 REVOKE EXECUTE ON FUNCTION public.withdraw_billing_request(p_request_id uuid, p_reason text) FROM PUBLIC, anon;
 REVOKE EXECUTE ON FUNCTION public.return_billing_request(p_request_id uuid, p_reason text) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.submit_billing_request(p_installment_id uuid, p_expected_invoice_date date, p_glosa text, p_rate_date date) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.submit_billing_request(p_installment_id uuid, p_expected_invoice_date date, p_glosa text, p_rate_date date, p_new_invoice_date date, p_new_payment_due_date date) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.withdraw_billing_request(p_request_id uuid, p_reason text) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.return_billing_request(p_request_id uuid, p_reason text) TO authenticated, service_role;
 REVOKE EXECUTE ON FUNCTION public.preview_billing_request(p_installment_id uuid, p_rate_date date) FROM PUBLIC, anon;

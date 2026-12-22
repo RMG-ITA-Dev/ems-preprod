@@ -612,7 +612,7 @@ BEGIN
         END IF;
       END LOOP;
       FOREACH fn IN ARRAY ARRAY[
-        'public.submit_billing_request(uuid, date, text, date)',
+        'public.submit_billing_request(uuid, date, text, date, date, date)',
         'public.withdraw_billing_request(uuid, text)',
         'public.return_billing_request(uuid, text)',
         'public.preview_billing_request(uuid, date)',

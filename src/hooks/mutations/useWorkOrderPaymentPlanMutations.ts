@@ -37,6 +37,9 @@ const INSTALLMENT_FORBIDDEN_TOKEN = "INSTALLMENT_FORBIDDEN";
 // La UI ya las exige, pero el servidor es el que manda y su mensaje merece traduccion propia.
 const INSTALLMENT_REASON_REQUIRED_TOKEN = "INSTALLMENT_REASON_REQUIRED";
 const INSTALLMENT_DATE_REQUIRED_TOKEN = "INSTALLMENT_DATE_REQUIRED";
+// 2026-12-22 (reporte de Cobranzas): ninguna accion del gerente deja una fecha de facturacion anterior a
+// hoy (el SIAT no emite facturas con fecha pasada). La pantalla ya lo limita; el servidor lo exige igual.
+const INSTALLMENT_DATE_PAST_TOKEN = "INSTALLMENT_DATE_PAST";
 // conta/fecha_pasada: la fecha de factura o de pago la elige la persona. Si el navegador está
 // adelantado respecto de La Paz o la fecha de pago queda antes de la de factura, la RPC la
 // rechaza con estos tokens y el mensaje debe decir qué pasó (no el genérico).
@@ -103,6 +106,10 @@ function isInstallmentReasonRequiredError(error: unknown): boolean {
 
 function isInstallmentDateRequiredError(error: unknown): boolean {
   return errorMessageOf(error).includes(INSTALLMENT_DATE_REQUIRED_TOKEN);
+}
+
+function isInstallmentDatePastError(error: unknown): boolean {
+  return errorMessageOf(error).includes(INSTALLMENT_DATE_PAST_TOKEN);
 }
 
 function isInstallmentDateFutureError(error: unknown): boolean {
@@ -187,6 +194,10 @@ function handlePaymentPlanError(error: unknown, operation: string): void {
   }
   if (isInstallmentDateRequiredError(error)) {
     toast.error(i18n.t("workOrders.paymentPlan.errorNewDateRequired"));
+    return;
+  }
+  if (isInstallmentDatePastError(error)) {
+    toast.error(i18n.t("workOrders.paymentPlan.errorInstallmentDatePast"));
     return;
   }
   if (isInstallmentDateFutureError(error)) {
@@ -579,6 +590,8 @@ export function useRecordInstallmentConfirmation() {
       expectedInvoiceDate: string | null;
       // Obligatorios cuando el cliente NO confirma: sin motivo y sin fecha nueva, la cuota
       // quedaría marcada como problemática sin decir qué pasa ni para cuándo.
+      // Tambien al confirmar una cuota cuya fecha ya paso: la fecha real, de hoy en adelante. La RPC
+      // reprograma con motivo automatico y confirma la fecha nueva en el mismo paso.
       note?: string;
       newInvoiceDate?: string;
       paymentDays: number;
@@ -617,12 +630,20 @@ export function useSubmitBillingRequest() {
       expectedInvoiceDate,
       glosa,
       rateDate,
+      newInvoiceDate,
+      paymentDays,
     }: {
       installmentId: string;
       /** La fecha vigente que la pantalla tenia al abrir: control de concurrencia (INSTALLMENT_STALE). */
       expectedInvoiceDate: string | null;
       glosa: string;
       rateDate: string | null;
+      /**
+       * Solo cuando la fecha vigente ya paso: la fecha real de facturacion (hoy en adelante). La RPC
+       * reprograma con motivo automatico y la solicitud sale con la fecha nueva.
+       */
+      newInvoiceDate?: string;
+      paymentDays?: number;
       woId: string;
     }) => {
       const { error } = await rpcUntyped("submit_billing_request", {
@@ -630,6 +651,13 @@ export function useSubmitBillingRequest() {
         p_expected_invoice_date: expectedInvoiceDate,
         p_glosa: glosa,
         p_rate_date: rateDate,
+        // Sin fecha nueva no se mandan: la llamada queda igual a la de siempre.
+        ...(newInvoiceDate
+          ? {
+              p_new_invoice_date: newInvoiceDate,
+              p_new_payment_due_date: computePaymentDate(newInvoiceDate, paymentDays ?? 30),
+            }
+          : {}),
       });
       if (error) throw error;
     },

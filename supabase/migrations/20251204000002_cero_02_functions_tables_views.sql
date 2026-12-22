@@ -10858,6 +10858,15 @@ BEGIN
     RAISE EXCEPTION 'INSTALLMENT_DATE_UNCHANGED: la fecha nueva es la que ya tenia la cuota';
   END IF;
 
+  -- 2026-12-22 (reporte de Cobranzas): el SIAT no emite facturas con fecha anterior, asi que una fecha de
+  -- facturacion en el pasado nunca se cumple. La fecha nueva va de hoy en adelante, en hora de La Paz
+  -- (CURRENT_DATE es UTC). Cubre tambien "el cliente no confirma", que reprograma por aca. El admin queda
+  -- libre para corregir datos.
+  IF p_new_invoice_date < (now() AT TIME ZONE 'America/La_Paz')::date
+     AND public.current_role_key() IS DISTINCT FROM 'admin' THEN
+    RAISE EXCEPTION 'INSTALLMENT_DATE_PAST: la fecha de facturacion no puede ser anterior a hoy';
+  END IF;
+
   SELECT p.payment_days INTO v_payment_days
   FROM public.wo_payment_plan p WHERE p.plan_id = v_row.plan_id;
 
@@ -11134,7 +11143,7 @@ $$;
 --
 -- El aviso wo.billing_request.sent REEMPLAZA a wo.installment.confirmed: un solo correo.
 -- La foto la arma billing_request_snapshot(), la misma que muestra preview_billing_request().
-CREATE FUNCTION public.submit_billing_request(p_installment_id uuid, p_expected_invoice_date date, p_glosa text, p_rate_date date DEFAULT NULL) RETURNS public.wo_installment_billing_requests
+CREATE FUNCTION public.submit_billing_request(p_installment_id uuid, p_expected_invoice_date date, p_glosa text, p_rate_date date DEFAULT NULL, p_new_invoice_date date DEFAULT NULL, p_new_payment_due_date date DEFAULT NULL) RETURNS public.wo_installment_billing_requests
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'public'
     AS $$
@@ -11158,6 +11167,18 @@ BEGIN
   END IF;
   IF char_length(p_glosa) > 4000 THEN
     RAISE EXCEPTION 'BILLING_REQUEST_GLOSA_TOO_LONG: la glosa admite hasta 4000 caracteres';
+  END IF;
+  -- 2026-12-22 (reporte de Cobranzas): no se confirma una fecha que ya paso (el SIAT no emite facturas con
+  -- fecha anterior). El gerente indica la fecha real, de hoy en adelante: la cuota se reprograma con motivo
+  -- automatico y la solicitud sale con la fecha nueva, en la misma transaccion. El admin queda libre.
+  IF v_current < (now() AT TIME ZONE 'America/La_Paz')::date
+     AND public.current_role_key() IS DISTINCT FROM 'admin' THEN
+    IF p_new_invoice_date IS NULL THEN
+      RAISE EXCEPTION 'INSTALLMENT_DATE_PAST: la fecha de facturacion % ya paso; indique la fecha real de facturacion', v_current;
+    END IF;
+    v_row := public.reschedule_installment(p_installment_id, p_new_invoice_date, p_new_payment_due_date,
+                                           'Fecha de facturación vencida al confirmar', v_current);
+    v_current := p_new_invoice_date;
   END IF;
   -- Valida tipo, estado, OT aprobada y solicitud abierta; arma la foto (y el TC).
   v_req := public.billing_request_snapshot(v_row, p_rate_date);

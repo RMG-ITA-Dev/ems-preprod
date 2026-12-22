@@ -2560,7 +2560,8 @@
       "errorReasonRequired": "A reason for returning the request is required.",
       "errorNoRate": "There is no exchange rate for that date. Pick another one.",
       "errorLocked": "The work order must be approved and the installment pending invoicing.",
-      "errorPreview": "The request data could not be loaded."
+      "errorPreview": "The request data could not be loaded.",
+      "newDateNote": "It will be invoiced on {{date}}. The agreed date ({{previous}}) has passed: on sending, the installment is rescheduled to the new date."
     },
     "paymentPlan": {
       "title": "Payment Schedule",
@@ -2672,6 +2673,7 @@
       "notesOnInvoiceWarning": "This installment has notes. Read them before continuing.",
       "errorReasonRequired": "A reason is required.",
       "errorNewDateRequired": "A new invoice date is required.",
+      "errorInstallmentDatePast": "The invoice date cannot be earlier than today. If it has passed, enter the actual invoice date.",
       "confirmationPending": "Not handled",
       "confirmationConfirmed": "Confirmed",
       "confirmationNotConfirmed": "Did not confirm the previous date",
@@ -2685,6 +2687,13 @@
       "rescheduleNewDate": "New invoice date",
       "rescheduleReason": "Reason",
       "rescheduleReasonPlaceholder": "Why the date is moving",
+      "rescheduleMinHint": "Only today or later: SIAT does not issue invoices with an earlier date.",
+      "pastDateTitle": "The invoice date has passed",
+      "pastDateDesc": "Installment {{number}} was due to be invoiced on {{date}}. Enter when the invoice will be issued.",
+      "pastDateLabel": "New invoice date",
+      "pastDateExpired": "Past date",
+      "pastDateNote": "SIAT does not issue invoices with an earlier date. On continuing, the installment is rescheduled to the new date and confirmed.",
+      "pastDateContinue": "Continue",
       "rescheduleAction": "Reschedule",
       "currentInvoiceDateLabel": "Current:",
       "rescheduleCount_one": "Rescheduled {{count}} time",

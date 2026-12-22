@@ -2560,7 +2560,8 @@
       "errorReasonRequired": "Hay que registrar el motivo de la devolución.",
       "errorNoRate": "No hay tipo de cambio registrado para esa fecha. Elija otra.",
       "errorLocked": "La orden de trabajo tiene que estar aprobada y la cuota pendiente de facturar.",
-      "errorPreview": "No se pudieron cargar los datos de la solicitud."
+      "errorPreview": "No se pudieron cargar los datos de la solicitud.",
+      "newDateNote": "Se facturará el {{date}}. La fecha acordada ({{previous}}) ya pasó: al enviar, la cuota se reprograma a la fecha nueva."
     },
     "paymentPlan": {
       "title": "Plan de Pagos",
@@ -2672,6 +2673,7 @@
       "notesOnInvoiceWarning": "Esta cuota tiene notas. Léalas antes de continuar.",
       "errorReasonRequired": "Hay que registrar el motivo.",
       "errorNewDateRequired": "Hay que registrar la nueva fecha de facturación.",
+      "errorInstallmentDatePast": "La fecha de facturación no puede ser anterior a hoy. Si ya pasó, indique la fecha real de facturación.",
       "confirmationPending": "Sin gestionar",
       "confirmationConfirmed": "Confirmada",
       "confirmationNotConfirmed": "No confirmó la fecha anterior",
@@ -2685,6 +2687,13 @@
       "rescheduleNewDate": "Nueva fecha de facturación",
       "rescheduleReason": "Motivo",
       "rescheduleReasonPlaceholder": "Por qué se mueve la fecha",
+      "rescheduleMinHint": "Solo fechas de hoy en adelante: el SIAT no emite facturas con fecha anterior.",
+      "pastDateTitle": "La fecha de facturación ya pasó",
+      "pastDateDesc": "La cuota {{number}} debía facturarse el {{date}}. Indique cuándo se emitirá la factura.",
+      "pastDateLabel": "Nueva fecha de facturación",
+      "pastDateExpired": "Fecha vencida",
+      "pastDateNote": "El SIAT no emite facturas con fecha anterior. Al continuar, la cuota se reprograma a la nueva fecha y queda confirmada.",
+      "pastDateContinue": "Continuar",
       "rescheduleAction": "Reprogramar",
       "currentInvoiceDateLabel": "Vigente:",
       "rescheduleCount_one": "Reprogramada {{count}} vez",
