@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { AlertTriangle, Download, FileSpreadsheet, FileText, Loader2, MessageSquare, CalendarClock, Search, Receipt } from "lucide-react";
+import { AlertTriangle, FileSpreadsheet, FileText, Loader2, MessageSquare, CalendarClock, Search, Receipt } from "lucide-react";
 import { toast } from "sonner";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -25,7 +25,6 @@ import {
   type CollectionsRow,
   type CollectionsTab,
 } from "@/hooks/useCollections";
-import { exportCollectionsToExcel } from "@/lib/collectionsExport";
 import { useBillingRequest } from "@/hooks/useBillingRequests";
 import type { BillingRequest } from "@/lib/billingRequest";
 import { BillingRequestReturnDialog, BillingRequestViewDialog } from "@/components/forms/BillingRequestDialog";
@@ -166,36 +165,6 @@ export default function Collections() {
     row.calendar_state === "overdue"
       ? t("collections.statusOverdue")
       : t(`workOrders.paymentPlan.status${row.status}`);
-
-  const handleExport = () => {
-    void exportCollectionsToExcel(
-      rows,
-      {
-        client: t("collections.colClient"),
-        taxId: t("collections.colTaxId"),
-        engagement: t("collections.colEngagement"),
-        manager: t("collections.colManager"),
-        installment: t("collections.colInstallment"),
-        type: t("collections.colType"),
-        amount: t("collections.colAmount"),
-        toCollect: t("collections.colToCollect"),
-        exchangeDifference: t("collections.colExchangeDifference"),
-        currency: t("collections.colCurrency"),
-        agreedDate: t("collections.colAgreedDate"),
-        currentDate: t("collections.colCurrentDate"),
-        status: t("collections.colStatus"),
-        daysOverdue: t("collections.colDaysOverdue"),
-        contactName: t("collections.colContactName"),
-        contactEmail: t("collections.colContactEmail"),
-        contactPhone: t("collections.colContactPhone"),
-        sheetName: t("collections.title"),
-        typeFee: t("collections.typeFee"),
-        typeExpense: t("collections.typeExpense"),
-        statusLabel,
-      },
-      `cobranzas-${tab}-${data?.today ?? ""}.xlsx`,
-    );
-  };
 
   // Reporte Excel de Cobranzas (docs/plan-reporte-excel-cobranzas.md): las cuatro pestañas juntas
   // con los filtros de la pantalla. Se pide al servidor recién al hacer clic, sin paginar.
@@ -704,16 +673,6 @@ export default function Collections() {
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={rows.length === 0}
-                  onClick={handleExport}
-                >
-                  <Download className="mr-1 h-4 w-4" />
-                  {t("collections.export")}
-                </Button>
                 <Button
                   type="button"
                   variant="outline"

@@ -4,7 +4,7 @@ import { formatTrackingDate } from "@/components/dashboard/tabs/hoursTrackingOve
 // 1125-242: reporte Excel de Seguimiento de horas. Una fila por persona y una columna por cada
 // semana que ALGUIEN debe (la unión de las semanas adeudadas, ordenadas por fecha): las semanas
 // que nadie debe no aparecen. La celda dice por qué se debe esa semana ("No enviada · Vencida")
-// y queda vacía si esa persona no la debe. Mismo patrón que collectionsExport.ts: la hoja se
+// y queda vacía si esa persona no la debe. La hoja se
 // arma en una función pura y `xlsx` se carga solo al exportar.
 
 export interface HoursTrackingExportHeaders {
