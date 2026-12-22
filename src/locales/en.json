@@ -1159,6 +1159,8 @@
     "creationDateHelp": "This date will be assigned automatically when you save.",
     "contractScanned": "Scanned Contract",
     "contractRequired": "The scanned contract is required",
+    "contractDate": "Contract date",
+    "contractDateRequired": "The contract date is required.",
     "uploadContract": "Upload Contract",
     "contractUploaded": "Contract uploaded successfully",
     "contractUploadFailed": "Could not upload the contract",

@@ -1316,6 +1316,9 @@ CREATE TABLE public.engagements (
     contract_file_path text,
     taxonomy_id uuid,
     engagement_state_override smallint,
+    -- 2026-12-22 (Cobranzas): fecha del contrato con el cliente. Solo encargos Cliente (funcion 1);
+    -- obligatoria al crear si se sube el contrato. NULL en los encargos anteriores y en los administrativos.
+    contract_date date,
     created_by_staff_id uuid,
     society_id uuid,
     partner_approval_status text,
@@ -1360,10 +1363,10 @@ COMMENT ON COLUMN public.engagements.created_by_staff_id IS 'Staff que creó el 
 
 --
 --
--- Name: create_engagement_with_code(text, uuid, uuid, uuid, date, date, text, smallint, smallint, smallint, integer, boolean, boolean, boolean, boolean, date, boolean, uuid, uuid, uuid, uuid, uuid, text, uuid); Type: FUNCTION; Schema: public; Owner: -
+-- Name: create_engagement_with_code(text, uuid, uuid, uuid, date, date, text, smallint, smallint, smallint, integer, boolean, boolean, boolean, boolean, date, boolean, uuid, uuid, uuid, uuid, uuid, text, uuid, date); Type: FUNCTION; Schema: public; Owner: -
 --
 
-CREATE FUNCTION public.create_engagement_with_code(p_engagement_name text, p_client_id uuid, p_partner_id uuid, p_manager_id uuid, p_start_date date, p_end_date date, p_status text, p_oficina smallint, p_practica smallint, p_funcion smallint, p_anio_fiscal integer, p_work_order_required boolean, p_activity_required boolean, p_is_internal boolean, p_approval_required boolean, p_fecha_cierre date, p_anio_fiscal_override boolean, p_society_id uuid, p_sqr_id uuid DEFAULT NULL::uuid, p_encargado_id uuid DEFAULT NULL::uuid, p_specialist_it_id uuid DEFAULT NULL::uuid, p_specialist_tax_id uuid DEFAULT NULL::uuid, p_contract_file_path text DEFAULT NULL::text, p_taxonomy_id uuid DEFAULT NULL::uuid) RETURNS public.engagements
+CREATE FUNCTION public.create_engagement_with_code(p_engagement_name text, p_client_id uuid, p_partner_id uuid, p_manager_id uuid, p_start_date date, p_end_date date, p_status text, p_oficina smallint, p_practica smallint, p_funcion smallint, p_anio_fiscal integer, p_work_order_required boolean, p_activity_required boolean, p_is_internal boolean, p_approval_required boolean, p_fecha_cierre date, p_anio_fiscal_override boolean, p_society_id uuid, p_sqr_id uuid DEFAULT NULL::uuid, p_encargado_id uuid DEFAULT NULL::uuid, p_specialist_it_id uuid DEFAULT NULL::uuid, p_specialist_tax_id uuid DEFAULT NULL::uuid, p_contract_file_path text DEFAULT NULL::text, p_taxonomy_id uuid DEFAULT NULL::uuid, p_contract_date date DEFAULT NULL::date) RETURNS public.engagements
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'public'
     AS $$
@@ -1401,6 +1404,13 @@ BEGIN
     SELECT 1 FROM public.society WHERE society_id = p_society_id AND is_active
   ) THEN
     RAISE EXCEPTION 'Sociedad inválida o inactiva: %', p_society_id;
+  END IF;
+
+  -- 2026-12-22 (Cobranzas): un encargo Cliente con contrato lleva su fecha. Los administrativos (funcion
+  -- 0/2/3) siguen igual y no la guardan. El admin queda exento: la ETL crea encargos con contrato y sin fecha.
+  IF p_funcion = 1 AND NOT COALESCE(p_is_internal, false) AND p_contract_file_path IS NOT NULL
+     AND p_contract_date IS NULL AND public.current_role_key() IS DISTINCT FROM 'admin' THEN
+    RAISE EXCEPTION 'CONTRACT_DATE_REQUIRED: indique la fecha del contrato';
   END IF;
 
   -- Servicio is optional, but if provided it must reference an active row.
@@ -1469,13 +1479,14 @@ BEGIN
     start_date, end_date, status, oficina, practica, funcion, anio_fiscal,
     work_order_required, activity_required, is_internal, approval_required,
     sqr_id, encargado_id, specialist_it_id, specialist_tax_id,
-    fecha_cierre, anio_fiscal_override, contract_file_path, taxonomy_id, society_id
+    fecha_cierre, anio_fiscal_override, contract_file_path, taxonomy_id, society_id, contract_date
   ) VALUES (
     p_engagement_name, v_code, p_client_id, p_partner_id, p_manager_id,
     p_start_date, p_end_date, p_status, p_oficina, p_practica, p_funcion, p_anio_fiscal,
     p_work_order_required, p_activity_required, p_is_internal, p_approval_required,
     p_sqr_id, p_encargado_id, p_specialist_it_id, p_specialist_tax_id,
-    p_fecha_cierre, p_anio_fiscal_override, p_contract_file_path, p_taxonomy_id, p_society_id
+    p_fecha_cierre, p_anio_fiscal_override, p_contract_file_path, p_taxonomy_id, p_society_id,
+    CASE WHEN p_funcion = 1 THEN p_contract_date END
   ) RETURNING * INTO v_engagement;
 
   RETURN v_engagement;
@@ -13691,6 +13702,7 @@ BEGIN
       e.engagement_code,
       e.oficina,
       e.fecha_cierre,
+      e.contract_date,
       e.anio_fiscal,
       public.effective_engagement_state(e.engagement_state_override, e.work_order_required, wo.wo_id,
                                         wo.approval_status::text, wo.risk_status, wo.approved_at,
@@ -13761,6 +13773,7 @@ BEGIN
         'oficina',                 f.oficina,
         'service_name',            f.service_name,
         'fecha_cierre',            f.fecha_cierre,
+        'contract_date',           f.contract_date,
         'anio_fiscal',             f.anio_fiscal,
         'client_legal_name',       f.client_legal_name,
         'partner_name',            f.partner_name,

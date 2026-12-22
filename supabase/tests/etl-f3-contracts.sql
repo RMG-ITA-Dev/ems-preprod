@@ -3,7 +3,7 @@ BEGIN;
 
 DO $$
 BEGIN
-  IF to_regprocedure('public.create_engagement_with_code(text,uuid,uuid,uuid,date,date,text,smallint,smallint,smallint,integer,boolean,boolean,boolean,boolean,date,boolean,uuid,uuid,uuid,uuid,uuid,text,uuid)') IS NULL THEN
+  IF to_regprocedure('public.create_engagement_with_code(text,uuid,uuid,uuid,date,date,text,smallint,smallint,smallint,integer,boolean,boolean,boolean,boolean,date,boolean,uuid,uuid,uuid,uuid,uuid,text,uuid,date)') IS NULL THEN
     RAISE EXCEPTION 'ETL F3: create_engagement_with_code ausente';
   END IF;
   IF to_regprocedure('public.sync_worksheet_to_wo_budget(uuid,uuid)') IS NULL THEN

@@ -130,8 +130,13 @@ describe("datos del encargo y de la OT", () => {
     expect(cells[col("gerente")]).toBe("Jorge Gonzales");
   });
 
-  it("FECHA CONTRATO va vacía: el EMS no tiene ese dato", () => {
+  it("FECHA CONTRATO va vacía en un encargo sin la fecha (anterior al campo)", () => {
     expect(cells[col("fechaContrato")]).toBeNull();
+  });
+
+  it("FECHA CONTRATO es la fecha del contrato del encargo (2026-12-22)", () => {
+    const [r] = buildCollectionsReportRows([row({ contract_date: "2025-11-15" })], labels);
+    expect(r[col("fechaContrato")]).toEqual(new Date(Date.UTC(2025, 10, 15)));
   });
 
   it("CIUDAD: oficina Ambos va como AMBOS y Santa Cruz en mayúsculas", () => {

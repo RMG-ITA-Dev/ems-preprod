@@ -195,6 +195,9 @@ export interface Engagement {
   specialist_it_id: string | null;
   specialist_tax_id: string | null;
   contract_file_path: string | null;
+  // 2026-12-22 (Cobranzas): fecha del contrato. Solo encargos Cliente; NULL en los anteriores y en los
+  // administrativos. Opcional para no romper los fixtures que arman encargos a mano.
+  contract_date?: string | null;
   // BUG 0828-186 (Punto D): autor del encargo, para el filtro "creado por mí" en Nueva OT /
   // Nueva Hoja de Trabajo. NULL en encargos históricos anteriores al trigger
   // set_engagement_created_by. Opcional (como engagement_state_override abajo) para no

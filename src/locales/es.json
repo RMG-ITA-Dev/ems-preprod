@@ -1159,6 +1159,8 @@
     "creationDateHelp": "Esta fecha se asignará automáticamente al guardar.",
     "contractScanned": "Contrato Escaneado",
     "contractRequired": "El contrato escaneado es obligatorio",
+    "contractDate": "Fecha del contrato",
+    "contractDateRequired": "La fecha del contrato es obligatoria.",
     "uploadContract": "Subir Contrato",
     "contractUploaded": "Contrato subido correctamente",
     "contractUploadFailed": "No se pudo subir el contrato",

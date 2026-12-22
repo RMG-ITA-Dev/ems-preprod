@@ -481,6 +481,100 @@ BEGIN
   RAISE NOTICE 'CHECK 8 OK: el UPDATE no aplica la regla (trigger solo de INSERT).';
 END $$;
 
+-- ── #11 (2026-12-22, Cobranzas): fecha del contrato ───────────────────────────────────────────
+-- Un encargo Cliente con contrato exige la fecha; sin contrato no. El admin queda exento (ETL). La
+-- fecha se edita despues con los mismos permisos que el resto del encargo (UPDATE bajo RLS).
+CREATE FUNCTION pg_temp.create_eng_contract(p_name text, p_path text, p_date date)
+RETURNS public.engagements
+LANGUAGE sql AS $$
+  SELECT public.create_engagement_with_code(
+    p_engagement_name      := p_name,
+    p_client_id            := 'c1c00000-0000-4000-8000-000000000001'::uuid,
+    p_partner_id           := pg_temp.s(2),
+    p_manager_id           := pg_temp.s(1),
+    p_start_date           := (now() AT TIME ZONE 'America/La_Paz')::date,
+    p_end_date             := '2099-12-31'::date,
+    p_status               := 'active',
+    p_oficina              := 1::smallint,
+    p_practica             := 1::smallint,
+    p_funcion              := 1::smallint,
+    p_anio_fiscal          := 2026,
+    p_work_order_required  := true,
+    p_activity_required    := true,
+    p_is_internal          := false,
+    p_approval_required    := true,
+    p_fecha_cierre         := '2026-03-31'::date,
+    p_anio_fiscal_override := false,
+    p_society_id           := (SELECT society_id FROM public.society WHERE is_active ORDER BY name LIMIT 1),
+    p_contract_file_path   := p_path,
+    p_contract_date        := p_date
+  );
+$$;
+
+DO $$
+DECLARE
+  v_eng public.engagements;
+  v_ok  boolean := false;
+BEGIN
+  PERFORM pg_temp.impersonate(pg_temp.u(1));
+  BEGIN
+    PERFORM pg_temp.create_eng_contract('ECT contrato sin fecha', 'contracts/ect-11a.pdf', NULL);
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'CONTRACT_DATE_REQUIRED%' THEN v_ok := true; ELSE RAISE; END IF;
+  END;
+  IF NOT v_ok THEN
+    RAISE EXCEPTION 'CHECK 11a: un encargo Cliente con contrato y sin fecha no fue rechazado';
+  END IF;
+
+  v_eng := pg_temp.create_eng_contract('ECT contrato con fecha', 'contracts/ect-11b.pdf', DATE '2025-11-15');
+  IF v_eng.contract_date IS DISTINCT FROM DATE '2025-11-15' THEN
+    RAISE EXCEPTION 'CHECK 11b: la fecha del contrato no se guardo (quedo %)', v_eng.contract_date;
+  END IF;
+
+  v_eng := pg_temp.create_eng_contract('ECT sin contrato', NULL, NULL);
+  IF v_eng.contract_date IS NOT NULL THEN
+    RAISE EXCEPTION 'CHECK 11c: sin contrato la fecha debia quedar vacia';
+  END IF;
+
+  PERFORM pg_temp.impersonate(pg_temp.u(4));
+  v_eng := pg_temp.create_eng_contract('ECT admin contrato sin fecha', 'contracts/ect-11d.pdf', NULL);
+  IF v_eng.contract_date IS NOT NULL THEN
+    RAISE EXCEPTION 'CHECK 11d: el admin debia poder crear con contrato y sin fecha';
+  END IF;
+  RAISE NOTICE 'CHECK 11a-d OK: Cliente con contrato exige la fecha; sin contrato no; el admin queda exento.';
+END $$;
+
+-- El gerente del encargo la completa despues, por el mismo UPDATE que el resto de la ficha.
+SET LOCAL ROLE authenticated;
+DO $$
+DECLARE v_date date;
+BEGIN
+  PERFORM pg_temp.impersonate(pg_temp.u(1));
+  UPDATE public.engagements
+     SET contract_date = DATE '2025-12-01'
+   WHERE engagement_name = 'ECT sin contrato'
+  RETURNING contract_date INTO v_date;
+  IF v_date IS DISTINCT FROM DATE '2025-12-01' THEN
+    RAISE EXCEPTION 'CHECK 11e: el gerente del encargo no pudo editar la fecha del contrato (quedo %)', v_date;
+  END IF;
+  RAISE NOTICE 'CHECK 11e OK: la fecha del contrato se edita con los permisos de la ficha.';
+END $$;
+
+-- La edicion carga el encargo desde list_portfolio_engagements(): debe traer la fecha guardada.
+DO $$
+DECLARE v_date text;
+BEGIN
+  PERFORM pg_temp.impersonate(pg_temp.u(1));
+  SELECT x->>'contract_date' INTO v_date
+    FROM jsonb_array_elements(public.list_portfolio_engagements()) x
+   WHERE x->>'engagement_name' = 'ECT contrato con fecha';
+  IF v_date IS DISTINCT FROM '2025-11-15' THEN
+    RAISE EXCEPTION 'CHECK 11f: el portafolio no devuelve la fecha del contrato (quedo %)', v_date;
+  END IF;
+  RAISE NOTICE 'CHECK 11f OK: el portafolio devuelve la fecha del contrato.';
+END $$;
+RESET ROLE;
+
 DO $$
 BEGIN
   RAISE NOTICE 'TRIGGER ENGAGEMENT CREATOR TEAM: ALL CHECKS PASSED (rolled back)';

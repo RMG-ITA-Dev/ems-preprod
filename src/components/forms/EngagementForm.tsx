@@ -10,6 +10,7 @@ import { LoadingButton } from "@/components/ui/loading-button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Calendar } from "@/components/ui/calendar";
+import { DateField } from "./DateField";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   Form,
@@ -267,6 +268,9 @@ const formSchema = z.object({
   specialist_tax_id: z.string().nullable().optional(),
   closing_date_option: z.string().optional(), // "yyyy-MM-dd" of a standard close, or "Otro"
   closing_date_custom: z.date().optional(),
+  // 2026-12-22 (Cobranzas): fecha del contrato, "yyyy-MM-dd" o "". Solo encargos Cliente; obligatoria al
+  // crear (va con el contrato, que ya es obligatorio). Libre: sin minimo ni maximo.
+  contract_date: z.string().optional(),
 }).refine((data) => {
   if (data.start_date && data.end_date) {
     return data.end_date >= data.start_date;
@@ -733,6 +737,7 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
       specialist_tax_id: null,
       closing_date_option: undefined,
       closing_date_custom: undefined,
+      contract_date: "",
       // BUG #0602-134: suggest today (≈ future created_at) as the default start date on create
       start_date: engagement ? undefined : startOfDay(new Date()),
     },
@@ -1105,6 +1110,7 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
         specialist_tax_id: engagement.specialist_tax_id ?? null,
         closing_date_option: closingDateOption,
         closing_date_custom: closingDateOption === "Otro" && storedClosing ? parseDateLocal(storedClosing) : undefined,
+        contract_date: engagement.contract_date?.slice(0, 10) ?? "",
       }, { keepDirtyValues: true });
       setWorkOrderRequired(engagement.work_order_required ?? true);
       setIsInternal(engagement.is_internal ?? false);
@@ -1479,6 +1485,14 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
     }
     setContractError(null);
 
+    // 2026-12-22 (Cobranzas): el contrato va con su fecha. Al crear un Cliente el contrato ya es
+    // obligatorio, asi que la fecha tambien. En edicion queda libre: los encargos anteriores no la tienen.
+    if (!isEdit && data.funcion === FUNCION_CLIENTE && !effectiveIsInternal && !data.contract_date) {
+      form.setError("contract_date", { message: t("engagement.contractDateRequired") });
+      focusFirstInvalidField();
+      return;
+    }
+
     // Socio y Gerente son obligatorios tanto en creación como en edición: de ellos
     // depende el ruteo de aprobaciones y notificaciones (0722-160 review fix).
     {
@@ -1549,6 +1563,8 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
           specialist_it_id:    data.specialist_it_id ?? null,
           specialist_tax_id:   data.specialist_tax_id ?? null,
           taxonomy_id:         taxonomyIdPayload,
+          // 2026-12-22 (Cobranzas): solo Cliente. Los administrativos no la tocan.
+          ...(data.funcion === FUNCION_CLIENTE ? { contract_date: data.contract_date || null } : {}),
           // FEAT 0602-135 (0722-157: se retira el control del Gerente): solo el Admin
           // escribe el override manual del estado — el resto no renderiza el control.
           ...(isAdmin
@@ -1622,6 +1638,7 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
       // (e.g. a Director assigning others) would fail, silently saving a client engagement
       // without its mandatory contract. The file itself is already durably in Storage either way.
       contract_file_path:  contractFilePath,
+      contract_date:       data.funcion === FUNCION_CLIENTE && data.contract_date ? data.contract_date : null,
     });
 
     // BUG #0603-140: the engagement is now persisted, so clear the dirty state before the
@@ -1933,6 +1950,7 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
       specialist_tax_id: null,
       closing_date_option: undefined,
       closing_date_custom: undefined,
+      contract_date: "",
       start_date: startOfDay(new Date()),
     });
     setWorkOrderRequired(true);
@@ -2419,6 +2437,7 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
 
                 </div>
 
+                <div className="min-w-0 space-y-4">
                 {showContractSection && (
                   <div className="space-y-2">
                     <Label className={cn(contractError && "text-destructive")}>
@@ -2488,6 +2507,39 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
                     )}
                   </div>
                 )}
+
+                {/* 2026-12-22 (Cobranzas): fecha del contrato. Solo encargos Cliente; los administrativos
+                    siguen igual. Obligatoria al crear; en edicion se completa en los encargos anteriores. */}
+                {selectedFuncion === FUNCION_CLIENTE && !effectiveIsInternal && (
+                  <FormField
+                    control={form.control}
+                    name="contract_date"
+                    render={({ field, fieldState }) => (
+                      <FormItem className="flex flex-col">
+                        <FormLabel>
+                          {t("engagement.contractDate")}
+                          {!isEdit && <span className="text-destructive"> *</span>}
+                        </FormLabel>
+                        <FormControl>
+                          <DateField
+                            id="engagement-contract-date"
+                            testId="engagement-contract-date"
+                            value={field.value ?? ""}
+                            onChange={(v) => {
+                              field.onChange(v);
+                              if (v) form.clearErrors("contract_date");
+                            }}
+                            disabled={readOnly}
+                            allowClear={isEdit}
+                            className={cn(fieldState.error && "border-destructive")}
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                )}
+                </div>
               </div>
               </div>
 

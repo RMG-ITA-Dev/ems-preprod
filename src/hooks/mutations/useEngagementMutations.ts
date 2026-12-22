@@ -35,6 +35,9 @@ export function useCreateEngagement() {
       // and could silently fail for a creator who isn't the assigned partner/manager/admin.
       contract_file_path?: string | null;
       taxonomy_id?: string | null;
+      // 2026-12-22 (Cobranzas): fecha del contrato ("yyyy-MM-dd"). Solo encargos Cliente; la RPC la
+      // exige cuando viene el contrato.
+      contract_date?: string | null;
     }) => {
       const { data: result, error } = await supabase.rpc("create_engagement_with_code", {
         p_engagement_name:     data.engagement_name,
@@ -61,6 +64,7 @@ export function useCreateEngagement() {
         p_specialist_tax_id:   data.specialist_tax_id ?? null,
         p_contract_file_path:  data.contract_file_path ?? null,
         p_taxonomy_id:         data.taxonomy_id ?? null,
+        p_contract_date:       data.contract_date ?? null,
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
       }) as unknown as { data: any; error: any };
       if (error) throw error;

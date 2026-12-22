@@ -39,6 +39,14 @@ if (typeof (globalThis as any).ResizeObserver === "undefined") {
   };
 }
 
+// 2026-12-22: la fecha del contrato es obligatoria al crear un Cliente. DateField se reemplaza por un
+// input para poder cargarla sin abrir el calendario.
+vi.mock("@/components/forms/DateField", () => ({
+  DateField: ({ value, onChange, testId }: { value: string; onChange: (v: string) => void; testId?: string }) => (
+    <input data-testid={testId} value={value} onChange={(e) => onChange(e.target.value)} />
+  ),
+}));
+
 vi.mock("react-router-dom", async () => {
   const actual = await vi.importActual("react-router-dom");
   return { ...actual, useNavigate: () => vi.fn() };
@@ -467,6 +475,7 @@ describe("EngagementForm — autoasignación y bloqueo del creador (0810-172)", 
     const contractFile = new File(["%PDF-1.4"], "contrato.pdf", { type: "application/pdf" });
     await user.upload(contractInput, contractFile);
     await waitFor(() => expect(screen.getByText("contrato.pdf")).toBeInTheDocument());
+    fireEvent.change(screen.getByTestId("engagement-contract-date"), { target: { value: "2026-11-01" } });
 
     // Submit: todo lo demás está completo, solo falta partner_id.
     await user.click(screen.getByText("engagement.createEngagement"));

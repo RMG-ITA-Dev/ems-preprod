@@ -29,7 +29,7 @@ export function createFase3DbAdapter({ env = process.env, execFileImpl } = {}) {
         'current_user', current_user,
         -- El actor técnico de F3 debe ser el administrador bootstrap de F1 (ficha enlazada, rol admin/admin).
         'technical_admin_ok', EXISTS (SELECT 1 FROM public.staff s JOIN public.user_roles ur ON ur.user_id=s.auth_user_id WHERE s.auth_user_id=:'tech_admin'::uuid AND ur.role='admin' AND ur.role_key='admin'),
-        'engagement_rpc', to_regprocedure('public.create_engagement_with_code(text,uuid,uuid,uuid,date,date,text,smallint,smallint,smallint,integer,boolean,boolean,boolean,boolean,date,boolean,uuid,uuid,uuid,uuid,uuid,text,uuid)') IS NOT NULL,
+        'engagement_rpc', to_regprocedure('public.create_engagement_with_code(text,uuid,uuid,uuid,date,date,text,smallint,smallint,smallint,integer,boolean,boolean,boolean,boolean,date,boolean,uuid,uuid,uuid,uuid,uuid,text,uuid,date)') IS NOT NULL,
         'sync_rpc', to_regprocedure('public.sync_worksheet_to_wo_budget(uuid,uuid)') IS NOT NULL,
         'note_rpc', to_regprocedure('public.add_installment_note(uuid,uuid,text)') IS NOT NULL,
         'history_import_fn', to_regprocedure('public.import_historic_timesheets(text,jsonb,jsonb,jsonb)') IS NOT NULL,

@@ -24,6 +24,8 @@ export interface CollectionsReportRow {
   oficina: number | null;
   service_name: string | null;
   fecha_cierre: string | null;
+  /** 2026-12-22: fecha del contrato del encargo. NULL en los encargos anteriores al campo. */
+  contract_date?: string | null;
   anio_fiscal: number | null;
   client_legal_name: string;
   partner_name: string | null;
@@ -282,7 +284,8 @@ export function buildCollectionsReportRows(
       row.service_name,
       isoToDate(row.fecha_cierre),
       row.anio_fiscal !== null ? `FY ${row.anio_fiscal}` : null,
-      null, // FECHA CONTRATO: el EMS no tiene ese dato (D11).
+      // FECHA CONTRATO (2026-12-22): la del encargo. Vacia en los encargos anteriores al campo.
+      isoToDate(row.contract_date ?? null),
       row.wo_currency,
       row.payment_days,
       row.partner_name,
