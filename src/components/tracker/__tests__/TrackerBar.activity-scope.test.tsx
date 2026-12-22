@@ -2,6 +2,7 @@ import React from "react";
 import { afterEach, describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent, within } from "@testing-library/react";
 import { TrackerBar } from "../TrackerBar";
+import { useTimeTracker } from "@/hooks/useTimeTracker";
 
 // BUG 0827-184: the Activity selector must be scoped by engagement.funcion, not the stored
 // activity_required flag — funcion=1 (cliente) sees only its own practica's activities
@@ -19,6 +20,7 @@ vi.mock("react-i18next", () => ({
 
 const ENGAGEMENTS = [
   { engagement_id: "eng-client", engagement_code: "E-CLI", engagement_name: "Client Eng", funcion: 1, practica: 1 },
+  { engagement_id: "eng-client-2", engagement_code: "E-CLI2", engagement_name: "Client Eng 2", funcion: 1, practica: 1 },
   { engagement_id: "eng-adm", engagement_code: "E-ADM", engagement_name: "Admin Eng", funcion: 0, practica: null },
   { engagement_id: "eng-legacy", engagement_code: "E-LEG", engagement_name: "Legacy Eng", funcion: null, practica: 1 },
 ];
@@ -208,13 +210,56 @@ describe("TrackerBar: actividades de Auditoría por rol (BUG 1113-235)", () => {
     expect(screen.getByRole("button", { name: /tracker.start/ })).not.toBeDisabled();
   });
 
-  it("al pasar a un encargo de Auditoría limpia la actividad que el rol no permite", () => {
+  it("al pasar a un encargo de Auditoría cambia la actividad que el rol no permite por la de su especialidad", () => {
     authz.roleKey = "tax_senior";
     const onActivityChange = vi.fn();
     render(
       <TrackerBar {...baseProps} engagementId="eng-adm" activityId="aud-1" onActivityChange={onActivityChange} />
     );
     fireEvent.change(screen.getByTestId("engagement-select"), { target: { value: "eng-client" } });
-    expect(onActivityChange).toHaveBeenCalledWith(null);
+    expect(onActivityChange).toHaveBeenCalledTimes(1);
+    expect(onActivityChange).toHaveBeenCalledWith("aud-tax");
+  });
+
+  it.each([
+    ["ita_senior", "ready", "aud-ita"],
+    ["tax_assistant", "ready", "aud-tax"],
+    ["manager", "ready", null],
+    ["ita_senior", "loading", null],
+  ])("al elegir un encargo de Auditoría, %s (%s) comunica %s", (role, status, expected) => {
+    authz.roleKey = role;
+    authz.status = status;
+    const onActivityChange = vi.fn();
+    render(<TrackerBar {...baseProps} onActivityChange={onActivityChange} />);
+    fireEvent.change(screen.getByTestId("engagement-select"), { target: { value: "eng-client" } });
+    expect(onActivityChange).toHaveBeenCalledTimes(1);
+    expect(onActivityChange).toHaveBeenCalledWith(expected);
+  });
+
+  /** La barra conectada al hook real, que borra la actividad al cambiar de encargo. */
+  function ConnectedTrackerBar() {
+    const tracker = useTimeTracker();
+    return (
+      <TrackerBar
+        {...baseProps}
+        engagementId={tracker.engagementId}
+        activityId={tracker.activityId}
+        onEngagementChange={tracker.setEngagement}
+        onActivityChange={tracker.setActivity}
+      />
+    );
+  }
+
+  it.each([
+    ["ita_senior", "aud-ita"],
+    ["tax_assistant", "aud-tax"],
+  ])("%s: un segundo encargo de Auditoría conserva %s y deja iniciar", (role, expected) => {
+    authz.roleKey = role;
+    render(<ConnectedTrackerBar />);
+    for (const engagementId of ["eng-client", "eng-client-2"]) {
+      fireEvent.change(screen.getByTestId("engagement-select"), { target: { value: engagementId } });
+      expect((screen.getByTestId("activity-select") as HTMLSelectElement).value).toBe(expected);
+      expect(screen.getByRole("button", { name: /tracker.start/ })).not.toBeDisabled();
+    }
   });
 });
