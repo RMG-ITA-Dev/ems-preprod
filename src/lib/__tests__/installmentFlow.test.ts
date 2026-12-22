@@ -32,9 +32,15 @@ describe("installmentFlow", () => {
     expect(f.steps[0].state).toBe("current");
   });
 
-  it("no confirma: el gerente reconfirma la fecha nueva", () => {
-    const f = installmentFlow({ ...base, confirmationStatus: "no_confirmada" });
+  it("no confirma: el gerente reconfirma cuando la fecha nueva entra en la ventana", () => {
+    const f = installmentFlow({ ...base, calendar: "billing_due_soon", confirmationStatus: "no_confirmada" });
     expect(f).toMatchObject({ owner: "manager", next: "reconfirm" });
+    expect(f.steps[0].state).toBe("warn");
+  });
+
+  it("no confirma con la fecha nueva lejos: no le toca a nadie todavia", () => {
+    const f = installmentFlow({ ...base, confirmationStatus: "no_confirmada" });
+    expect(f).toMatchObject({ owner: "none", next: "wait_window" });
     expect(f.steps[0].state).toBe("warn");
   });
 

@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { Trash2, ArrowLeft, ArrowRight, Info, AlertTriangle, Plus, Minus, CalendarClock, Check, CheckCircle2, X, MessageSquare, Percent, History, Send, Undo2, FileText, type LucideIcon } from "lucide-react";
+import { Trash2, ArrowRight, Info, AlertTriangle, Plus, Minus, CalendarClock, Check, CheckCircle2, X, MessageSquare, Percent, History, Send, Undo2, FileText, type LucideIcon } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import {
@@ -1772,6 +1772,7 @@ export function WorkOrderPaymentPlanSection({
           {t("workOrders.billingRequest.returnAction")}
         </Button>
         <Button
+          variant="submit"
           onClick={() => {
             done();
             startStatusChange(inst, idx, "Invoiced");
@@ -3373,6 +3374,7 @@ export function WorkOrderPaymentPlanSection({
             {t("common.cancel")}
           </Button>
           <Button
+            variant="submit"
             disabled={!pastDateValue || pastDateValue < today}
             onClick={handlePastDateContinue}
             data-testid="past-date-continue"
@@ -3714,7 +3716,6 @@ export function WorkOrderPaymentPlanSection({
               className="sm:mr-auto"
               data-testid="billing-request-back"
             >
-              <ArrowLeft className="h-4 w-4" />
               {t("workOrders.billingRequest.backToHistory")}
             </Button>
           )}

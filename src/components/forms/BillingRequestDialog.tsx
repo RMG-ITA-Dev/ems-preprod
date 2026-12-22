@@ -311,6 +311,7 @@ export function BillingRequestSubmitDialog({
   }, [target, glosaReady, preview.data]);
 
   const data = preview.data && preview.data.installment_id === target?.installmentId ? preview.data : null;
+  const rateMissing = ((preview.error as { message?: string } | null)?.message ?? "").includes("EXCHANGE_RATE_REQUIRED");
   const errorMessage = preview.error
     ? (() => {
         const raw = (preview.error as { message?: string }).message ?? "";
@@ -378,10 +379,26 @@ export function BillingRequestSubmitDialog({
         )}
 
         {errorMessage ? (
-          <Alert variant="destructive">
-            <AlertTriangle className="h-4 w-4" />
-            <AlertDescription data-testid="billing-request-preview-error">{errorMessage}</AlertDescription>
-          </Alert>
+          <div className="space-y-3">
+            <Alert variant="destructive">
+              <AlertTriangle className="h-4 w-4" />
+              <AlertDescription data-testid="billing-request-preview-error">{errorMessage}</AlertDescription>
+            </Alert>
+            {/* Sin TC para la fecha elegida: el selector sigue a mano para elegir otra sin cerrar el modal
+                (la glosa ya escrita se conserva). */}
+            {rateMissing && (
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <span className="text-muted-foreground">{t("workOrders.billingRequest.exchangeRate")}</span>
+                <RateFromDatePicker
+                  value={rateDate}
+                  onPick={setRateDate}
+                  loading={preview.isFetching}
+                  testId="billing-request-rate-date"
+                  ariaLabel={t("workOrders.billingRequest.rateDateAria")}
+                />
+              </div>
+            )}
+          </div>
         ) : !data ? (
           <div className="flex items-center gap-2 py-8 text-sm text-muted-foreground">
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -455,7 +472,7 @@ export function BillingRequestSubmitDialog({
           <Button variant="cancel" onClick={onClose} disabled={submit.isPending}>
             {t("common.cancel")}
           </Button>
-          <Button onClick={handleSend} disabled={!canSend} data-testid="billing-request-send">
+          <Button variant="submit" onClick={handleSend} disabled={!canSend} data-testid="billing-request-send">
             {submit.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
             {t("workOrders.billingRequest.sendAction")}
           </Button>

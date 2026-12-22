@@ -101,7 +101,9 @@ export function installmentFlow(input: InstallmentFlowInput): InstallmentFlow {
     // Confirmada sin solicitud vigente: la primera, o tras un retiro.
     owner = "manager";
     next = "request";
-  } else if (confirmationStatus === "no_confirmada") {
+  } else if (confirmationStatus === "no_confirmada" && inWindow) {
+    // La fecha nueva ya esta en la ventana: el gerente vuelve a confirmar. Antes de eso los botones
+    // no aparecen, asi que no se le cuenta como pendiente (cae en wait_window).
     owner = "manager";
     next = "reconfirm";
   } else if (inWindow) {

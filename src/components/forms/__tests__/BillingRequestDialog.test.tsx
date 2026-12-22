@@ -223,6 +223,20 @@ describe("BillingRequestSubmitDialog", () => {
     expect(screen.getByTestId("billing-request-preview-error")).toHaveTextContent("workOrders.billingRequest.errorNoRate");
     expect(screen.getByTestId("billing-request-send")).toBeDisabled();
   });
+
+  it("sin TC para la fecha elegida, el selector de fecha sigue visible junto al error", () => {
+    h.previewError = { message: "EXCHANGE_RATE_REQUIRED: no hay tipo de cambio registrado para el 2020-01-01" };
+    renderSubmit();
+    expect(screen.getByTestId("billing-request-preview-error")).toBeInTheDocument();
+    expect(screen.getByTestId("billing-request-rate-date")).toBeInTheDocument();
+  });
+
+  it("con otro error no muestra el selector de fecha", () => {
+    h.previewError = { message: "INSTALLMENT_LOCKED" };
+    renderSubmit();
+    expect(screen.getByTestId("billing-request-preview-error")).toBeInTheDocument();
+    expect(screen.queryByTestId("billing-request-rate-date")).not.toBeInTheDocument();
+  });
 });
 
 describe("BillingRequestViewDialog", () => {
