@@ -1109,6 +1109,21 @@
  public       | service_role  | wo_installment_adjustments                     | TRIGGER
  public       | service_role  | wo_installment_adjustments                     | TRUNCATE
  public       | service_role  | wo_installment_adjustments                     | UPDATE
+ public       | authenticated | wo_installment_billing_requests                | SELECT
+ public       | postgres      | wo_installment_billing_requests                | DELETE
+ public       | postgres      | wo_installment_billing_requests                | INSERT
+ public       | postgres      | wo_installment_billing_requests                | REFERENCES
+ public       | postgres      | wo_installment_billing_requests                | SELECT
+ public       | postgres      | wo_installment_billing_requests                | TRIGGER
+ public       | postgres      | wo_installment_billing_requests                | TRUNCATE
+ public       | postgres      | wo_installment_billing_requests                | UPDATE
+ public       | service_role  | wo_installment_billing_requests                | DELETE
+ public       | service_role  | wo_installment_billing_requests                | INSERT
+ public       | service_role  | wo_installment_billing_requests                | REFERENCES
+ public       | service_role  | wo_installment_billing_requests                | SELECT
+ public       | service_role  | wo_installment_billing_requests                | TRIGGER
+ public       | service_role  | wo_installment_billing_requests                | TRUNCATE
+ public       | service_role  | wo_installment_billing_requests                | UPDATE
  public       | authenticated | wo_installment_events                          | DELETE
  public       | authenticated | wo_installment_events                          | INSERT
  public       | authenticated | wo_installment_events                          | SELECT
@@ -1414,5 +1429,5 @@
  storage      | anon          | vector_indexes                                 | SELECT
  storage      | authenticated | vector_indexes                                 | SELECT
  storage      | service_role  | vector_indexes                                 | SELECT
-(1414 rows)
+(1429 rows)
 
