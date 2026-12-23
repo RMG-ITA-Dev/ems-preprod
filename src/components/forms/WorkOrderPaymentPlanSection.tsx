@@ -87,6 +87,7 @@ import {
   isPaymentRateCaptureEditable,
   computeConvertedAmount,
   applyExchangeRateMode,
+  autoReasonKey,
 } from "@/lib/workOrderPaymentPlan";
 import type {
   PaymentPlanInput,
@@ -3682,7 +3683,7 @@ export function WorkOrderPaymentPlanSection({
                 </p>
                 {ev.reason && (
                   <p className="mt-1.5 rounded-md border-l-2 border-warning/60 bg-muted/40 px-2.5 py-1.5 text-xs">
-                    {ev.reason}
+                    {autoReasonKey(ev.reason) ? t(autoReasonKey(ev.reason)!) : ev.reason}
                   </p>
                 )}
                 {request && (

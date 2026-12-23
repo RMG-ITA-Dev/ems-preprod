@@ -369,3 +369,16 @@ export function applyExchangeRateMode(
     };
   });
 }
+
+/**
+ * Motivo que guardan reschedule_installment / record_installment_confirmation cuando el gerente
+ * confirma una cuota con la fecha de facturacion vencida (la reprograman solas). Es texto del sistema,
+ * no del usuario: se guarda en castellano (asi sale en correos y avisos) y la pantalla lo traduce.
+ * Debe coincidir con el literal de las dos funciones SQL.
+ */
+export const AUTO_REASON_PAST_DATE = "Fecha de facturación vencida al confirmar";
+
+/** Clave i18n del motivo si es uno automatico; null si lo escribio una persona. */
+export function autoReasonKey(reason: string | null | undefined): string | null {
+  return reason?.trim() === AUTO_REASON_PAST_DATE ? "workOrders.paymentPlan.reasonPastDateAuto" : null;
+}

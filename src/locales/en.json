@@ -2696,6 +2696,7 @@
       "pastDateExpired": "Past date",
       "pastDateNote": "SIAT does not issue invoices with an earlier date. On continuing, the installment is rescheduled to the new date and confirmed.",
       "pastDateContinue": "Continue",
+      "reasonPastDateAuto": "Invoice date had passed when confirming",
       "rescheduleAction": "Reschedule",
       "currentInvoiceDateLabel": "Current:",
       "rescheduleCount_one": "Rescheduled {{count}} time",

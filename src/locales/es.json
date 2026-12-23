@@ -2696,6 +2696,7 @@
       "pastDateExpired": "Fecha vencida",
       "pastDateNote": "El SIAT no emite facturas con fecha anterior. Al continuar, la cuota se reprograma a la nueva fecha y queda confirmada.",
       "pastDateContinue": "Continuar",
+      "reasonPastDateAuto": "Fecha de facturación vencida al confirmar",
       "rescheduleAction": "Reprogramar",
       "currentInvoiceDateLabel": "Vigente:",
       "rescheduleCount_one": "Reprogramada {{count}} vez",
