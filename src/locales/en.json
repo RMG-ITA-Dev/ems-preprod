@@ -909,20 +909,20 @@
       "confirmTitle": "Delete this client?",
       "confirmDescription": "{{name}} will be deleted along with its contacts. This action cannot be undone.",
       "confirm": "Delete",
-      "cascadeIntro_one": "This engagement will also be deleted, with its work order, payment plan and assignments:",
-      "cascadeIntro_other": "These {{count}} engagements will also be deleted, with their work orders, payment plans and assignments:",
+      "cascadeIntro_one": "This engagement will also be deleted, with its work order, payment plan, assignments, work matrix, timers, and unapproved hours:",
+      "cascadeIntro_other": "These {{count}} engagements will also be deleted, with their work orders, payment plans, assignments, work matrices, timers, and unapproved hours:",
       "unsavedChanges": "This record has unsaved changes. They will be lost when the client is deleted.",
       "previewError": "We could not check whether this client can be deleted. Please reload the page.",
       "class": {
-        "draft": "Draft",
-        "cancelled": "Cancelled",
+        "draft": "Pending",
         "rejected": "Rejected"
       },
       "blockReason": {
-        "state": "is not draft, cancelled or rejected",
-        "hours": "has logged hours",
-        "funds": "has fund requests",
-        "collections": "has invoiced installments or expenses to reimburse"
+        "state": "is not pending or rejected",
+        "hours": "has hours pending approval, approved, or rejected",
+        "funds": "has fund requests or fund expenses",
+        "collections": "has invoiced or collected installments, or invoiced expenses",
+        "reversals": "has hours reversal requests"
       },
       "errors": {
         "CLIENT_HAS_BLOCKING_ENGAGEMENTS": "Cannot delete: these engagements cannot be deleted with the client: {{codes}}.",
@@ -932,8 +932,13 @@
         "CLIENT_DELETE_FORBIDDEN": "You do not have permission to delete this client.",
         "CLIENT_NOT_FOUND": "The client does not exist or is not available.",
         "CLIENT_PAYLOAD_INVALID": "The request could not be processed. Please reload the page.",
-        "generic": "The client could not be deleted. Please try again."
-      }
+        "generic": "The client could not be deleted. Please try again.",
+        "CLIENT_REASON_REQUIRED": "Enter the reason for deletion (1 to 500 characters)."
+      },
+      "hoursLost": "{{hours}} unapproved hours · People: {{people}}",
+      "reasonLabel": "Reason for deleting the engagements",
+      "reasonPlaceholder": "Enter the reason for deletion (required, up to 500 characters).",
+      "reasonCounter": "{{count}} of {{max}} characters"
     },
     "relation": {
       "title": "Related client",
@@ -1060,7 +1065,6 @@
     "selectManager": "Select Manager/Supervisor",
     "finalizedNotice": "This engagement is Finalized: you can view it and its records, but you can no longer change them.",
     "adminEditFinalizedWarning": "This engagement is Finalized. As an administrator you can change it or reopen it by extending the end date. Review carefully before saving.",
-    "lockedBySignatureNotice": "This engagement is already approved and can no longer be changed.",
     "adminEditSignedWarning": "This engagement is already approved. As an administrator you can change it, but changes affect hours, approvals and fund requests in progress. Review carefully before saving.",
     "partnerApproval": {
       "legacyTitle": "Migrated approval",
@@ -1236,6 +1240,33 @@
         "loadFailed": "Could not load assignments.",
         "persistFailed": "Could not save assignments."
       }
+    },
+    "lockedByStateNotice": "This engagement is read-only. Only the {{role}} role can change its details.",
+    "delete": {
+      "button": "Delete engagement",
+      "confirmTitle": "Delete this engagement?",
+      "confirm": "Delete",
+      "success": "Engagement deleted.",
+      "confirmDescription_one": "The engagement, its work order, work matrix, assignments, timers, forecasts, and {{hours}} unapproved hours from {{count}} person will be deleted. This action cannot be undone.",
+      "confirmDescription_other": "The engagement, its work order, work matrix, assignments, timers, forecasts, and {{hours}} unapproved hours from {{count}} people will be deleted. This action cannot be undone.",
+      "forecasts": "Forecasts: {{hours}} hours.",
+      "reasonLabel": "Reason for deletion",
+      "reasonPlaceholder": "Enter the reason for deletion (required, up to 500 characters).",
+      "reasonCounter": "{{count}} of {{max}} characters",
+      "unsavedChanges": "The form has unsaved changes. They will be lost when the engagement is deleted.",
+      "errors": {
+        "ENG_DELETE_STATE": "Only a Pending or Rejected engagement can be deleted.",
+        "ENG_HAS_HOURS": "This engagement cannot be deleted because it has hours pending approval, approved hours, or rejected hours.",
+        "ENG_HAS_REVERSALS": "This engagement cannot be deleted because it has hours reversal requests.",
+        "ENG_HAS_FUNDS": "This engagement cannot be deleted because its work order has fund requests or fund expenses.",
+        "ENG_HAS_COLLECTIONS": "This engagement cannot be deleted because it has invoiced or collected installments, or invoiced expenses.",
+        "ENG_DELETE_FORBIDDEN": "You do not have permission to delete this engagement.",
+        "ENG_NOT_FOUND": "Engagement not found.",
+        "ENG_DELETION_CHANGED": "The engagement data changed. Review the updated summary and confirm again.",
+        "ENG_REASON_INVALID": "Enter a reason between 1 and 500 characters.",
+        "ENG_PAYLOAD_INVALID": "The request could not be processed. Reload the page.",
+        "generic": "The engagement could not be deleted. Try again."
+      }
     }
   },
   "messages": {
@@ -1243,7 +1274,6 @@
     "createSuccess": "{{entity}} created successfully",
     "updateSuccess": "{{entity}} updated successfully",
     "deleteSuccess": "{{entity}} deleted successfully",
-    "deleteBlockedNoPermission": "Not deleted: you do not have permission to delete this record",
     "createError": "Error creating {{entity}}",
     "updateError": "Error updating {{entity}}",
     "deleteError": "Error deleting {{entity}}",
@@ -1269,7 +1299,8 @@
     "holidaysGenerated": "Holidays created successfully. Please review and verify the dates.",
     "holidaysGeneratedPartial": "{{created}} holiday(s) created for {{year}}. {{skipped}} already existed and were skipped.",
     "holidaysGeneratedWithReplacement": "{{created}} holiday(s) created for {{year}}. {{replaced}} holiday(s) with incorrect dates replaced.",
-    "noStaffRecord": "No staff profile is linked to your account. Please contact an administrator."
+    "noStaffRecord": "No staff profile is linked to your account. Please contact an administrator.",
+    "engagementStateRejected": "The engagement status changed and these changes can no longer be saved."
   },
   "errors": {
     "clientDeactivationForbidden": "Only an administrator can deactivate a client.",

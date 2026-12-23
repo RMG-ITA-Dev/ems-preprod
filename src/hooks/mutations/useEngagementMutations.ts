@@ -144,30 +144,3 @@ export function useUpdateEngagement() {
     onError: createMutationErrorHandler("updating engagement"),
   });
 }
-
-export function useDeleteEngagement() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: async (id: string) => {
-      // `.select()` devuelve las filas realmente borradas. Es imprescindible:
-      // cuando RLS bloquea un DELETE, Postgres NO lanza error — la sentencia
-      // afecta 0 filas y PostgREST responde 204 sin `error`. Sin esta
-      // verificación la UI mostraba "eliminado exitosamente" con el encargo
-      // intacto (reportado con el rol ita_manager, que no tiene engagement.delete).
-      const { data, error } = await supabase
-        .from("engagements")
-        .delete()
-        .eq("engagement_id", id)
-        .select("engagement_id");
-      if (error) throw error;
-      if (!data || data.length === 0) {
-        throw new Error(i18n.t("messages.deleteBlockedNoPermission"));
-      }
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["engagements"] });
-      toast.success(i18n.t("messages.deleteSuccess", { entity: i18n.t("entities.engagement") }));
-    },
-    onError: createMutationErrorHandler("deleting engagement"),
-  });
-}

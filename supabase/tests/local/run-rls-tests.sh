@@ -507,6 +507,11 @@ run supabase/migrations/20261215120000_261215-horas_usadas_ejecucion_horas.sql
 run supabase/migrations/20261221120000_senior_partner_excluir_horas_propias.sql
 run supabase/migrations/20261221120000_senior_partner_excluir_horas_propias.sql
 
+# Reporte 14: edición y eliminación de encargos (campos congelados fuera de Pendiente/Rechazado, asignaciones en
+# cualquier estado, delete_engagement y delete_client con motivo). Dos pasadas: la migración es idempotente.
+run supabase/migrations/20261223120000_14_encargo_no_edicion.sql
+run supabase/migrations/20261223120000_14_encargo_no_edicion.sql
+
 # B5 dejo el privilegio POR DEFECTO de funciones del dueño sin EXECUTE para PUBLIC (lo que cree `postgres` nace cerrado). Se verifica AQUI, con el
 # estado de produccion, y despues se restaura SOLO para lo que creen las suites: ellas definen auxiliares en pg_temp (impersonate, try_as...) como
 # `postgres` y los llaman estando en el rol authenticated o anon; sin EXECUTE para PUBLIC darian "permission denied for function impersonate" (fallo
@@ -621,6 +626,7 @@ assert_suite supabase/tests/rls-client-deletion.sql 'CLIENT DELETION: ALL CHECKS
 # firmas vigentes (también tras Retirar de Aprobación), fondos, cobranza, motivo, huella, cascada con matrices conservadas,
 # registro, avisos, atomicidad, DELETE directo cerrado y la creación desde la matriz en una sola transacción.
 assert_suite supabase/tests/rls-work-order-deletion.sql 'WORK ORDER DELETION: ALL CHECKS PASSED'
+assert_suite supabase/tests/rls-engagement-edit-and-deletion.sql 'ENGAGEMENT EDIT AND DELETION: ALL CHECKS PASSED'
 # Rechazo de clientes (docs/plan-rechazo-cliente-consolidado.md): quién rechaza, motivo, avisos y correos, protección de
 # las columnas, reenvío del creador, admin y eliminación del Rechazado.
 assert_suite supabase/tests/rls-client-rejection.sql 'CLIENT REJECTION: ALL CHECKS PASSED'

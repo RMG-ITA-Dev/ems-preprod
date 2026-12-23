@@ -4,6 +4,12 @@ import { rpcUntyped } from "@/lib/rpcUntyped";
 import { toast } from "sonner";
 import { createMutationErrorHandler, handleError, ErrorCode } from "@/lib/error-handler";
 import i18n from "@/i18n";
+import {
+  SCHEDULER_GAPS_KEY,
+  SCHEDULER_L1_KEY,
+  SCHEDULER_STAFF_LOAD_KEY,
+  SCHEDULER_STAFF_TIMELINE_KEY,
+} from "@/hooks/scheduler/keys";
 import { clientDeletionCode } from "@/lib/clientDeletion";
 import { clientRejectionCode } from "@/lib/clientRejection";
 import { clientDuplicateError } from "@/lib/clientTaxId";
@@ -115,10 +121,20 @@ export function useDeleteClient() {
   return useMutation({
     // expectedEngagementIds: los encargos que la confirmación mostró (todos los de la vista previa). Si en el servidor
     // ya no son esos, delete_client rechaza con CLIENT_DELETION_CHANGED y no borra nada.
-    mutationFn: async ({ clientId, expectedEngagementIds }: { clientId: string; expectedEngagementIds: string[] }) => {
+    // reason: obligatorio cuando caen encargos en cascada; queda en el registro de eliminación de cada uno.
+    mutationFn: async ({
+      clientId,
+      expectedEngagementIds,
+      reason,
+    }: {
+      clientId: string;
+      expectedEngagementIds: string[];
+      reason?: string | null;
+    }) => {
       const { data, error } = await rpcUntyped<string>("delete_client", {
         p_client_id: clientId,
         p_expected_engagement_ids: expectedEngagementIds,
+        p_reason: reason ?? null,
       });
       if (error) throw error;
       if (data !== clientId) throw new Error("CLIENT_DELETE_UNCONFIRMED: la eliminación no se confirmó");
@@ -133,6 +149,26 @@ export function useDeleteClient() {
       // Los encargos y OT que cayeron en cascada.
       queryClient.invalidateQueries({ queryKey: ["engagements"] });
       queryClient.invalidateQueries({ queryKey: ["work_orders"] });
+      // Y con ellos, sus horas, cronómetro, matrices, asignaciones y vistas del Scheduler.
+      for (const key of [
+        "time-entries",
+        "time_entries",
+        "all_time_entries",
+        "timesheet-period",
+        "timesheet-week",
+        "timer_entries",
+        "timer_entries_unimported",
+        "worksheets",
+        "worksheet",
+        "engagements-without-worksheet",
+        "engagementAssignments",
+        SCHEDULER_L1_KEY,
+        SCHEDULER_STAFF_LOAD_KEY,
+        SCHEDULER_STAFF_TIMELINE_KEY,
+        SCHEDULER_GAPS_KEY,
+      ]) {
+        queryClient.invalidateQueries({ queryKey: [key] });
+      }
       toast.success(i18n.t("messages.deleteSuccess", { entity: i18n.t("entities.client") }));
     },
     onError: (error: Error) => {

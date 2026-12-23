@@ -221,10 +221,10 @@ describe("Aprobador de horas (Rol → Persona)", () => {
   });
 });
 
-describe("Candado después de la aprobación del Socio (Q4/Q5)", () => {
-  it("sin OT y aprobado: el TH creador lo ve en solo lectura con el aviso de firma", () => {
+describe("Datos editables solo en Pendiente o Rechazado (también tras la firma del Socio)", () => {
+  it("sin OT y aprobado: el TH creador lo ve en solo lectura", () => {
     render(<EngagementForm engagement={{ ...base, partner_approval_status: "approved" }} />);
-    expect(screen.getByText("engagement.lockedBySignatureNotice")).toBeInTheDocument();
+    expect(screen.getByText("engagement.lockedByStateNotice")).toBeInTheDocument();
     expect(screen.queryByText("common.saveChanges")).not.toBeInTheDocument();
   });
 
@@ -239,12 +239,12 @@ describe("Candado después de la aprobación del Socio (Q4/Q5)", () => {
         } as Engagement}
       />,
     );
-    expect(screen.getByText("engagement.lockedBySignatureNotice")).toBeInTheDocument();
+    expect(screen.getByText("engagement.lockedByStateNotice")).toBeInTheDocument();
   });
 
   it("pendiente: el TH creador lo edita", () => {
     render(<EngagementForm engagement={base} />);
-    expect(screen.queryByText("engagement.lockedBySignatureNotice")).not.toBeInTheDocument();
+    expect(screen.queryByText("engagement.lockedByStateNotice")).not.toBeInTheDocument();
     expect(screen.getByText("common.saveChanges")).toBeInTheDocument();
   });
 
@@ -252,10 +252,10 @@ describe("Candado después de la aprobación del Socio (Q4/Q5)", () => {
     mockRoleKey = "admin";
     render(<EngagementForm engagement={{ ...base, partner_approval_status: "approved" }} />);
     expect(screen.getByText("engagement.adminEditSignedWarning")).toBeInTheDocument();
-    expect(screen.queryByText("engagement.lockedBySignatureNotice")).not.toBeInTheDocument();
+    expect(screen.queryByText("engagement.lockedByStateNotice")).not.toBeInTheDocument();
   });
 
-  it("Cliente con OT aprobada no tiene candado", () => {
+  it("Cliente con OT aprobada: el gerente tampoco edita los datos", () => {
     mockRoleKey = "manager";
     mockStaffId = "m1";
     render(
@@ -269,7 +269,7 @@ describe("Candado después de la aprobación del Socio (Q4/Q5)", () => {
         } as Engagement}
       />,
     );
-    expect(screen.queryByText("engagement.lockedBySignatureNotice")).not.toBeInTheDocument();
+    expect(screen.getByText("engagement.lockedByStateNotice")).toBeInTheDocument();
   });
 });
 

@@ -176,12 +176,11 @@ export function isFinalizedEngagement(
 }
 
 /**
- * Espejo de `engagement_accepts_assignment_writes()` (0817-179): las asignaciones de staffing
- * de un encargo 6 Cancelado o 7 Finalizado se rechazan en el servidor (EAS_ENGAGEMENT_LOCKED),
- * también para el admin. Recibe el override crudo.
+ * Los datos del encargo solo se editan en 1 Pendiente y 8 Rechazado (el admin siempre puede). Las asignaciones no dependen
+ * del estado. Espejo del trigger block_finalized_engagement_edit.
  */
-export function engagementAcceptsAssignmentWrites(override: number | null | undefined): boolean {
-  return !isHiddenFromActivePickers(override);
+export function engagementFieldsEditable(state: EngagementState | null | undefined): boolean {
+  return state === EngagementState.Pendiente || state === EngagementState.Rechazado;
 }
 
 /** Clave i18n de la etiqueta del estado (ej. "engagementState.4"). */
