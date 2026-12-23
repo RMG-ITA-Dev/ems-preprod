@@ -20,8 +20,8 @@ export interface DeleteEngagementInput {
 }
 
 // Lo que borrar un encargo deja viejo: el encargo y su OT, matrices, asignaciones, horas, cronómetro, selectores y
-// vistas del Scheduler.
-const INVALIDATED_KEYS = [
+// vistas del Scheduler. delete_client usa la misma lista para sus encargos en cascada.
+export const ENGAGEMENT_DELETION_KEYS = [
   "engagements",
   "work_orders",
   "work_order",
@@ -78,7 +78,7 @@ export function useDeleteEngagement() {
     onSuccess: (engagementId) => {
       // La vista previa se marca vieja sin volver a pedirla: la ficha sigue montada hasta que navega.
       queryClient.invalidateQueries({ queryKey: ["engagement_deletion_preview", engagementId], refetchType: "none" });
-      for (const key of INVALIDATED_KEYS) queryClient.invalidateQueries({ queryKey: [key] });
+      for (const key of ENGAGEMENT_DELETION_KEYS) queryClient.invalidateQueries({ queryKey: [key] });
       toast.success(i18n.t("engagement.delete.success"));
     },
     onError: (error: Error) => {

@@ -428,6 +428,15 @@ BEGIN
   PERFORM pg_temp.expect_like('R1 vacío', pg_temp.del(pg_temp.u(3), 240, ''), 'ERR: ENG_REASON_INVALID%');
   PERFORM pg_temp.expect_like('R1 espacios', pg_temp.del(pg_temp.u(3), 240, '    '), 'ERR: ENG_REASON_INVALID%');
   PERFORM pg_temp.expect_like('R1 501', pg_temp.del(pg_temp.u(3), 240, repeat('x', 501)), 'ERR: ENG_REASON_INVALID%');
+  PERFORM pg_temp.expect_like('R1 tabulaciones y saltos', pg_temp.del(pg_temp.u(3), 240, E'\t\n\r \t'), 'ERR: ENG_REASON_INVALID%');
+  PERFORM pg_temp.expect_like('R1 la tabla rechaza un motivo en blanco', pg_temp.try(NULL, format(
+    'INSERT INTO public.engagement_deletions (engagement_id, engagement_name, client_id, effective_state, snapshot, reason,
+       origin, deleted_by_auth_user_id, deleted_by_email) VALUES (%L, %L, %L, 1, %L, E''\t\n'', %L, %L, %L)',
+    pg_temp.e(240), 'x', pg_temp.c(1), '{}', 'engagement', pg_temp.u(1), 'x@ruizmier.com')), '%engagement_deletions_reason_check%');
+  PERFORM pg_temp.mk(242);
+  PERFORM pg_temp.expect('R1 recorta los blancos', pg_temp.del(pg_temp.u(3), 242, E'\t motivo 242 \n'), pg_temp.e(242)::text);
+  PERFORM pg_temp.expect('R1 guarda el motivo recortado',
+    (SELECT reason FROM public.engagement_deletions WHERE engagement_id = pg_temp.e(242)), 'motivo 242');
   PERFORM pg_temp.expect('R1 500', pg_temp.del(pg_temp.u(3), 240, repeat('x', 500)), pg_temp.e(240)::text);
   PERFORM pg_temp.mk(241);
   PERFORM pg_temp.expect('R1 1 carácter', pg_temp.del(pg_temp.u(3), 241, 'x'), pg_temp.e(241)::text);
@@ -521,6 +530,7 @@ BEGIN
   PERFORM pg_temp.expect_like('C5 sin motivo', pg_temp.del_client(14, NULL), 'ERR: CLIENT_REASON_REQUIRED%');
   PERFORM pg_temp.expect_like('C5 en blanco', pg_temp.del_client(14, '   '), 'ERR: CLIENT_REASON_REQUIRED%');
   PERFORM pg_temp.expect_like('C5 501', pg_temp.del_client(14, repeat('x', 501)), 'ERR: CLIENT_REASON_REQUIRED%');
+  PERFORM pg_temp.expect_like('C5 tabulaciones y saltos', pg_temp.del_client(14, E'\t\n\r'), 'ERR: CLIENT_REASON_REQUIRED%');
   PERFORM pg_temp.expect('C5 sigue', pg_temp.alive(314), 'true');
   PERFORM pg_temp.expect('C5 sin encargos no exige motivo', pg_temp.del_client(15, NULL), pg_temp.c(15)::text);
 

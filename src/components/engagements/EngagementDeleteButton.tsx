@@ -36,6 +36,7 @@ interface EngagementDeleteButtonProps {
 // puede: creador o admin, encargo Pendiente o Rechazado y sin historial. Al abrir la confirmación la vista previa se
 // vuelve a pedir y Eliminar espera a que llegue: lo que se manda es la huella de lo que el usuario tiene a la vista. Si
 // el encargo cambió (ENG_DELETION_CHANGED), no se borra nada, el resumen se actualiza y el usuario confirma de nuevo.
+// Todo rechazo por elegibilidad o permiso vuelve a pedir la vista previa: Eliminar no se ofrece con datos viejos.
 export function EngagementDeleteButton({ engagementId, isDirty, disabled, onDeleted }: EngagementDeleteButtonProps) {
   const { t, i18n } = useTranslation();
   const preview = useEngagementDeletionPreview(engagementId);
@@ -62,8 +63,9 @@ export function EngagementDeleteButton({ engagementId, isDirty, disabled, onDele
     }
   }, [open, serverReason, onDeleted, t]);
 
-  // Fuera de la confirmación abierta, el botón solo existe con permiso confirmado por el servidor.
-  if (!open && !preview.data?.can_delete) return null;
+  // Fuera de la confirmación abierta, el botón solo existe con permiso confirmado por la última consulta: si falla,
+  // React Query conserva la respuesta anterior y esa ya no vale.
+  if (!open && (preview.isError || !preview.data?.can_delete)) return null;
 
   const summary = preview.data?.summary ?? null;
   const pending = deleteEngagement.isPending;
@@ -100,10 +102,9 @@ export function EngagementDeleteButton({ engagementId, isDirty, disabled, onDele
         onDeleted();
         return;
       }
-      if (code === "ENG_DELETION_CHANGED") {
-        setChanged(true);
-        void preview.refetch();
-      }
+      if (code === "ENG_DELETION_CHANGED") setChanged(true);
+      // Los de motivo o payload no cambian la elegibilidad: se corrigen sin volver a consultar.
+      if (code && code !== "ENG_REASON_INVALID" && code !== "ENG_PAYLOAD_INVALID") void preview.refetch();
       setError(code ? t(engagementDeletionCodeKey(code)) : t("engagement.delete.errors.generic"));
     } finally {
       inFlight.current = false;

@@ -66,6 +66,7 @@ describe("EngagementDeleteButton — visibilidad", () => {
   it.each([
     ["cargando", {} as Preview],
     ["con error", { isError: true } as Preview],
+    ["con error y una respuesta anterior en caché", { ...ok(), isSuccess: false, isError: true } as Preview],
     ["sin permiso", refused("ENG_DELETE_FORBIDDEN")],
     ["con horas", refused("ENG_HAS_HOURS")],
     ["en otro estado", refused("ENG_DELETE_STATE")],
@@ -135,6 +136,41 @@ describe("EngagementDeleteButton — confirmación", () => {
     await user.click(confirm());
 
     expect(await screen.findByRole("alert")).toHaveTextContent("engagement.delete.errors.ENG_HAS_HOURS");
+  });
+
+  it.each(["ENG_HAS_HOURS", "ENG_DELETE_STATE", "ENG_DELETE_FORBIDDEN"])(
+    "%s con una vista previa en caché: vuelve a consultar y Eliminar queda deshabilitado",
+    async (code) => {
+      const user = userEvent.setup();
+      mutateAsync.mockImplementation(async () => {
+        // El refetch posterior al rechazo trae el veredicto vigente.
+        refetch.mockImplementationOnce(() => {
+          preview = refused(code);
+        });
+        throw new Error(`${code}: rechazo`);
+      });
+      const { rerender } = render(element());
+      await user.click(trigger());
+      await user.type(reasonField(), "duplicado");
+      await user.click(confirm());
+      rerender(element());
+
+      expect(refetch).toHaveBeenCalledTimes(2);
+      expect(confirm()).toBeDisabled();
+      await user.click(screen.getByRole("button", { name: "common.cancel" }));
+      expect(screen.queryByRole("button", { name: "engagement.delete.button" })).not.toBeInTheDocument();
+    },
+  );
+
+  it("ENG_REASON_INVALID no vuelve a consultar la elegibilidad", async () => {
+    const user = userEvent.setup();
+    mutateAsync.mockRejectedValue(new Error("ENG_REASON_INVALID: motivo"));
+    render(element());
+    await user.click(trigger());
+    await user.type(reasonField(), "duplicado");
+    await user.click(confirm());
+
+    expect(refetch).toHaveBeenCalledTimes(1);
   });
 
   it("ENG_NOT_FOUND al confirmar: avisa y sale de la ficha", async () => {

@@ -4,12 +4,7 @@ import { rpcUntyped } from "@/lib/rpcUntyped";
 import { toast } from "sonner";
 import { createMutationErrorHandler, handleError, ErrorCode } from "@/lib/error-handler";
 import i18n from "@/i18n";
-import {
-  SCHEDULER_GAPS_KEY,
-  SCHEDULER_L1_KEY,
-  SCHEDULER_STAFF_LOAD_KEY,
-  SCHEDULER_STAFF_TIMELINE_KEY,
-} from "@/hooks/scheduler/keys";
+import { ENGAGEMENT_DELETION_KEYS } from "@/hooks/mutations/useEngagementDeletion";
 import { clientDeletionCode } from "@/lib/clientDeletion";
 import { clientRejectionCode } from "@/lib/clientRejection";
 import { clientDuplicateError } from "@/lib/clientTaxId";
@@ -144,31 +139,9 @@ export function useDeleteClient() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["clients"] });
       queryClient.invalidateQueries({ queryKey: ["clients_full"] });
-      queryClient.invalidateQueries({ queryKey: ["client_deletion_preview"] });
-      queryClient.invalidateQueries({ queryKey: ["notifications"] });
-      // Los encargos y OT que cayeron en cascada.
-      queryClient.invalidateQueries({ queryKey: ["engagements"] });
-      queryClient.invalidateQueries({ queryKey: ["work_orders"] });
-      // Y con ellos, sus horas, cronómetro, matrices, asignaciones y vistas del Scheduler.
-      for (const key of [
-        "time-entries",
-        "time_entries",
-        "all_time_entries",
-        "timesheet-period",
-        "timesheet-week",
-        "timer_entries",
-        "timer_entries_unimported",
-        "worksheets",
-        "worksheet",
-        "engagements-without-worksheet",
-        "engagementAssignments",
-        SCHEDULER_L1_KEY,
-        SCHEDULER_STAFF_LOAD_KEY,
-        SCHEDULER_STAFF_TIMELINE_KEY,
-        SCHEDULER_GAPS_KEY,
-      ]) {
-        queryClient.invalidateQueries({ queryKey: [key] });
-      }
+      // Los encargos que cayeron en cascada dejan viejas las mismas vistas que al eliminar uno (la lista incluye
+      // client_deletion_preview y notifications).
+      for (const key of ENGAGEMENT_DELETION_KEYS) queryClient.invalidateQueries({ queryKey: [key] });
       toast.success(i18n.t("messages.deleteSuccess", { entity: i18n.t("entities.client") }));
     },
     onError: (error: Error) => {

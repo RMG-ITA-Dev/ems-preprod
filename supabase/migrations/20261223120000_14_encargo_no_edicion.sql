@@ -145,7 +145,6 @@ CREATE OR REPLACE FUNCTION public.save_engagement_assignments(p_engagement_id uu
     SET search_path TO 'public'
     AS $$
 DECLARE
-  v_state_override smallint;
   v_practica        smallint;
   v_eng_start       date;
   v_eng_end         date;
@@ -170,8 +169,8 @@ BEGIN
 
   -- 1-3. Resolver + bloquear el engagement (serializa escrituras concurrentes, hace correcto el
   --      chequeo de overlaps del paso 6), y autorizar (en cualquier estado).
-  SELECT engagement_state_override, practica, start_date, end_date
-    INTO v_state_override, v_practica, v_eng_start, v_eng_end
+  SELECT practica, start_date, end_date
+    INTO v_practica, v_eng_start, v_eng_end
     FROM public.engagements
    WHERE engagement_id = p_engagement_id
    FOR UPDATE;
@@ -399,7 +398,7 @@ CREATE TABLE IF NOT EXISTS public.engagement_deletions (
     deleted_by_staff_id uuid,
     deleted_by_name text,
     deleted_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT engagement_deletions_reason_check CHECK ((char_length(btrim(reason)) BETWEEN 1 AND 500)),
+    CONSTRAINT engagement_deletions_reason_check CHECK ((char_length(regexp_replace(reason, '^\s+|\s+$', '', 'g')) BETWEEN 1 AND 500)),
     CONSTRAINT engagement_deletions_origin_check CHECK ((origin IN ('engagement', 'client')))
 );
 
@@ -747,7 +746,8 @@ CREATE OR REPLACE FUNCTION public.delete_engagement(p_engagement_id uuid, p_reas
     SET search_path TO 'public'
     AS $$
 DECLARE
-  v_reason text := btrim(p_reason);
+  -- Recorta todo espacio en blanco (btrim solo quita espacios: un motivo de tabulaciones o saltos pasaria).
+  v_reason text := regexp_replace(p_reason, '^\s+|\s+$', '', 'g');
   v_code   text;
 BEGIN
   IF p_engagement_id IS NULL OR p_expected_revision IS NULL THEN
@@ -863,7 +863,7 @@ DECLARE
   v_list    jsonb;
   v_detail  text;
   v_deleted uuid;
-  v_reason  text := btrim(p_reason);
+  v_reason  text := regexp_replace(p_reason, '^\s+|\s+$', '', 'g');  -- igual que delete_engagement
   v_eng     uuid;
 BEGIN
   IF v_code IS NULL AND p_expected_engagement_ids IS NULL THEN
