@@ -387,6 +387,15 @@
  public       | service_role  | engagement_assignments                         | TRIGGER
  public       | service_role  | engagement_assignments                         | TRUNCATE
  public       | service_role  | engagement_assignments                         | UPDATE
+ public       | authenticated | engagement_deletions                           | SELECT
+ public       | postgres      | engagement_deletions                           | DELETE
+ public       | postgres      | engagement_deletions                           | INSERT
+ public       | postgres      | engagement_deletions                           | REFERENCES
+ public       | postgres      | engagement_deletions                           | SELECT
+ public       | postgres      | engagement_deletions                           | TRIGGER
+ public       | postgres      | engagement_deletions                           | TRUNCATE
+ public       | postgres      | engagement_deletions                           | UPDATE
+ public       | service_role  | engagement_deletions                           | SELECT
  public       | authenticated | engagement_wo_state                            | SELECT
  public       | postgres      | engagement_wo_state                            | DELETE
  public       | postgres      | engagement_wo_state                            | INSERT
@@ -1414,5 +1423,5 @@
  storage      | anon          | vector_indexes                                 | SELECT
  storage      | authenticated | vector_indexes                                 | SELECT
  storage      | service_role  | vector_indexes                                 | SELECT
-(1414 rows)
+(1423 rows)
 

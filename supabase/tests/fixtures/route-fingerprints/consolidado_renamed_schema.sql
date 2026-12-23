@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict ZGykKzfvSLswqDe1DW7pCyjJdkAJIOcjLr3KxfdY875HaGkmxU5ZfBIGjWl36Vn
+\restrict pZ1h0ue9kSowbgvcRDr3ayB1K34avqaPzz8CuHXnnolQQdgL0EvzO8FZjXyMn0S
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.12 (Ubuntu 17.12-1.pgdg26.04+1)
@@ -1775,41 +1775,6 @@ COMMENT ON FUNCTION public.begin_notification_email_attempt(p_email_id uuid) IS 
 
 
 --
--- Name: block_assignment_writes_on_terminal_engagement(); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.block_assignment_writes_on_terminal_engagement() RETURNS trigger
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public'
-    AS $$
-DECLARE
-  v_ids uuid[];
-  v_id  uuid;
-BEGIN
-  IF auth.uid() IS NULL
-     OR (TG_OP = 'DELETE' AND public.current_role_key() IS NOT DISTINCT FROM 'admin') THEN
-    RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
-  END IF;
-
-  IF TG_OP IN ('UPDATE', 'DELETE') THEN v_ids := v_ids || OLD.engagement_id; END IF;
-  IF TG_OP IN ('INSERT', 'UPDATE') THEN v_ids := v_ids || NEW.engagement_id; END IF;
-
-  FOREACH v_id IN ARRAY v_ids LOOP
-    IF EXISTS (SELECT 1 FROM public.engagements e
-                WHERE e.engagement_id = v_id AND e.engagement_state_override IN (6, 7)
-                  FOR SHARE) THEN
-      RAISE EXCEPTION 'EAS_ENGAGEMENT_LOCKED: el encargo está Cancelado o Finalizado; sus asignaciones son de solo lectura'
-        USING ERRCODE = 'insufficient_privilege',
-              DETAIL  = jsonb_build_object('engagement_id', v_id, 'table', TG_TABLE_NAME)::text;
-    END IF;
-  END LOOP;
-
-  RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
-END;
-$$;
-
-
---
 -- Name: block_finalized_engagement_edit(); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -1817,21 +1782,41 @@ CREATE FUNCTION public.block_finalized_engagement_edit() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'public'
     AS $$
+DECLARE
+  v_wo    public.work_orders%ROWTYPE;
+  v_state smallint;
 BEGIN
-  IF auth.uid() IS NULL
-     OR public.current_role_key() IS NOT DISTINCT FROM 'admin'
-     OR OLD.engagement_state_override IS DISTINCT FROM 7 THEN
+  IF auth.uid() IS NULL OR public.current_role_key() IS NOT DISTINCT FROM 'admin' THEN
     RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
   END IF;
 
-  IF TG_OP = 'DELETE'
-     OR (to_jsonb(NEW) - 'updated_at') IS DISTINCT FROM (to_jsonb(OLD) - 'updated_at') THEN
+  -- Un UPDATE sin cambios (salvo updated_at) pasa.
+  IF TG_OP = 'UPDATE' AND (to_jsonb(NEW) - 'updated_at') IS NOT DISTINCT FROM (to_jsonb(OLD) - 'updated_at') THEN
+    RETURN NEW;
+  END IF;
+
+  SELECT * INTO v_wo FROM public.work_orders w WHERE w.engagement_id = OLD.engagement_id;
+  v_state := public.effective_engagement_state(OLD.engagement_state_override, OLD.work_order_required, v_wo.wo_id,
+                                               v_wo.approval_status::text, v_wo.risk_status, v_wo.approved_at,
+                                               OLD.funcion, OLD.partner_approval_status);
+
+  IF v_state IN (1, 8) THEN
+    RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+  END IF;
+
+  IF v_state = 7 THEN
     RAISE EXCEPTION 'ENGAGEMENT_FINALIZED_LOCKED: el encargo está Finalizado y es de solo lectura'
       USING ERRCODE = 'insufficient_privilege',
             DETAIL  = jsonb_build_object('engagement_id', OLD.engagement_id, 'table', TG_TABLE_NAME)::text;
   END IF;
 
-  RETURN NEW;
+  IF TG_OP = 'UPDATE' AND COALESCE(current_setting('app.partner_approval', true) = 'on', false) THEN
+    RETURN NEW;
+  END IF;
+
+  RAISE EXCEPTION 'ENGAGEMENT_STATE_LOCKED: el estado del encargo no permite modificarlo (solo Sistemas)'
+    USING ERRCODE = 'insufficient_privilege',
+          DETAIL  = jsonb_build_object('engagement_id', OLD.engagement_id, 'table', TG_TABLE_NAME)::text;
 END;
 $$;
 
@@ -2779,7 +2764,7 @@ $$;
 -- Name: client_deletion_engagements(uuid); Type: FUNCTION; Schema: public; Owner: -
 --
 
-CREATE FUNCTION public.client_deletion_engagements(p_client_id uuid) RETURNS TABLE(engagement_id uuid, engagement_code text, engagement_name text, class text, reason text)
+CREATE FUNCTION public.client_deletion_engagements(p_client_id uuid) RETURNS TABLE(engagement_id uuid, engagement_code text, engagement_name text, class text, reason text, hours numeric, people integer, forecast_hours numeric)
     LANGUAGE plpgsql STABLE SECURITY DEFINER
     SET search_path TO 'public'
     AS $$
@@ -2788,41 +2773,21 @@ BEGIN
   RETURN QUERY
   WITH e AS (
     SELECT en.engagement_id AS eid, en.engagement_code::text AS code, en.engagement_name::text AS name,
-           en.engagement_state_override AS ovr, en.work_order_required AS wo_req,
-           w.wo_id, w.approval_status::text AS appr,
            public.effective_engagement_state(en.engagement_state_override, en.work_order_required, w.wo_id,
                                              w.approval_status::text, w.risk_status, w.approved_at,
-                                             en.funcion, en.partner_approval_status) AS st
+                                             en.funcion, en.partner_approval_status) AS st,
+           public.engagement_deletion_block_reason(en.engagement_id) AS why,
+           public.engagement_deletion_summary(en.engagement_id) AS sm
       FROM public.engagements en
       LEFT JOIN public.work_orders w ON w.engagement_id = en.engagement_id
      WHERE en.client_id = p_client_id
-  ), c AS (
-    SELECT e.*,
-           CASE
-             WHEN e.st = 6 THEN 'cancelled'
-             WHEN e.st = 8 THEN 'rejected'
-             WHEN e.st = 1 AND e.ovr IS NULL AND e.wo_req AND (e.wo_id IS NULL OR e.appr = 'Draft') THEN 'draft'
-           END AS cls,
-           CASE
-             WHEN EXISTS (SELECT 1 FROM public.time_entries t WHERE t.engagement_id = e.eid)
-               OR EXISTS (SELECT 1 FROM public.timer_entries t WHERE t.engagement_id = e.eid)
-               OR EXISTS (SELECT 1 FROM public.timesheet_line_approvals t WHERE t.engagement_id = e.eid)
-               OR EXISTS (SELECT 1 FROM public.timesheet_reversal_requests t WHERE t.engagement_id = e.eid) THEN 'hours'
-             WHEN e.wo_id IS NOT NULL
-              AND (EXISTS (SELECT 1 FROM public.fund_request_work_orders f WHERE f.wo_id = e.wo_id)
-                   OR EXISTS (SELECT 1 FROM public.fund_request_expenses f WHERE f.wo_id = e.wo_id)) THEN 'funds'
-             WHEN e.wo_id IS NOT NULL
-              AND EXISTS (SELECT 1 FROM public.wo_payment_installments i
-                           WHERE i.wo_id = e.wo_id
-                             AND (i.status <> 'Pending' OR i.installment_type = 'expense_reimbursement')) THEN 'collections'
-           END AS history
-      FROM e
   )
-  SELECT c.eid, c.code, c.name,
-         CASE WHEN c.cls IS NULL OR c.history IS NOT NULL THEN 'blocked' ELSE c.cls END,
-         CASE WHEN c.cls IS NULL THEN 'state' ELSE c.history END
-    FROM c
-   ORDER BY c.code NULLS LAST, c.name;
+  SELECT e.eid, e.code, e.name,
+         CASE WHEN e.why IS NOT NULL THEN 'blocked' WHEN e.st = 8 THEN 'rejected' ELSE 'draft' END,
+         e.why,
+         (e.sm ->> 'hours')::numeric, (e.sm ->> 'people')::integer, (e.sm ->> 'forecast_hours')::numeric
+    FROM e
+   ORDER BY e.code NULLS LAST, e.name;
 END;
 $$;
 
@@ -2843,7 +2808,8 @@ BEGIN
      AND (v_code IS NULL OR v_code IN ('CLIENT_HAS_CHILDREN', 'CLIENT_HAS_BLOCKING_ENGAGEMENTS')) THEN
     SELECT COALESCE(jsonb_agg(jsonb_build_object(
              'engagement_id', d.engagement_id, 'engagement_code', d.engagement_code,
-             'engagement_name', d.engagement_name, 'class', d.class, 'reason', d.reason)), '[]'::jsonb)
+             'engagement_name', d.engagement_name, 'class', d.class, 'reason', d.reason,
+             'hours', d.hours, 'people', d.people, 'forecast_hours', d.forecast_hours)), '[]'::jsonb)
       INTO v_list
       FROM public.client_deletion_engagements(p_client_id) d;
   END IF;
@@ -4021,13 +3987,13 @@ $$;
 
 
 --
--- Name: delete_client(uuid, uuid[]); Type: FUNCTION; Schema: public; Owner: -
+-- Name: delete_client(uuid, uuid[], text); Type: FUNCTION; Schema: public; Owner: -
 --
 
-CREATE FUNCTION public.delete_client(p_client_id uuid, p_expected_engagement_ids uuid[]) RETURNS uuid
+CREATE FUNCTION public.delete_client(p_client_id uuid, p_expected_engagement_ids uuid[], p_reason text DEFAULT NULL::text) RETURNS uuid
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'public'
-    AS $$
+    AS $_$
 DECLARE
   v_code    text := public.client_deletion_check(p_client_id);
   v_client  public.clients%ROWTYPE;
@@ -4036,17 +4002,17 @@ DECLARE
   v_list    jsonb;
   v_detail  text;
   v_deleted uuid;
+  v_reason  text := regexp_replace(p_reason, '^\s+|\s+$', '', 'g');  -- igual que delete_engagement
+  v_eng     uuid;
 BEGIN
   IF v_code IS NULL AND p_expected_engagement_ids IS NULL THEN
     v_code := 'CLIENT_PAYLOAD_INVALID';
   END IF;
   IF v_code IS NULL THEN
     SELECT * INTO v_client FROM public.clients c WHERE c.client_id = p_client_id FOR UPDATE;
-    PERFORM 1 FROM public.engagements e WHERE e.client_id = p_client_id FOR UPDATE;
-    PERFORM 1 FROM public.work_orders w
-      JOIN public.engagements e ON e.engagement_id = w.engagement_id
-     WHERE e.client_id = p_client_id
-       FOR UPDATE OF w;
+    FOR v_eng IN SELECT e.engagement_id FROM public.engagements e WHERE e.client_id = p_client_id ORDER BY 1 LOOP
+      PERFORM public.engagement_deletion_lock(v_eng);
+    END LOOP;
     v_code := public.client_deletion_check(p_client_id);
   END IF;
 
@@ -4078,6 +4044,12 @@ BEGIN
     RAISE EXCEPTION 'CLIENT_DELETION_CHANGED: los encargos del cliente cambiaron desde la confirmacion; revise la lista y confirme de nuevo';
   END IF;
 
+  -- Con encargos en cascada, el motivo es obligatorio: queda en el registro de cada uno.
+  IF EXISTS (SELECT 1 FROM public.engagements e WHERE e.client_id = p_client_id)
+     AND (v_reason IS NULL OR char_length(v_reason) NOT BETWEEN 1 AND 500) THEN
+    RAISE EXCEPTION 'CLIENT_REASON_REQUIRED: el motivo es obligatorio (1 a 500 caracteres)';
+  END IF;
+
   SELECT u.email INTO v_email FROM auth.users u WHERE u.id = auth.uid();
   SELECT COALESCE(jsonb_agg(jsonb_build_object(
            'engagement_id', d.engagement_id, 'engagement_code', d.engagement_code,
@@ -4105,6 +4077,10 @@ BEGIN
    WHERE type_key IN ('client.pending_activation', 'client.rejected')
      AND entity_id = p_client_id::text;
 
+  FOR v_eng IN SELECT e.engagement_id FROM public.engagements e WHERE e.client_id = p_client_id ORDER BY 1 LOOP
+    PERFORM public.engagement_deletion_execute(v_eng, v_reason, 'client');
+  END LOOP;
+
   DELETE FROM public.clients c WHERE c.client_id = p_client_id RETURNING c.client_id INTO v_deleted;
   IF v_deleted IS DISTINCT FROM p_client_id THEN
     RAISE EXCEPTION 'CLIENT_NOT_FOUND: el cliente no existe';
@@ -4112,7 +4088,60 @@ BEGIN
 
   RETURN v_deleted;
 END;
-$$;
+$_$;
+
+
+--
+-- Name: delete_engagement(uuid, text, text); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.delete_engagement(p_engagement_id uuid, p_reason text, p_expected_revision text) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $_$
+DECLARE
+  -- Recorta todo espacio en blanco (btrim solo quita espacios: un motivo de tabulaciones o saltos pasaria).
+  v_reason text := regexp_replace(p_reason, '^\s+|\s+$', '', 'g');
+  v_code   text;
+BEGIN
+  IF p_engagement_id IS NULL OR p_expected_revision IS NULL THEN
+    v_code := 'ENG_PAYLOAD_INVALID';
+  ELSE
+    v_code := public.engagement_deletion_check(p_engagement_id);
+  END IF;
+
+  IF v_code IS NULL AND (v_reason IS NULL OR char_length(v_reason) NOT BETWEEN 1 AND 500) THEN
+    v_code := 'ENG_REASON_INVALID';
+  END IF;
+
+  IF v_code IS NULL THEN
+    PERFORM public.engagement_deletion_lock(p_engagement_id);
+    v_code := public.engagement_deletion_check(p_engagement_id);
+  END IF;
+
+  IF v_code IS NOT NULL THEN
+    RAISE EXCEPTION '%', v_code || ': ' || CASE v_code
+        WHEN 'ENG_PAYLOAD_INVALID'  THEN 'faltan el encargo o la huella de la confirmacion'
+        WHEN 'ENG_REASON_INVALID'   THEN 'el motivo es obligatorio (1 a 500 caracteres)'
+        WHEN 'ENG_DELETE_FORBIDDEN' THEN 'no tiene permiso para eliminar este encargo'
+        WHEN 'ENG_NOT_FOUND'        THEN 'el encargo no existe'
+        WHEN 'ENG_DELETE_STATE'     THEN 'solo se elimina un encargo Pendiente o Rechazado'
+        WHEN 'ENG_HAS_HOURS'        THEN 'el encargo tiene horas pendientes, aprobadas o rechazadas'
+        WHEN 'ENG_HAS_REVERSALS'    THEN 'el encargo tiene solicitudes de reversion de horas'
+        WHEN 'ENG_HAS_FUNDS'        THEN 'la OT tiene solicitudes o gastos de fondos'
+        WHEN 'ENG_HAS_COLLECTIONS'  THEN 'la OT tiene cuotas facturadas o gastos facturados'
+        ELSE 'no se puede eliminar el encargo' END
+      USING ERRCODE = CASE WHEN v_code = 'ENG_DELETE_FORBIDDEN' THEN '42501' ELSE 'P0001' END;
+  END IF;
+
+  IF public.engagement_deletion_revision(p_engagement_id) IS DISTINCT FROM p_expected_revision THEN
+    RAISE EXCEPTION 'ENG_DELETION_CHANGED: el encargo cambio desde la confirmacion; revise el resumen y confirme de nuevo';
+  END IF;
+
+  PERFORM public.engagement_deletion_execute(p_engagement_id, v_reason, 'engagement');
+  RETURN p_engagement_id;
+END;
+$_$;
 
 
 --
@@ -5249,17 +5278,6 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  -- Candado (§6.6): evaluado sobre la fila VIEJA, antes de cualquier recálculo.
-  IF auth.uid() IS NOT NULL
-     AND NOT v_via_rpc
-     AND public.current_role_key() IS DISTINCT FROM 'admin'
-     AND COALESCE(OLD.funcion, 1) <> 1
-     AND public.engagement_partner_signed(OLD.engagement_id)
-     AND (to_jsonb(NEW) - 'updated_at') IS DISTINCT FROM (to_jsonb(OLD) - 'updated_at') THEN
-    RAISE EXCEPTION 'FORBIDDEN: el encargo ya fue aprobado por el Socio y no se puede modificar (solo Sistemas)'
-      USING ERRCODE = 'insufficient_privilege';
-  END IF;
-
   IF NOT v_via_rpc
      AND auth.uid() IS NOT NULL
      AND (NEW.partner_approval_status     IS DISTINCT FROM OLD.partner_approval_status
@@ -5318,7 +5336,7 @@ $$;
 -- Name: FUNCTION enforce_engagement_partner_approval(); Type: COMMENT; Schema: public; Owner: -
 --
 
-COMMENT ON FUNCTION public.enforce_engagement_partner_approval() IS '1110-220 (plan_v5): firma del Socio de un no-Cliente sin OT (pending al crear; columnas partner_approval_* solo por RPC); candado: un no-Cliente aprobado por el Socio (OT aprobada o firma sin OT) solo lo modifica admin; un no-Cliente con OT no apaga work_order_required; y uno con horas pendientes de aprobación no apaga approval_required. Sin sesión no aplica.';
+COMMENT ON FUNCTION public.enforce_engagement_partner_approval() IS '1110-220: firma del Socio de un no-Cliente sin OT (pending al crear; columnas partner_approval_* solo por RPC); un no-Cliente con OT no apaga work_order_required; y uno con horas pendientes de aprobacion no apaga approval_required. El solo lectura por estado lo aplica block_finalized_engagement_edit(). Sin sesion no aplica.';
 
 
 --
@@ -5737,22 +5755,6 @@ $$;
 
 
 --
--- Name: engagement_accepts_assignment_writes(uuid); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.engagement_accepts_assignment_writes(p_engagement_id uuid) RETURNS boolean
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'public'
-    AS $$
-  SELECT COALESCE(
-    (SELECT engagement_state_override NOT IN (6, 7)
-       FROM public.engagements
-      WHERE engagement_id = p_engagement_id),
-    true)  -- override NULL (estado derivado 1..5/8) o engagement inexistente ⇒ escribible
-$$;
-
-
---
 -- Name: engagement_allows_hours_or_requests(uuid); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -5854,6 +5856,352 @@ BEGIN
       WHERE e.engagement_id = p_engagement_id),
     true);
 END;
+$$;
+
+
+--
+-- Name: engagement_deletion_block_reason(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.engagement_deletion_block_reason(p_engagement_id uuid) RETURNS text
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_state smallint;
+  v_wo_id uuid;
+BEGIN
+  SELECT w.wo_id,
+         public.effective_engagement_state(e.engagement_state_override, e.work_order_required, w.wo_id,
+                                           w.approval_status::text, w.risk_status, w.approved_at,
+                                           e.funcion, e.partner_approval_status)
+    INTO v_wo_id, v_state
+    FROM public.engagements e
+    LEFT JOIN public.work_orders w ON w.engagement_id = e.engagement_id
+   WHERE e.engagement_id = p_engagement_id;
+
+  IF NOT COALESCE(v_state IN (1, 8), false) THEN
+    RETURN 'state';
+  END IF;
+  IF EXISTS (SELECT 1 FROM dashboard_internal.v_execution_hours h
+              WHERE h.engagement_id = p_engagement_id AND h.bucket IN ('pending', 'approved', 'rejected')) THEN
+    RETURN 'hours';
+  END IF;
+  -- Las solicitudes de semana no guardan el encargo (engagement_id nulo) y al ejecutarse sus horas vuelven a 'saved':
+  -- cuentan las de cualquier período con horas reales del encargo.
+  IF EXISTS (SELECT 1 FROM public.timesheet_reversal_requests r WHERE r.engagement_id = p_engagement_id)
+     OR EXISTS (SELECT 1 FROM public.timesheet_reversal_requests r
+                  JOIN public.time_entries t ON t.period_id = r.period_id
+                 WHERE r.scope = 'week' AND t.engagement_id = p_engagement_id AND t.is_forecast IS NOT TRUE) THEN
+    RETURN 'reversals';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.fund_request_work_orders f WHERE f.wo_id = v_wo_id)
+     OR EXISTS (SELECT 1 FROM public.fund_request_expenses x WHERE x.wo_id = v_wo_id) THEN
+    RETURN 'funds';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.wo_payment_installments i
+              WHERE i.wo_id = v_wo_id
+                AND (i.status IS DISTINCT FROM 'Pending' OR i.installment_type IS DISTINCT FROM 'fee')) THEN
+    RETURN 'collections';
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+
+--
+-- Name: engagement_deletion_check(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.engagement_deletion_check(p_engagement_id uuid) RETURNS text
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_role    text := public.current_role_key();
+  v_me      uuid := public.get_my_staff_id();
+  v_email   text;
+  v_creator uuid;
+BEGIN
+  IF p_engagement_id IS NULL THEN
+    RETURN 'ENG_PAYLOAD_INVALID';
+  END IF;
+  IF auth.uid() IS NULL OR v_role IS NULL THEN
+    RETURN 'ENG_DELETE_FORBIDDEN';
+  END IF;
+  SELECT u.email INTO v_email FROM auth.users u WHERE u.id = auth.uid();
+  IF v_email IS NULL OR btrim(v_email) = '' THEN
+    RETURN 'ENG_DELETE_FORBIDDEN';
+  END IF;
+
+  SELECT e.created_by_staff_id INTO v_creator FROM public.engagements e WHERE e.engagement_id = p_engagement_id;
+  IF NOT FOUND THEN
+    RETURN 'ENG_NOT_FOUND';
+  END IF;
+  IF v_role <> 'admin' THEN
+    IF NOT EXISTS (SELECT 1 FROM public.my_visible_engagement_ids() v WHERE v = p_engagement_id) THEN
+      RETURN 'ENG_NOT_FOUND';
+    END IF;
+    IF NOT COALESCE(v_me IS NOT NULL AND v_creator = v_me, false) THEN
+      RETURN 'ENG_DELETE_FORBIDDEN';
+    END IF;
+  END IF;
+
+  RETURN CASE public.engagement_deletion_block_reason(p_engagement_id)
+           WHEN 'state'       THEN 'ENG_DELETE_STATE'
+           WHEN 'hours'       THEN 'ENG_HAS_HOURS'
+           WHEN 'reversals'   THEN 'ENG_HAS_REVERSALS'
+           WHEN 'funds'       THEN 'ENG_HAS_FUNDS'
+           WHEN 'collections' THEN 'ENG_HAS_COLLECTIONS'
+         END;
+END;
+$$;
+
+
+--
+-- Name: engagement_deletion_content(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.engagement_deletion_content(p_engagement_id uuid) RETURNS jsonb
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_wo uuid;
+BEGIN
+  SELECT w.wo_id INTO v_wo FROM public.work_orders w WHERE w.engagement_id = p_engagement_id;
+
+  RETURN jsonb_build_object(
+    'v', 1,
+    'engagement', (SELECT to_jsonb(e) FROM public.engagements e WHERE e.engagement_id = p_engagement_id),
+    'assignments', (SELECT COALESCE(jsonb_agg(to_jsonb(a) ORDER BY a.assignment_id), '[]'::jsonb)
+                      FROM public.engagement_assignments a WHERE a.engagement_id = p_engagement_id),
+    'worksheets', (SELECT COALESCE(jsonb_agg(to_jsonb(a) ORDER BY a.id), '[]'::jsonb)
+                     FROM public.activity_worksheets a WHERE a.engagement_id = p_engagement_id),
+    'worksheet_cells', (SELECT COALESCE(jsonb_agg(to_jsonb(c) ORDER BY to_jsonb(c)::text), '[]'::jsonb)
+                          FROM public.activity_worksheet_cells c
+                          JOIN public.activity_worksheets a ON a.id = c.worksheet_id
+                         WHERE a.engagement_id = p_engagement_id),
+    'work_order', (SELECT to_jsonb(w) FROM public.work_orders w WHERE w.wo_id = v_wo),
+    'budget_lines', (SELECT COALESCE(jsonb_agg(to_jsonb(b) ORDER BY b.wo_line_id), '[]'::jsonb)
+                       FROM public.wo_budget_lines b WHERE b.wo_id = v_wo),
+    'expense_budget', (SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.wo_exp_id), '[]'::jsonb)
+                         FROM public.wo_expense_budget x WHERE x.wo_id = v_wo),
+    'staffing', (SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY r.id), '[]'::jsonb)
+                   FROM public.wo_staffing_requirements r WHERE r.wo_id = v_wo),
+    'staffing_skills', (SELECT COALESCE(jsonb_agg(to_jsonb(s) ORDER BY s.id), '[]'::jsonb)
+                          FROM public.wo_staffing_requirement_skills s
+                          JOIN public.wo_staffing_requirements r ON r.id = s.requirement_id
+                         WHERE r.wo_id = v_wo),
+    'plan', (SELECT COALESCE(jsonb_agg(to_jsonb(p) ORDER BY p.plan_id), '[]'::jsonb)
+               FROM public.wo_payment_plan p WHERE p.wo_id = v_wo),
+    'installments', (SELECT COALESCE(jsonb_agg(to_jsonb(i) ORDER BY i.installment_id), '[]'::jsonb)
+                       FROM public.wo_payment_installments i WHERE i.wo_id = v_wo),
+    'installment_expenses', (SELECT COALESCE(jsonb_agg(to_jsonb(ie) ORDER BY ie.installment_id, ie.fre_id), '[]'::jsonb)
+                               FROM public.wo_installment_expenses ie
+                               JOIN public.wo_payment_installments i ON i.installment_id = ie.installment_id
+                              WHERE i.wo_id = v_wo),
+    'adjustments', (SELECT COALESCE(jsonb_agg(to_jsonb(a) ORDER BY a.adjustment_id), '[]'::jsonb)
+                      FROM public.wo_installment_adjustments a WHERE a.wo_id = v_wo),
+    'events', (SELECT COALESCE(jsonb_agg(to_jsonb(ev) ORDER BY ev.event_id), '[]'::jsonb)
+                 FROM public.wo_installment_events ev WHERE ev.wo_id = v_wo),
+    'notes', (SELECT COALESCE(jsonb_agg(to_jsonb(n) ORDER BY n.note_id), '[]'::jsonb)
+                FROM public.wo_installment_notes n WHERE n.wo_id = v_wo),
+    'note_versions', (SELECT COALESCE(jsonb_agg(to_jsonb(nv) ORDER BY nv.version_id), '[]'::jsonb)
+                        FROM public.wo_installment_note_versions nv
+                        JOIN public.wo_installment_notes n ON n.note_id = nv.note_id
+                       WHERE n.wo_id = v_wo),
+    'time_entries', (SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY t.time_id), '[]'::jsonb)
+                       FROM public.time_entries t
+                      WHERE t.engagement_id = p_engagement_id AND COALESCE(t.is_forecast, false) = false),
+    'forecasts', (SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY t.time_id), '[]'::jsonb)
+                    FROM public.time_entries t WHERE t.engagement_id = p_engagement_id AND t.is_forecast),
+    'line_approvals', (SELECT COALESCE(jsonb_agg(to_jsonb(l) ORDER BY l.approval_id), '[]'::jsonb)
+                         FROM public.timesheet_line_approvals l WHERE l.engagement_id = p_engagement_id),
+    'timers', (SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY t.timer_id), '[]'::jsonb)
+                 FROM public.timer_entries t WHERE t.engagement_id = p_engagement_id));
+END;
+$$;
+
+
+--
+-- Name: engagement_deletion_execute(uuid, text, text); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.engagement_deletion_execute(p_engagement_id uuid, p_reason text, p_origin text) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_eng     public.engagements%ROWTYPE;
+  v_wo      public.work_orders%ROWTYPE;
+  v_me      uuid := public.get_my_staff_id();
+  v_email   text;
+  v_deleted uuid;
+BEGIN
+  SELECT * INTO v_eng FROM public.engagements e WHERE e.engagement_id = p_engagement_id;
+  SELECT * INTO v_wo FROM public.work_orders w WHERE w.engagement_id = p_engagement_id;
+  SELECT u.email INTO v_email FROM auth.users u WHERE u.id = auth.uid();
+
+  INSERT INTO public.engagement_deletions (engagement_id, engagement_code, engagement_name, client_id, client_name,
+                                           wo_id, effective_state, engagement_created_at, created_by_staff_id,
+                                           snapshot, reason, origin, deleted_by_auth_user_id, deleted_by_email,
+                                           deleted_by_staff_id, deleted_by_name)
+  VALUES (v_eng.engagement_id, v_eng.engagement_code, v_eng.engagement_name, v_eng.client_id,
+          (SELECT c.client_legal_name FROM public.clients c WHERE c.client_id = v_eng.client_id),
+          v_wo.wo_id,
+          public.effective_engagement_state(v_eng.engagement_state_override, v_eng.work_order_required, v_wo.wo_id,
+                                            v_wo.approval_status::text, v_wo.risk_status, v_wo.approved_at,
+                                            v_eng.funcion, v_eng.partner_approval_status),
+          v_eng.created_at, v_eng.created_by_staff_id,
+          public.engagement_deletion_content(p_engagement_id), p_reason, p_origin, auth.uid(), v_email, v_me,
+          (SELECT NULLIF(btrim(concat_ws(' ', s.first_name, s.last_name)), '')
+             FROM public.staff s WHERE s.staff_id = v_me));
+
+  -- Avisos y correos pending del encargo y de su OT. Antes del DELETE, para conservar el aviso engagement.deleted.
+  DELETE FROM public.notification_emails
+   WHERE entity_id IN (p_engagement_id::text, v_wo.wo_id::text) AND status = 'pending';
+  DELETE FROM public.notifications
+   WHERE entity_id IN (p_engagement_id::text, v_wo.wo_id::text);
+
+  -- Temporizadores, líneas y horas, en ese orden: así no disparan reset_timer_import_on_unlink ni
+  -- tla_mark_corrected_on_entry_delete.
+  PERFORM set_config('app.engagement_deletion', p_engagement_id::text, true);
+  DELETE FROM public.timer_entries t WHERE t.engagement_id = p_engagement_id;
+  PERFORM set_config('app.engagement_deletion', '', true);
+  DELETE FROM public.timesheet_line_approvals l WHERE l.engagement_id = p_engagement_id;
+  DELETE FROM public.time_entries t WHERE t.engagement_id = p_engagement_id;
+
+  -- OT, matriz y asignaciones caen por CASCADE.
+  DELETE FROM public.engagements e WHERE e.engagement_id = p_engagement_id RETURNING e.engagement_id INTO v_deleted;
+  IF v_deleted IS DISTINCT FROM p_engagement_id THEN
+    RAISE EXCEPTION 'ENG_NOT_FOUND: el encargo no existe';
+  END IF;
+END;
+$$;
+
+
+--
+-- Name: engagement_deletion_lock(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.engagement_deletion_lock(p_engagement_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_wo uuid;
+BEGIN
+  PERFORM 1 FROM public.engagements e WHERE e.engagement_id = p_engagement_id FOR UPDATE;
+  SELECT w.wo_id INTO v_wo FROM public.work_orders w WHERE w.engagement_id = p_engagement_id FOR UPDATE;
+  PERFORM 1 FROM public.wo_budget_lines b WHERE b.wo_id = v_wo ORDER BY b.wo_line_id FOR UPDATE;
+  PERFORM 1 FROM public.wo_expense_budget x WHERE x.wo_id = v_wo ORDER BY x.wo_exp_id FOR UPDATE;
+  PERFORM 1 FROM public.wo_staffing_requirements r WHERE r.wo_id = v_wo ORDER BY r.id FOR UPDATE;
+  PERFORM 1 FROM public.wo_staffing_requirement_skills s
+    JOIN public.wo_staffing_requirements r ON r.id = s.requirement_id
+   WHERE r.wo_id = v_wo ORDER BY s.id FOR UPDATE OF s;
+  PERFORM 1 FROM public.wo_payment_plan p WHERE p.wo_id = v_wo ORDER BY p.plan_id FOR UPDATE;
+  PERFORM 1 FROM public.wo_payment_installments i WHERE i.wo_id = v_wo ORDER BY i.installment_id FOR UPDATE;
+  PERFORM 1 FROM public.wo_installment_expenses ie
+    JOIN public.wo_payment_installments i ON i.installment_id = ie.installment_id
+   WHERE i.wo_id = v_wo ORDER BY ie.installment_id, ie.fre_id FOR UPDATE OF ie;
+  PERFORM 1 FROM public.wo_installment_adjustments a WHERE a.wo_id = v_wo ORDER BY a.adjustment_id FOR UPDATE;
+  PERFORM 1 FROM public.wo_installment_events ev WHERE ev.wo_id = v_wo ORDER BY ev.event_id FOR UPDATE;
+  PERFORM 1 FROM public.wo_installment_notes n WHERE n.wo_id = v_wo ORDER BY n.note_id FOR UPDATE;
+  PERFORM 1 FROM public.wo_installment_note_versions nv
+    JOIN public.wo_installment_notes n ON n.note_id = nv.note_id
+   WHERE n.wo_id = v_wo ORDER BY nv.version_id FOR UPDATE OF nv;
+  PERFORM 1 FROM public.activity_worksheets a WHERE a.engagement_id = p_engagement_id ORDER BY a.id FOR UPDATE;
+  PERFORM 1 FROM public.activity_worksheet_cells c
+    JOIN public.activity_worksheets a ON a.id = c.worksheet_id
+   WHERE a.engagement_id = p_engagement_id ORDER BY c.worksheet_id, c.category_id, c.activity_id FOR UPDATE OF c;
+  PERFORM 1 FROM public.engagement_assignments a WHERE a.engagement_id = p_engagement_id
+   ORDER BY a.assignment_id FOR UPDATE;
+  PERFORM 1 FROM public.timesheet_periods p
+   WHERE p.period_id IN (
+           SELECT t.period_id FROM public.time_entries t WHERE t.engagement_id = p_engagement_id
+           UNION
+           SELECT l.period_id FROM public.timesheet_line_approvals l WHERE l.engagement_id = p_engagement_id)
+   ORDER BY p.period_id FOR UPDATE;
+  PERFORM 1 FROM public.timesheet_line_approvals l WHERE l.engagement_id = p_engagement_id
+   ORDER BY l.approval_id FOR UPDATE;
+  PERFORM 1 FROM public.time_entries t WHERE t.engagement_id = p_engagement_id ORDER BY t.time_id FOR UPDATE;
+  PERFORM 1 FROM public.timer_entries t WHERE t.engagement_id = p_engagement_id ORDER BY t.timer_id FOR UPDATE;
+END;
+$$;
+
+
+--
+-- Name: engagement_deletion_preview(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.engagement_deletion_preview(p_engagement_id uuid) RETURNS jsonb
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_code text := public.engagement_deletion_check(p_engagement_id);
+BEGIN
+  IF v_code IN ('ENG_PAYLOAD_INVALID', 'ENG_DELETE_FORBIDDEN', 'ENG_NOT_FOUND') THEN
+    RETURN jsonb_build_object('can_delete', false, 'reason', v_code, 'summary', NULL, 'revision', NULL);
+  END IF;
+
+  RETURN jsonb_build_object(
+    'can_delete', v_code IS NULL,
+    'reason', v_code,
+    'summary', public.engagement_deletion_summary(p_engagement_id),
+    'revision', CASE WHEN v_code IS NULL THEN public.engagement_deletion_revision(p_engagement_id) END);
+END;
+$$;
+
+
+--
+-- Name: engagement_deletion_revision(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.engagement_deletion_revision(p_engagement_id uuid) RETURNS text
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+  SELECT md5(public.engagement_deletion_content(p_engagement_id)::text || (
+    SELECT COALESCE(jsonb_agg(jsonb_build_array(p.period_id, p.submitted_at) ORDER BY p.period_id), '[]'::jsonb)::text
+      FROM public.timesheet_periods p
+     WHERE p.period_id IN (
+             SELECT t.period_id FROM public.time_entries t WHERE t.engagement_id = p_engagement_id
+             UNION
+             SELECT l.period_id FROM public.timesheet_line_approvals l WHERE l.engagement_id = p_engagement_id)));
+$$;
+
+
+--
+-- Name: engagement_deletion_summary(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.engagement_deletion_summary(p_engagement_id uuid) RETURNS jsonb
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+  SELECT jsonb_build_object(
+    'engagement_code', e.engagement_code,
+    'engagement_name', e.engagement_name,
+    'wo_id', (SELECT w.wo_id FROM public.work_orders w WHERE w.engagement_id = e.engagement_id),
+    'worksheets', (SELECT count(*) FROM public.activity_worksheets a WHERE a.engagement_id = e.engagement_id),
+    'assignments', (SELECT count(*) FROM public.engagement_assignments a
+                     WHERE a.engagement_id = e.engagement_id AND a.deleted_at IS NULL),
+    'timers', (SELECT count(*) FROM public.timer_entries t WHERE t.engagement_id = e.engagement_id),
+    'hours', h.hours,
+    'people', h.people,
+    'forecast_hours', f.hours,
+    'forecast_people', f.people)
+    FROM public.engagements e
+    CROSS JOIN LATERAL (
+      SELECT COALESCE(sum(v.hours_logged), 0) AS hours, count(DISTINCT v.staff_id) AS people
+        FROM dashboard_internal.v_execution_hours v
+       WHERE v.engagement_id = e.engagement_id AND v.bucket IN ('saved', 'no_line')) h
+    CROSS JOIN LATERAL (
+      SELECT COALESCE(sum(t.hours_logged), 0) AS hours, count(DISTINCT t.staff_id) AS people
+        FROM public.time_entries t WHERE t.engagement_id = e.engagement_id AND t.is_forecast) f
+   WHERE e.engagement_id = p_engagement_id;
 $$;
 
 
@@ -21076,7 +21424,8 @@ CREATE FUNCTION public.prevent_imported_timer_delete() RETURNS trigger
     SET search_path TO 'public'
     AS $$
 BEGIN
-  IF OLD.is_imported = true THEN
+  IF OLD.is_imported = true
+     AND current_setting('app.engagement_deletion', true) IS DISTINCT FROM OLD.engagement_id::text THEN
     RAISE EXCEPTION 'Cannot delete imported timer entry (timer_id: %)', OLD.timer_id;
   END IF;
   RETURN OLD;
@@ -22827,7 +23176,6 @@ CREATE FUNCTION public.save_engagement_assignments(p_engagement_id uuid, p_upser
     SET search_path TO 'public'
     AS $$
 DECLARE
-  v_state_override smallint;
   v_practica        smallint;
   v_eng_start       date;
   v_eng_end         date;
@@ -22851,9 +23199,9 @@ BEGIN
   p_deleted_ids := COALESCE(p_deleted_ids, ARRAY[]::uuid[]);
 
   -- 1-3. Resolver + bloquear el engagement (serializa escrituras concurrentes, hace correcto el
-  --      chequeo de overlaps del paso 6), autorizar, y confirmar que acepta escrituras.
-  SELECT engagement_state_override, practica, start_date, end_date
-    INTO v_state_override, v_practica, v_eng_start, v_eng_end
+  --      chequeo de overlaps del paso 6), y autorizar (en cualquier estado).
+  SELECT practica, start_date, end_date
+    INTO v_practica, v_eng_start, v_eng_end
     FROM public.engagements
    WHERE engagement_id = p_engagement_id
    FOR UPDATE;
@@ -22873,13 +23221,6 @@ BEGIN
      -- Review de Codex (2026-11-13): un no-Cliente sin OT no carga horas; su asignación la edita solo admin.
      OR NOT public.engagement_assignment_staffing_allowed(p_engagement_id) THEN
     RAISE EXCEPTION 'EAS_DENIED' USING ERRCODE = 'insufficient_privilege';
-  END IF;
-
-  IF NOT public.engagement_accepts_assignment_writes(p_engagement_id) THEN
-    RAISE EXCEPTION 'EAS_ENGAGEMENT_LOCKED'
-      USING DETAIL = jsonb_build_object(
-              'engagement_id', p_engagement_id,
-              'engagement_state_override', v_state_override)::text;
   END IF;
 
   IF v_practica IS NOT NULL THEN
@@ -29185,6 +29526,34 @@ CREATE TABLE public.engagement_assignments (
 
 
 --
+-- Name: engagement_deletions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.engagement_deletions (
+    deletion_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    engagement_id uuid NOT NULL,
+    engagement_code text,
+    engagement_name text NOT NULL,
+    client_id uuid NOT NULL,
+    client_name text,
+    wo_id uuid,
+    effective_state smallint NOT NULL,
+    engagement_created_at timestamp with time zone,
+    created_by_staff_id uuid,
+    snapshot jsonb NOT NULL,
+    reason text NOT NULL,
+    origin text NOT NULL,
+    deleted_by_auth_user_id uuid NOT NULL,
+    deleted_by_email text NOT NULL,
+    deleted_by_staff_id uuid,
+    deleted_by_name text,
+    deleted_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT engagement_deletions_origin_check CHECK ((origin = ANY (ARRAY['engagement'::text, 'client'::text]))),
+    CONSTRAINT engagement_deletions_reason_check CHECK (((char_length(regexp_replace(reason, '^\s+|\s+$'::text, ''::text, 'g'::text)) >= 1) AND (char_length(regexp_replace(reason, '^\s+|\s+$'::text, ''::text, 'g'::text)) <= 500)))
+);
+
+
+--
 -- Name: engagement_wo_state; Type: VIEW; Schema: public; Owner: -
 --
 
@@ -30347,38 +30716,6 @@ PARTITION BY RANGE (inserted_at);
 
 
 --
--- Name: messages_2026_12_20; Type: TABLE; Schema: realtime; Owner: -
---
-
-CREATE TABLE realtime.messages_2026_12_20 (
-    topic text NOT NULL,
-    extension text NOT NULL,
-    payload jsonb,
-    event text,
-    private boolean DEFAULT false,
-    updated_at timestamp without time zone DEFAULT now() NOT NULL,
-    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
-    id uuid DEFAULT gen_random_uuid() NOT NULL
-);
-
-
---
--- Name: messages_2026_12_21; Type: TABLE; Schema: realtime; Owner: -
---
-
-CREATE TABLE realtime.messages_2026_12_21 (
-    topic text NOT NULL,
-    extension text NOT NULL,
-    payload jsonb,
-    event text,
-    private boolean DEFAULT false,
-    updated_at timestamp without time zone DEFAULT now() NOT NULL,
-    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
-    id uuid DEFAULT gen_random_uuid() NOT NULL
-);
-
-
---
 -- Name: messages_2026_12_22; Type: TABLE; Schema: realtime; Owner: -
 --
 
@@ -30415,6 +30752,38 @@ CREATE TABLE realtime.messages_2026_12_23 (
 --
 
 CREATE TABLE realtime.messages_2026_12_24 (
+    topic text NOT NULL,
+    extension text NOT NULL,
+    payload jsonb,
+    event text,
+    private boolean DEFAULT false,
+    updated_at timestamp without time zone DEFAULT now() NOT NULL,
+    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL
+);
+
+
+--
+-- Name: messages_2026_12_25; Type: TABLE; Schema: realtime; Owner: -
+--
+
+CREATE TABLE realtime.messages_2026_12_25 (
+    topic text NOT NULL,
+    extension text NOT NULL,
+    payload jsonb,
+    event text,
+    private boolean DEFAULT false,
+    updated_at timestamp without time zone DEFAULT now() NOT NULL,
+    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL
+);
+
+
+--
+-- Name: messages_2026_12_26; Type: TABLE; Schema: realtime; Owner: -
+--
+
+CREATE TABLE realtime.messages_2026_12_26 (
     topic text NOT NULL,
     extension text NOT NULL,
     payload jsonb,
@@ -30707,20 +31076,6 @@ CREATE TABLE supabase_migrations.schema_migrations (
 
 
 --
--- Name: messages_2026_12_20; Type: TABLE ATTACH; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_20 FOR VALUES FROM ('2026-12-20 00:00:00') TO ('2026-12-21 00:00:00');
-
-
---
--- Name: messages_2026_12_21; Type: TABLE ATTACH; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_21 FOR VALUES FROM ('2026-12-21 00:00:00') TO ('2026-12-22 00:00:00');
-
-
---
 -- Name: messages_2026_12_22; Type: TABLE ATTACH; Schema: realtime; Owner: -
 --
 
@@ -30739,6 +31094,20 @@ ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_23
 --
 
 ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_24 FOR VALUES FROM ('2026-12-24 00:00:00') TO ('2026-12-25 00:00:00');
+
+
+--
+-- Name: messages_2026_12_25; Type: TABLE ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_25 FOR VALUES FROM ('2026-12-25 00:00:00') TO ('2026-12-26 00:00:00');
+
+
+--
+-- Name: messages_2026_12_26; Type: TABLE ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_26 FOR VALUES FROM ('2026-12-26 00:00:00') TO ('2026-12-27 00:00:00');
 
 
 --
@@ -31185,6 +31554,14 @@ ALTER TABLE ONLY public.clients
 
 ALTER TABLE ONLY public.engagement_assignments
     ADD CONSTRAINT engagement_assignments_pkey PRIMARY KEY (assignment_id);
+
+
+--
+-- Name: engagement_deletions engagement_deletions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.engagement_deletions
+    ADD CONSTRAINT engagement_deletions_pkey PRIMARY KEY (deletion_id);
 
 
 --
@@ -31724,22 +32101,6 @@ ALTER TABLE ONLY realtime.messages
 
 
 --
--- Name: messages_2026_12_20 messages_2026_12_20_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages_2026_12_20
-    ADD CONSTRAINT messages_2026_12_20_pkey PRIMARY KEY (id, inserted_at);
-
-
---
--- Name: messages_2026_12_21 messages_2026_12_21_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages_2026_12_21
-    ADD CONSTRAINT messages_2026_12_21_pkey PRIMARY KEY (id, inserted_at);
-
-
---
 -- Name: messages_2026_12_22 messages_2026_12_22_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
 --
 
@@ -31761,6 +32122,22 @@ ALTER TABLE ONLY realtime.messages_2026_12_23
 
 ALTER TABLE ONLY realtime.messages_2026_12_24
     ADD CONSTRAINT messages_2026_12_24_pkey PRIMARY KEY (id, inserted_at);
+
+
+--
+-- Name: messages_2026_12_25 messages_2026_12_25_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages_2026_12_25
+    ADD CONSTRAINT messages_2026_12_25_pkey PRIMARY KEY (id, inserted_at);
+
+
+--
+-- Name: messages_2026_12_26 messages_2026_12_26_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages_2026_12_26
+    ADD CONSTRAINT messages_2026_12_26_pkey PRIMARY KEY (id, inserted_at);
 
 
 --
@@ -32900,20 +33277,6 @@ CREATE INDEX messages_inserted_at_topic_index ON ONLY realtime.messages USING bt
 
 
 --
--- Name: messages_2026_12_20_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
---
-
-CREATE INDEX messages_2026_12_20_inserted_at_topic_idx ON realtime.messages_2026_12_20 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
-
-
---
--- Name: messages_2026_12_21_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
---
-
-CREATE INDEX messages_2026_12_21_inserted_at_topic_idx ON realtime.messages_2026_12_21 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
-
-
---
 -- Name: messages_2026_12_22_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
 --
 
@@ -32932,6 +33295,20 @@ CREATE INDEX messages_2026_12_23_inserted_at_topic_idx ON realtime.messages_2026
 --
 
 CREATE INDEX messages_2026_12_24_inserted_at_topic_idx ON realtime.messages_2026_12_24 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
+
+
+--
+-- Name: messages_2026_12_25_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
+--
+
+CREATE INDEX messages_2026_12_25_inserted_at_topic_idx ON realtime.messages_2026_12_25 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
+
+
+--
+-- Name: messages_2026_12_26_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
+--
+
+CREATE INDEX messages_2026_12_26_inserted_at_topic_idx ON realtime.messages_2026_12_26 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
 
 
 --
@@ -33033,34 +33410,6 @@ CREATE INDEX supabase_functions_hooks_request_id_idx ON supabase_functions.hooks
 
 
 --
--- Name: messages_2026_12_20_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_20_inserted_at_topic_idx;
-
-
---
--- Name: messages_2026_12_20_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_20_pkey;
-
-
---
--- Name: messages_2026_12_21_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_21_inserted_at_topic_idx;
-
-
---
--- Name: messages_2026_12_21_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_21_pkey;
-
-
---
 -- Name: messages_2026_12_22_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
 --
 
@@ -33100,6 +33449,34 @@ ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.
 --
 
 ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_24_pkey;
+
+
+--
+-- Name: messages_2026_12_25_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_25_inserted_at_topic_idx;
+
+
+--
+-- Name: messages_2026_12_25_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_25_pkey;
+
+
+--
+-- Name: messages_2026_12_26_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_26_inserted_at_topic_idx;
+
+
+--
+-- Name: messages_2026_12_26_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_26_pkey;
 
 
 --
@@ -33655,13 +34032,6 @@ CREATE TRIGGER trg_enforce_wo_staffing_practice_scope BEFORE INSERT OR UPDATE ON
 --
 
 CREATE TRIGGER trg_enforce_worksheet_cell_practice_scope BEFORE INSERT OR UPDATE ON public.activity_worksheet_cells FOR EACH ROW EXECUTE FUNCTION public.enforce_worksheet_cell_practice_scope();
-
-
---
--- Name: engagement_assignments trg_engagement_assignments_terminal_lock; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER trg_engagement_assignments_terminal_lock BEFORE INSERT OR DELETE OR UPDATE ON public.engagement_assignments FOR EACH ROW EXECUTE FUNCTION public.block_assignment_writes_on_terminal_engagement();
 
 
 --
@@ -36299,6 +36669,19 @@ CREATE POLICY ea_team_update ON public.engagement_assignments FOR UPDATE TO auth
 ALTER TABLE public.engagement_assignments ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: engagement_deletions; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.engagement_deletions ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: engagement_deletions engagement_deletions_admin_read; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY engagement_deletions_admin_read ON public.engagement_deletions FOR SELECT TO authenticated USING ((public.current_role_key() = 'admin'::text));
+
+
+--
 -- Name: engagements; Type: ROW SECURITY; Schema: public; Owner: -
 --
 
@@ -36343,7 +36726,7 @@ CREATE POLICY "engagements read" ON public.engagements FOR SELECT TO authenticat
 -- Name: engagements engagements write delete; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY "engagements write delete" ON public.engagements FOR DELETE TO authenticated USING (public.has_permission('engagement.delete'::text));
+CREATE POLICY "engagements write delete" ON public.engagements FOR DELETE TO authenticated USING (false);
 
 
 --
@@ -37620,5 +38003,5 @@ CREATE EVENT TRIGGER pgrst_drop_watch ON sql_drop
 -- PostgreSQL database dump complete
 --
 
-\unrestrict ZGykKzfvSLswqDe1DW7pCyjJdkAJIOcjLr3KxfdY875HaGkmxU5ZfBIGjWl36Vn
+\unrestrict pZ1h0ue9kSowbgvcRDr3ayB1K34avqaPzz8CuHXnnolQQdgL0EvzO8FZjXyMn0S
 

@@ -2333,6 +2333,114 @@
  service_role  | public       | engagement_assignments                         | updated_at                       | REFERENCES
  service_role  | public       | engagement_assignments                         | updated_at                       | SELECT
  service_role  | public       | engagement_assignments                         | updated_at                       | UPDATE
+ authenticated | public       | engagement_deletions                           | client_id                        | SELECT
+ postgres      | public       | engagement_deletions                           | client_id                        | INSERT
+ postgres      | public       | engagement_deletions                           | client_id                        | REFERENCES
+ postgres      | public       | engagement_deletions                           | client_id                        | SELECT
+ postgres      | public       | engagement_deletions                           | client_id                        | UPDATE
+ service_role  | public       | engagement_deletions                           | client_id                        | SELECT
+ authenticated | public       | engagement_deletions                           | client_name                      | SELECT
+ postgres      | public       | engagement_deletions                           | client_name                      | INSERT
+ postgres      | public       | engagement_deletions                           | client_name                      | REFERENCES
+ postgres      | public       | engagement_deletions                           | client_name                      | SELECT
+ postgres      | public       | engagement_deletions                           | client_name                      | UPDATE
+ service_role  | public       | engagement_deletions                           | client_name                      | SELECT
+ authenticated | public       | engagement_deletions                           | created_by_staff_id              | SELECT
+ postgres      | public       | engagement_deletions                           | created_by_staff_id              | INSERT
+ postgres      | public       | engagement_deletions                           | created_by_staff_id              | REFERENCES
+ postgres      | public       | engagement_deletions                           | created_by_staff_id              | SELECT
+ postgres      | public       | engagement_deletions                           | created_by_staff_id              | UPDATE
+ service_role  | public       | engagement_deletions                           | created_by_staff_id              | SELECT
+ authenticated | public       | engagement_deletions                           | deleted_at                       | SELECT
+ postgres      | public       | engagement_deletions                           | deleted_at                       | INSERT
+ postgres      | public       | engagement_deletions                           | deleted_at                       | REFERENCES
+ postgres      | public       | engagement_deletions                           | deleted_at                       | SELECT
+ postgres      | public       | engagement_deletions                           | deleted_at                       | UPDATE
+ service_role  | public       | engagement_deletions                           | deleted_at                       | SELECT
+ authenticated | public       | engagement_deletions                           | deleted_by_auth_user_id          | SELECT
+ postgres      | public       | engagement_deletions                           | deleted_by_auth_user_id          | INSERT
+ postgres      | public       | engagement_deletions                           | deleted_by_auth_user_id          | REFERENCES
+ postgres      | public       | engagement_deletions                           | deleted_by_auth_user_id          | SELECT
+ postgres      | public       | engagement_deletions                           | deleted_by_auth_user_id          | UPDATE
+ service_role  | public       | engagement_deletions                           | deleted_by_auth_user_id          | SELECT
+ authenticated | public       | engagement_deletions                           | deleted_by_email                 | SELECT
+ postgres      | public       | engagement_deletions                           | deleted_by_email                 | INSERT
+ postgres      | public       | engagement_deletions                           | deleted_by_email                 | REFERENCES
+ postgres      | public       | engagement_deletions                           | deleted_by_email                 | SELECT
+ postgres      | public       | engagement_deletions                           | deleted_by_email                 | UPDATE
+ service_role  | public       | engagement_deletions                           | deleted_by_email                 | SELECT
+ authenticated | public       | engagement_deletions                           | deleted_by_name                  | SELECT
+ postgres      | public       | engagement_deletions                           | deleted_by_name                  | INSERT
+ postgres      | public       | engagement_deletions                           | deleted_by_name                  | REFERENCES
+ postgres      | public       | engagement_deletions                           | deleted_by_name                  | SELECT
+ postgres      | public       | engagement_deletions                           | deleted_by_name                  | UPDATE
+ service_role  | public       | engagement_deletions                           | deleted_by_name                  | SELECT
+ authenticated | public       | engagement_deletions                           | deleted_by_staff_id              | SELECT
+ postgres      | public       | engagement_deletions                           | deleted_by_staff_id              | INSERT
+ postgres      | public       | engagement_deletions                           | deleted_by_staff_id              | REFERENCES
+ postgres      | public       | engagement_deletions                           | deleted_by_staff_id              | SELECT
+ postgres      | public       | engagement_deletions                           | deleted_by_staff_id              | UPDATE
+ service_role  | public       | engagement_deletions                           | deleted_by_staff_id              | SELECT
+ authenticated | public       | engagement_deletions                           | deletion_id                      | SELECT
+ postgres      | public       | engagement_deletions                           | deletion_id                      | INSERT
+ postgres      | public       | engagement_deletions                           | deletion_id                      | REFERENCES
+ postgres      | public       | engagement_deletions                           | deletion_id                      | SELECT
+ postgres      | public       | engagement_deletions                           | deletion_id                      | UPDATE
+ service_role  | public       | engagement_deletions                           | deletion_id                      | SELECT
+ authenticated | public       | engagement_deletions                           | effective_state                  | SELECT
+ postgres      | public       | engagement_deletions                           | effective_state                  | INSERT
+ postgres      | public       | engagement_deletions                           | effective_state                  | REFERENCES
+ postgres      | public       | engagement_deletions                           | effective_state                  | SELECT
+ postgres      | public       | engagement_deletions                           | effective_state                  | UPDATE
+ service_role  | public       | engagement_deletions                           | effective_state                  | SELECT
+ authenticated | public       | engagement_deletions                           | engagement_code                  | SELECT
+ postgres      | public       | engagement_deletions                           | engagement_code                  | INSERT
+ postgres      | public       | engagement_deletions                           | engagement_code                  | REFERENCES
+ postgres      | public       | engagement_deletions                           | engagement_code                  | SELECT
+ postgres      | public       | engagement_deletions                           | engagement_code                  | UPDATE
+ service_role  | public       | engagement_deletions                           | engagement_code                  | SELECT
+ authenticated | public       | engagement_deletions                           | engagement_created_at            | SELECT
+ postgres      | public       | engagement_deletions                           | engagement_created_at            | INSERT
+ postgres      | public       | engagement_deletions                           | engagement_created_at            | REFERENCES
+ postgres      | public       | engagement_deletions                           | engagement_created_at            | SELECT
+ postgres      | public       | engagement_deletions                           | engagement_created_at            | UPDATE
+ service_role  | public       | engagement_deletions                           | engagement_created_at            | SELECT
+ authenticated | public       | engagement_deletions                           | engagement_id                    | SELECT
+ postgres      | public       | engagement_deletions                           | engagement_id                    | INSERT
+ postgres      | public       | engagement_deletions                           | engagement_id                    | REFERENCES
+ postgres      | public       | engagement_deletions                           | engagement_id                    | SELECT
+ postgres      | public       | engagement_deletions                           | engagement_id                    | UPDATE
+ service_role  | public       | engagement_deletions                           | engagement_id                    | SELECT
+ authenticated | public       | engagement_deletions                           | engagement_name                  | SELECT
+ postgres      | public       | engagement_deletions                           | engagement_name                  | INSERT
+ postgres      | public       | engagement_deletions                           | engagement_name                  | REFERENCES
+ postgres      | public       | engagement_deletions                           | engagement_name                  | SELECT
+ postgres      | public       | engagement_deletions                           | engagement_name                  | UPDATE
+ service_role  | public       | engagement_deletions                           | engagement_name                  | SELECT
+ authenticated | public       | engagement_deletions                           | origin                           | SELECT
+ postgres      | public       | engagement_deletions                           | origin                           | INSERT
+ postgres      | public       | engagement_deletions                           | origin                           | REFERENCES
+ postgres      | public       | engagement_deletions                           | origin                           | SELECT
+ postgres      | public       | engagement_deletions                           | origin                           | UPDATE
+ service_role  | public       | engagement_deletions                           | origin                           | SELECT
+ authenticated | public       | engagement_deletions                           | reason                           | SELECT
+ postgres      | public       | engagement_deletions                           | reason                           | INSERT
+ postgres      | public       | engagement_deletions                           | reason                           | REFERENCES
+ postgres      | public       | engagement_deletions                           | reason                           | SELECT
+ postgres      | public       | engagement_deletions                           | reason                           | UPDATE
+ service_role  | public       | engagement_deletions                           | reason                           | SELECT
+ authenticated | public       | engagement_deletions                           | snapshot                         | SELECT
+ postgres      | public       | engagement_deletions                           | snapshot                         | INSERT
+ postgres      | public       | engagement_deletions                           | snapshot                         | REFERENCES
+ postgres      | public       | engagement_deletions                           | snapshot                         | SELECT
+ postgres      | public       | engagement_deletions                           | snapshot                         | UPDATE
+ service_role  | public       | engagement_deletions                           | snapshot                         | SELECT
+ authenticated | public       | engagement_deletions                           | wo_id                            | SELECT
+ postgres      | public       | engagement_deletions                           | wo_id                            | INSERT
+ postgres      | public       | engagement_deletions                           | wo_id                            | REFERENCES
+ postgres      | public       | engagement_deletions                           | wo_id                            | SELECT
+ postgres      | public       | engagement_deletions                           | wo_id                            | UPDATE
+ service_role  | public       | engagement_deletions                           | wo_id                            | SELECT
  authenticated | public       | engagement_wo_state                            | approval_status                  | SELECT
  postgres      | public       | engagement_wo_state                            | approval_status                  | INSERT
  postgres      | public       | engagement_wo_state                            | approval_status                  | REFERENCES
@@ -9222,5 +9330,5 @@
  anon          | storage      | vector_indexes                                 | updated_at                       | SELECT
  authenticated | storage      | vector_indexes                                 | updated_at                       | SELECT
  service_role  | storage      | vector_indexes                                 | updated_at                       | SELECT
-(9222 rows)
+(9330 rows)
 
