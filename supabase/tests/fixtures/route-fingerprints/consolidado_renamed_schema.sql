@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict 9wShxtw1R2ADGmbuOgrmx7dkEfIWvD6PE0Rgw5pA2KHxoFbmF2I7NANTCHw5pEZ
+\restrict Ns9jSxRyzoXN8HMrYaRdlrN8ITlNZny9mLx8Fbyc61d4oc1mMPERwIu7Eqi7eV7
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.12 (Ubuntu 17.12-1.pgdg26.04+1)
@@ -1875,6 +1875,7 @@ DECLARE
   v_rate      numeric;
   v_rate_date date;
   v_count     integer;
+  v_ordinal   integer;
   v_currs     integer;
   v_total     numeric;
 BEGIN
@@ -1916,6 +1917,14 @@ BEGIN
     FROM public.wo_payment_installments i
    WHERE i.plan_id = p_row.plan_id AND i.installment_type = 'fee';
 
+  -- Numero de cuota = posicion entre las cuotas de honorarios del plan, como la columna N.o del plan de
+  -- pagos. installment_number es estable y queda con huecos si se borra una cuota antes de aprobar la OT
+  -- (borrar la 2 de 3 deja 1 y 3): copiarlo daba "3 de 2" y "tercera cuota" en la glosa (review de Codex).
+  SELECT COUNT(*) INTO v_ordinal
+    FROM public.wo_payment_installments i
+   WHERE i.plan_id = p_row.plan_id AND i.installment_type = 'fee'
+     AND i.installment_number <= p_row.installment_number;
+
   SELECT
     p_row.installment_id, p_row.wo_id,
     COALESCE((SELECT MAX(r.version) FROM public.wo_installment_billing_requests r
@@ -1930,7 +1939,7 @@ BEGIN
     e.engagement_code, sv.name,
     NULLIF(btrim(concat_ws(' ', mg.first_name, mg.last_name)), ''),
     e.fecha_cierre,
-    p_row.installment_number, v_count, p_row.percentage,
+    v_ordinal, v_count, p_row.percentage,
     v_currency, round(p_row.amount, 2),
     CASE WHEN v_currs = 1 THEN round(v_total, 2) END,
     v_rate, v_rate_date,
@@ -38378,5 +38387,5 @@ CREATE EVENT TRIGGER pgrst_drop_watch ON sql_drop
 -- PostgreSQL database dump complete
 --
 
-\unrestrict 9wShxtw1R2ADGmbuOgrmx7dkEfIWvD6PE0Rgw5pA2KHxoFbmF2I7NANTCHw5pEZ
+\unrestrict Ns9jSxRyzoXN8HMrYaRdlrN8ITlNZny9mLx8Fbyc61d4oc1mMPERwIu7Eqi7eV7
 
