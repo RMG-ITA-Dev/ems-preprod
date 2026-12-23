@@ -2,9 +2,9 @@
 // vista previa y cómo se traducen los rechazos de delete_client. El servidor decide todo; esto solo decide qué mostrar.
 
 /** Clase de un encargo frente a la eliminación (client_deletion_engagements en SQL). */
-export type EngagementDeletionClass = "draft" | "cancelled" | "rejected" | "blocked";
-/** Por qué bloquea un encargo: su estado, o historial de horas, fondos o cobranza. */
-export type EngagementBlockReason = "state" | "hours" | "funds" | "collections";
+export type EngagementDeletionClass = "draft" | "rejected" | "blocked";
+/** Por qué bloquea un encargo: su estado, o historial de horas, reversiones, fondos o cobranza. */
+export type EngagementBlockReason = "state" | "hours" | "reversals" | "funds" | "collections";
 
 export interface ClientDeletionEngagement {
   engagement_id: string;
@@ -12,6 +12,10 @@ export interface ClientDeletionEngagement {
   engagement_name: string;
   class: EngagementDeletionClass;
   reason: EngagementBlockReason | null;
+  /** Horas no aprobadas que se borran con el encargo, y cuántas personas las cargaron. */
+  hours: number;
+  people: number;
+  forecast_hours: number;
 }
 
 export type ClientDeletionCode =
@@ -21,7 +25,8 @@ export type ClientDeletionCode =
   | "CLIENT_HAS_ENGAGEMENTS"
   | "CLIENT_HAS_CHILDREN"
   | "CLIENT_HAS_BLOCKING_ENGAGEMENTS"
-  | "CLIENT_DELETION_CHANGED";
+  | "CLIENT_DELETION_CHANGED"
+  | "CLIENT_REASON_REQUIRED";
 
 /** Respuesta de client_deletion_preview. `engagements` solo llega con datos para el admin. */
 export interface ClientDeletionPreview {
@@ -58,6 +63,7 @@ export function canOfferClientDeletion(
 const CODES: ClientDeletionCode[] = [
   "CLIENT_HAS_BLOCKING_ENGAGEMENTS",
   "CLIENT_DELETION_CHANGED",
+  "CLIENT_REASON_REQUIRED",
   "CLIENT_HAS_ENGAGEMENTS",
   "CLIENT_HAS_CHILDREN",
   "CLIENT_DELETE_FORBIDDEN",
@@ -98,7 +104,7 @@ export function blockedEngagementsFromError(error: { message?: string; details?:
   const list = (error.message ?? "").split(/eliminar:\s*/).slice(1).join("");
   if (!list) return [];
   return list.split(/,\s*/).map((item) => {
-    const match = item.match(/^(.*?)\s*\((state|hours|funds|collections)\)\s*$/);
+    const match = item.match(/^(.*?)\s*\((state|hours|reversals|funds|collections)\)\s*$/);
     return match
       ? { code: match[1], reason: match[2] as EngagementBlockReason }
       : { code: item.trim(), reason: null };

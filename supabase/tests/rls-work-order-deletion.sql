@@ -437,8 +437,8 @@ BEGIN
     pg_temp.rows_rls(u3, format('DELETE FROM public.work_orders WHERE wo_id = %L', pg_temp.w(17)))::text, '0');
   PERFORM pg_temp.expect('w17 sigue', pg_temp.exists_wo(17), 'true');
   PERFORM pg_temp.expect('delete_client sigue borrando la OT en cascada',
-    pg_temp.err_rls(u1, format('SELECT public.delete_client(%L::uuid, %L::uuid[])',
-                               'c0de0e00-0000-4000-8000-000000000002', ARRAY[pg_temp.e(20)::uuid])), NULL);
+    pg_temp.err_rls(u1, format('SELECT public.delete_client(%L::uuid, %L::uuid[], %L)',
+                               'c0de0e00-0000-4000-8000-000000000002', ARRAY[pg_temp.e(20)::uuid], 'motivo de prueba')), NULL);
   PERFORM pg_temp.expect('w20 cayó con el cliente', pg_temp.exists_wo(20), 'false');
   PERFORM pg_temp.expect('el registro lo lee el admin',
     pg_temp.val_rls(u1, 'SELECT count(*) FROM public.work_order_deletions WHERE engagement_code LIKE ''ELIMOT-%'''), '5');

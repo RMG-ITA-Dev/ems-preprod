@@ -141,7 +141,7 @@ import type { Engagement } from "@/hooks/useEmsData";
 import { getFiscalYearForDate } from "@/lib/fiscalCalculations";
 import { parseDateLocal } from "@/lib/timesheetUtils";
 
-// Caso de la captura: encargo de Cliente aprobado, creado el 10/09 con inicio histórico el 02/09.
+// Caso de la captura: encargo de Cliente con OT, creado el 10/09 con inicio histórico el 02/09.
 const historicalEngagement: Engagement = {
   engagement_id: "eng-historical-1",
   client_id: "client-1",
@@ -170,7 +170,8 @@ const historicalEngagement: Engagement = {
   taxonomy_id: "tx-1",
   contract_file_path: null,
   society_id: "society-1",
-  engagement_state_override: null,
+  // Pendiente: los datos del encargo solo los edita un no-admin en Pendiente o Rechazado.
+  engagement_state_override: 1,
   work_order: { approval_status: "Approved", approved_at: "2026-09-10T16:00:00Z", risk_status: "Approved" },
 };
 

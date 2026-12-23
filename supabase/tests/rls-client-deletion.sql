@@ -4,8 +4,9 @@
 -- Bajo prueba (cada llamada con el JWT del usuario y SET LOCAL ROLE authenticated, salvo donde se dice otro rol):
 --   1. Matriz: admin elimina en cualquier estado; el creador solo su cliente Inactivo (no Pendiente ni Activo) y sin
 --      encargos; nadie más. Un admin sin fila en staff elimina y queda su correo. Ver un cliente ajeno no da permiso de eliminarlo.
---   2. Encargos (solo admin): borrador, cancelado y rechazado sin historial caen en cascada con todo lo que cuelga;
---      cualquier otro estado, o historial de horas, fondos o cobranza, bloquea y nombra el encargo.
+--   2. Encargos (solo admin, Reporte 14): Pendiente y Rechazado sin historial caen en cascada con todo lo que cuelga; cualquier
+--      otro estado (Cancelado incluido), horas pendientes/aprobadas/rechazadas, reversiones, fondos o cobranza bloquean y nombran
+--      el encargo. Con encargos, delete_client exige un motivo.
 --   3. Vista previa: mismo veredicto que delete_client, sin borrar; la lista de encargos solo para el admin.
 --   4. Registro en client_deletions, limpieza de avisos client.pending_activation, atomicidad y segunda llamada.
 --   5. RLS y ACL: DELETE directo da 0 filas (también admin); registro solo lo lee admin; anon y las funciones internas.
@@ -63,7 +64,7 @@ SELECT ('c0de0d00-0000-4000-8000-' || lpad(v.n::text, 12, '0'))::uuid, 'ELIM Cli
                  WHEN 4 THEN '50de0d00-0000-4000-8000-000000000004'::uuid END,
        NULL
   FROM (VALUES (1, 'A', 3), (2, 'P', 3), (3, 'I', 3), (4, 'I', 3), (5, 'I', 4), (6, 'I', NULL),
-               (7, 'A', 3), (8, 'A', 3), (10, 'A', 3), (11, 'A', 3), (12, 'A', 3), (13, 'A', 3), (14, 'A', 3),
+               (7, 'A', 3), (8, 'A', 3), (9, 'A', 3), (10, 'A', 3), (11, 'A', 3), (12, 'A', 3), (13, 'A', 3), (14, 'A', 3),
                (15, 'A', 3), (16, 'A', 3), (17, 'A', 3), (18, 'A', 3), (19, 'A', 3), (20, 'A', 3)) v(n, st, cr);
 -- 8 es hijo de 7.
 UPDATE public.clients SET parent_client_id = 'c0de0d00-0000-4000-8000-000000000007', parent_relationship = 'proyecto_de'
@@ -79,17 +80,17 @@ SELECT v.eid::uuid, ('c0de0d00-0000-4000-8000-' || lpad(v.cn::text, 12, '0'))::u
     ('e0de0d00-0000-4000-8000-000000000040', 4,  'ELIM-04',  true,  1, NULL, NULL),  -- borrador del cliente inactivo de U3
     ('e0de0d00-0000-4000-8000-0000000010a0', 10, 'ELIM-10A', true,  1, NULL, NULL),  -- borrador sin OT
     ('e0de0d00-0000-4000-8000-0000000010b0', 10, 'ELIM-10B', true,  1, NULL, NULL),  -- borrador con OT Draft y cuota Pending
-    ('e0de0d00-0000-4000-8000-0000000010c0', 10, 'ELIM-10C', true,  1, 6,    NULL),  -- cancelado con asignación
+    ('e0de0d00-0000-4000-8000-000000000090', 9,  'ELIM-09',  true,  1, 6,    NULL),  -- cancelado con asignación: bloquea
     ('e0de0d00-0000-4000-8000-0000000010d0', 10, 'ELIM-10D', true,  1, 8,    NULL),  -- rechazado por override
     ('e0de0d00-0000-4000-8000-0000000010e0', 10, 'ELIM-10E', true,  1, NULL, NULL),  -- OT Rejected
     ('e0de0d00-0000-4000-8000-0000000010f0', 10, 'ELIM-10F', true,  1, NULL, NULL),  -- OT Draft con Riesgos Rejected
     ('e0de0d00-0000-4000-8000-000000001090', 10, 'ELIM-10G', false, 2, NULL, 'rejected'), -- administrativo, firma rechazada
     ('e0de0d00-0000-4000-8000-000000000110', 11, 'ELIM-11',  true,  1, NULL, NULL),  -- OT enviada (Pending_Approval)
-    ('e0de0d00-0000-4000-8000-000000000120', 12, 'ELIM-12',  true,  1, 6,    NULL),  -- cancelado con horas
-    ('e0de0d00-0000-4000-8000-000000000130', 13, 'ELIM-13',  true,  1, 6,    NULL),  -- cancelado con cronómetro
-    ('e0de0d00-0000-4000-8000-000000000140', 14, 'ELIM-14',  true,  1, 6,    NULL),  -- cancelado con fondos
-    ('e0de0d00-0000-4000-8000-000000000150', 15, 'ELIM-15',  true,  1, 6,    NULL),  -- cancelado con cuota Invoiced
-    ('e0de0d00-0000-4000-8000-000000000160', 16, 'ELIM-16',  true,  1, 6,    NULL),  -- cancelado con fila de reembolso
+    ('e0de0d00-0000-4000-8000-000000000120', 12, 'ELIM-12',  true,  1, 8,    NULL),  -- rechazado con horas aprobadas
+    ('e0de0d00-0000-4000-8000-000000000130', 13, 'ELIM-13',  true,  1, 8,    NULL),  -- rechazado con cronómetro (no bloquea)
+    ('e0de0d00-0000-4000-8000-000000000140', 14, 'ELIM-14',  true,  1, 8,    NULL),  -- rechazado con fondos
+    ('e0de0d00-0000-4000-8000-000000000150', 15, 'ELIM-15',  true,  1, 8,    NULL),  -- rechazado con cuota Invoiced
+    ('e0de0d00-0000-4000-8000-000000000160', 16, 'ELIM-16',  true,  1, 8,    NULL),  -- rechazado con fila de reembolso
     ('e0de0d00-0000-4000-8000-000000000170', 17, 'ELIM-17',  true,  1, 7,    NULL),  -- finalizado
     ('e0de0d00-0000-4000-8000-000000000180', 18, 'ELIM-18',  true,  1, NULL, NULL),  -- OT aprobada
     ('e0de0d00-0000-4000-8000-000000000190', 19, 'ELIM-19',  false, 2, NULL, 'pending') -- administrativo sin firma
@@ -118,15 +119,20 @@ VALUES ('90de0d00-0000-4000-8000-0000000010b0', '70de0d00-0000-4000-8000-0000000
        ('90de0d00-0000-4000-8000-000000000150', '70de0d00-0000-4000-8000-000000000150', 1, 'Invoiced', 'fee'),
        ('90de0d00-0000-4000-8000-000000000160', '70de0d00-0000-4000-8000-000000000160', 1, 'Pending',  'expense_reimbursement');
 
--- Asignaciones (10B y el cancelado 10C) y hoja de actividades (10B).
+-- Asignaciones (10B y el cancelado 09) y hoja de actividades (10B).
 INSERT INTO public.engagement_assignments (engagement_id, staff_id, start_date, end_date, category_id)
 VALUES ('e0de0d00-0000-4000-8000-0000000010b0', '50de0d00-0000-4000-8000-000000000004', '2027-01-01', '2027-06-30', gen_random_uuid()),
-       ('e0de0d00-0000-4000-8000-0000000010c0', '50de0d00-0000-4000-8000-000000000004', '2027-01-01', '2027-06-30', gen_random_uuid());
+       ('e0de0d00-0000-4000-8000-000000000090', '50de0d00-0000-4000-8000-000000000004', '2027-01-01', '2027-06-30', gen_random_uuid());
 INSERT INTO public.activity_worksheets (engagement_id) VALUES ('e0de0d00-0000-4000-8000-0000000010b0');
 
 -- Historial que bloquea.
 INSERT INTO public.time_entries (date_worked, hours_logged, staff_id, engagement_id, activity_id)
-VALUES ('2027-01-05', 2, '50de0d00-0000-4000-8000-000000000004', 'e0de0d00-0000-4000-8000-000000000120', gen_random_uuid());
+VALUES ('2027-01-05', 2, '50de0d00-0000-4000-8000-000000000004', 'e0de0d00-0000-4000-8000-000000000120', 'ac0de0d0-0000-4000-8000-000000000012');
+-- La hora del 12 bloquea porque su línea está aprobada (una hora solo guardada no bloquea).
+UPDATE public.time_entries SET period_id = 'be0de0d0-0000-4000-8000-000000000012'
+ WHERE engagement_id = 'e0de0d00-0000-4000-8000-000000000120';
+INSERT INTO public.timesheet_line_approvals (period_id, engagement_id, activity_id, status)
+VALUES ('be0de0d0-0000-4000-8000-000000000012', 'e0de0d00-0000-4000-8000-000000000120', 'ac0de0d0-0000-4000-8000-000000000012', 'approved');
 INSERT INTO public.timer_entries (staff_id, engagement_id, activity_id, started_at)
 VALUES ('50de0d00-0000-4000-8000-000000000004', 'e0de0d00-0000-4000-8000-000000000130', gen_random_uuid(), now());
 INSERT INTO public.fund_request_work_orders (fund_request_id, wo_id, allocated_amount)
@@ -231,12 +237,12 @@ CREATE FUNCTION pg_temp.c(n int) RETURNS text LANGUAGE sql IMMUTABLE AS $$
 
 -- Llamada como la hace la ficha: con la lista de encargos de una vista previa recién pedida (los actuales).
 CREATE FUNCTION pg_temp.del(n int) RETURNS text LANGUAGE sql AS $$
-  SELECT format('SELECT public.delete_client(%L::uuid, %L::uuid[])', pg_temp.c(n),
+  SELECT format('SELECT public.delete_client(%L::uuid, %L::uuid[], ''motivo de prueba'')', pg_temp.c(n),
                 ARRAY(SELECT engagement_id FROM public.engagements WHERE client_id = pg_temp.c(n)::uuid)) $$;
 
 -- Llamada con una lista explícita (vista previa vieja o manipulada).
 CREATE FUNCTION pg_temp.del_with(n int, p_ids text) RETURNS text LANGUAGE sql IMMUTABLE AS $$
-  SELECT format('SELECT public.delete_client(%L::uuid, %s)', pg_temp.c(n), p_ids) $$;
+  SELECT format('SELECT public.delete_client(%L::uuid, %s, ''motivo de prueba'')', pg_temp.c(n), p_ids) $$;
 
 CREATE FUNCTION pg_temp.preview(n int) RETURNS text LANGUAGE sql IMMUTABLE AS $$
   SELECT format('SELECT public.client_deletion_preview(%L::uuid)::text', pg_temp.c(n)) $$;
@@ -312,36 +318,32 @@ BEGIN
 
   -- ═════ 2. Hijos y encargos que bloquean ═════════════════════════════════════════════════════════
   PERFORM pg_temp.expect_like('cliente padre de otro', pg_temp.err_rls(u1, pg_temp.del(7)), 'CLIENT_HAS_CHILDREN%');
-  PERFORM pg_temp.expect_like('OT enviada a aprobación bloquea',
-    pg_temp.err_rls(u1, pg_temp.del(11)), 'CLIENT_HAS_BLOCKING_ENGAGEMENTS%ELIM-11 (state)%');
-  PERFORM pg_temp.expect_like('cancelado con horas bloquea',
+  PERFORM pg_temp.expect_like('cancelado sin historial bloquea',
+    pg_temp.err_rls(u1, pg_temp.del(9)), 'CLIENT_HAS_BLOCKING_ENGAGEMENTS%ELIM-09 (state)%');
+  PERFORM pg_temp.expect_like('rechazado con horas aprobadas bloquea',
     pg_temp.err_rls(u1, pg_temp.del(12)), 'CLIENT_HAS_BLOCKING_ENGAGEMENTS%ELIM-12 (hours)%');
-  PERFORM pg_temp.expect_like('cancelado con cronómetro bloquea',
-    pg_temp.err_rls(u1, pg_temp.del(13)), 'CLIENT_HAS_BLOCKING_ENGAGEMENTS%ELIM-13 (hours)%');
-  PERFORM pg_temp.expect_like('cancelado con fondos bloquea',
+  PERFORM pg_temp.expect_like('rechazado con fondos bloquea',
     pg_temp.err_rls(u1, pg_temp.del(14)), 'CLIENT_HAS_BLOCKING_ENGAGEMENTS%ELIM-14 (funds)%');
-  PERFORM pg_temp.expect_like('cancelado con cuota facturada bloquea',
+  PERFORM pg_temp.expect_like('rechazado con cuota facturada bloquea',
     pg_temp.err_rls(u1, pg_temp.del(15)), 'CLIENT_HAS_BLOCKING_ENGAGEMENTS%ELIM-15 (collections)%');
-  PERFORM pg_temp.expect_like('cancelado con fila de reembolso bloquea',
+  PERFORM pg_temp.expect_like('rechazado con fila de reembolso bloquea',
     pg_temp.err_rls(u1, pg_temp.del(16)), 'CLIENT_HAS_BLOCKING_ENGAGEMENTS%ELIM-16 (collections)%');
   PERFORM pg_temp.expect_like('finalizado bloquea',
     pg_temp.err_rls(u1, pg_temp.del(17)), 'CLIENT_HAS_BLOCKING_ENGAGEMENTS%ELIM-17 (state)%');
   PERFORM pg_temp.expect_like('OT aprobada bloquea',
     pg_temp.err_rls(u1, pg_temp.del(18)), 'CLIENT_HAS_BLOCKING_ENGAGEMENTS%ELIM-18 (state)%');
-  PERFORM pg_temp.expect_like('administrativo sin firma rechazada bloquea',
-    pg_temp.err_rls(u1, pg_temp.del(19)), 'CLIENT_HAS_BLOCKING_ENGAGEMENTS%ELIM-19 (state)%');
   PERFORM pg_temp.expect('nada bloqueado se borró',
     (SELECT count(*)::text FROM public.clients WHERE client_id IN
-       (SELECT pg_temp.c(n)::uuid FROM generate_series(11, 19) n)), '9');
+       (SELECT pg_temp.c(n)::uuid FROM unnest(ARRAY[9, 12, 14, 15, 16, 17, 18]) n)), '7');
 
   -- ═════ 3. Vista previa ══════════════════════════════════════════════════════════════════════════
   v_prev := pg_temp.val_rls(u1, pg_temp.preview(10))::jsonb;
   PERFORM pg_temp.expect('vista previa del admin: se puede eliminar el 10',
     (v_prev ->> 'can_delete') || '|' || coalesce(v_prev ->> 'reason', '-'), 'true|-');
-  PERFORM pg_temp.expect('vista previa del admin: clases de los 7 encargos del 10',
+  PERFORM pg_temp.expect('vista previa del admin: clases de los 6 encargos del 10',
     (SELECT string_agg((x ->> 'engagement_code') || ':' || (x ->> 'class'), ',' ORDER BY x ->> 'engagement_code')
        FROM jsonb_array_elements(v_prev -> 'engagements') x),
-    'ELIM-10A:draft,ELIM-10B:draft,ELIM-10C:cancelled,ELIM-10D:rejected,ELIM-10E:rejected,ELIM-10F:rejected,ELIM-10G:rejected');
+    'ELIM-10A:draft,ELIM-10B:draft,ELIM-10D:rejected,ELIM-10E:rejected,ELIM-10F:rejected,ELIM-10G:rejected');
   v_prev := pg_temp.val_rls(u1, pg_temp.preview(12))::jsonb;
   PERFORM pg_temp.expect('vista previa del admin: el 12 bloquea por horas',
     (v_prev ->> 'can_delete') || '|' || (v_prev ->> 'reason') || '|' || (v_prev -> 'engagements' -> 0 ->> 'reason'),
@@ -366,7 +368,7 @@ BEGIN
       (SELECT count(*) FROM public.notifications WHERE entity_id = pg_temp.c(10)),
       (SELECT count(*) FROM public.notification_emails WHERE entity_id = pg_temp.c(10)),
       (SELECT count(*) FROM public.engagements WHERE client_id = pg_temp.c(10)::uuid)),
-    '0|3|2|7');
+    '0|3|2|6');
 
   -- Review de Greptile: la confirmación se armó con una vista previa vieja. Si falta un encargo (uno nuevo que el admin
   -- no vio) o sobra uno, no se borra nada.
@@ -384,9 +386,9 @@ BEGIN
     concat_ws('|', pg_temp.exists_client(10),
       (SELECT count(*) FROM public.engagements WHERE client_id = pg_temp.c(10)::uuid),
       (SELECT count(*) FROM public.client_deletions WHERE client_id = pg_temp.c(10)::uuid)),
-    'true|7|0');
+    'true|6|0');
 
-  PERFORM pg_temp.expect('admin elimina el 10 con sus 7 encargos', pg_temp.err_rls(u1, pg_temp.del(10)), NULL);
+  PERFORM pg_temp.expect('admin elimina el 10 con sus 6 encargos', pg_temp.err_rls(u1, pg_temp.del(10)), NULL);
   PERFORM pg_temp.expect('cascada: no quedan encargos, OT, cuotas, plan, asignaciones ni hoja',
     concat_ws('|',
       (SELECT count(*) FROM public.engagements WHERE client_id = pg_temp.c(10)::uuid),
@@ -396,10 +398,13 @@ BEGIN
       (SELECT count(*) FROM public.engagement_assignments WHERE engagement_id::text LIKE 'e0de0d00-0000-4000-8000-0000000010_0'),
       (SELECT count(*) FROM public.activity_worksheets WHERE engagement_id = 'e0de0d00-0000-4000-8000-0000000010b0')),
     '0|0|0|0|0|0');
-  PERFORM pg_temp.expect('registro del 10 con los 7 encargos y el admin',
+  PERFORM pg_temp.expect('registro del 10 con los 6 encargos y el admin',
     (SELECT jsonb_array_length(deleted_engagements) || '|' || deleted_by_email
        FROM public.client_deletions WHERE client_id = pg_temp.c(10)::uuid),
-    '7|eliminar-1@ruizmier.com');
+    '6|eliminar-1@ruizmier.com');
+  PERFORM pg_temp.expect('Pendiente con OT enviada a aprobación: ya se puede eliminar', pg_temp.err_rls(u1, pg_temp.del(11)), NULL);
+  PERFORM pg_temp.expect('administrativo Pendiente sin firma: ya se puede eliminar', pg_temp.err_rls(u1, pg_temp.del(19)), NULL);
+  PERFORM pg_temp.expect('un cronómetro ya no bloquea', pg_temp.err_rls(u1, pg_temp.del(13)), NULL);
   PERFORM pg_temp.expect('avisos del 10: activación borrada (queda el de otro tipo); correo pending borrado; sent sin notification_id',
     concat_ws('|',
       (SELECT string_agg(type_key, ',') FROM public.notifications WHERE entity_id = pg_temp.c(10)),
@@ -417,7 +422,7 @@ BEGIN
   PERFORM pg_temp.expect('DELETE directo del creador: 0 filas',
     pg_temp.rows_rls(u3, format('DELETE FROM public.clients WHERE client_id = %L', pg_temp.c(20)))::text, '0');
   PERFORM pg_temp.expect('el registro lo lee el admin',
-    pg_temp.val_rls(u1, 'SELECT count(*) FROM public.client_deletions WHERE client_legal_name LIKE ''ELIM %'''), '6');
+    pg_temp.val_rls(u1, 'SELECT count(*) FROM public.client_deletions WHERE client_legal_name LIKE ''ELIM %'''), '9');
   PERFORM pg_temp.expect('el registro no lo lee el gerente que eliminó',
     pg_temp.val_rls(u3, 'SELECT count(*) FROM public.client_deletions WHERE client_legal_name LIKE ''ELIM %'''), '0');
   PERFORM pg_temp.expect_like('nadie escribe el registro desde la API',

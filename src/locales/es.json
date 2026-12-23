@@ -909,20 +909,20 @@
       "confirmTitle": "¿Eliminar este cliente?",
       "confirmDescription": "Se eliminará {{name}} con sus contactos. Esta acción no se puede deshacer.",
       "confirm": "Eliminar",
-      "cascadeIntro_one": "También se eliminará este encargo, con su orden de trabajo, plan de pagos y asignaciones:",
-      "cascadeIntro_other": "También se eliminarán estos {{count}} encargos, con sus órdenes de trabajo, planes de pago y asignaciones:",
+      "cascadeIntro_one": "También se eliminará este encargo, con su orden de trabajo, plan de pagos, asignaciones, matriz, temporizadores y horas no aprobadas:",
+      "cascadeIntro_other": "También se eliminarán estos {{count}} encargos, con sus órdenes de trabajo, planes de pago, asignaciones, matrices, temporizadores y horas no aprobadas:",
       "unsavedChanges": "La ficha tiene cambios sin guardar. Se perderán al eliminar el cliente.",
       "previewError": "No se pudo comprobar si el cliente se puede eliminar. Recargue la página.",
       "class": {
-        "draft": "Borrador",
-        "cancelled": "Cancelado",
+        "draft": "Pendiente",
         "rejected": "Rechazado"
       },
       "blockReason": {
-        "state": "no está en borrador, cancelado ni rechazado",
-        "hours": "tiene horas cargadas",
-        "funds": "tiene solicitudes de fondos",
-        "collections": "tiene cuotas facturadas o gastos por reembolsar"
+        "state": "no está pendiente ni rechazado",
+        "hours": "tiene horas pendientes de aprobación, aprobadas o rechazadas",
+        "funds": "tiene solicitudes o gastos de fondos",
+        "collections": "tiene cuotas facturadas o cobradas, o gastos facturados",
+        "reversals": "tiene solicitudes de reversión de horas"
       },
       "errors": {
         "CLIENT_HAS_BLOCKING_ENGAGEMENTS": "No se puede eliminar: estos encargos no pueden eliminarse con el cliente: {{codes}}.",
@@ -932,8 +932,13 @@
         "CLIENT_DELETE_FORBIDDEN": "No tiene permiso para eliminar este cliente.",
         "CLIENT_NOT_FOUND": "El cliente no existe o no está disponible.",
         "CLIENT_PAYLOAD_INVALID": "No se pudo procesar la solicitud. Recargue la página.",
-        "generic": "No se pudo eliminar el cliente. Intente de nuevo."
-      }
+        "generic": "No se pudo eliminar el cliente. Intente de nuevo.",
+        "CLIENT_REASON_REQUIRED": "Indique el motivo de la eliminación (1 a 500 caracteres)."
+      },
+      "hoursLost": "{{hours}} horas no aprobadas · Personas: {{people}}",
+      "reasonLabel": "Motivo de la eliminación de los encargos",
+      "reasonPlaceholder": "Indique el motivo de la eliminación (obligatorio, hasta 500 caracteres).",
+      "reasonCounter": "{{count}} de {{max}} caracteres"
     },
     "relation": {
       "title": "Cliente relacionado",
@@ -1060,7 +1065,6 @@
     "selectManager": "Seleccionar Gerente/Supervisor",
     "finalizedNotice": "Este encargo está Finalizado: puede consultarlo junto con sus registros, pero ya no puede modificarlos.",
     "adminEditFinalizedWarning": "Este encargo está Finalizado. Como administrador puede modificarlo o reabrirlo extendiendo la fecha de fin. Revise con cuidado antes de guardar.",
-    "lockedBySignatureNotice": "Este encargo ya está aprobado: ya no se puede modificar.",
     "adminEditSignedWarning": "Este encargo ya está aprobado. Como administrador puede modificarlo, pero los cambios afectan las horas, las aprobaciones y las solicitudes de fondos en curso. Revise con cuidado antes de guardar.",
     "partnerApproval": {
       "legacyTitle": "Aprobación migrada",
@@ -1236,6 +1240,33 @@
         "loadFailed": "No se pudieron cargar las asignaciones.",
         "persistFailed": "No se pudieron guardar las asignaciones."
       }
+    },
+    "lockedByStateNotice": "Este encargo está en solo lectura. Solo el rol {{role}} puede modificar sus datos.",
+    "delete": {
+      "button": "Eliminar encargo",
+      "confirmTitle": "¿Eliminar este encargo?",
+      "confirm": "Eliminar",
+      "success": "Encargo eliminado.",
+      "confirmDescription_one": "Se eliminarán el encargo, su orden de trabajo, matriz, asignaciones, temporizadores, pronósticos y {{hours}} horas no aprobadas de {{count}} persona. Esta acción no se puede deshacer.",
+      "confirmDescription_other": "Se eliminarán el encargo, su orden de trabajo, matriz, asignaciones, temporizadores, pronósticos y {{hours}} horas no aprobadas de {{count}} personas. Esta acción no se puede deshacer.",
+      "forecasts": "Pronósticos: {{hours}} horas.",
+      "reasonLabel": "Motivo de la eliminación",
+      "reasonPlaceholder": "Indique el motivo de la eliminación (obligatorio, hasta 500 caracteres).",
+      "reasonCounter": "{{count}} de {{max}} caracteres",
+      "unsavedChanges": "La ficha tiene cambios sin guardar. Se perderán al eliminar el encargo.",
+      "errors": {
+        "ENG_DELETE_STATE": "Solo se puede eliminar un encargo Pendiente o Rechazado.",
+        "ENG_HAS_HOURS": "No se puede eliminar el encargo porque tiene horas pendientes de aprobación, aprobadas o rechazadas.",
+        "ENG_HAS_REVERSALS": "No se puede eliminar el encargo porque tiene solicitudes de reversión de horas.",
+        "ENG_HAS_FUNDS": "No se puede eliminar el encargo porque su orden de trabajo tiene solicitudes o gastos de fondos.",
+        "ENG_HAS_COLLECTIONS": "No se puede eliminar el encargo porque tiene cuotas facturadas o cobradas, o gastos facturados.",
+        "ENG_DELETE_FORBIDDEN": "No tiene permiso para eliminar este encargo.",
+        "ENG_NOT_FOUND": "Encargo no encontrado.",
+        "ENG_DELETION_CHANGED": "Los datos del encargo cambiaron. Revise el resumen actualizado y confirme de nuevo.",
+        "ENG_REASON_INVALID": "Escriba un motivo de 1 a 500 caracteres.",
+        "ENG_PAYLOAD_INVALID": "No se pudo procesar la solicitud. Recargue la página.",
+        "generic": "No se pudo eliminar el encargo. Intente de nuevo."
+      }
     }
   },
   "messages": {
@@ -1243,7 +1274,6 @@
     "createSuccess": "{{entity}} creado/a exitosamente",
     "updateSuccess": "{{entity}} actualizado/a exitosamente",
     "deleteSuccess": "{{entity}} eliminado/a exitosamente",
-    "deleteBlockedNoPermission": "No se eliminó: no tiene permiso para eliminar este registro",
     "createError": "Error al crear {{entity}}",
     "updateError": "Error al actualizar {{entity}}",
     "deleteError": "Error al eliminar {{entity}}",
@@ -1269,7 +1299,8 @@
     "holidaysGenerated": "Los feriados se crearon exitosamente, se sugiere revisar y cotejar las fechas",
     "holidaysGeneratedPartial": "{{created}} feriado(s) creado(s) para {{year}}. {{skipped}} ya existían y se omitieron.",
     "holidaysGeneratedWithReplacement": "{{created}} feriado(s) creado(s) para {{year}}. {{replaced}} feriado(s) con fechas incorrectas reemplazado(s).",
-    "noStaffRecord": "No hay un perfil de personal vinculado a su cuenta. Contacte al administrador."
+    "noStaffRecord": "No hay un perfil de personal vinculado a su cuenta. Contacte al administrador.",
+    "engagementStateRejected": "El estado del encargo cambió y ya no permite guardar estos cambios."
   },
   "errors": {
     "clientDeactivationForbidden": "Solo un administrador puede desactivar un cliente.",

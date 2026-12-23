@@ -43,7 +43,6 @@ vi.mock("@/hooks/useCategoryStaff", () => ({
 vi.mock("@/hooks/mutations", () => ({
   useCreateEngagement: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useUpdateEngagement: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useDeleteEngagement: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useSaveEngagementAssignments: () => ({ saveAssignments: vi.fn(), isSaving: false }),
 }));
 
@@ -52,6 +51,11 @@ vi.mock("@/hooks/mutations", () => ({
 // own read-only gating, never the Scheduler feature flag/card internals.
 vi.mock("@/components/engagements/StaffAssignmentsCard", () => ({
   StaffAssignmentsCard: () => null,
+}));
+
+// El botón Eliminar tiene su propia suite; aquí solo importa que la ficha lo monte (o no).
+vi.mock("@/components/engagements/EngagementDeleteButton", () => ({
+  EngagementDeleteButton: () => <button type="button">delete-engagement-button</button>,
 }));
 
 // `can` is per-test controllable: engagement.update is the one permission this suite flips.
@@ -266,17 +270,21 @@ describe("EngagementForm — modo de solo lectura (0828-185)", () => {
     expect(screen.queryByText("engagement.readOnlyNotice")).not.toBeInTheDocument();
   });
 
-  it("sin engagement.update: no hay botón Guardar ni Eliminar", () => {
+  it("sin engagement.update: no hay botón Guardar", () => {
     render(<EngagementForm engagement={mockEngagement} />);
     expect(screen.queryByText("common.saveChanges")).not.toBeInTheDocument();
-    expect(screen.queryByText("common.delete")).not.toBeInTheDocument();
   });
 
-  it("con engagement.update: Guardar y Eliminar SÍ se muestran", () => {
+  it("con engagement.update: Guardar SÍ se muestra", () => {
     mockCanUpdate = true;
     render(<EngagementForm engagement={mockEngagement} />);
     expect(screen.getByText("common.saveChanges")).toBeInTheDocument();
-    expect(screen.getByText("common.delete")).toBeInTheDocument();
+  });
+
+  // Quién puede eliminar lo decide el servidor (vista previa), no el permiso de edición ni el candado.
+  it("sin engagement.update: el botón Eliminar se monta igual", () => {
+    render(<EngagementForm engagement={mockEngagement} />);
+    expect(screen.getByText("delete-engagement-button")).toBeInTheDocument();
   });
 
   it("sin engagement.update: Cancelar sigue habilitado", () => {
@@ -331,51 +339,57 @@ describe("EngagementForm — modo de solo lectura (0828-185)", () => {
   });
 });
 
-describe("EngagementForm — encargo Finalizado de solo lectura (BUG 0817-178)", () => {
-  const finalized: Engagement = { ...mockEngagement, engagement_state_override: 7 };
+describe("EngagementForm — datos editables solo en Pendiente o Rechazado", () => {
+  const withState = (state: number): Engagement => ({ ...mockEngagement, engagement_state_override: state });
 
   beforeEach(() => {
-    // Gerente asignado CON engagement.update: el candado viene del estado, no del permiso.
+    // Con engagement.update: el candado viene del estado, no del permiso.
     mockCanUpdate = true;
     mockScope = "firm";
     mockRoleKey = "manager";
   });
 
-  it("no-admin con engagement.update: aviso de Finalizado, sin Guardar ni Eliminar", () => {
-    render(<EngagementForm engagement={finalized} />);
-    expect(screen.getByText("engagement.finalizedNotice")).toBeInTheDocument();
-    expect(screen.queryByText("engagement.readOnlyNotice")).not.toBeInTheDocument();
-    expect(screen.queryByText("common.saveChanges")).not.toBeInTheDocument();
-    expect(screen.queryByText("common.delete")).not.toBeInTheDocument();
+  const LOCKED_CASES = ["manager", "ita_manager", "tax_manager"].flatMap((role) =>
+    [2, 3, 4, 5, 6, 7].map((state) => [role, state] as const),
+  );
+
+  it.each(LOCKED_CASES)("%s: solo lectura en el estado %s", (role, state) => {
+      mockRoleKey = role;
+      render(<EngagementForm engagement={withState(state)} />);
+      expect(screen.getByText("engagement.lockedByStateNotice")).toBeInTheDocument();
+      expect(screen.queryByText("engagement.readOnlyNotice")).not.toBeInTheDocument();
+      expect(screen.queryByText("engagement.finalizedNotice")).not.toBeInTheDocument();
+      expect(screen.queryByText("common.saveChanges")).not.toBeInTheDocument();
+      expect(screen.getByRole("combobox", { name: /^engagement\.client/ })).toBeDisabled();
+      expect(screen.getByDisplayValue(mockEngagement.engagement_name)).toBeDisabled();
+      expect(screen.getByRole("combobox", { name: /^engagement\.partner/ })).toBeDisabled();
+      expect(screen.getByRole("combobox", { name: /^engagement\.specialistTax1/ })).toBeDisabled();
+      expect(screen.getByText("common.cancel").closest("button")).not.toBeDisabled();
+      expect(screen.getByText("engagement.downloadContract").closest("button")).not.toBeDisabled();
+      // El botón Eliminar no depende del candado.
+      expect(screen.getByText("delete-engagement-button")).toBeInTheDocument();
   });
 
-  it("no-admin: campos primarios y los seis selectores del Equipo deshabilitados", () => {
-    render(<EngagementForm engagement={finalized} />);
-    expect(screen.getByRole("combobox", { name: /^engagement\.client/ })).toBeDisabled();
-    expect(screen.getByDisplayValue(mockEngagement.engagement_name)).toBeDisabled();
-    expect(screen.getByRole("combobox", { name: /^engagement\.partner/ })).toBeDisabled();
-    expect(screen.getByRole("combobox", { name: /^engagement\.manager/ })).toBeDisabled();
-    expect(screen.getByRole("combobox", { name: /^engagement\.specialistTax1/ })).toBeDisabled();
-  });
-
-  it("no-admin: Cancelar y la descarga del contrato siguen habilitados (consultar y navegar)", () => {
-    render(<EngagementForm engagement={finalized} />);
-    expect(screen.getByText("common.cancel").closest("button")).not.toBeDisabled();
-    expect(screen.getByText("engagement.downloadContract").closest("button")).not.toBeDisabled();
-  });
-
-  it("admin: edita con advertencia, Guardar y Eliminar visibles", () => {
-    mockRoleKey = "admin";
-    render(<EngagementForm engagement={finalized} />);
-    expect(screen.getByText("engagement.adminEditFinalizedWarning")).toBeInTheDocument();
-    expect(screen.queryByText("engagement.finalizedNotice")).not.toBeInTheDocument();
+  it.each([1, 8])("estado %s: editable, también al volver desde un estado bloqueado", (state) => {
+    const { rerender } = render(<EngagementForm engagement={withState(4)} />);
+    expect(screen.getByText("engagement.lockedByStateNotice")).toBeInTheDocument();
+    rerender(<EngagementForm engagement={withState(state)} />);
+    expect(screen.queryByText("engagement.lockedByStateNotice")).not.toBeInTheDocument();
     expect(screen.getByText("common.saveChanges")).toBeInTheDocument();
-    expect(screen.getByText("common.delete")).toBeInTheDocument();
   });
 
-  it("6 Cancelado no activa el candado de Finalizado (fuera de alcance)", () => {
-    render(<EngagementForm engagement={{ ...mockEngagement, engagement_state_override: 6 }} />);
-    expect(screen.queryByText("engagement.finalizedNotice")).not.toBeInTheDocument();
+  it("admin: edita un Finalizado con advertencia", () => {
+    mockRoleKey = "admin";
+    render(<EngagementForm engagement={withState(7)} />);
+    expect(screen.getByText("engagement.adminEditFinalizedWarning")).toBeInTheDocument();
+    expect(screen.queryByText("engagement.lockedByStateNotice")).not.toBeInTheDocument();
+    expect(screen.getByText("common.saveChanges")).toBeInTheDocument();
+  });
+
+  it.each([2, 3, 4, 5, 6])("admin: edita el estado %s", (state) => {
+    mockRoleKey = "admin";
+    render(<EngagementForm engagement={withState(state)} />);
+    expect(screen.queryByText("engagement.lockedByStateNotice")).not.toBeInTheDocument();
     expect(screen.getByText("common.saveChanges")).toBeInTheDocument();
   });
 });

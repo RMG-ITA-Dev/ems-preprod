@@ -2,7 +2,8 @@
 --
 -- Triggers de cero_04: trg_engagements_finalized_lock, trg_*_finalized_lock (OT, presupuesto, gasto presupuestado,
 -- staffing de la OT, matriz y celdas, plan de pagos y cuotas), trg_fr_wo_finalized_approval_lock (Aprobar la OT en
--- fondos) y trg_engagement_assignments_terminal_lock (asignaciones, 6/7, también el admin).
+-- fondos). Reporte 14: las asignaciones ya no se bloquean por
+-- estado y los campos del encargo se congelan en 2..7 (ENGAGEMENT_STATE_LOCKED / ENGAGEMENT_FINALIZED_LOCKED).
 --
 -- Reglas que se prueban:
 --   * No-admin con sesión: ninguna escritura sobre el encargo 7 ni sobre lo que cuelga de él (ENGAGEMENT_FINALIZED_LOCKED).
@@ -224,10 +225,10 @@ BEGIN
   PERFORM pg_temp.expect_locked('1l RPC SECURITY DEFINER batch_upsert_worksheet_cells no evade el candado',
     $q$SELECT public.batch_upsert_worksheet_cells('90817178-0000-4000-8000-000000000007',
          '[{"category_id":"c0817178-0000-4000-8000-000000000001","activity_id":"a1817178-0000-4000-8000-000000000001","budget_hours":7}]'::jsonb)$q$);
-  PERFORM pg_temp.expect_locked('1m asignaciones: alta directa', format(
+  PERFORM pg_temp.expect_ok('1m asignaciones: alta directa en el 7 (Reporte 14)', format(
     $q$INSERT INTO public.engagement_assignments (engagement_id, staff_id, start_date, end_date, category_id)
        VALUES ('70817178-0000-4000-8000-000000000007', %L, '2026-01-01', '2026-01-31', 'c0817178-0000-4000-8000-000000000001')$q$,
-    '50817178-0000-4000-8000-000000000001'), 'EAS_ENGAGEMENT_LOCKED');
+    '50817178-0000-4000-8000-000000000001'));
 
   -- ── 2. Plan de pagos: la estructura se congela ───────────────────────────────────────────────────────────────
   PERFORM pg_temp.expect_locked('2a plan: cambiar días de pago',
@@ -309,9 +310,14 @@ BEGIN
     $q$UPDATE public.wo_budget_lines SET budgeted_hours = 12 WHERE wo_line_id = 'b0817178-0000-4000-8000-000000000004'$q$);
 
   -- ── 6. Entrar a 7 sigue siendo legal ─────────────────────────────────────────────────────────────────────────
-  -- 6a. Con sesión de Gerente: acortar el fin de un encargo override 4 lo finaliza (recompute) y el candado no lo frena.
-  PERFORM pg_temp.expect_ok('6a 4 -> 7 por fecha con sesión de Gerente',
+  -- 6a. Reporte 14: un encargo Aprobado (override 4) ya no lo edita el Gerente; lo finaliza el sistema (sin sesión).
+  PERFORM pg_temp.expect_locked('6a Aprobado: el Gerente no cambia la fecha de fin',
+    $q$UPDATE public.engagements SET end_date = (now() AT TIME ZONE 'America/La_Paz')::date - 1 WHERE engagement_id = '70817178-0000-4000-8000-000000000000'$q$,
+    'ENGAGEMENT_STATE_LOCKED');
+  PERFORM pg_temp.as_user(NULL);
+  PERFORM pg_temp.expect_ok('6a2 4 -> 7 por fecha sin sesión',
     $q$UPDATE public.engagements SET end_date = (now() AT TIME ZONE 'America/La_Paz')::date - 1 WHERE engagement_id = '70817178-0000-4000-8000-000000000000'$q$);
+  PERFORM pg_temp.as_user(c_mgr);
   SELECT engagement_state_override INTO v_override FROM public.engagements WHERE engagement_id = '70817178-0000-4000-8000-000000000000';
   IF v_override IS DISTINCT FROM 7 THEN
     RAISE EXCEPTION 'FAIL (6a): el encargo debía quedar en 7, quedó en %', v_override;
@@ -346,15 +352,15 @@ BEGIN
     $q$UPDATE public.fund_request_work_orders SET approval_status = 'aprobado', manager_decided_at = now()
         WHERE fr_wo_id = 'f2817178-0000-4000-8000-000000000004'$q$);
 
-  -- 7f/7g. Asignaciones: espejo de la RPC (6/7 rechazan también al admin); el borrado del admin pasa.
-  PERFORM pg_temp.expect_locked('7f admin: alta de asignación en el 7', format(
+  -- 7f/7g. Reporte 14: las asignaciones se gestionan en cualquier estado.
+  PERFORM pg_temp.expect_ok('7f admin: alta de asignación en el 7', format(
     $q$INSERT INTO public.engagement_assignments (engagement_id, staff_id, start_date, end_date, category_id)
        VALUES ('70817178-0000-4000-8000-000000000007', %L, '2026-01-01', '2026-01-31', 'c0817178-0000-4000-8000-000000000001')$q$,
-    '50817178-0000-4000-8000-000000000002'), 'EAS_ENGAGEMENT_LOCKED');
-  PERFORM pg_temp.expect_locked('7g admin: alta de asignación en un Cancelado', format(
+    '50817178-0000-4000-8000-000000000002'));
+  PERFORM pg_temp.expect_ok('7g admin: alta de asignación en un Cancelado', format(
     $q$INSERT INTO public.engagement_assignments (engagement_id, staff_id, start_date, end_date, category_id)
        VALUES ('70817178-0000-4000-8000-000000000006', %L, '2026-01-01', '2026-01-31', 'c0817178-0000-4000-8000-000000000001')$q$,
-    '50817178-0000-4000-8000-000000000002'), 'EAS_ENGAGEMENT_LOCKED');
+    '50817178-0000-4000-8000-000000000002'));
   PERFORM pg_temp.expect_ok('7h admin: borrar una asignación del 7',
     $q$DELETE FROM public.engagement_assignments WHERE assignment_id = 'f1817178-0000-4000-8000-000000000007'$q$);
 
@@ -367,8 +373,9 @@ BEGIN
     RAISE EXCEPTION 'FAIL (7i): la reapertura debía sacar al encargo del 7';
   END IF;
   PERFORM pg_temp.as_user(c_mgr);
-  PERFORM pg_temp.expect_ok('7j reabierto: el Gerente vuelve a editar',
-    $q$UPDATE public.engagements SET engagement_name = 'reabierto' WHERE engagement_id = '70817178-0000-4000-8000-000000000000'$q$);
+  PERFORM pg_temp.expect_locked('7j reabierto a Aprobado: el Gerente sigue en solo lectura',
+    $q$UPDATE public.engagements SET engagement_name = 'reabierto' WHERE engagement_id = '70817178-0000-4000-8000-000000000000'$q$,
+    'ENGAGEMENT_STATE_LOCKED');
 
   -- 7k. Borrado del admin de un encargo 7 con OT, presupuesto y plan: la cascada pasa.
   PERFORM pg_temp.as_user(c_admin);

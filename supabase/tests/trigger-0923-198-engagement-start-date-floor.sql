@@ -48,6 +48,9 @@ INSERT INTO public.engagements (engagement_id, client_id, engagement_name, engag
    false, true, '2026-09-02', '2099-12-31', '2026-12-31',
    (SELECT society_id FROM public.society ORDER BY name LIMIT 1), '2026-09-10 15:00:00+00');
 
+-- Reporte 14: SD-02 no tiene OT y nacería en un estado de solo lectura; se fija Pendiente para seguir midiendo solo la fecha.
+UPDATE public.engagements SET engagement_state_override = 1 WHERE engagement_id = '70923198-0000-4000-8000-000000000002';
+
 CREATE FUNCTION pg_temp.as_user(p_sub text) RETURNS void
 LANGUAGE sql AS $$
   SELECT set_config('request.jwt.claims',

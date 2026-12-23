@@ -936,6 +936,7 @@ END $$;
 -- (practica es inmutable por trg_engagements_profile_scope: se desactiva solo para fijar el fixture.)
 RESET ROLE;
 ALTER TABLE public.engagements DISABLE TRIGGER trg_engagements_profile_scope;
+SELECT set_config('request.jwt.claims', '', true);
 UPDATE public.engagements SET practica = 1 WHERE engagement_id = '70da5c10-0000-4000-8000-000000000006';
 ALTER TABLE public.engagements ENABLE TRIGGER trg_engagements_profile_scope;
 SET LOCAL ROLE authenticated;

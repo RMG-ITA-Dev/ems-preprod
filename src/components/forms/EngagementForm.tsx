@@ -31,17 +31,6 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-} from "@/components/ui/alert-dialog";
 import { EngagementCreatedDialog } from "@/components/forms/EngagementCreatedDialog";
 import { StaffAssignmentsCard } from "@/components/engagements/StaffAssignmentsCard";
 import { COVERAGE_ASSIGNMENTS_HASH } from "@/lib/notifications";
@@ -71,8 +60,9 @@ import {
   hoursApproversOfRole,
   roleOfHoursApprover,
 } from "@/lib/hoursApproverCandidates";
-import { useCreateEngagement, useUpdateEngagement, useDeleteEngagement } from "@/hooks/mutations";
-import { Trash2, CalendarIcon, AlertCircle, ChevronsUpDown, Check, Upload, X, FileText } from "lucide-react";
+import { useCreateEngagement, useUpdateEngagement } from "@/hooks/mutations";
+import { EngagementDeleteButton } from "@/components/engagements/EngagementDeleteButton";
+import { CalendarIcon, AlertCircle, ChevronsUpDown, Check, Upload, X, FileText } from "lucide-react";
 import { Progress } from "@/components/ui/progress";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
@@ -95,6 +85,7 @@ import {
   engagementStateBadgeClass,
   effectiveEngagementState,
   EngagementState,
+  engagementFieldsEditable,
 } from "@/lib/engagementStatus";
 import { getUpcomingClosingDates, getFiscalYearForDate } from "@/lib/fiscalCalculations";
 import {
@@ -482,16 +473,18 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
   // administrativos; sin este espejo, quien ve el encargo por otro camino (p. ej. Riesgos, que lee
   // toda la firma, o Contabilidad, toda su sociedad) lo veía editable y el guardado fallaba por RLS.
   // Fail-closed mientras la ficha carga.
-  // 1110-220 plan_v5 (Q4/Q5, §6.6): un no-Cliente ya aprobado por el Socio (OT aprobada, o firma del encargo sin OT)
-  // no se modifica; solo admin, con un aviso. Espejo del trigger enforce_engagement_partner_approval.
+  // 1110-220 plan_v5 (Q5): admin que edita un no-Cliente ya aprobado por el Socio recibe una advertencia.
   const signedByPartner = !!engagement && isPartnerSigned(engagement, engagement.work_order);
-  const lockedBySignature = signedByPartner && !isAdmin;
+  // Los datos del encargo solo se editan en 1 Pendiente y 8 Rechazado, salvo el admin. Espejo del trigger
+  // block_finalized_engagement_edit. Las asignaciones y el botón Eliminar no dependen de este candado.
+  // Fail-closed mientras carga el rol: roleKey undefined => isAdmin false => bloqueado.
+  const lockedByState = isEdit && !isAdmin && !engagementFieldsEditable(savedEffectiveState);
   // BUG 0817-178: un encargo 7 Finalizado es de solo lectura para todos menos el admin (que puede
   // reabrirlo extendiendo la fecha fin). Espejo del trigger block_finalized_engagement_edit.
   // Fail-closed mientras carga el rol: roleKey undefined => isAdmin false => bloqueado.
   const isFinalized = savedEffectiveState === EngagementState.Finalizado;
   const lockedByFinalized = isEdit && isFinalized && !isAdmin;
-  const canEditThisEngagement = !!engagement && !lockedBySignature && !lockedByFinalized && canEditEngagement({
+  const canEditThisEngagement = !!engagement && !lockedByState && !lockedByFinalized && canEditEngagement({
     can,
     scope,
     roleKey,
@@ -661,7 +654,6 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
   }, [allServices]);
   const createMutation = useCreateEngagement();
   const updateMutation = useUpdateEngagement();
-  const deleteMutation = useDeleteEngagement();
 
   // BUG #0625-151: contrato escaneado — solo se sube en modo creación, antes de guardar el
   // encargo (permite cancelar/reseleccionar con el botón X). No se edita/reemplaza en isEdit.
@@ -1400,6 +1392,10 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
       toast.error(t("messages.engagementFinalizedRejected"));
       return;
     }
+    if (lockedByState) {
+      toast.error(t("messages.engagementStateRejected"));
+      return;
+    }
     if (selectedClientInactive) {
       form.setError("client_id", { message: t("engagement.clientPendingActivation") });
       return;
@@ -1672,15 +1668,12 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
     }
   };
 
-  const handleDelete = async () => {
-    if (lockedByFinalized) return; // BUG 0817-178
-    if (engagement) {
-      await deleteMutation.mutateAsync(engagement.engagement_id);
-      if (onSaveSuccess) {
-        onSaveSuccess();
-      } else {
-        navigate("/engagements");
-      }
+  // Eliminado aquí o en otra sesión: se sale de la ficha por el mismo camino que al guardar.
+  const handleDeleted = () => {
+    if (onSaveSuccess) {
+      onSaveSuccess();
+    } else {
+      navigate("/engagements");
     }
   };
 
@@ -1977,29 +1970,13 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
         <h1 className="text-lg font-semibold">
           {isEdit ? t("engagement.editEngagement") : t("engagement.newEngagement")}
         </h1>
-        {isEdit && !readOnly && (
-          <AlertDialog>
-            <AlertDialogTrigger asChild>
-              <Button variant="destructive">
-                <Trash2 className="h-4 w-4 mr-2" />
-                {t("common.delete")}
-              </Button>
-            </AlertDialogTrigger>
-            <AlertDialogContent>
-              <AlertDialogHeader>
-                <AlertDialogTitle>{t("engagement.deleteEngagement")}</AlertDialogTitle>
-                <AlertDialogDescription>
-                  {t("common.confirmDelete", { name: engagement?.engagement_name })} {t("common.deleteWarning")}
-                </AlertDialogDescription>
-              </AlertDialogHeader>
-              <AlertDialogFooter>
-                <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
-                <AlertDialogAction onClick={handleDelete} className="bg-destructive/70 text-destructive-foreground hover:bg-destructive">
-                  {t("common.delete")}
-                </AlertDialogAction>
-              </AlertDialogFooter>
-            </AlertDialogContent>
-          </AlertDialog>
+        {isEdit && engagement && (
+          <EngagementDeleteButton
+            engagementId={engagement.engagement_id}
+            isDirty={hasUnsavedChanges}
+            disabled={updateMutation.isPending}
+            onDeleted={handleDeleted}
+          />
         )}
       </div>
 
@@ -2060,13 +2037,9 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
         <Alert>
           <AlertCircle className="h-4 w-4" />
           <AlertDescription>
-            {t(
-              lockedByFinalized
-                ? "engagement.finalizedNotice"
-                : lockedBySignature
-                  ? "engagement.lockedBySignatureNotice"
-                  : "engagement.readOnlyNotice",
-            )}
+            {lockedByState
+              ? t("engagement.lockedByStateNotice", { role: t("authz.role.admin") })
+              : t("engagement.readOnlyNotice")}
           </AlertDescription>
         </Alert>
       )}

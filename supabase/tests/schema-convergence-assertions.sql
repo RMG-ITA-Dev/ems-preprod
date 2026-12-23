@@ -19,7 +19,6 @@
 --                                            view doesn't exist in this shim)
 --   Estructura + categorías del servicio  -> part 1, check 7 (triggers) +
 --                                            part 2 (is_engagement_responsible
---                                            / engagement_accepts_assignment_writes
 --                                            behavior)
 --   copy_categories_between_practices      -> part 1, check 8 (structural: the
 --   extendida a 6 referrers                 6 referrer tables appear in the
@@ -115,7 +114,6 @@ BEGIN
   BEGIN
     FOREACH fn IN ARRAY ARRAY[
       'is_engagement_responsible(uuid)',
-      'engagement_accepts_assignment_writes(uuid)',
       'save_wo_staffing(uuid, jsonb)',
       'save_engagement_assignments(uuid, jsonb, uuid[])'
     ] LOOP
@@ -573,8 +571,7 @@ BEGIN
         'public.engagement_is_finalized(uuid)',
         'public.block_writes_on_finalized_engagement()',
         'public.block_finalized_engagement_edit()',
-        'public.block_finalized_payment_plan_structure()',
-        'public.block_assignment_writes_on_terminal_engagement()'
+        'public.block_finalized_payment_plan_structure()'
       ] LOOP
         FOREACH r IN ARRAY ARRAY['anon', 'authenticated'] LOOP
           IF has_function_privilege(r, fn, 'EXECUTE') THEN
@@ -595,7 +592,7 @@ END $$;
 
 -- =====================================================================
 -- Part 2 — behavioral checks for is_engagement_responsible() and
--- engagement_accepts_assignment_writes(), as postgres (SECURITY DEFINER
+-- the engagement_state_override CHECK, as postgres (SECURITY DEFINER
 -- callers bypass RLS internally either way; these are STABLE SQL functions
 -- with no auth.uid() dependency for the override-state check, and
 -- is_engagement_responsible reads get_my_staff_id() which returns NULL for
@@ -623,28 +620,6 @@ BEGIN
     (v_e_term, v_client, 'Convergence E-terminal', 7, '2026-09-30', (SELECT society_id FROM public.society ORDER BY name LIMIT 1)), -- Finalizado -> locked
     (v_e_null, v_client, 'Convergence E-null', NULL, '2026-09-30', (SELECT society_id FROM public.society ORDER BY name LIMIT 1));  -- no override -> writable
 
-  -- engagement_accepts_assignment_writes: true for 1..5/8/NULL, false for 6/7 (0817-179 retiró el 9).
-  IF NOT public.engagement_accepts_assignment_writes(v_e_open) THEN
-    RAISE EXCEPTION 'CONVERGENCE FAIL — engagement_accepts_assignment_writes(override=1) should be true';
-  END IF;
-  IF public.engagement_accepts_assignment_writes(v_e_term) THEN
-    RAISE EXCEPTION 'CONVERGENCE FAIL — engagement_accepts_assignment_writes(override=7) should be false';
-  END IF;
-  IF NOT public.engagement_accepts_assignment_writes(v_e_null) THEN
-    RAISE EXCEPTION 'CONVERGENCE FAIL — engagement_accepts_assignment_writes(override=NULL) should be true';
-  END IF;
-  FOR v_state IN SELECT unnest(ARRAY[6]) LOOP
-    UPDATE public.engagements SET engagement_state_override = v_state WHERE engagement_id = v_e_term;
-    IF public.engagement_accepts_assignment_writes(v_e_term) THEN
-      RAISE EXCEPTION 'CONVERGENCE FAIL — engagement_accepts_assignment_writes(override=%) should be false', v_state;
-    END IF;
-  END LOOP;
-  -- Non-existent engagement: COALESCE(..., true) — fails open on a missing row
-  -- (mirrors C2's own comment: "sin fila ⇒ escribible").
-  IF NOT public.engagement_accepts_assignment_writes('99999999-0000-4000-8000-000000000000'::uuid) THEN
-    RAISE EXCEPTION 'CONVERGENCE FAIL — engagement_accepts_assignment_writes on a missing engagement should default true';
-  END IF;
-  RAISE NOTICE 'PASS — engagement_accepts_assignment_writes: true for {1,5,8,NULL,missing}, false for {6,7} (G4)';
 
   -- BUG 0817-179: el estado 9 Congelado se retiró. El CHECK de la columna es lo que lo hace
   -- inalcanzable (borrarlo solo del enum de TypeScript lo esconde, no lo elimina).
