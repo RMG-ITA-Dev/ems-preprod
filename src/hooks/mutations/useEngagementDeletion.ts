@@ -48,6 +48,9 @@ export const ENGAGEMENT_DELETION_KEYS = [
   "timesheet-recorded-engagements",
   "timer_entries",
   "timer_entries_unimported",
+  // El cronómetro en marcha tiene claves propias: "timer_entries" no las cubre.
+  "running_timer",
+  "timer_entries_running",
   "approved-engagements",
   "approved-engagements-for-tracker",
   "engagements-for-manual-entry",

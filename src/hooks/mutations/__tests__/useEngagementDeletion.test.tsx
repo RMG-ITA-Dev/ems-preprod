@@ -38,7 +38,7 @@ describe("useDeleteEngagement", () => {
     });
     expect(supabase.from).not.toHaveBeenCalled();
     const keys = invalidate.mock.calls.map(([arg]) => (arg as any).queryKey[0]);
-    for (const key of ["engagements", "work_orders", "worksheets", "time-entries", "timer_entries", "schedulerL1"]) {
+    for (const key of ["engagements", "work_orders", "worksheets", "time-entries", "timer_entries", "running_timer", "timer_entries_running", "schedulerL1"]) {
       expect(keys).toContain(key);
     }
     expect(toast.success).toHaveBeenCalledTimes(1);

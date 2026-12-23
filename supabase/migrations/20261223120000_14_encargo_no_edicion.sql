@@ -453,7 +453,12 @@ BEGIN
               WHERE h.engagement_id = p_engagement_id AND h.bucket IN ('pending', 'approved', 'rejected')) THEN
     RETURN 'hours';
   END IF;
-  IF EXISTS (SELECT 1 FROM public.timesheet_reversal_requests r WHERE r.engagement_id = p_engagement_id) THEN
+  -- Las solicitudes de semana no guardan el encargo (engagement_id nulo) y al ejecutarse sus horas vuelven a 'saved':
+  -- cuentan las de cualquier período con horas reales del encargo.
+  IF EXISTS (SELECT 1 FROM public.timesheet_reversal_requests r WHERE r.engagement_id = p_engagement_id)
+     OR EXISTS (SELECT 1 FROM public.timesheet_reversal_requests r
+                  JOIN public.time_entries t ON t.period_id = r.period_id
+                 WHERE r.scope = 'week' AND t.engagement_id = p_engagement_id AND t.is_forecast IS NOT TRUE) THEN
     RETURN 'reversals';
   END IF;
   IF EXISTS (SELECT 1 FROM public.fund_request_work_orders f WHERE f.wo_id = v_wo_id)

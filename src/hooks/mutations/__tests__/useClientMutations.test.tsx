@@ -124,7 +124,7 @@ describe("useClientMutations", () => {
       });
       expect(supabase.from).not.toHaveBeenCalled();
       const keys = invalidate.mock.calls.map(([arg]) => JSON.stringify((arg as any).queryKey));
-      for (const key of ["clients", "clients_full", "client_deletion_preview", "notifications", "engagements", "work_orders", "time-entries", "worksheets", "engagementAssignments", "work_order", "worksheet-by-engagement", "risk_work_orders", "dashboard", "encargo-engagements", "schedulerL1"]) {
+      for (const key of ["clients", "clients_full", "client_deletion_preview", "notifications", "engagements", "work_orders", "time-entries", "worksheets", "engagementAssignments", "work_order", "worksheet-by-engagement", "risk_work_orders", "dashboard", "encargo-engagements", "schedulerL1", "running_timer", "timer_entries_running"]) {
         expect(keys).toContain(JSON.stringify([key]));
       }
       expect(toast.success).toHaveBeenCalledTimes(1);

@@ -349,6 +349,14 @@ BEGIN
 
   PERFORM pg_temp.mk(220); PERFORM pg_temp.reversal(220);
   PERFORM pg_temp.expect_like('D9 reversión', pg_temp.del(pg_temp.u(1), 220), 'ERR: ENG_HAS_REVERSALS%');
+
+  -- D9 semana: la solicitud no guarda el encargo y, ejecutada, sus horas vuelven a quedar como guardadas.
+  PERFORM pg_temp.mk(221); PERFORM pg_temp.hour(221, 'approved');
+  PERFORM pg_temp.val(pg_temp.u(1), format('SELECT public.execute_timesheet_reversal(%L, ''week'', NULL, ''prueba'')::text',
+    (SELECT period_id FROM public.time_entries WHERE engagement_id = pg_temp.e(221))));
+  PERFORM pg_temp.expect('D9 semana ejecutada deja la hora guardada',
+    (SELECT bucket FROM dashboard_internal.v_execution_hours WHERE engagement_id = pg_temp.e(221)), 'saved');
+  PERFORM pg_temp.expect_like('D9 reversión de semana', pg_temp.del(pg_temp.u(1), 221), 'ERR: ENG_HAS_REVERSALS%');
   RAISE NOTICE 'PASS — D: identidad, estado, horas, fondos, cobranza y reversiones';
 END $$;
 
@@ -493,7 +501,7 @@ END $$;
 DO $$
 DECLARE v_n int; v jsonb;
 BEGIN
-  FOR v_n IN 2..16 LOOP PERFORM pg_temp.client(v_n); END LOOP;
+  FOR v_n IN 2..17 LOOP PERFORM pg_temp.client(v_n); END LOOP;
 
   PERFORM pg_temp.mk(301, 1, NULL, 'Pending', false, 1, true, 2);
   PERFORM pg_temp.mk(302, 8, NULL, 'Pending', false, 1, true, 2);
@@ -515,6 +523,10 @@ BEGIN
   PERFORM pg_temp.expect_like('C3 reversiones', pg_temp.del_client(10, 'm'), 'ERR: CLIENT_HAS_BLOCKING_ENGAGEMENTS%(reversals)%');
   PERFORM pg_temp.expect_like('C3 fondos', pg_temp.del_client(11, 'm'), 'ERR: CLIENT_HAS_BLOCKING_ENGAGEMENTS%(funds)%');
   PERFORM pg_temp.expect_like('C3 cobranza', pg_temp.del_client(12, 'm'), 'ERR: CLIENT_HAS_BLOCKING_ENGAGEMENTS%(collections)%');
+  PERFORM pg_temp.mk(317, 1, NULL, 'Pending', false, 1, true, 17); PERFORM pg_temp.hour(317, 'approved');
+  PERFORM pg_temp.val(pg_temp.u(1), format('SELECT public.execute_timesheet_reversal(%L, ''week'', NULL, ''prueba'')::text',
+    (SELECT period_id FROM public.time_entries WHERE engagement_id = pg_temp.e(317))));
+  PERFORM pg_temp.expect_like('C3 reversión de semana', pg_temp.del_client(17, 'm'), 'ERR: CLIENT_HAS_BLOCKING_ENGAGEMENTS%(reversals)%');
 
   PERFORM pg_temp.mk(313, 1, NULL, 'Pending', false, 1, true, 13); PERFORM pg_temp.hour(313, 'saved');
   PERFORM pg_temp.replica(true);
