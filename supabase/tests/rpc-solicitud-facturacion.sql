@@ -219,6 +219,22 @@ BEGIN
   END IF;
   RAISE NOTICE 'PASS - vista previa: misma foto que el envio, sin escribir, mismos permisos';
 
+  -- Numero de cuota = posicion entre las de honorarios, como la columna N.o del plan (review de Codex).
+  -- installment_number queda con huecos si se borra una cuota antes de aprobar: con 1, 3 y 5 guardados,
+  -- la de numero 3 es la segunda. Se arma el hueco sin triggers y se deshace enseguida.
+  PERFORM set_config('session_replication_role', 'replica', true);
+  UPDATE public.wo_payment_installments SET installment_number = 5 WHERE installment_id = v_i2;
+  PERFORM set_config('session_replication_role', 'origin', true);
+  v_prev := public.preview_billing_request(v_i3, v_today);
+  IF (v_prev->>'installment_number')::int <> 2 OR (v_prev->>'installment_count')::int <> 3 THEN
+    RAISE EXCEPTION 'TEST FAIL - el numero de cuota debe ser su posicion (2 de 3), no el installment_number guardado: % de %',
+      v_prev->>'installment_number', v_prev->>'installment_count';
+  END IF;
+  PERFORM set_config('session_replication_role', 'replica', true);
+  UPDATE public.wo_payment_installments SET installment_number = 2 WHERE installment_id = v_i2;
+  PERFORM set_config('session_replication_role', 'origin', true);
+  RAISE NOTICE 'PASS - el numero de cuota de la solicitud es su posicion en el plan, aunque haya huecos';
+
   -- ══ 3. Envio y foto ═══════════════════════════════════════════════════════════════
   DELETE FROM public.notifications; DELETE FROM public.notification_emails;
   v_req := public.submit_billing_request(v_i1, v_today, E'Honorarios profesionales.\nCorresponde a: primera cuota.', v_today);
