@@ -387,6 +387,15 @@
  public       | service_role  | engagement_assignments                         | TRIGGER
  public       | service_role  | engagement_assignments                         | TRUNCATE
  public       | service_role  | engagement_assignments                         | UPDATE
+ public       | authenticated | engagement_deletions                           | SELECT
+ public       | postgres      | engagement_deletions                           | DELETE
+ public       | postgres      | engagement_deletions                           | INSERT
+ public       | postgres      | engagement_deletions                           | REFERENCES
+ public       | postgres      | engagement_deletions                           | SELECT
+ public       | postgres      | engagement_deletions                           | TRIGGER
+ public       | postgres      | engagement_deletions                           | TRUNCATE
+ public       | postgres      | engagement_deletions                           | UPDATE
+ public       | service_role  | engagement_deletions                           | SELECT
  public       | authenticated | engagement_wo_state                            | SELECT
  public       | postgres      | engagement_wo_state                            | DELETE
  public       | postgres      | engagement_wo_state                            | INSERT
@@ -1109,21 +1118,6 @@
  public       | service_role  | wo_installment_adjustments                     | TRIGGER
  public       | service_role  | wo_installment_adjustments                     | TRUNCATE
  public       | service_role  | wo_installment_adjustments                     | UPDATE
- public       | authenticated | wo_installment_billing_requests                | SELECT
- public       | postgres      | wo_installment_billing_requests                | DELETE
- public       | postgres      | wo_installment_billing_requests                | INSERT
- public       | postgres      | wo_installment_billing_requests                | REFERENCES
- public       | postgres      | wo_installment_billing_requests                | SELECT
- public       | postgres      | wo_installment_billing_requests                | TRIGGER
- public       | postgres      | wo_installment_billing_requests                | TRUNCATE
- public       | postgres      | wo_installment_billing_requests                | UPDATE
- public       | service_role  | wo_installment_billing_requests                | DELETE
- public       | service_role  | wo_installment_billing_requests                | INSERT
- public       | service_role  | wo_installment_billing_requests                | REFERENCES
- public       | service_role  | wo_installment_billing_requests                | SELECT
- public       | service_role  | wo_installment_billing_requests                | TRIGGER
- public       | service_role  | wo_installment_billing_requests                | TRUNCATE
- public       | service_role  | wo_installment_billing_requests                | UPDATE
  public       | authenticated | wo_installment_events                          | DELETE
  public       | authenticated | wo_installment_events                          | INSERT
  public       | authenticated | wo_installment_events                          | SELECT
@@ -1429,5 +1423,5 @@
  storage      | anon          | vector_indexes                                 | SELECT
  storage      | authenticated | vector_indexes                                 | SELECT
  storage      | service_role  | vector_indexes                                 | SELECT
-(1429 rows)
+(1423 rows)
 

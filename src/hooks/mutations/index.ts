@@ -17,7 +17,7 @@ export { useCreateStaff, useUpdateStaff, useDeleteStaff } from "./useStaffMutati
 export { useCreateClient, useUpdateClient, useDeleteClient, useSaveClientContacts, useSaveClientWithContacts, useSetClientActive, useRejectClient } from "./useClientMutations";
 
 // Engagements
-export { useCreateEngagement, useUpdateEngagement, useDeleteEngagement } from "./useEngagementMutations";
+export { useCreateEngagement, useUpdateEngagement } from "./useEngagementMutations";
 
 // Global Settings
 export { useUpdateGlobalSetting } from "./useSettingsMutations";

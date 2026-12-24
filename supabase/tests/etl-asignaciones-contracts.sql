@@ -307,13 +307,13 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN IF SQLERRM NOT LIKE '%does not belong to the engagement%' THEN RAISE; END IF; END;
   IF pg_temp.asig_image(v_u) IS DISTINCT FROM v_before_image THEN RAISE EXCEPTION 'ASIG C6: el rechazo no revirtió el lote'; END IF;
 
-  -- C7 — la identidad del administrador técnico no evade el candado de encargos finalizados: un INSERT directo en e7 (override 7) se rechaza;
-  --      con override 7 en el universo el propio SQL del lote aborta antes de escribir.
+  -- C7 — Reporte 14: las asignaciones ya no se bloquean por estado, así que un INSERT directo en e7 (override 7) se acepta (y se
+  --      deshace aquí); el lote ETL conserva su propio rechazo: con override 7 en el universo aborta antes de escribir.
   PERFORM set_config('request.jwt.claims', json_build_object('sub', 'a5160000-0000-4000-8000-0000000000a1', 'role', 'authenticated')::text, true);
   BEGIN
     INSERT INTO public.engagement_assignments (engagement_id, staff_id, category_id, start_date, end_date, hours_per_week, allocation_percent) VALUES (c_e7, p1, cat1, '2026-11-01', '2026-11-30', 10, 10);
-    RAISE EXCEPTION 'ASIG C7: el INSERT directo en un encargo Finalizado debía rechazarse';
-  EXCEPTION WHEN OTHERS THEN IF SQLERRM NOT LIKE 'EAS_ENGAGEMENT_LOCKED%' THEN RAISE; END IF; END;
+    RAISE EXCEPTION 'ASIG_SENTINEL';
+  EXCEPTION WHEN OTHERS THEN IF SQLERRM <> 'ASIG_SENTINEL' THEN RAISE; END IF; END;
   PERFORM set_config('request.jwt.claims', '', true);
   BEGIN
     UPDATE public.engagements SET engagement_state_override = 9 WHERE engagement_id = c_e3;

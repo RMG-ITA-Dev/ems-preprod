@@ -170,7 +170,7 @@ describe("ClientDeleteButton — confirmación", () => {
     const user = userEvent.setup();
     preview = ok([
       { engagement_id: "e1", engagement_code: "2027.1", engagement_name: "Auditoría", class: "draft", reason: null },
-      { engagement_id: "e2", engagement_code: "2027.2", engagement_name: "Impuestos", class: "cancelled", reason: null },
+      { engagement_id: "e2", engagement_code: "2027.2", engagement_name: "Impuestos", class: "rejected", reason: null, hours: 3.5, people: 2, forecast_hours: 8 },
     ]);
     render(<ClientDeleteButton client={activeClient} isDirty onDeleted={vi.fn()} />);
     await user.click(button());
@@ -178,7 +178,9 @@ describe("ClientDeleteButton — confirmación", () => {
     expect(screen.getByText("client.delete.confirmTitle")).toBeInTheDocument();
     expect(screen.getByText(/client.delete.cascadeIntro/)).toHaveTextContent('{"count":2}');
     expect(screen.getByText("2027.1")).toBeInTheDocument();
-    expect(screen.getByText("· client.delete.class.cancelled")).toBeInTheDocument();
+    expect(screen.getByText("· client.delete.class.rejected")).toBeInTheDocument();
+    expect(screen.getByText(/client\.delete\.hoursLost/)).toHaveTextContent('{"hours":"3,5","people":2}');
+    expect(screen.getByText(/client\.delete\.hoursLost/)).toHaveTextContent('engagement.delete.forecasts {"hours":"8"}');
     expect(screen.getByText("client.delete.unsavedChanges")).toBeInTheDocument();
   });
 
@@ -202,7 +204,7 @@ describe("ClientDeleteButton — confirmación", () => {
     await user.click(screen.getByRole("button", { name: "client.delete.confirm" }));
 
     await waitFor(() => expect(onDeleted).toHaveBeenCalledTimes(1));
-    expect(mutateAsync).toHaveBeenCalledWith({ clientId: "c-1", expectedEngagementIds: [] });
+    expect(mutateAsync).toHaveBeenCalledWith({ clientId: "c-1", expectedEngagementIds: [], reason: null });
     expect(onDeletingChange.mock.calls).toEqual([[true], [false]]);
   });
 
@@ -234,9 +236,12 @@ describe("ClientDeleteButton — confirmación", () => {
     render(<ClientDeleteButton client={activeClient} onDeleted={vi.fn()} />);
     await user.click(button());
     expect(refetch).toHaveBeenCalledTimes(1);
+    // Con encargos en cascada el motivo es obligatorio.
+    expect(screen.getByRole("button", { name: "client.delete.confirm" })).toBeDisabled();
+    await user.type(screen.getByLabelText("client.delete.reasonLabel"), "  duplicado  ");
     await user.click(screen.getByRole("button", { name: "client.delete.confirm" }));
     await waitFor(() =>
-      expect(mutateAsync).toHaveBeenCalledWith({ clientId: "c-1", expectedEngagementIds: ["e1", "e2"] }),
+      expect(mutateAsync).toHaveBeenCalledWith({ clientId: "c-1", expectedEngagementIds: ["e1", "e2"], reason: "duplicado" }),
     );
   });
 

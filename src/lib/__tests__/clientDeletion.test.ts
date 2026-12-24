@@ -47,6 +47,7 @@ describe("clientDeletionCode", () => {
     expect(clientDeletionCode("CLIENT_HAS_ENGAGEMENTS: el cliente tiene encargos")).toBe("CLIENT_HAS_ENGAGEMENTS");
     expect(clientDeletionCode("CLIENT_HAS_BLOCKING_ENGAGEMENTS: x: A (state)")).toBe("CLIENT_HAS_BLOCKING_ENGAGEMENTS");
     expect(clientDeletionCode("CLIENT_DELETION_CHANGED: los encargos cambiaron")).toBe("CLIENT_DELETION_CHANGED");
+    expect(clientDeletionCode("CLIENT_REASON_REQUIRED: falta el motivo")).toBe("CLIENT_REASON_REQUIRED");
   });
 
   it("cualquier otro error no tiene código", () => {
@@ -76,11 +77,12 @@ describe("blockedEngagementsFromError", () => {
     expect(
       blockedEngagementsFromError({
         message:
-          "CLIENT_HAS_BLOCKING_ENGAGEMENTS: el cliente tiene encargos que no se pueden eliminar: 2027.1 (state), 2027.2 (collections)",
+          "CLIENT_HAS_BLOCKING_ENGAGEMENTS: el cliente tiene encargos que no se pueden eliminar: 2027.1 (state), 2027.2 (collections), 2027.3 (reversals)",
       }),
     ).toEqual([
       { code: "2027.1", reason: "state" },
       { code: "2027.2", reason: "collections" },
+      { code: "2027.3", reason: "reversals" },
     ]);
   });
 

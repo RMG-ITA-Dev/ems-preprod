@@ -154,7 +154,9 @@ export function handleError(
   const finalizedKey = originalMessage.includes("ENGAGEMENT_FINALIZED_LOCKED")
     ? "messages.engagementFinalizedRejected"
     : null;
-  const messageKey = finalizedKey ?? societyKey;
+  // Los datos del encargo solo se editan en Pendiente o Rechazado: el estado pudo cambiar con la ficha abierta.
+  const stateKey = originalMessage.includes("ENGAGEMENT_STATE_LOCKED") ? "messages.engagementStateRejected" : null;
+  const messageKey = finalizedKey ?? stateKey ?? societyKey;
   const userMessage = messageKey ? i18n.t(messageKey) : getUserFriendlyMessage(errorCode, originalMessage);
 
   // Create structured error

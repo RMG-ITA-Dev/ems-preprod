@@ -236,6 +236,7 @@ BEGIN
     RAISE EXCEPTION 'B3b PRESUPUESTOS FAIL — al devolver work_order.read cobranza debía volver a ver las % líneas', v_lines;
   END IF;
   -- Si U3 pasa a ser también gerente de E1, ve y edita las líneas de E1 (y deja de ser exclusivo de E2).
+  PERFORM set_config('request.jwt.claims', '', true);  -- preparación como dueño, sin sesión
   UPDATE public.engagements SET manager_id = '50b3c000-0000-4000-8000-000000000003' WHERE engagement_id = 'e0b3c000-0000-4000-8000-000000000001';
   IF pg_temp.count_as(u3, 'wo_budget_lines') <> v_lines THEN
     RAISE EXCEPTION 'B3b PRESUPUESTOS FAIL — al ser gerente de ambos encargos U3 debía ver las % líneas', v_lines;

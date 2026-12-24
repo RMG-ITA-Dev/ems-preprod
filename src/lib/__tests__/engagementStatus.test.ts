@@ -8,7 +8,7 @@ import {
   ENGAGEMENT_STATES,
   isHiddenFromActivePickers,
   isFinalizedEngagement,
-  engagementAcceptsAssignmentWrites,
+  engagementFieldsEditable,
   type EngagementStateInput,
   type WorkOrderStateInput,
 } from "@/lib/engagementStatus";
@@ -294,12 +294,10 @@ describe("BUG 0817-178 — isFinalizedEngagement (solo lectura del 7)", () => {
   });
 });
 
-describe("BUG 0817-178 — engagementAcceptsAssignmentWrites (espejo de EAS_ENGAGEMENT_LOCKED)", () => {
-  it("6 y 7 rechazan; NULL y el resto aceptan", () => {
-    expect(engagementAcceptsAssignmentWrites(6)).toBe(false);
-    expect(engagementAcceptsAssignmentWrites(7)).toBe(false);
-    expect(engagementAcceptsAssignmentWrites(null)).toBe(true);
-    expect(engagementAcceptsAssignmentWrites(undefined)).toBe(true);
-    expect(engagementAcceptsAssignmentWrites(4)).toBe(true);
+describe("engagementFieldsEditable (datos del encargo)", () => {
+  it("solo 1 Pendiente y 8 Rechazado", () => {
+    expect([1, 2, 3, 4, 5, 6, 7, 8].filter((s) => engagementFieldsEditable(s as EngagementState))).toEqual([1, 8]);
+    expect(engagementFieldsEditable(null)).toBe(false);
+    expect(engagementFieldsEditable(undefined)).toBe(false);
   });
 });

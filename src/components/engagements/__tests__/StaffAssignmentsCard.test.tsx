@@ -243,35 +243,24 @@ describe("StaffAssignmentsCard", () => {
     expect(screen.getAllByText("engagement.assignments.addRow").length).toBeGreaterThan(0);
   });
 
-  // BUG 0817-178: espejo de EAS_ENGAGEMENT_LOCKED — un encargo 6 Cancelado / 7 Finalizado no acepta
-  // escrituras de staffing, ni del admin. Antes la grilla quedaba editable y el guardado fallaba.
-  it.each([6, 7])(
-    "engagement with override %s: read-only even for admin, and the RPC is never invoked",
-    (override) => {
-      mockRole = { isAdmin: true };
-      mockStaffRecord = { staff_id: "mgr-1" };
-      render(<StaffAssignmentsCard engagement={{ ...ENGAGEMENT, engagement_state_override: override }} />);
-      expect(screen.getByText("engagement.assignments.readOnly")).toBeInTheDocument();
-      expect(screen.queryByText("engagement.assignments.addRow")).not.toBeInTheDocument();
-      expect(screen.queryByText("engagement.assignments.save")).not.toBeInTheDocument();
-      expect(mockSaveAssignments).not.toHaveBeenCalled();
-    },
-  );
+  // Las asignaciones no dependen del estado del encargo: un Cancelado o Finalizado sigue editable para quien tiene cargo.
+  it.each([6, 7])("engagement with override %s: editable for the responsible and for admin", (override) => {
+    const { unmount } = render(<StaffAssignmentsCard engagement={{ ...ENGAGEMENT, engagement_state_override: override }} />);
+    expect(screen.queryByText("engagement.assignments.readOnly")).not.toBeInTheDocument();
+    expect(screen.getAllByText("engagement.assignments.addRow").length).toBeGreaterThan(0);
+    unmount();
 
-  it("finalized non-client: read-only even when the administrative rule allows it", () => {
-    render(
-      <StaffAssignmentsCard
-        engagement={{ ...ENGAGEMENT, funcion: 0, engagement_state_override: 7 }}
-        canWriteAdministrative
-      />,
-    );
-    expect(screen.getByText("engagement.assignments.readOnly")).toBeInTheDocument();
-    expect(screen.queryByText("engagement.assignments.addRow")).not.toBeInTheDocument();
+    mockRole = { isAdmin: true };
+    mockStaffRecord = { staff_id: "bystander" };
+    render(<StaffAssignmentsCard engagement={{ ...ENGAGEMENT, engagement_state_override: override }} />);
+    expect(screen.getAllByText("engagement.assignments.addRow").length).toBeGreaterThan(0);
   });
 
-  it("finalized engagement, responsible non-admin: read-only", () => {
+  it("finalized engagement, bystander: still read-only", () => {
+    mockStaffRecord = { staff_id: "bystander" };
     render(<StaffAssignmentsCard engagement={{ ...ENGAGEMENT, engagement_state_override: 7 }} />);
     expect(screen.getByText("engagement.assignments.readOnly")).toBeInTheDocument();
+    expect(screen.queryByText("engagement.assignments.addRow")).not.toBeInTheDocument();
   });
 
   it("adding a row makes Save/Discard active (dirty)", async () => {

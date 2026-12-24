@@ -16,7 +16,7 @@
 --   E1  practica=1, manager_id=Mel, sqr_id=Sam, engagement_state_override=NULL,
 --       start_date=2026-01-01, end_date=2026-12-31 (derived state, accepts writes)
 --   E2  practica=1, manager_id=Mel, engagement_state_override=6 (Cancelado)
---       -> EAS_ENGAGEMENT_LOCKED
+--       -> también acepta escrituras (Reporte 14: asignaciones en cualquier estado)
 --   Tania, Rita: staff subjects to be assigned (not callers)
 --   Ivy: staff subject with is_schedulable=false -> EAS_STAFF_INELIGIBLE probe
 --
@@ -457,25 +457,17 @@ BEGIN
   IF v_n <> 1 THEN RAISE EXCEPTION 'TEST FAIL — p_deleted_ids did not soft-delete the row (deleted_at still NULL)'; END IF;
   RAISE NOTICE 'PASS — p_deleted_ids soft-deletes the row (deleted_at set) and the result excludes it';
 
-  -- ── 12. EAS_ENGAGEMENT_LOCKED (E2, override = 6 Cancelado) ───────────
-  v_ok := false;
-  BEGIN
-    PERFORM public.save_engagement_assignments(
-      'e0000000-0000-4000-8000-0000000000c2'::uuid,
-      jsonb_build_array(jsonb_build_object(
-        'assignment_id', gen_random_uuid(),
-        'staff_id', '50000000-0000-4000-8000-0000000000c4', 'category_id', 'c0000000-0000-4000-8000-0000000000c1',
-        'start_date', '2026-02-01', 'end_date', '2026-03-01', 'hours_per_week', 20, 'allocation_percent', 50
-      )),
-      ARRAY[]::uuid[]
-    );
-  EXCEPTION WHEN OTHERS THEN
-    IF SQLERRM = 'EAS_ENGAGEMENT_LOCKED' THEN v_ok := true;
-    ELSE RAISE EXCEPTION 'TEST FAIL — expected EAS_ENGAGEMENT_LOCKED, got %', SQLERRM;
-    END IF;
-  END;
-  IF NOT v_ok THEN RAISE EXCEPTION 'TEST FAIL — a Cancelado (override=6) engagement unexpectedly accepted a write'; END IF;
-  RAISE NOTICE 'PASS — a terminal-state engagement (override=6 Cancelado) raises EAS_ENGAGEMENT_LOCKED';
+  -- ── 12. Reporte 14: un encargo Cancelado (E2, override = 6) también acepta asignaciones ───
+  PERFORM public.save_engagement_assignments(
+    'e0000000-0000-4000-8000-0000000000c2'::uuid,
+    jsonb_build_array(jsonb_build_object(
+      'assignment_id', gen_random_uuid(),
+      'staff_id', '50000000-0000-4000-8000-0000000000c4', 'category_id', 'c0000000-0000-4000-8000-0000000000c1',
+      'start_date', '2026-02-01', 'end_date', '2026-03-01', 'hours_per_week', 20, 'allocation_percent', 50
+    )),
+    ARRAY[]::uuid[]
+  );
+  RAISE NOTICE 'PASS — un encargo Cancelado (override=6) acepta asignaciones';
 
   -- ── 13. is_engagement_responsible path: sqr Sam, not a team member ───
   PERFORM pg_temp.impersonate('a0000000-0000-4000-8000-0000000000c2');

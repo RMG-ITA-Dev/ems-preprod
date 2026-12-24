@@ -4,6 +4,7 @@ import { rpcUntyped } from "@/lib/rpcUntyped";
 import { toast } from "sonner";
 import { createMutationErrorHandler, handleError, ErrorCode } from "@/lib/error-handler";
 import i18n from "@/i18n";
+import { ENGAGEMENT_DELETION_KEYS } from "@/hooks/mutations/useEngagementDeletion";
 import { clientDeletionCode } from "@/lib/clientDeletion";
 import { clientRejectionCode } from "@/lib/clientRejection";
 import { clientDuplicateError } from "@/lib/clientTaxId";
@@ -115,10 +116,20 @@ export function useDeleteClient() {
   return useMutation({
     // expectedEngagementIds: los encargos que la confirmación mostró (todos los de la vista previa). Si en el servidor
     // ya no son esos, delete_client rechaza con CLIENT_DELETION_CHANGED y no borra nada.
-    mutationFn: async ({ clientId, expectedEngagementIds }: { clientId: string; expectedEngagementIds: string[] }) => {
+    // reason: obligatorio cuando caen encargos en cascada; queda en el registro de eliminación de cada uno.
+    mutationFn: async ({
+      clientId,
+      expectedEngagementIds,
+      reason,
+    }: {
+      clientId: string;
+      expectedEngagementIds: string[];
+      reason?: string | null;
+    }) => {
       const { data, error } = await rpcUntyped<string>("delete_client", {
         p_client_id: clientId,
         p_expected_engagement_ids: expectedEngagementIds,
+        p_reason: reason ?? null,
       });
       if (error) throw error;
       if (data !== clientId) throw new Error("CLIENT_DELETE_UNCONFIRMED: la eliminación no se confirmó");
@@ -128,11 +139,9 @@ export function useDeleteClient() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["clients"] });
       queryClient.invalidateQueries({ queryKey: ["clients_full"] });
-      queryClient.invalidateQueries({ queryKey: ["client_deletion_preview"] });
-      queryClient.invalidateQueries({ queryKey: ["notifications"] });
-      // Los encargos y OT que cayeron en cascada.
-      queryClient.invalidateQueries({ queryKey: ["engagements"] });
-      queryClient.invalidateQueries({ queryKey: ["work_orders"] });
+      // Los encargos que cayeron en cascada dejan viejas las mismas vistas que al eliminar uno (la lista incluye
+      // client_deletion_preview y notifications).
+      for (const key of ENGAGEMENT_DELETION_KEYS) queryClient.invalidateQueries({ queryKey: [key] });
       toast.success(i18n.t("messages.deleteSuccess", { entity: i18n.t("entities.client") }));
     },
     onError: (error: Error) => {

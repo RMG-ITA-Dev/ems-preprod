@@ -279,27 +279,34 @@ BEGIN
   RAISE NOTICE 'PASS — escritura sin cambios: solo dueño, aprobador asignado o admin; ver no es modificar';
 
   -- 7. No-vacuidad: cada acceso depende del campo del encargo o del permiso ───────────────────
+  PERFORM set_config('request.jwt.claims', '', true);  -- preparación como dueño, sin sesión
   UPDATE public.engagements SET partner_id = NULL WHERE engagement_code = 'B3D-E2';
   IF pg_temp.count_as(dir, te) <> 0 OR pg_temp.count_as(dir, pe) <> 0 OR pg_temp.count_as(dir, li) <> 0 THEN
     RAISE EXCEPTION 'B3d FAIL (no-vacuidad) — sin partner_id en E2 el director debía perder horas, boleta y línea';
   END IF;
+  PERFORM set_config('request.jwt.claims', '', true);  -- preparación como dueño, sin sesión
   UPDATE public.engagements SET partner_id = '50b3d000-0000-4000-8000-000000000005' WHERE engagement_code = 'B3D-E2';
   IF pg_temp.count_as(dir, te) <> 1 THEN RAISE EXCEPTION 'B3d FAIL (no-vacuidad) — al devolver partner_id el director debía recuperar su hora'; END IF;
 
+  PERFORM set_config('request.jwt.claims', '', true);  -- preparación como dueño, sin sesión
   UPDATE public.engagements SET encargado_id = NULL WHERE engagement_code = 'B3D-E1';
   IF pg_temp.count_as(enc, te) <> 0 OR pg_temp.count_as(enc, pe) <> 0 OR pg_temp.count_as(enc, li) <> 0 THEN
     RAISE EXCEPTION 'B3d FAIL (no-vacuidad) — sin encargado_id el asistente debía perder horas, boletas y líneas';
   END IF;
   -- «solo si además son encargado_id»: el especialista pasa a ver el equipo cuando ocupa ese campo.
+  PERFORM set_config('request.jwt.claims', '', true);  -- preparación como dueño, sin sesión
   UPDATE public.engagements SET encargado_id = '50b3d000-0000-4000-8000-000000000008' WHERE engagement_code = 'B3D-E1';
   IF pg_temp.count_as(spe, te) <> 2 OR pg_temp.count_as(spe, pe) <> 2 OR pg_temp.count_as(spe, li) <> 2 THEN
     RAISE EXCEPTION 'B3d FAIL (no-vacuidad) — el especialista que además es encargado_id debía ver T1 y T4, P1 y P3, L1 y L3';
   END IF;
+  PERFORM set_config('request.jwt.claims', '', true);  -- preparación como dueño, sin sesión
   UPDATE public.engagements SET encargado_id = '50b3d000-0000-4000-8000-000000000007' WHERE engagement_code = 'B3D-E1';
 
   -- sqr_id de E1 por sí solo no da acceso (ya se comprobó: sqr ve 1); con partner_id de E3 quitado, no ve nada.
+  PERFORM set_config('request.jwt.claims', '', true);  -- preparación como dueño, sin sesión
   UPDATE public.engagements SET partner_id = NULL WHERE engagement_code = 'B3D-E3';
   IF pg_temp.count_as(sqr, te) <> 0 THEN RAISE EXCEPTION 'B3d FAIL (no-vacuidad) — sin partner_id en E3, sqr (que sigue siendo sqr_id de E1) no debía ver nada'; END IF;
+  PERFORM set_config('request.jwt.claims', '', true);  -- preparación como dueño, sin sesión
   UPDATE public.engagements SET partner_id = '50b3d000-0000-4000-8000-000000000006' WHERE engagement_code = 'B3D-E3';
 
   -- El dueño necesita time_entry.read para ver las suyas (WRK no es responsable de nada).

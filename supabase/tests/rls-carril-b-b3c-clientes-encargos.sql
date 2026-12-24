@@ -187,6 +187,7 @@ BEGIN
   IF pg_temp.count_as(u2, 'clients') <> 1 THEN
     RAISE EXCEPTION 'B3c FAIL — al devolver client.read el gerente debía volver a ver su cliente';
   END IF;
+  PERFORM set_config('request.jwt.claims', '', true);  -- preparación como dueño, sin sesión
   UPDATE public.engagements SET manager_id = s2::uuid WHERE engagement_id = e2::uuid;   -- U3 deja de gestionar E2
   IF pg_temp.count_as(u3, 'clients') <> 0 OR pg_temp.count_as(u3, 'engagements') <> 0 THEN
     RAISE EXCEPTION 'B3c FAIL — U3 ya no gestiona E2 y no debía ver su cliente ni su encargo';
@@ -194,6 +195,7 @@ BEGIN
   IF pg_temp.count_as(u2, 'clients') <> 2 OR pg_temp.count_as(u2, 'engagements') <> 2 THEN
     RAISE EXCEPTION 'B3c FAIL — U2 gestiona ahora E1 y E2 y debía ver 2 clientes y 2 encargos';
   END IF;
+  PERFORM set_config('request.jwt.claims', '', true);  -- preparación como dueño, sin sesión
   UPDATE public.engagements SET manager_id = '50b3cc00-0000-4000-8000-000000000003' WHERE engagement_id = e2::uuid;
   UPDATE public.authorization_role_permissions SET scope_key = 'firm'
    WHERE permission_key = 'client.read' AND role_key IN ('manager', 'partner');
@@ -365,7 +367,11 @@ BEGIN
   IF pg_temp.rows_as(u1, 'DELETE FROM public.clients') <> 0 THEN
     RAISE EXCEPTION 'B3c FAIL — el admin borró clientes con un DELETE directo (debe pasar por delete_client)';
   END IF;
-  RAISE NOTICE 'PASS — escritura: client.update solo admin; borrar clientes con DELETE directo nadie (ni admin); borrar encargos solo admin; el gerente edita solo su encargo; nadie más edita encargos';
+  -- Reporte 14: tampoco borra encargos por DELETE directo; el único camino es delete_engagement() o delete_client().
+  IF pg_temp.rows_as(u1, 'DELETE FROM public.engagements') <> 0 THEN
+    RAISE EXCEPTION 'B3c FAIL — el admin borró encargos con un DELETE directo';
+  END IF;
+  RAISE NOTICE 'PASS — escritura: client.update solo admin; borrar clientes con DELETE directo nadie (ni admin); borrar encargos con DELETE directo nadie; el gerente edita solo su encargo; nadie más edita encargos';
 
   -- 7. Dependientes: las políticas de OTRAS tablas que consultan engagements no se rompen ───────────
   IF pg_temp.count_as(u2, 'work_orders') <> 1 OR pg_temp.count_as(u3, 'work_orders') <> 1 THEN

@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict Ns9jSxRyzoXN8HMrYaRdlrN8ITlNZny9mLx8Fbyc61d4oc1mMPERwIu7Eqi7eV7
+\restrict pZ1h0ue9kSowbgvcRDr3ayB1K34avqaPzz8CuHXnnolQQdgL0EvzO8FZjXyMn0S
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.12 (Ubuntu 17.12-1.pgdg26.04+1)
@@ -1775,235 +1775,6 @@ COMMENT ON FUNCTION public.begin_notification_email_attempt(p_email_id uuid) IS 
 
 
 --
--- Name: wo_installment_billing_requests; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.wo_installment_billing_requests (
-    request_id uuid DEFAULT gen_random_uuid() NOT NULL,
-    installment_id uuid NOT NULL,
-    wo_id uuid NOT NULL,
-    version integer NOT NULL,
-    status text DEFAULT 'enviada'::text NOT NULL,
-    contacts jsonb DEFAULT '[]'::jsonb NOT NULL,
-    cc_contacts jsonb DEFAULT '[]'::jsonb NOT NULL,
-    business_name text NOT NULL,
-    nit text,
-    glosa text NOT NULL,
-    engagement_code text,
-    service_name text,
-    manager_name text,
-    fiscal_close_date date,
-    installment_number integer NOT NULL,
-    installment_count integer NOT NULL,
-    percentage numeric NOT NULL,
-    currency text NOT NULL,
-    amount numeric(15,2) NOT NULL,
-    wo_total numeric(15,2),
-    exchange_rate numeric,
-    rate_date date,
-    amount_bob numeric(15,2),
-    payment_days integer NOT NULL,
-    sent_by uuid,
-    sent_at timestamp with time zone DEFAULT now() NOT NULL,
-    closed_by uuid,
-    closed_at timestamp with time zone,
-    close_reason text,
-    CONSTRAINT wo_installment_billing_requests_closed_check CHECK (((status = 'enviada'::text) = (closed_at IS NULL))),
-    CONSTRAINT wo_installment_billing_requests_currency_check CHECK ((currency = ANY (ARRAY['BOB'::text, 'USD'::text, 'USDT'::text]))),
-    CONSTRAINT wo_installment_billing_requests_glosa_check CHECK (((btrim(glosa) <> ''::text) AND (char_length(glosa) <= 4000))),
-    CONSTRAINT wo_installment_billing_requests_return_reason_check CHECK (((status <> 'devuelta'::text) OR (btrim(COALESCE(close_reason, ''::text)) <> ''::text))),
-    CONSTRAINT wo_installment_billing_requests_status_check CHECK ((status = ANY (ARRAY['enviada'::text, 'devuelta'::text, 'retirada'::text, 'facturada'::text])))
-);
-
-
---
--- Name: wo_payment_installments; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.wo_payment_installments (
-    installment_id uuid DEFAULT gen_random_uuid() NOT NULL,
-    plan_id uuid NOT NULL,
-    wo_id uuid NOT NULL,
-    installment_number integer NOT NULL,
-    agreed_invoice_date date,
-    agreed_payment_date date,
-    current_invoice_date date,
-    current_payment_date date,
-    collection_invoice_date date,
-    collection_payment_date date,
-    payment_date_actual date,
-    percentage numeric DEFAULT 0 NOT NULL,
-    amount numeric,
-    status text DEFAULT 'Pending'::text NOT NULL,
-    installment_type text DEFAULT 'fee'::text NOT NULL,
-    net_amount numeric,
-    currency text,
-    invoice_exchange_rate_date date,
-    payment_exchange_rate_date date,
-    confirmation_status text DEFAULT 'sin_gestionar'::text NOT NULL,
-    confirmed_for_date date,
-    confirmed_by uuid,
-    confirmed_at timestamp with time zone,
-    created_at timestamp with time zone DEFAULT now(),
-    updated_at timestamp with time zone DEFAULT now(),
-    billing_request_exempt boolean DEFAULT false NOT NULL,
-    invoice_exchange_rate numeric,
-    payment_exchange_rate numeric,
-    CONSTRAINT wo_payment_installments_confirmation_status_check CHECK ((confirmation_status = ANY (ARRAY['sin_gestionar'::text, 'confirmada'::text, 'no_confirmada'::text]))),
-    CONSTRAINT wo_payment_installments_currency_check CHECK (((currency IS NULL) OR (currency = ANY (ARRAY['BOB'::text, 'USD'::text, 'USDT'::text])))),
-    CONSTRAINT wo_payment_installments_invoice_exchange_rate_check CHECK (((invoice_exchange_rate IS NULL) OR (invoice_exchange_rate > (0)::numeric))),
-    CONSTRAINT wo_payment_installments_payment_exchange_rate_check CHECK (((payment_exchange_rate IS NULL) OR (payment_exchange_rate > (0)::numeric))),
-    CONSTRAINT wo_payment_installments_status_check CHECK ((status = ANY (ARRAY['Pending'::text, 'Invoiced'::text, 'Completed'::text, 'Overdue'::text]))),
-    CONSTRAINT wo_payment_installments_type_check CHECK ((installment_type = ANY (ARRAY['fee'::text, 'expense_reimbursement'::text])))
-);
-
-
---
--- Name: billing_request_snapshot(public.wo_payment_installments, date); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.billing_request_snapshot(p_row public.wo_payment_installments, p_rate_date date) RETURNS public.wo_installment_billing_requests
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public'
-    AS $$
-DECLARE
-  v_req       public.wo_installment_billing_requests;
-  v_client    uuid;
-  v_approval  text;
-  v_wo_curr   text;
-  v_currency  text;
-  v_rate      numeric;
-  v_rate_date date;
-  v_count     integer;
-  v_ordinal   integer;
-  v_currs     integer;
-  v_total     numeric;
-BEGIN
-  IF p_row.installment_type <> 'fee' THEN
-    RAISE EXCEPTION 'BILLING_REQUEST_NOT_APPLICABLE: la fila de gastos ejecutados no pasa por la solicitud de facturacion';
-  END IF;
-  IF p_row.status <> 'Pending' THEN
-    RAISE EXCEPTION 'INSTALLMENT_LOCKED: la cuota ya fue facturada';
-  END IF;
-  IF EXISTS (SELECT 1 FROM public.wo_installment_billing_requests r
-              WHERE r.installment_id = p_row.installment_id AND r.status = 'enviada') THEN
-    RAISE EXCEPTION 'BILLING_REQUEST_OPEN: la cuota ya tiene una solicitud de facturacion enviada';
-  END IF;
-
-  SELECT w.approval_status, w.currency, e.client_id
-    INTO v_approval, v_wo_curr, v_client
-    FROM public.work_orders w
-    JOIN public.engagements e ON e.engagement_id = w.engagement_id
-   WHERE w.wo_id = p_row.wo_id;
-  IF v_approval IS DISTINCT FROM 'Approved' THEN
-    RAISE EXCEPTION 'INSTALLMENT_LOCKED: la solicitud de facturacion exige la orden de trabajo aprobada';
-  END IF;
-
-  v_currency := COALESCE(p_row.currency, v_wo_curr);
-
-  -- TC: solo USD convierte (exchange_rate_history es USD/BOB; USDT no se convierte en ningun
-  -- lado del proyecto). Sin fecha elegida, la de hoy.
-  IF v_currency = 'USD' THEN
-    SELECT x.compra, x.fecha_vigencia INTO v_rate, v_rate_date
-      FROM public.exchange_rate_on_detail(COALESCE(p_rate_date, public.fund_today())) x;
-    IF COALESCE(v_rate, 0) <= 0 THEN
-      RAISE EXCEPTION 'EXCHANGE_RATE_REQUIRED: no hay tipo de cambio registrado para el %', COALESCE(p_rate_date, public.fund_today());
-    END IF;
-  END IF;
-
-  -- Cuotas de honorarios del plan: cuantas son y cuanto suman (solo si son de una moneda).
-  SELECT COUNT(*), COUNT(DISTINCT COALESCE(i.currency, v_wo_curr)), SUM(i.amount)
-    INTO v_count, v_currs, v_total
-    FROM public.wo_payment_installments i
-   WHERE i.plan_id = p_row.plan_id AND i.installment_type = 'fee';
-
-  -- Numero de cuota = posicion entre las cuotas de honorarios del plan, como la columna N.o del plan de
-  -- pagos. installment_number es estable y queda con huecos si se borra una cuota antes de aprobar la OT
-  -- (borrar la 2 de 3 deja 1 y 3): copiarlo daba "3 de 2" y "tercera cuota" en la glosa (review de Codex).
-  SELECT COUNT(*) INTO v_ordinal
-    FROM public.wo_payment_installments i
-   WHERE i.plan_id = p_row.plan_id AND i.installment_type = 'fee'
-     AND i.installment_number <= p_row.installment_number;
-
-  SELECT
-    p_row.installment_id, p_row.wo_id,
-    COALESCE((SELECT MAX(r.version) FROM public.wo_installment_billing_requests r
-               WHERE r.installment_id = p_row.installment_id), 0) + 1,
-    COALESCE((SELECT jsonb_agg(jsonb_build_object('name', c.full_name, 'email', c.email) ORDER BY c.created_at, c.contact_id)
-                FROM public.client_contacts c
-               WHERE c.client_id = v_client AND c.is_active AND c.contact_type = 'cobranza'), '[]'::jsonb),
-    COALESCE((SELECT jsonb_agg(jsonb_build_object('name', c.full_name, 'email', c.email) ORDER BY c.created_at, c.contact_id)
-                FROM public.client_contacts c
-               WHERE c.client_id = v_client AND c.is_active AND c.contact_type = 'general'), '[]'::jsonb),
-    cl.client_legal_name, cl.tax_id,
-    e.engagement_code, sv.name,
-    NULLIF(btrim(concat_ws(' ', mg.first_name, mg.last_name)), ''),
-    e.fecha_cierre,
-    v_ordinal, v_count, p_row.percentage,
-    v_currency, round(p_row.amount, 2),
-    CASE WHEN v_currs = 1 THEN round(v_total, 2) END,
-    v_rate, v_rate_date,
-    CASE WHEN v_rate IS NOT NULL THEN round(p_row.amount * v_rate, 2) END,
-    p.payment_days
-  INTO
-    v_req.installment_id, v_req.wo_id, v_req.version,
-    v_req.contacts, v_req.cc_contacts,
-    v_req.business_name, v_req.nit,
-    v_req.engagement_code, v_req.service_name, v_req.manager_name, v_req.fiscal_close_date,
-    v_req.installment_number, v_req.installment_count, v_req.percentage,
-    v_req.currency, v_req.amount, v_req.wo_total,
-    v_req.exchange_rate, v_req.rate_date, v_req.amount_bob,
-    v_req.payment_days
-  FROM public.work_orders w
-  JOIN public.engagements e  ON e.engagement_id = w.engagement_id
-  JOIN public.clients cl     ON cl.client_id = e.client_id
-  JOIN public.wo_payment_plan p ON p.plan_id = p_row.plan_id
-  LEFT JOIN public.servicios sv ON sv.taxonomy_id = e.taxonomy_id
-  LEFT JOIN public.staff mg  ON mg.staff_id = e.manager_id
-  WHERE w.wo_id = p_row.wo_id;
-
-  v_req.status := 'enviada';
-  RETURN v_req;
-END;
-$$;
-
-
---
--- Name: block_assignment_writes_on_terminal_engagement(); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.block_assignment_writes_on_terminal_engagement() RETURNS trigger
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public'
-    AS $$
-DECLARE
-  v_ids uuid[];
-  v_id  uuid;
-BEGIN
-  IF auth.uid() IS NULL
-     OR (TG_OP = 'DELETE' AND public.current_role_key() IS NOT DISTINCT FROM 'admin') THEN
-    RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
-  END IF;
-
-  IF TG_OP IN ('UPDATE', 'DELETE') THEN v_ids := v_ids || OLD.engagement_id; END IF;
-  IF TG_OP IN ('INSERT', 'UPDATE') THEN v_ids := v_ids || NEW.engagement_id; END IF;
-
-  FOREACH v_id IN ARRAY v_ids LOOP
-    IF EXISTS (SELECT 1 FROM public.engagements e
-                WHERE e.engagement_id = v_id AND e.engagement_state_override IN (6, 7)
-                  FOR SHARE) THEN
-      RAISE EXCEPTION 'EAS_ENGAGEMENT_LOCKED: el encargo está Cancelado o Finalizado; sus asignaciones son de solo lectura'
-        USING ERRCODE = 'insufficient_privilege',
-              DETAIL  = jsonb_build_object('engagement_id', v_id, 'table', TG_TABLE_NAME)::text;
-    END IF;
-  END LOOP;
-
-  RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
-END;
-$$;
-
-
---
 -- Name: block_finalized_engagement_edit(); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -2011,21 +1782,41 @@ CREATE FUNCTION public.block_finalized_engagement_edit() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'public'
     AS $$
+DECLARE
+  v_wo    public.work_orders%ROWTYPE;
+  v_state smallint;
 BEGIN
-  IF auth.uid() IS NULL
-     OR public.current_role_key() IS NOT DISTINCT FROM 'admin'
-     OR OLD.engagement_state_override IS DISTINCT FROM 7 THEN
+  IF auth.uid() IS NULL OR public.current_role_key() IS NOT DISTINCT FROM 'admin' THEN
     RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
   END IF;
 
-  IF TG_OP = 'DELETE'
-     OR (to_jsonb(NEW) - 'updated_at') IS DISTINCT FROM (to_jsonb(OLD) - 'updated_at') THEN
+  -- Un UPDATE sin cambios (salvo updated_at) pasa.
+  IF TG_OP = 'UPDATE' AND (to_jsonb(NEW) - 'updated_at') IS NOT DISTINCT FROM (to_jsonb(OLD) - 'updated_at') THEN
+    RETURN NEW;
+  END IF;
+
+  SELECT * INTO v_wo FROM public.work_orders w WHERE w.engagement_id = OLD.engagement_id;
+  v_state := public.effective_engagement_state(OLD.engagement_state_override, OLD.work_order_required, v_wo.wo_id,
+                                               v_wo.approval_status::text, v_wo.risk_status, v_wo.approved_at,
+                                               OLD.funcion, OLD.partner_approval_status);
+
+  IF v_state IN (1, 8) THEN
+    RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+  END IF;
+
+  IF v_state = 7 THEN
     RAISE EXCEPTION 'ENGAGEMENT_FINALIZED_LOCKED: el encargo está Finalizado y es de solo lectura'
       USING ERRCODE = 'insufficient_privilege',
             DETAIL  = jsonb_build_object('engagement_id', OLD.engagement_id, 'table', TG_TABLE_NAME)::text;
   END IF;
 
-  RETURN NEW;
+  IF TG_OP = 'UPDATE' AND COALESCE(current_setting('app.partner_approval', true) = 'on', false) THEN
+    RETURN NEW;
+  END IF;
+
+  RAISE EXCEPTION 'ENGAGEMENT_STATE_LOCKED: el estado del encargo no permite modificarlo (solo Sistemas)'
+    USING ERRCODE = 'insufficient_privilege',
+          DETAIL  = jsonb_build_object('engagement_id', OLD.engagement_id, 'table', TG_TABLE_NAME)::text;
 END;
 $$;
 
@@ -2973,7 +2764,7 @@ $$;
 -- Name: client_deletion_engagements(uuid); Type: FUNCTION; Schema: public; Owner: -
 --
 
-CREATE FUNCTION public.client_deletion_engagements(p_client_id uuid) RETURNS TABLE(engagement_id uuid, engagement_code text, engagement_name text, class text, reason text)
+CREATE FUNCTION public.client_deletion_engagements(p_client_id uuid) RETURNS TABLE(engagement_id uuid, engagement_code text, engagement_name text, class text, reason text, hours numeric, people integer, forecast_hours numeric)
     LANGUAGE plpgsql STABLE SECURITY DEFINER
     SET search_path TO 'public'
     AS $$
@@ -2982,41 +2773,21 @@ BEGIN
   RETURN QUERY
   WITH e AS (
     SELECT en.engagement_id AS eid, en.engagement_code::text AS code, en.engagement_name::text AS name,
-           en.engagement_state_override AS ovr, en.work_order_required AS wo_req,
-           w.wo_id, w.approval_status::text AS appr,
            public.effective_engagement_state(en.engagement_state_override, en.work_order_required, w.wo_id,
                                              w.approval_status::text, w.risk_status, w.approved_at,
-                                             en.funcion, en.partner_approval_status) AS st
+                                             en.funcion, en.partner_approval_status) AS st,
+           public.engagement_deletion_block_reason(en.engagement_id) AS why,
+           public.engagement_deletion_summary(en.engagement_id) AS sm
       FROM public.engagements en
       LEFT JOIN public.work_orders w ON w.engagement_id = en.engagement_id
      WHERE en.client_id = p_client_id
-  ), c AS (
-    SELECT e.*,
-           CASE
-             WHEN e.st = 6 THEN 'cancelled'
-             WHEN e.st = 8 THEN 'rejected'
-             WHEN e.st = 1 AND e.ovr IS NULL AND e.wo_req AND (e.wo_id IS NULL OR e.appr = 'Draft') THEN 'draft'
-           END AS cls,
-           CASE
-             WHEN EXISTS (SELECT 1 FROM public.time_entries t WHERE t.engagement_id = e.eid)
-               OR EXISTS (SELECT 1 FROM public.timer_entries t WHERE t.engagement_id = e.eid)
-               OR EXISTS (SELECT 1 FROM public.timesheet_line_approvals t WHERE t.engagement_id = e.eid)
-               OR EXISTS (SELECT 1 FROM public.timesheet_reversal_requests t WHERE t.engagement_id = e.eid) THEN 'hours'
-             WHEN e.wo_id IS NOT NULL
-              AND (EXISTS (SELECT 1 FROM public.fund_request_work_orders f WHERE f.wo_id = e.wo_id)
-                   OR EXISTS (SELECT 1 FROM public.fund_request_expenses f WHERE f.wo_id = e.wo_id)) THEN 'funds'
-             WHEN e.wo_id IS NOT NULL
-              AND EXISTS (SELECT 1 FROM public.wo_payment_installments i
-                           WHERE i.wo_id = e.wo_id
-                             AND (i.status <> 'Pending' OR i.installment_type = 'expense_reimbursement')) THEN 'collections'
-           END AS history
-      FROM e
   )
-  SELECT c.eid, c.code, c.name,
-         CASE WHEN c.cls IS NULL OR c.history IS NOT NULL THEN 'blocked' ELSE c.cls END,
-         CASE WHEN c.cls IS NULL THEN 'state' ELSE c.history END
-    FROM c
-   ORDER BY c.code NULLS LAST, c.name;
+  SELECT e.eid, e.code, e.name,
+         CASE WHEN e.why IS NOT NULL THEN 'blocked' WHEN e.st = 8 THEN 'rejected' ELSE 'draft' END,
+         e.why,
+         (e.sm ->> 'hours')::numeric, (e.sm ->> 'people')::integer, (e.sm ->> 'forecast_hours')::numeric
+    FROM e
+   ORDER BY e.code NULLS LAST, e.name;
 END;
 $$;
 
@@ -3037,7 +2808,8 @@ BEGIN
      AND (v_code IS NULL OR v_code IN ('CLIENT_HAS_CHILDREN', 'CLIENT_HAS_BLOCKING_ENGAGEMENTS')) THEN
     SELECT COALESCE(jsonb_agg(jsonb_build_object(
              'engagement_id', d.engagement_id, 'engagement_code', d.engagement_code,
-             'engagement_name', d.engagement_name, 'class', d.class, 'reason', d.reason)), '[]'::jsonb)
+             'engagement_name', d.engagement_name, 'class', d.class, 'reason', d.reason,
+             'hours', d.hours, 'people', d.people, 'forecast_hours', d.forecast_hours)), '[]'::jsonb)
       INTO v_list
       FROM public.client_deletion_engagements(p_client_id) d;
   END IF;
@@ -3075,6 +2847,47 @@ CREATE FUNCTION public.client_name_key(p_name text) RETURNS text
                                     'aeiouaeiouaeiouaeiouncaeiouaeiouaeiouaeiounc'),
            '[^[:alnum:]]', '', 'g')
 $$;
+
+
+--
+-- Name: wo_payment_installments; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.wo_payment_installments (
+    installment_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    plan_id uuid NOT NULL,
+    wo_id uuid NOT NULL,
+    installment_number integer NOT NULL,
+    agreed_invoice_date date,
+    agreed_payment_date date,
+    current_invoice_date date,
+    current_payment_date date,
+    collection_invoice_date date,
+    collection_payment_date date,
+    payment_date_actual date,
+    percentage numeric DEFAULT 0 NOT NULL,
+    amount numeric,
+    status text DEFAULT 'Pending'::text NOT NULL,
+    installment_type text DEFAULT 'fee'::text NOT NULL,
+    net_amount numeric,
+    currency text,
+    invoice_exchange_rate_date date,
+    payment_exchange_rate_date date,
+    confirmation_status text DEFAULT 'sin_gestionar'::text NOT NULL,
+    confirmed_for_date date,
+    confirmed_by uuid,
+    confirmed_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now(),
+    updated_at timestamp with time zone DEFAULT now(),
+    invoice_exchange_rate numeric,
+    payment_exchange_rate numeric,
+    CONSTRAINT wo_payment_installments_confirmation_status_check CHECK ((confirmation_status = ANY (ARRAY['sin_gestionar'::text, 'confirmada'::text, 'no_confirmada'::text]))),
+    CONSTRAINT wo_payment_installments_currency_check CHECK (((currency IS NULL) OR (currency = ANY (ARRAY['BOB'::text, 'USD'::text, 'USDT'::text])))),
+    CONSTRAINT wo_payment_installments_invoice_exchange_rate_check CHECK (((invoice_exchange_rate IS NULL) OR (invoice_exchange_rate > (0)::numeric))),
+    CONSTRAINT wo_payment_installments_payment_exchange_rate_check CHECK (((payment_exchange_rate IS NULL) OR (payment_exchange_rate > (0)::numeric))),
+    CONSTRAINT wo_payment_installments_status_check CHECK ((status = ANY (ARRAY['Pending'::text, 'Invoiced'::text, 'Completed'::text, 'Overdue'::text]))),
+    CONSTRAINT wo_payment_installments_type_check CHECK ((installment_type = ANY (ARRAY['fee'::text, 'expense_reimbursement'::text])))
+);
 
 
 --
@@ -3232,7 +3045,6 @@ BEGIN
       e.engagement_code,
       e.oficina,
       e.fecha_cierre,
-      e.contract_date,
       e.anio_fiscal,
       public.effective_engagement_state(e.engagement_state_override, e.work_order_required, wo.wo_id,
                                         wo.approval_status::text, wo.risk_status, wo.approved_at,
@@ -3303,7 +3115,6 @@ BEGIN
         'oficina',                 f.oficina,
         'service_name',            f.service_name,
         'fecha_cierre',            f.fecha_cierre,
-        'contract_date',           f.contract_date,
         'anio_fiscal',             f.anio_fiscal,
         'client_legal_name',       f.client_legal_name,
         'partner_name',            f.partner_name,
@@ -3564,7 +3375,6 @@ CREATE TABLE public.engagements (
     contract_file_path text,
     taxonomy_id uuid,
     engagement_state_override smallint,
-    contract_date date,
     created_by_staff_id uuid,
     society_id uuid NOT NULL,
     partner_approval_status text,
@@ -3612,10 +3422,10 @@ COMMENT ON CONSTRAINT chk_engagements_manager_not_specialist ON public.engagemen
 
 
 --
--- Name: create_engagement_with_code(text, uuid, uuid, uuid, date, date, text, smallint, smallint, smallint, integer, boolean, boolean, boolean, boolean, date, boolean, uuid, uuid, uuid, uuid, uuid, text, uuid, date); Type: FUNCTION; Schema: public; Owner: -
+-- Name: create_engagement_with_code(text, uuid, uuid, uuid, date, date, text, smallint, smallint, smallint, integer, boolean, boolean, boolean, boolean, date, boolean, uuid, uuid, uuid, uuid, uuid, text, uuid); Type: FUNCTION; Schema: public; Owner: -
 --
 
-CREATE FUNCTION public.create_engagement_with_code(p_engagement_name text, p_client_id uuid, p_partner_id uuid, p_manager_id uuid, p_start_date date, p_end_date date, p_status text, p_oficina smallint, p_practica smallint, p_funcion smallint, p_anio_fiscal integer, p_work_order_required boolean, p_activity_required boolean, p_is_internal boolean, p_approval_required boolean, p_fecha_cierre date, p_anio_fiscal_override boolean, p_society_id uuid, p_sqr_id uuid DEFAULT NULL::uuid, p_encargado_id uuid DEFAULT NULL::uuid, p_specialist_it_id uuid DEFAULT NULL::uuid, p_specialist_tax_id uuid DEFAULT NULL::uuid, p_contract_file_path text DEFAULT NULL::text, p_taxonomy_id uuid DEFAULT NULL::uuid, p_contract_date date DEFAULT NULL::date) RETURNS public.engagements
+CREATE FUNCTION public.create_engagement_with_code(p_engagement_name text, p_client_id uuid, p_partner_id uuid, p_manager_id uuid, p_start_date date, p_end_date date, p_status text, p_oficina smallint, p_practica smallint, p_funcion smallint, p_anio_fiscal integer, p_work_order_required boolean, p_activity_required boolean, p_is_internal boolean, p_approval_required boolean, p_fecha_cierre date, p_anio_fiscal_override boolean, p_society_id uuid, p_sqr_id uuid DEFAULT NULL::uuid, p_encargado_id uuid DEFAULT NULL::uuid, p_specialist_it_id uuid DEFAULT NULL::uuid, p_specialist_tax_id uuid DEFAULT NULL::uuid, p_contract_file_path text DEFAULT NULL::text, p_taxonomy_id uuid DEFAULT NULL::uuid) RETURNS public.engagements
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'public'
     AS $$
@@ -3653,13 +3463,6 @@ BEGIN
     SELECT 1 FROM public.society WHERE society_id = p_society_id AND is_active
   ) THEN
     RAISE EXCEPTION 'Sociedad inválida o inactiva: %', p_society_id;
-  END IF;
-
-  -- 2026-12-22 (Cobranzas): un encargo Cliente con contrato lleva su fecha. Los administrativos (funcion
-  -- 0/2/3) siguen igual y no la guardan. El admin queda exento: la ETL crea encargos con contrato y sin fecha.
-  IF p_funcion = 1 AND NOT COALESCE(p_is_internal, false) AND p_contract_file_path IS NOT NULL
-     AND p_contract_date IS NULL AND public.current_role_key() IS DISTINCT FROM 'admin' THEN
-    RAISE EXCEPTION 'CONTRACT_DATE_REQUIRED: indique la fecha del contrato';
   END IF;
 
   -- Servicio is optional, but if provided it must reference an active row.
@@ -3728,14 +3531,13 @@ BEGIN
     start_date, end_date, status, oficina, practica, funcion, anio_fiscal,
     work_order_required, activity_required, is_internal, approval_required,
     sqr_id, encargado_id, specialist_it_id, specialist_tax_id,
-    fecha_cierre, anio_fiscal_override, contract_file_path, taxonomy_id, society_id, contract_date
+    fecha_cierre, anio_fiscal_override, contract_file_path, taxonomy_id, society_id
   ) VALUES (
     p_engagement_name, v_code, p_client_id, p_partner_id, p_manager_id,
     p_start_date, p_end_date, p_status, p_oficina, p_practica, p_funcion, p_anio_fiscal,
     p_work_order_required, p_activity_required, p_is_internal, p_approval_required,
     p_sqr_id, p_encargado_id, p_specialist_it_id, p_specialist_tax_id,
-    p_fecha_cierre, p_anio_fiscal_override, p_contract_file_path, p_taxonomy_id, p_society_id,
-    CASE WHEN p_funcion = 1 THEN p_contract_date END
+    p_fecha_cierre, p_anio_fiscal_override, p_contract_file_path, p_taxonomy_id, p_society_id
   ) RETURNING * INTO v_engagement;
 
   RETURN v_engagement;
@@ -4185,13 +3987,13 @@ $$;
 
 
 --
--- Name: delete_client(uuid, uuid[]); Type: FUNCTION; Schema: public; Owner: -
+-- Name: delete_client(uuid, uuid[], text); Type: FUNCTION; Schema: public; Owner: -
 --
 
-CREATE FUNCTION public.delete_client(p_client_id uuid, p_expected_engagement_ids uuid[]) RETURNS uuid
+CREATE FUNCTION public.delete_client(p_client_id uuid, p_expected_engagement_ids uuid[], p_reason text DEFAULT NULL::text) RETURNS uuid
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'public'
-    AS $$
+    AS $_$
 DECLARE
   v_code    text := public.client_deletion_check(p_client_id);
   v_client  public.clients%ROWTYPE;
@@ -4200,17 +4002,17 @@ DECLARE
   v_list    jsonb;
   v_detail  text;
   v_deleted uuid;
+  v_reason  text := regexp_replace(p_reason, '^\s+|\s+$', '', 'g');  -- igual que delete_engagement
+  v_eng     uuid;
 BEGIN
   IF v_code IS NULL AND p_expected_engagement_ids IS NULL THEN
     v_code := 'CLIENT_PAYLOAD_INVALID';
   END IF;
   IF v_code IS NULL THEN
     SELECT * INTO v_client FROM public.clients c WHERE c.client_id = p_client_id FOR UPDATE;
-    PERFORM 1 FROM public.engagements e WHERE e.client_id = p_client_id FOR UPDATE;
-    PERFORM 1 FROM public.work_orders w
-      JOIN public.engagements e ON e.engagement_id = w.engagement_id
-     WHERE e.client_id = p_client_id
-       FOR UPDATE OF w;
+    FOR v_eng IN SELECT e.engagement_id FROM public.engagements e WHERE e.client_id = p_client_id ORDER BY 1 LOOP
+      PERFORM public.engagement_deletion_lock(v_eng);
+    END LOOP;
     v_code := public.client_deletion_check(p_client_id);
   END IF;
 
@@ -4242,6 +4044,12 @@ BEGIN
     RAISE EXCEPTION 'CLIENT_DELETION_CHANGED: los encargos del cliente cambiaron desde la confirmacion; revise la lista y confirme de nuevo';
   END IF;
 
+  -- Con encargos en cascada, el motivo es obligatorio: queda en el registro de cada uno.
+  IF EXISTS (SELECT 1 FROM public.engagements e WHERE e.client_id = p_client_id)
+     AND (v_reason IS NULL OR char_length(v_reason) NOT BETWEEN 1 AND 500) THEN
+    RAISE EXCEPTION 'CLIENT_REASON_REQUIRED: el motivo es obligatorio (1 a 500 caracteres)';
+  END IF;
+
   SELECT u.email INTO v_email FROM auth.users u WHERE u.id = auth.uid();
   SELECT COALESCE(jsonb_agg(jsonb_build_object(
            'engagement_id', d.engagement_id, 'engagement_code', d.engagement_code,
@@ -4269,6 +4077,10 @@ BEGIN
    WHERE type_key IN ('client.pending_activation', 'client.rejected')
      AND entity_id = p_client_id::text;
 
+  FOR v_eng IN SELECT e.engagement_id FROM public.engagements e WHERE e.client_id = p_client_id ORDER BY 1 LOOP
+    PERFORM public.engagement_deletion_execute(v_eng, v_reason, 'client');
+  END LOOP;
+
   DELETE FROM public.clients c WHERE c.client_id = p_client_id RETURNING c.client_id INTO v_deleted;
   IF v_deleted IS DISTINCT FROM p_client_id THEN
     RAISE EXCEPTION 'CLIENT_NOT_FOUND: el cliente no existe';
@@ -4276,7 +4088,60 @@ BEGIN
 
   RETURN v_deleted;
 END;
-$$;
+$_$;
+
+
+--
+-- Name: delete_engagement(uuid, text, text); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.delete_engagement(p_engagement_id uuid, p_reason text, p_expected_revision text) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $_$
+DECLARE
+  -- Recorta todo espacio en blanco (btrim solo quita espacios: un motivo de tabulaciones o saltos pasaria).
+  v_reason text := regexp_replace(p_reason, '^\s+|\s+$', '', 'g');
+  v_code   text;
+BEGIN
+  IF p_engagement_id IS NULL OR p_expected_revision IS NULL THEN
+    v_code := 'ENG_PAYLOAD_INVALID';
+  ELSE
+    v_code := public.engagement_deletion_check(p_engagement_id);
+  END IF;
+
+  IF v_code IS NULL AND (v_reason IS NULL OR char_length(v_reason) NOT BETWEEN 1 AND 500) THEN
+    v_code := 'ENG_REASON_INVALID';
+  END IF;
+
+  IF v_code IS NULL THEN
+    PERFORM public.engagement_deletion_lock(p_engagement_id);
+    v_code := public.engagement_deletion_check(p_engagement_id);
+  END IF;
+
+  IF v_code IS NOT NULL THEN
+    RAISE EXCEPTION '%', v_code || ': ' || CASE v_code
+        WHEN 'ENG_PAYLOAD_INVALID'  THEN 'faltan el encargo o la huella de la confirmacion'
+        WHEN 'ENG_REASON_INVALID'   THEN 'el motivo es obligatorio (1 a 500 caracteres)'
+        WHEN 'ENG_DELETE_FORBIDDEN' THEN 'no tiene permiso para eliminar este encargo'
+        WHEN 'ENG_NOT_FOUND'        THEN 'el encargo no existe'
+        WHEN 'ENG_DELETE_STATE'     THEN 'solo se elimina un encargo Pendiente o Rechazado'
+        WHEN 'ENG_HAS_HOURS'        THEN 'el encargo tiene horas pendientes, aprobadas o rechazadas'
+        WHEN 'ENG_HAS_REVERSALS'    THEN 'el encargo tiene solicitudes de reversion de horas'
+        WHEN 'ENG_HAS_FUNDS'        THEN 'la OT tiene solicitudes o gastos de fondos'
+        WHEN 'ENG_HAS_COLLECTIONS'  THEN 'la OT tiene cuotas facturadas o gastos facturados'
+        ELSE 'no se puede eliminar el encargo' END
+      USING ERRCODE = CASE WHEN v_code = 'ENG_DELETE_FORBIDDEN' THEN '42501' ELSE 'P0001' END;
+  END IF;
+
+  IF public.engagement_deletion_revision(p_engagement_id) IS DISTINCT FROM p_expected_revision THEN
+    RAISE EXCEPTION 'ENG_DELETION_CHANGED: el encargo cambio desde la confirmacion; revise el resumen y confirme de nuevo';
+  END IF;
+
+  PERFORM public.engagement_deletion_execute(p_engagement_id, v_reason, 'engagement');
+  RETURN p_engagement_id;
+END;
+$_$;
 
 
 --
@@ -5413,17 +5278,6 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  -- Candado (§6.6): evaluado sobre la fila VIEJA, antes de cualquier recálculo.
-  IF auth.uid() IS NOT NULL
-     AND NOT v_via_rpc
-     AND public.current_role_key() IS DISTINCT FROM 'admin'
-     AND COALESCE(OLD.funcion, 1) <> 1
-     AND public.engagement_partner_signed(OLD.engagement_id)
-     AND (to_jsonb(NEW) - 'updated_at') IS DISTINCT FROM (to_jsonb(OLD) - 'updated_at') THEN
-    RAISE EXCEPTION 'FORBIDDEN: el encargo ya fue aprobado por el Socio y no se puede modificar (solo Sistemas)'
-      USING ERRCODE = 'insufficient_privilege';
-  END IF;
-
   IF NOT v_via_rpc
      AND auth.uid() IS NOT NULL
      AND (NEW.partner_approval_status     IS DISTINCT FROM OLD.partner_approval_status
@@ -5482,7 +5336,7 @@ $$;
 -- Name: FUNCTION enforce_engagement_partner_approval(); Type: COMMENT; Schema: public; Owner: -
 --
 
-COMMENT ON FUNCTION public.enforce_engagement_partner_approval() IS '1110-220 (plan_v5): firma del Socio de un no-Cliente sin OT (pending al crear; columnas partner_approval_* solo por RPC); candado: un no-Cliente aprobado por el Socio (OT aprobada o firma sin OT) solo lo modifica admin; un no-Cliente con OT no apaga work_order_required; y uno con horas pendientes de aprobación no apaga approval_required. Sin sesión no aplica.';
+COMMENT ON FUNCTION public.enforce_engagement_partner_approval() IS '1110-220: firma del Socio de un no-Cliente sin OT (pending al crear; columnas partner_approval_* solo por RPC); un no-Cliente con OT no apaga work_order_required; y uno con horas pendientes de aprobacion no apaga approval_required. El solo lectura por estado lo aplica block_finalized_engagement_edit(). Sin sesion no aplica.';
 
 
 --
@@ -5901,22 +5755,6 @@ $$;
 
 
 --
--- Name: engagement_accepts_assignment_writes(uuid); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.engagement_accepts_assignment_writes(p_engagement_id uuid) RETURNS boolean
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'public'
-    AS $$
-  SELECT COALESCE(
-    (SELECT engagement_state_override NOT IN (6, 7)
-       FROM public.engagements
-      WHERE engagement_id = p_engagement_id),
-    true)  -- override NULL (estado derivado 1..5/8) o engagement inexistente ⇒ escribible
-$$;
-
-
---
 -- Name: engagement_allows_hours_or_requests(uuid); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -6018,6 +5856,352 @@ BEGIN
       WHERE e.engagement_id = p_engagement_id),
     true);
 END;
+$$;
+
+
+--
+-- Name: engagement_deletion_block_reason(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.engagement_deletion_block_reason(p_engagement_id uuid) RETURNS text
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_state smallint;
+  v_wo_id uuid;
+BEGIN
+  SELECT w.wo_id,
+         public.effective_engagement_state(e.engagement_state_override, e.work_order_required, w.wo_id,
+                                           w.approval_status::text, w.risk_status, w.approved_at,
+                                           e.funcion, e.partner_approval_status)
+    INTO v_wo_id, v_state
+    FROM public.engagements e
+    LEFT JOIN public.work_orders w ON w.engagement_id = e.engagement_id
+   WHERE e.engagement_id = p_engagement_id;
+
+  IF NOT COALESCE(v_state IN (1, 8), false) THEN
+    RETURN 'state';
+  END IF;
+  IF EXISTS (SELECT 1 FROM dashboard_internal.v_execution_hours h
+              WHERE h.engagement_id = p_engagement_id AND h.bucket IN ('pending', 'approved', 'rejected')) THEN
+    RETURN 'hours';
+  END IF;
+  -- Las solicitudes de semana no guardan el encargo (engagement_id nulo) y al ejecutarse sus horas vuelven a 'saved':
+  -- cuentan las de cualquier período con horas reales del encargo.
+  IF EXISTS (SELECT 1 FROM public.timesheet_reversal_requests r WHERE r.engagement_id = p_engagement_id)
+     OR EXISTS (SELECT 1 FROM public.timesheet_reversal_requests r
+                  JOIN public.time_entries t ON t.period_id = r.period_id
+                 WHERE r.scope = 'week' AND t.engagement_id = p_engagement_id AND t.is_forecast IS NOT TRUE) THEN
+    RETURN 'reversals';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.fund_request_work_orders f WHERE f.wo_id = v_wo_id)
+     OR EXISTS (SELECT 1 FROM public.fund_request_expenses x WHERE x.wo_id = v_wo_id) THEN
+    RETURN 'funds';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.wo_payment_installments i
+              WHERE i.wo_id = v_wo_id
+                AND (i.status IS DISTINCT FROM 'Pending' OR i.installment_type IS DISTINCT FROM 'fee')) THEN
+    RETURN 'collections';
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+
+--
+-- Name: engagement_deletion_check(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.engagement_deletion_check(p_engagement_id uuid) RETURNS text
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_role    text := public.current_role_key();
+  v_me      uuid := public.get_my_staff_id();
+  v_email   text;
+  v_creator uuid;
+BEGIN
+  IF p_engagement_id IS NULL THEN
+    RETURN 'ENG_PAYLOAD_INVALID';
+  END IF;
+  IF auth.uid() IS NULL OR v_role IS NULL THEN
+    RETURN 'ENG_DELETE_FORBIDDEN';
+  END IF;
+  SELECT u.email INTO v_email FROM auth.users u WHERE u.id = auth.uid();
+  IF v_email IS NULL OR btrim(v_email) = '' THEN
+    RETURN 'ENG_DELETE_FORBIDDEN';
+  END IF;
+
+  SELECT e.created_by_staff_id INTO v_creator FROM public.engagements e WHERE e.engagement_id = p_engagement_id;
+  IF NOT FOUND THEN
+    RETURN 'ENG_NOT_FOUND';
+  END IF;
+  IF v_role <> 'admin' THEN
+    IF NOT EXISTS (SELECT 1 FROM public.my_visible_engagement_ids() v WHERE v = p_engagement_id) THEN
+      RETURN 'ENG_NOT_FOUND';
+    END IF;
+    IF NOT COALESCE(v_me IS NOT NULL AND v_creator = v_me, false) THEN
+      RETURN 'ENG_DELETE_FORBIDDEN';
+    END IF;
+  END IF;
+
+  RETURN CASE public.engagement_deletion_block_reason(p_engagement_id)
+           WHEN 'state'       THEN 'ENG_DELETE_STATE'
+           WHEN 'hours'       THEN 'ENG_HAS_HOURS'
+           WHEN 'reversals'   THEN 'ENG_HAS_REVERSALS'
+           WHEN 'funds'       THEN 'ENG_HAS_FUNDS'
+           WHEN 'collections' THEN 'ENG_HAS_COLLECTIONS'
+         END;
+END;
+$$;
+
+
+--
+-- Name: engagement_deletion_content(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.engagement_deletion_content(p_engagement_id uuid) RETURNS jsonb
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_wo uuid;
+BEGIN
+  SELECT w.wo_id INTO v_wo FROM public.work_orders w WHERE w.engagement_id = p_engagement_id;
+
+  RETURN jsonb_build_object(
+    'v', 1,
+    'engagement', (SELECT to_jsonb(e) FROM public.engagements e WHERE e.engagement_id = p_engagement_id),
+    'assignments', (SELECT COALESCE(jsonb_agg(to_jsonb(a) ORDER BY a.assignment_id), '[]'::jsonb)
+                      FROM public.engagement_assignments a WHERE a.engagement_id = p_engagement_id),
+    'worksheets', (SELECT COALESCE(jsonb_agg(to_jsonb(a) ORDER BY a.id), '[]'::jsonb)
+                     FROM public.activity_worksheets a WHERE a.engagement_id = p_engagement_id),
+    'worksheet_cells', (SELECT COALESCE(jsonb_agg(to_jsonb(c) ORDER BY to_jsonb(c)::text), '[]'::jsonb)
+                          FROM public.activity_worksheet_cells c
+                          JOIN public.activity_worksheets a ON a.id = c.worksheet_id
+                         WHERE a.engagement_id = p_engagement_id),
+    'work_order', (SELECT to_jsonb(w) FROM public.work_orders w WHERE w.wo_id = v_wo),
+    'budget_lines', (SELECT COALESCE(jsonb_agg(to_jsonb(b) ORDER BY b.wo_line_id), '[]'::jsonb)
+                       FROM public.wo_budget_lines b WHERE b.wo_id = v_wo),
+    'expense_budget', (SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.wo_exp_id), '[]'::jsonb)
+                         FROM public.wo_expense_budget x WHERE x.wo_id = v_wo),
+    'staffing', (SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY r.id), '[]'::jsonb)
+                   FROM public.wo_staffing_requirements r WHERE r.wo_id = v_wo),
+    'staffing_skills', (SELECT COALESCE(jsonb_agg(to_jsonb(s) ORDER BY s.id), '[]'::jsonb)
+                          FROM public.wo_staffing_requirement_skills s
+                          JOIN public.wo_staffing_requirements r ON r.id = s.requirement_id
+                         WHERE r.wo_id = v_wo),
+    'plan', (SELECT COALESCE(jsonb_agg(to_jsonb(p) ORDER BY p.plan_id), '[]'::jsonb)
+               FROM public.wo_payment_plan p WHERE p.wo_id = v_wo),
+    'installments', (SELECT COALESCE(jsonb_agg(to_jsonb(i) ORDER BY i.installment_id), '[]'::jsonb)
+                       FROM public.wo_payment_installments i WHERE i.wo_id = v_wo),
+    'installment_expenses', (SELECT COALESCE(jsonb_agg(to_jsonb(ie) ORDER BY ie.installment_id, ie.fre_id), '[]'::jsonb)
+                               FROM public.wo_installment_expenses ie
+                               JOIN public.wo_payment_installments i ON i.installment_id = ie.installment_id
+                              WHERE i.wo_id = v_wo),
+    'adjustments', (SELECT COALESCE(jsonb_agg(to_jsonb(a) ORDER BY a.adjustment_id), '[]'::jsonb)
+                      FROM public.wo_installment_adjustments a WHERE a.wo_id = v_wo),
+    'events', (SELECT COALESCE(jsonb_agg(to_jsonb(ev) ORDER BY ev.event_id), '[]'::jsonb)
+                 FROM public.wo_installment_events ev WHERE ev.wo_id = v_wo),
+    'notes', (SELECT COALESCE(jsonb_agg(to_jsonb(n) ORDER BY n.note_id), '[]'::jsonb)
+                FROM public.wo_installment_notes n WHERE n.wo_id = v_wo),
+    'note_versions', (SELECT COALESCE(jsonb_agg(to_jsonb(nv) ORDER BY nv.version_id), '[]'::jsonb)
+                        FROM public.wo_installment_note_versions nv
+                        JOIN public.wo_installment_notes n ON n.note_id = nv.note_id
+                       WHERE n.wo_id = v_wo),
+    'time_entries', (SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY t.time_id), '[]'::jsonb)
+                       FROM public.time_entries t
+                      WHERE t.engagement_id = p_engagement_id AND COALESCE(t.is_forecast, false) = false),
+    'forecasts', (SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY t.time_id), '[]'::jsonb)
+                    FROM public.time_entries t WHERE t.engagement_id = p_engagement_id AND t.is_forecast),
+    'line_approvals', (SELECT COALESCE(jsonb_agg(to_jsonb(l) ORDER BY l.approval_id), '[]'::jsonb)
+                         FROM public.timesheet_line_approvals l WHERE l.engagement_id = p_engagement_id),
+    'timers', (SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY t.timer_id), '[]'::jsonb)
+                 FROM public.timer_entries t WHERE t.engagement_id = p_engagement_id));
+END;
+$$;
+
+
+--
+-- Name: engagement_deletion_execute(uuid, text, text); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.engagement_deletion_execute(p_engagement_id uuid, p_reason text, p_origin text) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_eng     public.engagements%ROWTYPE;
+  v_wo      public.work_orders%ROWTYPE;
+  v_me      uuid := public.get_my_staff_id();
+  v_email   text;
+  v_deleted uuid;
+BEGIN
+  SELECT * INTO v_eng FROM public.engagements e WHERE e.engagement_id = p_engagement_id;
+  SELECT * INTO v_wo FROM public.work_orders w WHERE w.engagement_id = p_engagement_id;
+  SELECT u.email INTO v_email FROM auth.users u WHERE u.id = auth.uid();
+
+  INSERT INTO public.engagement_deletions (engagement_id, engagement_code, engagement_name, client_id, client_name,
+                                           wo_id, effective_state, engagement_created_at, created_by_staff_id,
+                                           snapshot, reason, origin, deleted_by_auth_user_id, deleted_by_email,
+                                           deleted_by_staff_id, deleted_by_name)
+  VALUES (v_eng.engagement_id, v_eng.engagement_code, v_eng.engagement_name, v_eng.client_id,
+          (SELECT c.client_legal_name FROM public.clients c WHERE c.client_id = v_eng.client_id),
+          v_wo.wo_id,
+          public.effective_engagement_state(v_eng.engagement_state_override, v_eng.work_order_required, v_wo.wo_id,
+                                            v_wo.approval_status::text, v_wo.risk_status, v_wo.approved_at,
+                                            v_eng.funcion, v_eng.partner_approval_status),
+          v_eng.created_at, v_eng.created_by_staff_id,
+          public.engagement_deletion_content(p_engagement_id), p_reason, p_origin, auth.uid(), v_email, v_me,
+          (SELECT NULLIF(btrim(concat_ws(' ', s.first_name, s.last_name)), '')
+             FROM public.staff s WHERE s.staff_id = v_me));
+
+  -- Avisos y correos pending del encargo y de su OT. Antes del DELETE, para conservar el aviso engagement.deleted.
+  DELETE FROM public.notification_emails
+   WHERE entity_id IN (p_engagement_id::text, v_wo.wo_id::text) AND status = 'pending';
+  DELETE FROM public.notifications
+   WHERE entity_id IN (p_engagement_id::text, v_wo.wo_id::text);
+
+  -- Temporizadores, líneas y horas, en ese orden: así no disparan reset_timer_import_on_unlink ni
+  -- tla_mark_corrected_on_entry_delete.
+  PERFORM set_config('app.engagement_deletion', p_engagement_id::text, true);
+  DELETE FROM public.timer_entries t WHERE t.engagement_id = p_engagement_id;
+  PERFORM set_config('app.engagement_deletion', '', true);
+  DELETE FROM public.timesheet_line_approvals l WHERE l.engagement_id = p_engagement_id;
+  DELETE FROM public.time_entries t WHERE t.engagement_id = p_engagement_id;
+
+  -- OT, matriz y asignaciones caen por CASCADE.
+  DELETE FROM public.engagements e WHERE e.engagement_id = p_engagement_id RETURNING e.engagement_id INTO v_deleted;
+  IF v_deleted IS DISTINCT FROM p_engagement_id THEN
+    RAISE EXCEPTION 'ENG_NOT_FOUND: el encargo no existe';
+  END IF;
+END;
+$$;
+
+
+--
+-- Name: engagement_deletion_lock(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.engagement_deletion_lock(p_engagement_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_wo uuid;
+BEGIN
+  PERFORM 1 FROM public.engagements e WHERE e.engagement_id = p_engagement_id FOR UPDATE;
+  SELECT w.wo_id INTO v_wo FROM public.work_orders w WHERE w.engagement_id = p_engagement_id FOR UPDATE;
+  PERFORM 1 FROM public.wo_budget_lines b WHERE b.wo_id = v_wo ORDER BY b.wo_line_id FOR UPDATE;
+  PERFORM 1 FROM public.wo_expense_budget x WHERE x.wo_id = v_wo ORDER BY x.wo_exp_id FOR UPDATE;
+  PERFORM 1 FROM public.wo_staffing_requirements r WHERE r.wo_id = v_wo ORDER BY r.id FOR UPDATE;
+  PERFORM 1 FROM public.wo_staffing_requirement_skills s
+    JOIN public.wo_staffing_requirements r ON r.id = s.requirement_id
+   WHERE r.wo_id = v_wo ORDER BY s.id FOR UPDATE OF s;
+  PERFORM 1 FROM public.wo_payment_plan p WHERE p.wo_id = v_wo ORDER BY p.plan_id FOR UPDATE;
+  PERFORM 1 FROM public.wo_payment_installments i WHERE i.wo_id = v_wo ORDER BY i.installment_id FOR UPDATE;
+  PERFORM 1 FROM public.wo_installment_expenses ie
+    JOIN public.wo_payment_installments i ON i.installment_id = ie.installment_id
+   WHERE i.wo_id = v_wo ORDER BY ie.installment_id, ie.fre_id FOR UPDATE OF ie;
+  PERFORM 1 FROM public.wo_installment_adjustments a WHERE a.wo_id = v_wo ORDER BY a.adjustment_id FOR UPDATE;
+  PERFORM 1 FROM public.wo_installment_events ev WHERE ev.wo_id = v_wo ORDER BY ev.event_id FOR UPDATE;
+  PERFORM 1 FROM public.wo_installment_notes n WHERE n.wo_id = v_wo ORDER BY n.note_id FOR UPDATE;
+  PERFORM 1 FROM public.wo_installment_note_versions nv
+    JOIN public.wo_installment_notes n ON n.note_id = nv.note_id
+   WHERE n.wo_id = v_wo ORDER BY nv.version_id FOR UPDATE OF nv;
+  PERFORM 1 FROM public.activity_worksheets a WHERE a.engagement_id = p_engagement_id ORDER BY a.id FOR UPDATE;
+  PERFORM 1 FROM public.activity_worksheet_cells c
+    JOIN public.activity_worksheets a ON a.id = c.worksheet_id
+   WHERE a.engagement_id = p_engagement_id ORDER BY c.worksheet_id, c.category_id, c.activity_id FOR UPDATE OF c;
+  PERFORM 1 FROM public.engagement_assignments a WHERE a.engagement_id = p_engagement_id
+   ORDER BY a.assignment_id FOR UPDATE;
+  PERFORM 1 FROM public.timesheet_periods p
+   WHERE p.period_id IN (
+           SELECT t.period_id FROM public.time_entries t WHERE t.engagement_id = p_engagement_id
+           UNION
+           SELECT l.period_id FROM public.timesheet_line_approvals l WHERE l.engagement_id = p_engagement_id)
+   ORDER BY p.period_id FOR UPDATE;
+  PERFORM 1 FROM public.timesheet_line_approvals l WHERE l.engagement_id = p_engagement_id
+   ORDER BY l.approval_id FOR UPDATE;
+  PERFORM 1 FROM public.time_entries t WHERE t.engagement_id = p_engagement_id ORDER BY t.time_id FOR UPDATE;
+  PERFORM 1 FROM public.timer_entries t WHERE t.engagement_id = p_engagement_id ORDER BY t.timer_id FOR UPDATE;
+END;
+$$;
+
+
+--
+-- Name: engagement_deletion_preview(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.engagement_deletion_preview(p_engagement_id uuid) RETURNS jsonb
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_code text := public.engagement_deletion_check(p_engagement_id);
+BEGIN
+  IF v_code IN ('ENG_PAYLOAD_INVALID', 'ENG_DELETE_FORBIDDEN', 'ENG_NOT_FOUND') THEN
+    RETURN jsonb_build_object('can_delete', false, 'reason', v_code, 'summary', NULL, 'revision', NULL);
+  END IF;
+
+  RETURN jsonb_build_object(
+    'can_delete', v_code IS NULL,
+    'reason', v_code,
+    'summary', public.engagement_deletion_summary(p_engagement_id),
+    'revision', CASE WHEN v_code IS NULL THEN public.engagement_deletion_revision(p_engagement_id) END);
+END;
+$$;
+
+
+--
+-- Name: engagement_deletion_revision(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.engagement_deletion_revision(p_engagement_id uuid) RETURNS text
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+  SELECT md5(public.engagement_deletion_content(p_engagement_id)::text || (
+    SELECT COALESCE(jsonb_agg(jsonb_build_array(p.period_id, p.submitted_at) ORDER BY p.period_id), '[]'::jsonb)::text
+      FROM public.timesheet_periods p
+     WHERE p.period_id IN (
+             SELECT t.period_id FROM public.time_entries t WHERE t.engagement_id = p_engagement_id
+             UNION
+             SELECT l.period_id FROM public.timesheet_line_approvals l WHERE l.engagement_id = p_engagement_id)));
+$$;
+
+
+--
+-- Name: engagement_deletion_summary(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.engagement_deletion_summary(p_engagement_id uuid) RETURNS jsonb
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+  SELECT jsonb_build_object(
+    'engagement_code', e.engagement_code,
+    'engagement_name', e.engagement_name,
+    'wo_id', (SELECT w.wo_id FROM public.work_orders w WHERE w.engagement_id = e.engagement_id),
+    'worksheets', (SELECT count(*) FROM public.activity_worksheets a WHERE a.engagement_id = e.engagement_id),
+    'assignments', (SELECT count(*) FROM public.engagement_assignments a
+                     WHERE a.engagement_id = e.engagement_id AND a.deleted_at IS NULL),
+    'timers', (SELECT count(*) FROM public.timer_entries t WHERE t.engagement_id = e.engagement_id),
+    'hours', h.hours,
+    'people', h.people,
+    'forecast_hours', f.hours,
+    'forecast_people', f.people)
+    FROM public.engagements e
+    CROSS JOIN LATERAL (
+      SELECT COALESCE(sum(v.hours_logged), 0) AS hours, count(DISTINCT v.staff_id) AS people
+        FROM dashboard_internal.v_execution_hours v
+       WHERE v.engagement_id = e.engagement_id AND v.bucket IN ('saved', 'no_line')) h
+    CROSS JOIN LATERAL (
+      SELECT COALESCE(sum(t.hours_logged), 0) AS hours, count(DISTINCT t.staff_id) AS people
+        FROM public.time_entries t WHERE t.engagement_id = e.engagement_id AND t.is_forecast) f
+   WHERE e.engagement_id = p_engagement_id;
 $$;
 
 
@@ -11892,10 +12076,10 @@ COMMENT ON FUNCTION public.list_administrative_internal_clients() IS '0722-160: 
 
 
 --
--- Name: list_collections_installments(text, uuid, integer, uuid, uuid, date, date, text, text, boolean, text, integer, integer, text); Type: FUNCTION; Schema: public; Owner: -
+-- Name: list_collections_installments(text, uuid, integer, uuid, uuid, date, date, text, text, boolean, text, integer, integer); Type: FUNCTION; Schema: public; Owner: -
 --
 
-CREATE FUNCTION public.list_collections_installments(p_tab text DEFAULT 'por_facturar'::text, p_society_id uuid DEFAULT NULL::uuid, p_practica integer DEFAULT NULL::integer, p_manager_id uuid DEFAULT NULL::uuid, p_client_id uuid DEFAULT NULL::uuid, p_date_from date DEFAULT NULL::date, p_date_to date DEFAULT NULL::date, p_currency text DEFAULT NULL::text, p_search text DEFAULT NULL::text, p_include_expense_rows boolean DEFAULT true, p_order text DEFAULT 'fecha'::text, p_limit integer DEFAULT 50, p_offset integer DEFAULT 0, p_billing_request text DEFAULT NULL::text) RETURNS jsonb
+CREATE FUNCTION public.list_collections_installments(p_tab text DEFAULT 'por_facturar'::text, p_society_id uuid DEFAULT NULL::uuid, p_practica integer DEFAULT NULL::integer, p_manager_id uuid DEFAULT NULL::uuid, p_client_id uuid DEFAULT NULL::uuid, p_date_from date DEFAULT NULL::date, p_date_to date DEFAULT NULL::date, p_currency text DEFAULT NULL::text, p_search text DEFAULT NULL::text, p_include_expense_rows boolean DEFAULT true, p_order text DEFAULT 'fecha'::text, p_limit integer DEFAULT 50, p_offset integer DEFAULT 0) RETURNS jsonb
     LANGUAGE plpgsql STABLE SECURITY DEFINER
     SET search_path TO 'public'
     AS $$
@@ -11924,10 +12108,6 @@ BEGIN
 
   IF p_order IS NULL OR p_order NOT IN ('fecha', 'ot') THEN
     RAISE EXCEPTION 'COLLECTIONS_ORDER_INVALID: orden desconocido (%)', p_order;
-  END IF;
-
-  IF p_billing_request IS NOT NULL AND p_billing_request <> 'enviada' THEN
-    RAISE EXCEPTION 'COLLECTIONS_FILTER_INVALID: filtro de solicitud desconocido (%)', p_billing_request;
   END IF;
 
   WITH base AS (
@@ -11974,23 +12154,12 @@ BEGIN
            THEN public.installment_adjustments_total(i.installment_id, 'BOB')
            ELSE 0 END AS exchange_difference_bob,
       m.first_name AS manager_first_name,
-      m.last_name AS manager_last_name,
-      -- Solicitud de Facturacion: la ULTIMA de la cuota decide el chip de la fila y el filtro.
-      i.billing_request_exempt,
-      br.request_id AS billing_request_id,
-      br.status AS billing_request_status
+      m.last_name AS manager_last_name
     FROM public.wo_payment_installments i
     JOIN public.work_orders wo ON wo.wo_id = i.wo_id
     JOIN public.engagements e ON e.engagement_id = wo.engagement_id
     JOIN public.clients c ON c.client_id = e.client_id
     LEFT JOIN public.staff m ON m.staff_id = e.manager_id
-    LEFT JOIN LATERAL (
-      SELECT r.request_id, r.status
-        FROM public.wo_installment_billing_requests r
-       WHERE r.installment_id = i.installment_id
-       ORDER BY r.version DESC
-       LIMIT 1
-    ) br ON true
     WHERE wo.approval_status = 'Approved'
       -- Encargos administrativos fuera (ver la nota de arriba).
       AND (e.funcion IS NULL OR e.funcion = 1)
@@ -12031,7 +12200,6 @@ BEGIN
       WHEN 'en_mora'      THEN f.calendar_state = 'overdue'
       WHEN 'cobradas'     THEN f.status = 'Completed'
     END
-      AND (p_billing_request IS NULL OR f.billing_request_status = p_billing_request)
   ),
   -- Por 'ot', las cuotas de una misma orden quedan contiguas y en su orden natural. Por
   -- 'fecha', lo que vence primero va primero, que es como se trabaja el dia a dia.
@@ -12134,9 +12302,6 @@ BEGIN
         'fecha_relevante',    p.fecha_relevante,
         'days_overdue',       p.days_overdue,
         'was_rescheduled',    p.was_rescheduled,
-        'billing_request_id',     p.billing_request_id,
-        'billing_request_status', p.billing_request_status,
-        'billing_request_exempt', p.billing_request_exempt,
         -- Si la cuota tiene notas, para el icono de la fila. Las notas en si se leen al abrir
         -- la OT: traerlas todas aca hincharia la respuesta sin que la lista las muestre.
         'has_notes', EXISTS (
@@ -12463,7 +12628,6 @@ CREATE FUNCTION public.list_portfolio_engagements() RETURNS jsonb
         'specialist_it_id',           e.specialist_it_id,
         'specialist_tax_id',          e.specialist_tax_id,
         'contract_file_path',         e.contract_file_path,
-        'contract_date',              e.contract_date,            -- 2026-12-22: fecha del contrato (Cobranzas)
         'created_by_staff_id',        e.created_by_staff_id,
         'engagement_state_override',  e.engagement_state_override,
         'taxonomy_id',                e.taxonomy_id,
@@ -13930,115 +14094,6 @@ $$;
 --
 
 COMMENT ON FUNCTION public.notif_attach_cc(p_notification_id uuid, p_cc_staff_ids uuid[]) IS 'Adjunta copias de constancia (cc_staff_ids / cc_emails) a la fila de correo que notify_staff() encoló para un aviso. Sin campana. Descarta inactivos, sin correo, al propio principal y repetidos. true si quedó al menos una copia.';
-
-
---
--- Name: notif_billing_request_closed(text, public.wo_installment_billing_requests); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.notif_billing_request_closed(p_type_key text, p_req public.wo_installment_billing_requests) RETURNS integer
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public'
-    AS $$
-DECLARE
-  v_eng        uuid;
-  v_actor      uuid := public.get_my_staff_id();
-  v_who        text;
-  v_recipients uuid[];
-BEGIN
-  SELECT e.engagement_id INTO v_eng
-    FROM public.work_orders w
-    JOIN public.engagements e ON e.engagement_id = w.engagement_id
-   WHERE w.wo_id = p_req.wo_id;
-
-  SELECT NULLIF(btrim(concat_ws(' ', s.first_name, s.last_name)), '') INTO v_who
-    FROM public.staff s WHERE s.staff_id = v_actor;
-
-  IF p_type_key = 'wo.billing_request.returned' THEN
-    v_recipients := ARRAY(SELECT m.staff_id FROM public.notif_engagement_managers(v_eng) m);
-  ELSIF p_type_key = 'wo.billing_request.withdrawn' THEN
-    v_recipients := ARRAY(SELECT a.staff_id FROM public.notif_staff_by_roles_in_society(
-                            ARRAY['collections_analyst', 'accounting_manager'], public.wo_society_id(p_req.wo_id)) a
-                           WHERE v_actor IS NULL OR a.staff_id <> v_actor);
-  ELSE
-    RAISE EXCEPTION 'notif_billing_request_closed: tipo no soportado %', p_type_key;
-  END IF;
-
-  RETURN public.notif_notify_with_cc(
-    p_type_key,
-    v_recipients,
-    p_req.wo_id::text,
-    jsonb_build_object('engagement_code',    COALESCE(p_req.engagement_code, ''),
-                       'engagement_id',      v_eng,
-                       'client_name',        p_req.business_name,
-                       'currency',           p_req.currency,
-                       'installment_id',     p_req.installment_id,
-                       'installment_number', p_req.installment_number,
-                       'amount',             p_req.amount,
-                       'request_id',         p_req.request_id,
-                       'reason',             p_req.close_reason,
-                       'closed_by_name',     v_who),
-    '{}'::uuid[]);
-END;
-$$;
-
-
---
--- Name: FUNCTION notif_billing_request_closed(p_type_key text, p_req public.wo_installment_billing_requests); Type: COMMENT; Schema: public; Owner: -
---
-
-COMMENT ON FUNCTION public.notif_billing_request_closed(p_type_key text, p_req public.wo_installment_billing_requests) IS 'Solicitud de Facturacion devuelta (al gerente, campana y correo, con el motivo) o retirada (campana a Cobranzas y Gerente de Contabilidad de la sociedad, salvo quien la retiro).';
-
-
---
--- Name: notif_billing_request_sent(public.wo_installment_billing_requests); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.notif_billing_request_sent(p_req public.wo_installment_billing_requests) RETURNS integer
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public'
-    AS $$
-DECLARE
-  v_eng     uuid;
-  v_partner uuid;
-  v_who     text;
-BEGIN
-  SELECT e.engagement_id, e.partner_id INTO v_eng, v_partner
-    FROM public.work_orders w
-    JOIN public.engagements e ON e.engagement_id = w.engagement_id
-   WHERE w.wo_id = p_req.wo_id;
-
-  SELECT NULLIF(btrim(concat_ws(' ', s.first_name, s.last_name)), '') INTO v_who
-    FROM public.staff s WHERE s.staff_id = p_req.sent_by;
-
-  RETURN public.notif_notify_with_cc(
-    'wo.billing_request.sent',
-    ARRAY(SELECT staff_id FROM public.notif_staff_by_roles_in_society(
-            ARRAY['collections_analyst', 'accounting_manager'], public.wo_society_id(p_req.wo_id))),
-    p_req.wo_id::text,
-    jsonb_build_object('engagement_code',    COALESCE(p_req.engagement_code, ''),
-                       'engagement_id',      v_eng,
-                       'client_name',        p_req.business_name,
-                       'currency',           p_req.currency,
-                       'installment_id',     p_req.installment_id,
-                       'installment_number', p_req.installment_number,
-                       'amount',             p_req.amount,
-                       'request_id',         p_req.request_id,
-                       'version',            p_req.version,
-                       'context',            CASE WHEN p_req.version > 1 THEN 'resent' ELSE 'sent' END,
-                       'sent_by_name',       v_who,
-                       'solicitud',          to_jsonb(p_req)),
-    ARRAY(SELECT x FROM unnest(ARRAY(SELECT m.staff_id FROM public.notif_engagement_managers(v_eng) m) || v_partner) x
-           WHERE x IS NOT NULL));
-END;
-$$;
-
-
---
--- Name: FUNCTION notif_billing_request_sent(p_req public.wo_installment_billing_requests); Type: COMMENT; Schema: public; Owner: -
---
-
-COMMENT ON FUNCTION public.notif_billing_request_sent(p_req public.wo_installment_billing_requests) IS 'Solicitud de Facturacion enviada -> Cobranzas y Gerente de Contabilidad de la sociedad de la OT (campana y correo) con copia al gerente y al socio del encargo. Lo llama submit_billing_request().';
 
 
 --
@@ -15722,14 +15777,11 @@ DECLARE
   v_curr  text;
   v_eng   uuid;
   v_who   text;
-  v_client text;
 BEGIN
-  -- 2026-12-22 (pedido de Cobranzas): el correo de la cuota nombra al cliente (razon social).
-  SELECT e.engagement_id, COALESCE(e.engagement_code, ''), w.currency, cl.client_legal_name
-    INTO v_eng, v_code, v_curr, v_client
+  SELECT e.engagement_id, COALESCE(e.engagement_code, ''), w.currency
+    INTO v_eng, v_code, v_curr
     FROM public.work_orders w
     JOIN public.engagements e ON e.engagement_id = w.engagement_id
-    LEFT JOIN public.clients cl ON cl.client_id = e.client_id
    WHERE w.wo_id = p_row.wo_id;
 
   SELECT NULLIF(btrim(concat_ws(' ', s.first_name, s.last_name)), '') INTO v_who
@@ -15741,7 +15793,6 @@ BEGIN
     p_row.wo_id::text,
     jsonb_build_object('engagement_code',    v_code,
                        'engagement_id',      v_eng,
-                       'client_name',        v_client,
                        'currency',           v_curr,
                        'installment_id',     p_row.installment_id,
                        'installment_number', p_row.installment_number,
@@ -15832,14 +15883,11 @@ DECLARE
   v_num   integer;
   v_rec   record;
   v_sent  integer := 0;
-  v_client text;
 BEGIN
-  -- 2026-12-22 (pedido de Cobranzas): el correo de la cuota nombra al cliente (razon social).
-  SELECT e.engagement_id, COALESCE(e.engagement_code, ''), w.currency, cl.client_legal_name
-    INTO v_eng, v_code, v_curr, v_client
+  SELECT e.engagement_id, COALESCE(e.engagement_code, ''), w.currency
+    INTO v_eng, v_code, v_curr
     FROM public.work_orders w
     JOIN public.engagements e ON e.engagement_id = w.engagement_id
-    LEFT JOIN public.clients cl ON cl.client_id = e.client_id
    WHERE w.wo_id = p_note.wo_id;
 
   IF p_note.installment_id IS NOT NULL THEN
@@ -15867,7 +15915,6 @@ BEGIN
          jsonb_strip_nulls(jsonb_build_object(
                             'engagement_code',    v_code,
                             'engagement_id',      v_eng,
-                            'client_name',        v_client,
                             'currency',           v_curr,
                             'note_id',            p_note.note_id,
                             'installment_id',     p_note.installment_id,
@@ -15908,14 +15955,11 @@ DECLARE
   v_sent  integer := 0;
   -- record_installment_confirmation(false) lo enciende en su transaccion: la reprogramacion es del "no confirma".
   v_nc    constant boolean := COALESCE(current_setting('app.installment_not_confirmed', true), '') = 'on';
-  v_client text;
 BEGIN
-  -- 2026-12-22 (pedido de Cobranzas): el correo de la cuota nombra al cliente (razon social).
-  SELECT e.engagement_id, COALESCE(e.engagement_code, ''), w.currency, cl.client_legal_name
-    INTO v_eng, v_code, v_curr, v_client
+  SELECT e.engagement_id, COALESCE(e.engagement_code, ''), w.currency
+    INTO v_eng, v_code, v_curr
     FROM public.work_orders w
     JOIN public.engagements e ON e.engagement_id = w.engagement_id
-    LEFT JOIN public.clients cl ON cl.client_id = e.client_id
    WHERE w.wo_id = p_row.wo_id;
 
   -- D-35: "cliente no confirma" = UN aviso con la fecha nueva, a Cobranzas, con copia al gerente. No se emite
@@ -15927,7 +15971,6 @@ BEGIN
       p_row.wo_id::text,
       jsonb_build_object('engagement_code',    v_code,
                          'engagement_id',      v_eng,
-                         'client_name',        v_client,
                          'currency',           v_curr,
                          'installment_id',     p_row.installment_id,
                          'installment_number', p_row.installment_number,
@@ -15949,7 +15992,6 @@ BEGIN
          p_row.wo_id::text,
          jsonb_build_object('engagement_code',    v_code,
                             'engagement_id',      v_eng,
-                            'client_name',        v_client,
                             'currency',           v_curr,
                             'installment_id',     p_row.installment_id,
                             'installment_number', p_row.installment_number,
@@ -18147,18 +18189,15 @@ DECLARE
   -- disparador de FONDOS de este mismo archivo, SI sigue siendo gerente + analista contable.
   c_contabilidad constant text[] := ARRAY['accounting_manager', 'collections_analyst'];
   v_actor uuid := public.get_my_staff_id();
-  v_client text;
 BEGIN
   IF NEW.status IS NOT DISTINCT FROM OLD.status THEN
     RETURN NULL;
   END IF;
 
-  -- 2026-12-22 (pedido de Cobranzas): el correo de la cuota nombra al cliente (razon social).
-  SELECT COALESCE(e.engagement_code, ''), w.currency, cl.client_legal_name
-    INTO v_code, v_curr, v_client
+  SELECT COALESCE(e.engagement_code, ''), w.currency
+    INTO v_code, v_curr
     FROM public.work_orders w
     JOIN public.engagements e ON e.engagement_id = w.engagement_id
-    LEFT JOIN public.clients cl ON cl.client_id = e.client_id
    WHERE w.wo_id = NEW.wo_id;
 
   -- entity_id = wo_id, no installment_id: la cuota no tiene pantalla propia, se edita dentro
@@ -18176,7 +18215,6 @@ BEGIN
               NEW.wo_id::text,
               jsonb_build_object(
                 'engagement_code',     v_code,
-                'client_name',         v_client,
                 'currency',            v_curr,
                 'installment_id',      NEW.installment_id,
                 'installment_number',  NEW.installment_number,
@@ -18194,7 +18232,6 @@ BEGIN
               (SELECT w2.engagement_id FROM public.work_orders w2 WHERE w2.wo_id = NEW.wo_id)) m),
       NEW.wo_id::text,
       jsonb_build_object('engagement_code',    v_code,
-                         'client_name',        v_client,
                          'currency',           v_curr,
                          'installment_id',     NEW.installment_id,
                          'installment_number', NEW.installment_number,
@@ -21387,7 +21424,8 @@ CREATE FUNCTION public.prevent_imported_timer_delete() RETURNS trigger
     SET search_path TO 'public'
     AS $$
 BEGIN
-  IF OLD.is_imported = true THEN
+  IF OLD.is_imported = true
+     AND current_setting('app.engagement_deletion', true) IS DISTINCT FROM OLD.engagement_id::text THEN
     RAISE EXCEPTION 'Cannot delete imported timer entry (timer_id: %)', OLD.timer_id;
   END IF;
   RETURN OLD;
@@ -21472,44 +21510,6 @@ BEGIN
   END IF;
 
   RETURN NEW;
-END;
-$$;
-
-
---
--- Name: preview_billing_request(uuid, date); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.preview_billing_request(p_installment_id uuid, p_rate_date date DEFAULT NULL::date) RETURNS jsonb
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public'
-    AS $$
-DECLARE
-  v_row  public.wo_payment_installments;
-  v_req  public.wo_installment_billing_requests;
-  v_own  text;
-  v_wo   text;
-BEGIN
-  v_row := public.wo_installment_billing_request_assert(p_installment_id, true);
-  v_req := public.billing_request_snapshot(v_row, p_rate_date);
-
-  SELECT r.glosa INTO v_own
-    FROM public.wo_installment_billing_requests r
-   WHERE r.installment_id = v_row.installment_id
-   ORDER BY r.version DESC LIMIT 1;
-  IF v_own IS NULL THEN
-    SELECT r.glosa INTO v_wo
-      FROM public.wo_installment_billing_requests r
-     WHERE r.wo_id = v_row.wo_id
-     ORDER BY r.sent_at DESC, r.version DESC LIMIT 1;
-  END IF;
-
-  RETURN to_jsonb(v_req) - 'request_id' - 'glosa' - 'sent_by' - 'sent_at'
-         - 'closed_by' - 'closed_at' - 'close_reason'
-       || jsonb_build_object(
-            'last_glosa', COALESCE(v_own, v_wo),
-            'last_glosa_source', CASE WHEN v_own IS NOT NULL THEN 'installment'
-                                      WHEN v_wo IS NOT NULL THEN 'work_order' END);
 END;
 $$;
 
@@ -22003,7 +22003,6 @@ DECLARE
   v_row public.wo_payment_installments;
   v_current date;
   v_ya boolean;
-  v_today constant date := (now() AT TIME ZONE 'America/La_Paz')::date;
 BEGIN
   v_row := public.wo_installment_assert_manager(p_installment_id);
   v_current := COALESCE(v_row.current_invoice_date, v_row.agreed_invoice_date);
@@ -22015,19 +22014,6 @@ BEGIN
   IF p_confirmed THEN
     IF v_current IS NULL THEN
       RAISE EXCEPTION 'INSTALLMENT_DATE_REQUIRED: la cuota no tiene fecha de facturacion que confirmar';
-    END IF;
-
-    -- 2026-12-22 (reporte de Cobranzas): no se confirma una fecha que ya paso. El SIAT no emite facturas con
-    -- fecha anterior, asi que esa fecha nunca se cumple. El gerente indica la fecha real (de hoy en adelante):
-    -- la cuota se reprograma con motivo automatico y se confirma la fecha nueva, en la misma transaccion.
-    -- El admin queda libre para corregir datos.
-    IF v_current < v_today AND public.current_role_key() IS DISTINCT FROM 'admin' THEN
-      IF p_new_invoice_date IS NULL THEN
-        RAISE EXCEPTION 'INSTALLMENT_DATE_PAST: la fecha de facturacion % ya paso; indique la fecha real de facturacion', v_current;
-      END IF;
-      v_row := public.reschedule_installment(p_installment_id, p_new_invoice_date, p_new_payment_due_date,
-                                             'Fecha de facturación vencida al confirmar', v_current);
-      v_current := p_new_invoice_date;
     END IF;
 
     -- La fila ya viene bloqueada (wo_installment_assert_manager: FOR UPDATE). Confirmar dos veces la misma fecha
@@ -22659,15 +22645,6 @@ BEGIN
     RAISE EXCEPTION 'INSTALLMENT_DATE_UNCHANGED: la fecha nueva es la que ya tenia la cuota';
   END IF;
 
-  -- 2026-12-22 (reporte de Cobranzas): el SIAT no emite facturas con fecha anterior, asi que una fecha de
-  -- facturacion en el pasado nunca se cumple. La fecha nueva va de hoy en adelante, en hora de La Paz
-  -- (CURRENT_DATE es UTC). Cubre tambien "el cliente no confirma", que reprograma por aca. El admin queda
-  -- libre para corregir datos.
-  IF p_new_invoice_date < (now() AT TIME ZONE 'America/La_Paz')::date
-     AND public.current_role_key() IS DISTINCT FROM 'admin' THEN
-    RAISE EXCEPTION 'INSTALLMENT_DATE_PAST: la fecha de facturacion no puede ser anterior a hoy';
-  END IF;
-
   SELECT p.payment_days INTO v_payment_days
   FROM public.wo_payment_plan p WHERE p.plan_id = v_row.plan_id;
 
@@ -22675,14 +22652,6 @@ BEGIN
      OR p_new_payment_due_date < p_new_invoice_date
      OR p_new_payment_due_date > p_new_invoice_date + (COALESCE(v_payment_days, 30) * 2 + 14) THEN
     RAISE EXCEPTION 'INSTALLMENT_DUE_DATE_INVALID: la fecha de pago prevista no corresponde a la nueva fecha de facturacion mas los dias de pago del plan';
-  END IF;
-
-  -- Solicitud de Facturacion (D12): con la solicitud enviada, Cobranzas esta trabajando con
-  -- esta fecha. Primero se retira la solicitud; despues se reprograma. El guard de cuotas
-  -- tambien lo frena (UPDATE directo); aca se avisa con el mensaje claro.
-  IF EXISTS (SELECT 1 FROM public.wo_installment_billing_requests r
-              WHERE r.installment_id = p_installment_id AND r.status = 'enviada') THEN
-    RAISE EXCEPTION 'BILLING_REQUEST_OPEN: la cuota tiene una solicitud de facturacion enviada a Cobranzas; retirela para cambiar la fecha';
   END IF;
 
   -- La confirmacion anterior deja de valer: el cliente se comprometio con la fecha vieja.
@@ -22872,53 +22841,6 @@ $$;
 --
 
 COMMENT ON FUNCTION public.resubmit_engagement_partner_approval(p_engagement_id uuid) IS '1110-220 (plan_v5): admin o el Talento Humano creador reenvía al Socio un no-Cliente sin OT rechazado.';
-
-
---
--- Name: return_billing_request(uuid, text); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.return_billing_request(p_request_id uuid, p_reason text) RETURNS public.wo_installment_billing_requests
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public'
-    AS $$
-DECLARE
-  v_req public.wo_installment_billing_requests;
-  v_installment uuid;
-BEGIN
-  IF p_reason IS NULL OR btrim(p_reason) = '' THEN
-    RAISE EXCEPTION 'BILLING_REQUEST_REASON_REQUIRED: devolver la solicitud exige registrar el motivo';
-  END IF;
-  SELECT r.installment_id INTO v_installment
-    FROM public.wo_installment_billing_requests r WHERE r.request_id = p_request_id;
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'BILLING_REQUEST_NOT_FOUND: la solicitud de facturacion no existe';
-  END IF;
-  PERFORM public.wo_installment_billing_request_assert(v_installment, false);
-
-  UPDATE public.wo_installment_billing_requests
-     SET status = 'devuelta',
-         closed_by = public.get_my_staff_id(),
-         closed_at = now(),
-         close_reason = btrim(p_reason)
-   WHERE request_id = p_request_id AND status = 'enviada'
-  RETURNING * INTO v_req;
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'BILLING_REQUEST_NOT_OPEN: la solicitud ya no esta enviada; recargue la pagina';
-  END IF;
-
-  INSERT INTO public.wo_installment_events (installment_id, wo_id, action, reason, actor_staff_id)
-  VALUES (v_req.installment_id, v_req.wo_id, 'billing_request_returned', v_req.close_reason, public.get_my_staff_id());
-
-  BEGIN
-    PERFORM public.notif_billing_request_closed('wo.billing_request.returned', v_req);
-  EXCEPTION WHEN OTHERS THEN
-    RAISE WARNING 'return_billing_request: fallo el aviso para % : %', p_request_id, SQLERRM;
-  END;
-
-  RETURN v_req;
-END;
-$$;
 
 
 --
@@ -23254,7 +23176,6 @@ CREATE FUNCTION public.save_engagement_assignments(p_engagement_id uuid, p_upser
     SET search_path TO 'public'
     AS $$
 DECLARE
-  v_state_override smallint;
   v_practica        smallint;
   v_eng_start       date;
   v_eng_end         date;
@@ -23278,9 +23199,9 @@ BEGIN
   p_deleted_ids := COALESCE(p_deleted_ids, ARRAY[]::uuid[]);
 
   -- 1-3. Resolver + bloquear el engagement (serializa escrituras concurrentes, hace correcto el
-  --      chequeo de overlaps del paso 6), autorizar, y confirmar que acepta escrituras.
-  SELECT engagement_state_override, practica, start_date, end_date
-    INTO v_state_override, v_practica, v_eng_start, v_eng_end
+  --      chequeo de overlaps del paso 6), y autorizar (en cualquier estado).
+  SELECT practica, start_date, end_date
+    INTO v_practica, v_eng_start, v_eng_end
     FROM public.engagements
    WHERE engagement_id = p_engagement_id
    FOR UPDATE;
@@ -23300,13 +23221,6 @@ BEGIN
      -- Review de Codex (2026-11-13): un no-Cliente sin OT no carga horas; su asignación la edita solo admin.
      OR NOT public.engagement_assignment_staffing_allowed(p_engagement_id) THEN
     RAISE EXCEPTION 'EAS_DENIED' USING ERRCODE = 'insufficient_privilege';
-  END IF;
-
-  IF NOT public.engagement_accepts_assignment_writes(p_engagement_id) THEN
-    RAISE EXCEPTION 'EAS_ENGAGEMENT_LOCKED'
-      USING DETAIL = jsonb_build_object(
-              'engagement_id', p_engagement_id,
-              'engagement_state_override', v_state_override)::text;
   END IF;
 
   IF v_practica IS NOT NULL THEN
@@ -24162,95 +24076,6 @@ BEGIN
   WHERE te.timer_id = p_timer_id;
 
   RETURN QUERY SELECT p_timer_id, v_duration;
-END;
-$$;
-
-
---
--- Name: submit_billing_request(uuid, date, text, date, date, date); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.submit_billing_request(p_installment_id uuid, p_expected_invoice_date date, p_glosa text, p_rate_date date DEFAULT NULL::date, p_new_invoice_date date DEFAULT NULL::date, p_new_payment_due_date date DEFAULT NULL::date) RETURNS public.wo_installment_billing_requests
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public'
-    AS $$
-DECLARE
-  v_row       public.wo_payment_installments;
-  v_req       public.wo_installment_billing_requests;
-  v_current   date;
-  v_actor     uuid := public.get_my_staff_id();
-BEGIN
-  v_row := public.wo_installment_billing_request_assert(p_installment_id, true);
-  v_current := COALESCE(v_row.current_invoice_date, v_row.agreed_invoice_date);
-
-  IF p_expected_invoice_date IS DISTINCT FROM v_current THEN
-    RAISE EXCEPTION 'INSTALLMENT_STALE: la cuota ya no vence el % (ahora es %); recargue la pagina', p_expected_invoice_date, v_current;
-  END IF;
-  IF v_current IS NULL THEN
-    RAISE EXCEPTION 'INSTALLMENT_DATE_REQUIRED: la cuota no tiene fecha de facturacion que confirmar';
-  END IF;
-  IF p_glosa IS NULL OR btrim(p_glosa) = '' THEN
-    RAISE EXCEPTION 'BILLING_REQUEST_GLOSA_REQUIRED: la glosa es obligatoria';
-  END IF;
-  IF char_length(p_glosa) > 4000 THEN
-    RAISE EXCEPTION 'BILLING_REQUEST_GLOSA_TOO_LONG: la glosa admite hasta 4000 caracteres';
-  END IF;
-  -- 2026-12-22 (reporte de Cobranzas): no se confirma una fecha que ya paso (el SIAT no emite facturas con
-  -- fecha anterior). El gerente indica la fecha real, de hoy en adelante: la cuota se reprograma con motivo
-  -- automatico y la solicitud sale con la fecha nueva, en la misma transaccion. El admin queda libre.
-  IF v_current < (now() AT TIME ZONE 'America/La_Paz')::date
-     AND public.current_role_key() IS DISTINCT FROM 'admin' THEN
-    IF p_new_invoice_date IS NULL THEN
-      RAISE EXCEPTION 'INSTALLMENT_DATE_PAST: la fecha de facturacion % ya paso; indique la fecha real de facturacion', v_current;
-    END IF;
-    v_row := public.reschedule_installment(p_installment_id, p_new_invoice_date, p_new_payment_due_date,
-                                           'Fecha de facturación vencida al confirmar', v_current);
-    v_current := p_new_invoice_date;
-  END IF;
-  -- Valida tipo, estado, OT aprobada y solicitud abierta; arma la foto (y el TC).
-  v_req := public.billing_request_snapshot(v_row, p_rate_date);
-
-  -- Confirmacion con el cliente (la misma marca que deja record_installment_confirmation).
-  UPDATE public.wo_payment_installments
-     SET confirmation_status = 'confirmada',
-         confirmed_for_date  = v_current,
-         confirmed_by        = v_actor,
-         confirmed_at        = now()
-   WHERE installment_id = p_installment_id;
-
-  INSERT INTO public.wo_installment_events
-    (installment_id, wo_id, action, new_date, actor_staff_id)
-  VALUES (v_row.installment_id, v_row.wo_id, 'confirmation', v_current, v_actor);
-
-  INSERT INTO public.wo_installment_billing_requests (
-    installment_id, wo_id, version, status,
-    contacts, cc_contacts, business_name, nit, glosa,
-    engagement_code, service_name, manager_name, fiscal_close_date,
-    installment_number, installment_count, percentage,
-    currency, amount, wo_total, exchange_rate, rate_date, amount_bob,
-    payment_days, sent_by)
-  VALUES (
-    v_req.installment_id, v_req.wo_id, v_req.version, 'enviada',
-    v_req.contacts, v_req.cc_contacts, v_req.business_name, v_req.nit, p_glosa,
-    v_req.engagement_code, v_req.service_name, v_req.manager_name, v_req.fiscal_close_date,
-    v_req.installment_number, v_req.installment_count, v_req.percentage,
-    v_req.currency, v_req.amount, v_req.wo_total, v_req.exchange_rate, v_req.rate_date, v_req.amount_bob,
-    v_req.payment_days, v_actor)
-  RETURNING * INTO v_req;
-
-  INSERT INTO public.wo_installment_events
-    (installment_id, wo_id, action, new_date, amount, currency, exchange_rate, exchange_rate_date, actor_staff_id)
-  VALUES (v_row.installment_id, v_row.wo_id, 'billing_request_sent', v_current,
-          v_req.amount, v_req.currency, v_req.exchange_rate, v_req.rate_date, v_actor);
-
-  -- Una falla del modulo de notificaciones no revierte la solicitud.
-  BEGIN
-    PERFORM public.notif_billing_request_sent(v_req);
-  EXCEPTION WHEN OTHERS THEN
-    RAISE WARNING 'submit_billing_request: fallo el aviso para % : %', p_installment_id, SQLERRM;
-  END;
-
-  RETURN v_req;
 END;
 $$;
 
@@ -25462,50 +25287,6 @@ COMMENT ON FUNCTION public.validate_timer_entry_duration() IS 'Validates 8h max 
 
 
 --
--- Name: withdraw_billing_request(uuid, text); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.withdraw_billing_request(p_request_id uuid, p_reason text DEFAULT NULL::text) RETURNS public.wo_installment_billing_requests
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public'
-    AS $$
-DECLARE
-  v_req public.wo_installment_billing_requests;
-  v_installment uuid;
-BEGIN
-  SELECT r.installment_id INTO v_installment
-    FROM public.wo_installment_billing_requests r WHERE r.request_id = p_request_id;
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'BILLING_REQUEST_NOT_FOUND: la solicitud de facturacion no existe';
-  END IF;
-  PERFORM public.wo_installment_billing_request_assert(v_installment, true);
-
-  UPDATE public.wo_installment_billing_requests
-     SET status = 'retirada',
-         closed_by = public.get_my_staff_id(),
-         closed_at = now(),
-         close_reason = NULLIF(btrim(COALESCE(p_reason, '')), '')
-   WHERE request_id = p_request_id AND status = 'enviada'
-  RETURNING * INTO v_req;
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'BILLING_REQUEST_NOT_OPEN: la solicitud ya no esta enviada; recargue la pagina';
-  END IF;
-
-  INSERT INTO public.wo_installment_events (installment_id, wo_id, action, reason, actor_staff_id)
-  VALUES (v_req.installment_id, v_req.wo_id, 'billing_request_withdrawn', v_req.close_reason, public.get_my_staff_id());
-
-  BEGIN
-    PERFORM public.notif_billing_request_closed('wo.billing_request.withdrawn', v_req);
-  EXCEPTION WHEN OTHERS THEN
-    RAISE WARNING 'withdraw_billing_request: fallo el aviso para % : %', p_request_id, SQLERRM;
-  END;
-
-  RETURN v_req;
-END;
-$$;
-
-
---
 -- Name: wo_billable_expenses(uuid); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -25785,48 +25566,6 @@ $$;
 
 
 --
--- Name: wo_installment_billing_request_assert(uuid, boolean); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.wo_installment_billing_request_assert(p_installment_id uuid, p_manager boolean) RETURNS public.wo_payment_installments
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public'
-    AS $$
-DECLARE
-  v_row public.wo_payment_installments;
-  v_manager uuid;
-BEGIN
-  SELECT i.* INTO v_row
-    FROM public.wo_payment_installments i
-   WHERE i.installment_id = p_installment_id
-   FOR UPDATE;
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'INSTALLMENT_NOT_FOUND: la cuota no existe';
-  END IF;
-  PERFORM public.assert_wo_society_scope(v_row.wo_id);
-
-  IF public.current_role_key() IS NOT DISTINCT FROM 'admin' THEN
-    RETURN v_row;
-  END IF;
-
-  IF p_manager THEN
-    SELECT e.manager_id INTO v_manager
-      FROM public.work_orders w
-      JOIN public.engagements e ON e.engagement_id = w.engagement_id
-     WHERE w.wo_id = v_row.wo_id;
-    IF v_manager IS NULL OR v_manager IS DISTINCT FROM public.get_my_staff_id() THEN
-      RAISE EXCEPTION 'BILLING_REQUEST_FORBIDDEN: solo el gerente del encargo (o un administrador) puede enviar o retirar la solicitud de facturacion';
-    END IF;
-  ELSIF NOT public.is_collections_role() THEN
-    RAISE EXCEPTION 'BILLING_REQUEST_FORBIDDEN: solo Cobranzas (o un administrador) puede devolver una solicitud de facturacion';
-  END IF;
-
-  RETURN v_row;
-END;
-$$;
-
-
---
 -- Name: wo_installment_calendar_state(text, date, date, date, date, date, integer); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -25841,27 +25580,6 @@ CREATE FUNCTION public.wo_installment_calendar_state(p_status text, p_agreed_inv
     COALESCE(p_today, public.fund_today()),
     p_window_days
   );
-$$;
-
-
---
--- Name: wo_installment_close_billing_request(); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.wo_installment_close_billing_request() RETURNS trigger
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public'
-    AS $$
-BEGIN
-  IF OLD.status = 'Pending' AND NEW.status = 'Invoiced' THEN
-    UPDATE public.wo_installment_billing_requests
-       SET status = 'facturada',
-           closed_by = public.get_my_staff_id(),
-           closed_at = now()
-     WHERE installment_id = NEW.installment_id AND status = 'enviada';
-  END IF;
-  RETURN NULL;
-END;
 $$;
 
 
@@ -25983,13 +25701,6 @@ BEGIN
   IF OLD.installment_type = 'expense_reimbursement' THEN
     RAISE EXCEPTION 'EXPENSE_ROW_INVALID: la fila de gastos facturados no se puede eliminar';
   END IF;
-  -- Solicitud de Facturacion (V3): guardar el plan (sync_wo_payment_installments) borra las
-  -- cuotas que la pantalla no manda. Una con solicitud enviada no se borra: Cobranzas puede
-  -- estar facturandola. Primero se retira la solicitud.
-  IF EXISTS (SELECT 1 FROM public.wo_installment_billing_requests r
-              WHERE r.installment_id = OLD.installment_id AND r.status = 'enviada') THEN
-    RAISE EXCEPTION 'BILLING_REQUEST_OPEN: la cuota tiene una solicitud de facturacion enviada a Cobranzas; retirela antes de eliminarla';
-  END IF;
   RETURN OLD;
 END;
 $$;
@@ -26027,11 +25738,6 @@ BEGIN
     -- trae: el alta la hace el gerente con la OT en Draft, y por aca podia inventarla.
     IF NEW.invoice_exchange_rate_date IS NOT NULL OR NEW.payment_exchange_rate_date IS NOT NULL THEN
       RAISE EXCEPTION 'EXCHANGE_RATE_FORBIDDEN: una cuota nueva no puede traer la cotizacion de origen del tipo de cambio';
-    END IF;
-    -- Solicitud de Facturacion (P9): la exencion solo la pone el script de despliegue, sin
-    -- sesion. Una cuota nueva con sesion nace sin exencion.
-    IF NEW.billing_request_exempt AND auth.uid() IS NOT NULL THEN
-      RAISE EXCEPTION 'BILLING_REQUEST_EXEMPT_FORBIDDEN: la exencion de solicitud de facturacion no se puede asignar';
     END IF;
 
     -- MUST FIX review iteracion 18 #1: se resuelve el plan por NEW.plan_id (la
@@ -26109,31 +25815,6 @@ BEGIN
   -- vinculados) y convertirla dejaria el plan sin cuadrar, sin que nada lo avise.
   IF NEW.installment_type IS DISTINCT FROM OLD.installment_type THEN
     RAISE EXCEPTION 'INSTALLMENT_TYPE_IMMUTABLE: el tipo de una cuota no se puede cambiar';
-  END IF;
-
-  -- Solicitud de Facturacion (P9): la exencion la pone solo el script de despliegue (sin
-  -- sesion). Si la pudiera cambiar quien tiene escritura sobre la cuota (gerente o Cobranzas),
-  -- seria una forma de saltarse la solicitud.
-  IF NEW.billing_request_exempt IS DISTINCT FROM OLD.billing_request_exempt AND auth.uid() IS NOT NULL THEN
-    RAISE EXCEPTION 'BILLING_REQUEST_EXEMPT_FORBIDDEN: la exencion de solicitud de facturacion no se puede cambiar';
-  END IF;
-
-  -- Solicitud de Facturacion (D12, V2): con la solicitud enviada, Cobranzas trabaja con la foto
-  -- que se le mando. Ni el gerente (politica "Manager can manage payment installments") ni
-  -- nadie puede mover la fecha, la confirmacion, el porcentaje, el monto o la moneda por un
-  -- UPDATE directo: primero se retira la solicitud. Admin incluido, por la misma razon.
-  -- La transicion a Facturada NO esta en la lista: es justamente como se cierra la solicitud.
-  IF (NEW.current_invoice_date IS DISTINCT FROM OLD.current_invoice_date
-      OR NEW.current_payment_date IS DISTINCT FROM OLD.current_payment_date
-      OR NEW.agreed_invoice_date IS DISTINCT FROM OLD.agreed_invoice_date
-      OR NEW.confirmation_status IS DISTINCT FROM OLD.confirmation_status
-      OR NEW.confirmed_for_date IS DISTINCT FROM OLD.confirmed_for_date
-      OR NEW.percentage IS DISTINCT FROM OLD.percentage
-      OR NEW.amount IS DISTINCT FROM OLD.amount
-      OR NEW.currency IS DISTINCT FROM OLD.currency)
-     AND EXISTS (SELECT 1 FROM public.wo_installment_billing_requests r
-                  WHERE r.installment_id = OLD.installment_id AND r.status = 'enviada') THEN
-    RAISE EXCEPTION 'BILLING_REQUEST_OPEN: la cuota tiene una solicitud de facturacion enviada a Cobranzas; retirela antes de cambiarla';
   END IF;
 
   -- MUST FIX review iteracion 16 #1 (greptile + codex): la policy RLS "Accounting can
@@ -26243,22 +25924,6 @@ BEGIN
     END;
     IF NOT v_legal_transition THEN
       RAISE EXCEPTION 'INVALID_STATUS_TRANSITION: % -> % no es una transicion de estado permitida', OLD.status, NEW.status;
-    END IF;
-
-    -- Solicitud de Facturacion (D17, V1): Cobranzas factura una cuota de honorarios solo si el
-    -- gerente le mando la solicitud. Va en el guard y no solo en invoice_installment porque
-    -- Cobranzas tiene politica UPDATE sobre la tabla y podia facturar por un UPDATE directo.
-    -- Excepciones: admin (por role_key), la fila de gastos ejecutados (D18), las cuotas que ya
-    -- se pidieron por Excel antes del despliegue (billing_request_exempt, P9) y los procesos
-    -- sin sesion (SQL Editor, ETL).
-    IF OLD.status = 'Pending' AND NEW.status = 'Invoiced'
-       AND OLD.installment_type = 'fee'
-       AND NOT OLD.billing_request_exempt
-       AND auth.uid() IS NOT NULL
-       AND public.current_role_key() IS DISTINCT FROM 'admin'
-       AND NOT EXISTS (SELECT 1 FROM public.wo_installment_billing_requests r
-                        WHERE r.installment_id = OLD.installment_id AND r.status = 'enviada') THEN
-      RAISE EXCEPTION 'BILLING_REQUEST_REQUIRED: la cuota no tiene una solicitud de facturacion enviada por el gerente';
     END IF;
 
     -- Iteración 17 #2 (codex): la UI (isStatusEditable) exige la OT Aprobada para
@@ -29861,6 +29526,34 @@ CREATE TABLE public.engagement_assignments (
 
 
 --
+-- Name: engagement_deletions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.engagement_deletions (
+    deletion_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    engagement_id uuid NOT NULL,
+    engagement_code text,
+    engagement_name text NOT NULL,
+    client_id uuid NOT NULL,
+    client_name text,
+    wo_id uuid,
+    effective_state smallint NOT NULL,
+    engagement_created_at timestamp with time zone,
+    created_by_staff_id uuid,
+    snapshot jsonb NOT NULL,
+    reason text NOT NULL,
+    origin text NOT NULL,
+    deleted_by_auth_user_id uuid NOT NULL,
+    deleted_by_email text NOT NULL,
+    deleted_by_staff_id uuid,
+    deleted_by_name text,
+    deleted_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT engagement_deletions_origin_check CHECK ((origin = ANY (ARRAY['engagement'::text, 'client'::text]))),
+    CONSTRAINT engagement_deletions_reason_check CHECK (((char_length(regexp_replace(reason, '^\s+|\s+$'::text, ''::text, 'g'::text)) >= 1) AND (char_length(regexp_replace(reason, '^\s+|\s+$'::text, ''::text, 'g'::text)) <= 500)))
+);
+
+
+--
 -- Name: engagement_wo_state; Type: VIEW; Schema: public; Owner: -
 --
 
@@ -30853,7 +30546,7 @@ CREATE TABLE public.wo_installment_events (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     exchange_rate numeric,
     exchange_rate_date date,
-    CONSTRAINT wo_installment_events_action_check CHECK ((action = ANY (ARRAY['status_change'::text, 'rescheduled'::text, 'confirmation'::text, 'adjustment'::text, 'adjustment_removed'::text, 'payment_date_corrected'::text, 'reimbursement_amount_changed'::text, 'billing_request_sent'::text, 'billing_request_returned'::text, 'billing_request_withdrawn'::text])))
+    CONSTRAINT wo_installment_events_action_check CHECK ((action = ANY (ARRAY['status_change'::text, 'rescheduled'::text, 'confirmation'::text, 'adjustment'::text, 'adjustment_removed'::text, 'payment_date_corrected'::text, 'reimbursement_amount_changed'::text])))
 );
 
 
@@ -31864,6 +31557,14 @@ ALTER TABLE ONLY public.engagement_assignments
 
 
 --
+-- Name: engagement_deletions engagement_deletions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.engagement_deletions
+    ADD CONSTRAINT engagement_deletions_pkey PRIMARY KEY (deletion_id);
+
+
+--
 -- Name: engagements engagements_contract_file_path_unique; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -32269,22 +31970,6 @@ ALTER TABLE ONLY public.wo_expense_budget
 
 ALTER TABLE ONLY public.wo_installment_adjustments
     ADD CONSTRAINT wo_installment_adjustments_pkey PRIMARY KEY (adjustment_id);
-
-
---
--- Name: wo_installment_billing_requests wo_installment_billing_requests_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.wo_installment_billing_requests
-    ADD CONSTRAINT wo_installment_billing_requests_pkey PRIMARY KEY (request_id);
-
-
---
--- Name: wo_installment_billing_requests wo_installment_billing_requests_version_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.wo_installment_billing_requests
-    ADD CONSTRAINT wo_installment_billing_requests_version_key UNIQUE (installment_id, version);
 
 
 --
@@ -33473,13 +33158,6 @@ CREATE INDEX idx_wo_installment_adjustments_wo ON public.wo_installment_adjustme
 
 
 --
--- Name: idx_wo_installment_billing_requests_wo; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX idx_wo_installment_billing_requests_wo ON public.wo_installment_billing_requests USING btree (wo_id, status);
-
-
---
 -- Name: idx_wo_installment_events_installment; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -33582,13 +33260,6 @@ CREATE UNIQUE INDEX uq_trr_open_line ON public.timesheet_reversal_requests USING
 --
 
 CREATE UNIQUE INDEX uq_trr_open_week ON public.timesheet_reversal_requests USING btree (period_id) WHERE ((status = 'pending'::text) AND (scope = 'week'::text));
-
-
---
--- Name: uq_wo_installment_billing_requests_open; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX uq_wo_installment_billing_requests_open ON public.wo_installment_billing_requests USING btree (installment_id) WHERE (status = 'enviada'::text);
 
 
 --
@@ -34161,13 +33832,6 @@ CREATE TRIGGER tr_wo_guard_risk_approval BEFORE UPDATE ON public.work_orders FOR
 
 
 --
--- Name: wo_payment_installments tr_wo_installment_close_billing_request; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER tr_wo_installment_close_billing_request AFTER UPDATE OF status ON public.wo_payment_installments FOR EACH ROW EXECUTE FUNCTION public.wo_installment_close_billing_request();
-
-
---
 -- Name: wo_payment_installments tr_wo_installment_log_event; Type: TRIGGER; Schema: public; Owner: -
 --
 
@@ -34368,13 +34032,6 @@ CREATE TRIGGER trg_enforce_wo_staffing_practice_scope BEFORE INSERT OR UPDATE ON
 --
 
 CREATE TRIGGER trg_enforce_worksheet_cell_practice_scope BEFORE INSERT OR UPDATE ON public.activity_worksheet_cells FOR EACH ROW EXECUTE FUNCTION public.enforce_worksheet_cell_practice_scope();
-
-
---
--- Name: engagement_assignments trg_engagement_assignments_terminal_lock; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER trg_engagement_assignments_terminal_lock BEFORE INSERT OR DELETE OR UPDATE ON public.engagement_assignments FOR EACH ROW EXECUTE FUNCTION public.block_assignment_writes_on_terminal_engagement();
 
 
 --
@@ -35716,38 +35373,6 @@ ALTER TABLE ONLY public.wo_installment_adjustments
 
 
 --
--- Name: wo_installment_billing_requests wo_installment_billing_requests_closed_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.wo_installment_billing_requests
-    ADD CONSTRAINT wo_installment_billing_requests_closed_by_fkey FOREIGN KEY (closed_by) REFERENCES public.staff(staff_id) ON DELETE SET NULL;
-
-
---
--- Name: wo_installment_billing_requests wo_installment_billing_requests_installment_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.wo_installment_billing_requests
-    ADD CONSTRAINT wo_installment_billing_requests_installment_id_fkey FOREIGN KEY (installment_id) REFERENCES public.wo_payment_installments(installment_id) ON DELETE CASCADE;
-
-
---
--- Name: wo_installment_billing_requests wo_installment_billing_requests_sent_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.wo_installment_billing_requests
-    ADD CONSTRAINT wo_installment_billing_requests_sent_by_fkey FOREIGN KEY (sent_by) REFERENCES public.staff(staff_id) ON DELETE SET NULL;
-
-
---
--- Name: wo_installment_billing_requests wo_installment_billing_requests_wo_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.wo_installment_billing_requests
-    ADD CONSTRAINT wo_installment_billing_requests_wo_id_fkey FOREIGN KEY (wo_id) REFERENCES public.work_orders(wo_id) ON DELETE CASCADE;
-
-
---
 -- Name: wo_installment_events wo_installment_events_actor_staff_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -37044,6 +36669,19 @@ CREATE POLICY ea_team_update ON public.engagement_assignments FOR UPDATE TO auth
 ALTER TABLE public.engagement_assignments ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: engagement_deletions; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.engagement_deletions ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: engagement_deletions engagement_deletions_admin_read; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY engagement_deletions_admin_read ON public.engagement_deletions FOR SELECT TO authenticated USING ((public.current_role_key() = 'admin'::text));
+
+
+--
 -- Name: engagements; Type: ROW SECURITY; Schema: public; Owner: -
 --
 
@@ -37088,7 +36726,7 @@ CREATE POLICY "engagements read" ON public.engagements FOR SELECT TO authenticat
 -- Name: engagements engagements write delete; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY "engagements write delete" ON public.engagements FOR DELETE TO authenticated USING (public.has_permission('engagement.delete'::text));
+CREATE POLICY "engagements write delete" ON public.engagements FOR DELETE TO authenticated USING (false);
 
 
 --
@@ -37656,13 +37294,6 @@ CREATE POLICY "society scope" ON public.wo_installment_adjustments AS RESTRICTIV
 
 
 --
--- Name: wo_installment_billing_requests society scope; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY "society scope" ON public.wo_installment_billing_requests AS RESTRICTIVE TO authenticated USING (((NOT ( SELECT public.is_society_scoped_role() AS is_society_scoped_role)) OR (wo_id IN ( SELECT public.my_society_wo_ids() AS my_society_wo_ids)))) WITH CHECK (((NOT ( SELECT public.is_society_scoped_role() AS is_society_scoped_role)) OR (wo_id IN ( SELECT public.my_society_wo_ids() AS my_society_wo_ids))));
-
-
---
 -- Name: wo_installment_events society scope; Type: POLICY; Schema: public; Owner: -
 --
 
@@ -37943,21 +37574,6 @@ ALTER TABLE public.wo_installment_adjustments ENABLE ROW LEVEL SECURITY;
 CREATE POLICY wo_installment_adjustments_select ON public.wo_installment_adjustments FOR SELECT TO authenticated USING ((EXISTS ( SELECT 1
    FROM public.wo_payment_installments i
   WHERE (i.installment_id = wo_installment_adjustments.installment_id))));
-
-
---
--- Name: wo_installment_billing_requests; Type: ROW SECURITY; Schema: public; Owner: -
---
-
-ALTER TABLE public.wo_installment_billing_requests ENABLE ROW LEVEL SECURITY;
-
---
--- Name: wo_installment_billing_requests wo_installment_billing_requests_select; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY wo_installment_billing_requests_select ON public.wo_installment_billing_requests FOR SELECT TO authenticated USING ((EXISTS ( SELECT 1
-   FROM public.wo_payment_installments i
-  WHERE (i.installment_id = wo_installment_billing_requests.installment_id))));
 
 
 --
@@ -38387,5 +38003,5 @@ CREATE EVENT TRIGGER pgrst_drop_watch ON sql_drop
 -- PostgreSQL database dump complete
 --
 
-\unrestrict Ns9jSxRyzoXN8HMrYaRdlrN8ITlNZny9mLx8Fbyc61d4oc1mMPERwIu7Eqi7eV7
+\unrestrict pZ1h0ue9kSowbgvcRDr3ayB1K34avqaPzz8CuHXnnolQQdgL0EvzO8FZjXyMn0S
 

@@ -4,6 +4,8 @@ import { AlertTriangle, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { LoadingButton } from "@/components/ui/loading-button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -18,6 +20,8 @@ import { useAuthorization } from "@/hooks/useAuthorization";
 import { useCurrentStaff } from "@/hooks/useCurrentStaff";
 import { useClientDeletionPreview } from "@/hooks/useClientDeletionPreview";
 import { useDeleteClient } from "@/hooks/mutations";
+import { WORK_ORDER_DELETION_REASON_MAX, normalizeDeletionReason } from "@/lib/workOrderDeletion";
+import { formatHours } from "@/lib/formatHours";
 import {
   blockReasonKey,
   blockedEngagementsFromError,
@@ -48,7 +52,7 @@ interface ClientDeleteButtonProps {
 // a delete_client es la lista de encargos que el usuario tiene a la vista. Si en el servidor ya no es esa
 // (CLIENT_DELETION_CHANGED), no se borra nada, la lista se actualiza y el usuario confirma de nuevo.
 export function ClientDeleteButton({ client, isDirty, disabled, onDeletingChange, onDeleted }: ClientDeleteButtonProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { roleKey } = useAuthorization();
   const { staffRecord, isLoading: staffLoading } = useCurrentStaff();
   const offer = canOfferClientDeletion(client, roleKey, staffRecord?.staff_id);
@@ -56,6 +60,8 @@ export function ClientDeleteButton({ client, isDirty, disabled, onDeletingChange
   const deleteClient = useDeleteClient();
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Motivo de la eliminación de los encargos en cascada: obligatorio si hay alguno.
+  const [deletionReason, setDeletionReason] = useState("");
   // El rechazo fue CLIENT_DELETION_CHANGED: si la vista previa nueva bloquea, su motivo reemplaza al aviso.
   const [changed, setChanged] = useState(false);
 
@@ -85,7 +91,9 @@ export function ClientDeleteButton({ client, isDirty, disabled, onDeletingChange
   const ready = preview.isSuccess && preview.data.can_delete;
   // Dentro de la confirmación: Eliminar solo con la vista previa recién pedida y todavía permitida.
   const refreshing = preview.isFetching;
-  const confirmable = ready && !refreshing;
+  const needsReason = (preview.data?.engagements.length ?? 0) > 0;
+  const normalizedReason = normalizeDeletionReason(deletionReason);
+  const confirmable = ready && !refreshing && (!needsReason || !!normalizedReason);
 
   const refreshPreview = () => {
     void preview.refetch();
@@ -101,6 +109,7 @@ export function ClientDeleteButton({ client, isDirty, disabled, onDeletingChange
         clientId: client.client_id,
         // Todos los encargos de la vista previa a la vista: los que caen en cascada (y, si los hubiera, los que bloquean).
         expectedEngagementIds: (preview.data?.engagements ?? []).map((e) => e.engagement_id),
+        reason: needsReason ? normalizedReason : null,
       });
       onDeletingChange?.(false);
       setOpen(false);
@@ -178,9 +187,35 @@ export function ClientDeleteButton({ client, isDirty, disabled, onDeletingChange
                     <span className="font-medium">{e.engagement_code ?? "—"}</span>
                     <span className="text-muted-foreground">{e.engagement_name}</span>
                     <span className="text-muted-foreground">· {t(`client.delete.class.${e.class}`)}</span>
+                    {(Number(e.hours) > 0 || Number(e.forecast_hours) > 0) && (
+                      <span className="w-full text-xs text-muted-foreground">
+                        {Number(e.hours) > 0 &&
+                          t("client.delete.hoursLost", { hours: formatHours(e.hours, i18n.language), people: e.people })}
+                        {Number(e.forecast_hours) > 0 &&
+                          ` ${t("engagement.delete.forecasts", { hours: formatHours(e.forecast_hours, i18n.language) })}`}
+                      </span>
+                    )}
                   </li>
                 ))}
               </ul>
+            </div>
+          )}
+
+          {needsReason && (
+            <div className="space-y-1">
+              <Label htmlFor="client-delete-reason">{t("client.delete.reasonLabel")}</Label>
+              <Textarea
+                id="client-delete-reason"
+                value={deletionReason}
+                maxLength={WORK_ORDER_DELETION_REASON_MAX}
+                placeholder={t("client.delete.reasonPlaceholder")}
+                disabled={pending}
+                onChange={(e) => setDeletionReason(e.target.value)}
+                aria-describedby="client-delete-reason-counter"
+              />
+              <p id="client-delete-reason-counter" className="text-right text-xs text-muted-foreground">
+                {t("client.delete.reasonCounter", { count: deletionReason.length, max: WORK_ORDER_DELETION_REASON_MAX })}
+              </p>
             </div>
           )}
 
