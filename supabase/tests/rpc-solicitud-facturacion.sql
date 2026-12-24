@@ -106,6 +106,7 @@ DECLARE
   c_acctmgr uuid := 'a1c00000-0000-4000-8000-0000000005f4';
   c_partner uuid := 'a1c00000-0000-4000-8000-0000000005f5';
   c_other   uuid := 'a1c00000-0000-4000-8000-0000000005f6';
+  s_admin   uuid := '51c00000-0000-4000-8000-0000000005f1';
   s_manager uuid := '51c00000-0000-4000-8000-0000000005f2';
   s_coll    uuid := '51c00000-0000-4000-8000-0000000005f3';
   s_acctmgr uuid := '51c00000-0000-4000-8000-0000000005f4';
@@ -506,6 +507,20 @@ BEGIN
     RAISE EXCEPTION 'TEST FAIL - falta la reprogramacion automatica en la bitacora';
   END IF;
   RAISE NOTICE 'PASS - fecha vencida: la solicitud pide la fecha real, reprograma y confirma en un paso';
+
+  -- ══ 7c. Quien envia va en copia (2026-12-24) ══════════════════════════════════════
+  -- El gerente retira y un admin reenvia: el admin recibe la copia de respaldo, junto al gerente y al socio.
+  PERFORM public.withdraw_billing_request(v_req.request_id, 'La reenvia el admin');
+  PERFORM pg_temp.impersonate(c_admin);
+  v_req := public.submit_billing_request(v_draft, v_today + 1, 'glosa admin', NULL);
+  SELECT COUNT(*) INTO v_n FROM public.notification_emails
+   WHERE type_key = 'wo.billing_request.sent'
+     AND payload->>'request_id' = v_req.request_id::text
+     AND cc_staff_ids @> ARRAY[s_admin, s_manager, s_partner];
+  IF v_n <> 1 THEN
+    RAISE EXCEPTION 'TEST FAIL - quien envia (admin) va en copia junto al gerente y al socio (hay %)', v_n;
+  END IF;
+  RAISE NOTICE 'PASS - quien envia la solicitud recibe copia de respaldo';
 
   -- ══ 8. Privilegios ════════════════════════════════════════════════════════════════
   IF has_table_privilege('anon', 'public.wo_installment_billing_requests', 'SELECT') THEN

@@ -1292,6 +1292,8 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
   const showContractSection = isEdit
     ? !!engagement?.contract_file_path && canViewContract
     : true;
+  // La fecha del contrato solo existe en encargos Cliente (no internos).
+  const showContractDate = selectedFuncion === FUNCION_CLIENTE && !effectiveIsInternal;
 
   // Ajuste administrativas (2026-12-07): en no-Cliente el archivo no es un contrato sino un
   // "Adjunto". Solo cambian los textos; bucket y columna (contract_file_path) son los mismos.
@@ -2437,9 +2439,43 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
 
                 </div>
 
-                <div className="min-w-0 space-y-4">
+                {/* 2026-12-24 (pedido del equipo): fecha del contrato y contrato en una sola fila, la fecha
+                    primero. En movil se apilan en el mismo orden; si solo se ve uno, ocupa la fila entera. */}
+                <div className="min-w-0 grid grid-cols-1 sm:grid-cols-2 gap-4 content-start">
+                {/* 2026-12-22 (Cobranzas): fecha del contrato. Solo encargos Cliente; los administrativos
+                    siguen igual. Obligatoria al crear; en edicion se completa en los encargos anteriores. */}
+                {showContractDate && (
+                  <FormField
+                    control={form.control}
+                    name="contract_date"
+                    render={({ field, fieldState }) => (
+                      <FormItem className={cn("flex min-w-0 flex-col", !showContractSection && "sm:col-span-2")}>
+                        <FormLabel>
+                          {t("engagement.contractDate")}
+                          {!isEdit && <span className="text-destructive"> *</span>}
+                        </FormLabel>
+                        <FormControl>
+                          <DateField
+                            id="engagement-contract-date"
+                            testId="engagement-contract-date"
+                            value={field.value ?? ""}
+                            onChange={(v) => {
+                              field.onChange(v);
+                              if (v) form.clearErrors("contract_date");
+                            }}
+                            disabled={readOnly}
+                            allowClear={isEdit}
+                            className={cn(fieldState.error && "border-destructive")}
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                )}
+
                 {showContractSection && (
-                  <div className="space-y-2">
+                  <div className={cn("min-w-0 space-y-2", !showContractDate && "sm:col-span-2")}>
                     <Label className={cn(contractError && "text-destructive")}>
                       {t(attachmentKeys.label)}
                       {!isEdit && selectedFuncion === FUNCION_CLIENTE && !effectiveIsInternal && <span className="text-destructive"> *</span>}
@@ -2506,38 +2542,6 @@ export function EngagementForm({ engagement, administrativeMode = false, initial
                       </Button>
                     )}
                   </div>
-                )}
-
-                {/* 2026-12-22 (Cobranzas): fecha del contrato. Solo encargos Cliente; los administrativos
-                    siguen igual. Obligatoria al crear; en edicion se completa en los encargos anteriores. */}
-                {selectedFuncion === FUNCION_CLIENTE && !effectiveIsInternal && (
-                  <FormField
-                    control={form.control}
-                    name="contract_date"
-                    render={({ field, fieldState }) => (
-                      <FormItem className="flex flex-col">
-                        <FormLabel>
-                          {t("engagement.contractDate")}
-                          {!isEdit && <span className="text-destructive"> *</span>}
-                        </FormLabel>
-                        <FormControl>
-                          <DateField
-                            id="engagement-contract-date"
-                            testId="engagement-contract-date"
-                            value={field.value ?? ""}
-                            onChange={(v) => {
-                              field.onChange(v);
-                              if (v) form.clearErrors("contract_date");
-                            }}
-                            disabled={readOnly}
-                            allowClear={isEdit}
-                            className={cn(fieldState.error && "border-destructive")}
-                          />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
                 )}
                 </div>
               </div>

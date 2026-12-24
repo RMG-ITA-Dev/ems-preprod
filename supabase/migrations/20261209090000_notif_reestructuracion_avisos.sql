@@ -2318,7 +2318,7 @@ COMMENT ON FUNCTION public.notif_installment_confirmed(public.wo_payment_install
 -- 5b) Solicitud de Facturacion (docs/plan-solicitud-facturacion.md)
 -- ---------------------------------------------------------------------
 -- Enviada (D4): Analista de Cobranzas y Gerente de Contabilidad de la sociedad de la OT por campana y
--- correo; el gerente del encargo y el socio, en copia (solo correo). NUNCA el contacto del cliente: sus
+-- correo; el gerente del encargo, el socio y quien envia, en copia (solo correo). NUNCA el contacto del cliente: sus
 -- datos van en el cuerpo. El payload lleva la foto completa (`solicitud`): el correo arma con ella la
 -- tabla del Excel. Reemplaza a wo.installment.confirmed cuando la confirmacion viene con solicitud.
 CREATE OR REPLACE FUNCTION public.notif_billing_request_sent(p_req public.wo_installment_billing_requests)
@@ -2356,13 +2356,16 @@ BEGIN
                        'context',            CASE WHEN p_req.version > 1 THEN 'resent' ELSE 'sent' END,
                        'sent_by_name',       v_who,
                        'solicitud',          to_jsonb(p_req)),
-    ARRAY(SELECT x FROM unnest(ARRAY(SELECT m.staff_id FROM public.notif_engagement_managers(v_eng) m) || v_partner) x
+    -- 2026-12-24 (pedido del equipo): quien envia (sent_by) tambien va en copia, como respaldo. Si es el
+    -- gerente ya estaba; el caso nuevo es el admin. notif_attach_cc descarta repetidos.
+    ARRAY(SELECT x FROM unnest(ARRAY(SELECT m.staff_id FROM public.notif_engagement_managers(v_eng) m)
+                               || v_partner || p_req.sent_by) x
            WHERE x IS NOT NULL));
 END;
 $BODY$;
 
 COMMENT ON FUNCTION public.notif_billing_request_sent(public.wo_installment_billing_requests) IS
-  'Solicitud de Facturacion enviada -> Cobranzas y Gerente de Contabilidad de la sociedad de la OT (campana y correo) con copia al gerente y al socio del encargo. Lo llama submit_billing_request().';
+  'Solicitud de Facturacion enviada -> Cobranzas y Gerente de Contabilidad de la sociedad de la OT (campana y correo) con copia al gerente, al socio del encargo y a quien la envio. Lo llama submit_billing_request().';
 
 -- Devuelta (D6, D19): solo al gerente del encargo, campana y correo, con el motivo. Retirada (D11): campana a
 -- Cobranzas y Gerente de Contabilidad de la sociedad, salvo a quien la retiro (un admin, por ejemplo).
