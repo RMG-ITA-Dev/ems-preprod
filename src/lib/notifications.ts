@@ -615,6 +615,10 @@ export function notificationLabelKey(
   if (event.type_key === "wo.installment.confirmation_pending" && event.payload?.context === "confirmed") {
     return `${event.label_key}_confirmed`;
   }
+  // Solicitud de Facturación: el reenvío (versión 2 en adelante) tiene su propio texto.
+  if (event.type_key === "wo.billing_request.sent" && event.payload?.context === "resent") {
+    return `${event.label_key}_resent`;
+  }
   return event.label_key;
 }
 

@@ -588,6 +588,63 @@ BEGIN
     END;
     RAISE NOTICE 'PASS — 0817-178: el candado de Finalizado no es ejecutable por PUBLIC, anon ni authenticated';
   END IF;
+
+  -- 17c. Solicitud de Facturacion (docs/plan-solicitud-facturacion.md): la tabla no la toca anon y authenticated
+  --      solo la lee; las 3 RPC no las ejecutan PUBLIC ni anon; la guarda interna, la funcion de trigger y los
+  --      avisos no los ejecuta ningun rol de API.
+  IF to_regrole('anon') IS NOT NULL AND to_regrole('authenticated') IS NOT NULL THEN
+    DECLARE
+      fn   text;
+      r    text;
+      priv text;
+    BEGIN
+      FOREACH priv IN ARRAY ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'] LOOP
+        IF has_table_privilege('anon', 'public.wo_installment_billing_requests', priv) THEN
+          RAISE EXCEPTION 'CONVERGENCE FAIL — anon tiene % en public.wo_installment_billing_requests', priv;
+        END IF;
+      END LOOP;
+      FOREACH priv IN ARRAY ARRAY['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE'] LOOP
+        IF has_table_privilege('authenticated', 'public.wo_installment_billing_requests', priv) THEN
+          RAISE EXCEPTION 'CONVERGENCE FAIL — authenticated tiene % en public.wo_installment_billing_requests (solo la escriben las RPC)', priv;
+        END IF;
+      END LOOP;
+      FOREACH fn IN ARRAY ARRAY[
+        'public.submit_billing_request(uuid, date, text, date, date, date)',
+        'public.withdraw_billing_request(uuid, text)',
+        'public.return_billing_request(uuid, text)',
+        'public.preview_billing_request(uuid, date)',
+        'public.wo_installment_billing_request_assert(uuid, boolean)',
+        'public.billing_request_snapshot(public.wo_payment_installments, date)',
+        'public.wo_installment_close_billing_request()',
+        'public.notif_billing_request_sent(public.wo_installment_billing_requests)',
+        'public.notif_billing_request_closed(text, public.wo_installment_billing_requests)'
+      ] LOOP
+        IF has_function_privilege('anon', fn, 'EXECUTE') THEN
+          RAISE EXCEPTION 'CONVERGENCE FAIL — anon ejecuta % (solicitud de facturacion)', fn;
+        END IF;
+        IF EXISTS (
+          SELECT 1 FROM pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+           WHERE p.oid = fn::regprocedure AND a.grantee = 0 AND a.privilege_type = 'EXECUTE'
+        ) THEN
+          RAISE EXCEPTION 'CONVERGENCE FAIL — PUBLIC ejecuta % (solicitud de facturacion)', fn;
+        END IF;
+      END LOOP;
+      FOREACH fn IN ARRAY ARRAY[
+        'public.wo_installment_billing_request_assert(uuid, boolean)',
+        'public.billing_request_snapshot(public.wo_payment_installments, date)',
+        'public.wo_installment_close_billing_request()',
+        'public.notif_billing_request_sent(public.wo_installment_billing_requests)',
+        'public.notif_billing_request_closed(text, public.wo_installment_billing_requests)'
+      ] LOOP
+        FOREACH r IN ARRAY ARRAY['anon', 'authenticated'] LOOP
+          IF has_function_privilege(r, fn, 'EXECUTE') THEN
+            RAISE EXCEPTION 'CONVERGENCE FAIL — % ejecuta % (solicitud de facturacion, uso interno)', r, fn;
+          END IF;
+        END LOOP;
+      END LOOP;
+    END;
+    RAISE NOTICE 'PASS — solicitud de facturacion: anon fuera, authenticated solo lee, internas cerradas';
+  END IF;
 END $$;
 
 -- =====================================================================

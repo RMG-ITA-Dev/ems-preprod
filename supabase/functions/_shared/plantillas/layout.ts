@@ -106,6 +106,17 @@ export type OpcionesCuerpo = {
    * que junta varios bloques en un solo correo. Opcional: sin ellas el cuerpo es el de siempre.
    */
   secciones?: SeccionCuerpo[];
+  /**
+   * Tablas etiqueta/valor, después de los detalles. Las usa la Solicitud de Facturación, que copia la
+   * forma del Excel que reemplaza (Datos del contacto / Datos de la factura / ...). El valor puede
+   * traer saltos de línea (la glosa): el texto los conserva y el HTML los pasa a `<br />`.
+   */
+  tablas?: TablaCuerpo[];
+};
+
+export type TablaCuerpo = {
+  titulo: string;
+  filas: { etiqueta: string; valor: string }[];
 };
 
 /** Un renglón de una sección, con renglones secundarios opcionales. Todo texto plano: el layout escapa. */
@@ -192,6 +203,32 @@ function seccionTexto(seccion: SeccionCuerpo): string[] {
   ];
 }
 
+function tablaTexto(tabla: TablaCuerpo): string[] {
+  return [
+    "",
+    tabla.titulo,
+    ...tabla.filas.flatMap((f) => {
+      const [primera, ...resto] = f.valor.split(/\r?\n/);
+      return [`- ${f.etiqueta}: ${primera}`, ...resto.map((l) => `    ${l}`)];
+    }),
+  ];
+}
+
+function tablaHtml(tabla: TablaCuerpo): string {
+  const filas = tabla.filas
+    .map(
+      (f) => `<tr>
+            <td style="padding:6px 10px;border:1px solid ${COLORES.borde};background:${COLORES.fondo};font-weight:600;vertical-align:top;width:38%;">${escaparHtml(f.etiqueta)}</td>
+            <td style="padding:6px 10px;border:1px solid ${COLORES.borde};vertical-align:top;">${escaparHtml(f.valor).replace(/\r?\n/g, "<br />")}</td>
+          </tr>`,
+    )
+    .join("\n          ");
+  return `<h3 style="margin:0 0 8px;font-size:16px;color:${COLORES.texto};">${escaparHtml(tabla.titulo)}</h3>
+      <table role="presentation" style="width:100%;border-collapse:collapse;margin:0 0 20px;font-size:14px;line-height:1.5;color:${COLORES.texto};">
+          ${filas}
+      </table>`;
+}
+
 function seccionHtml(seccion: SeccionCuerpo): string {
   const etiquetaUrgente = (marca: boolean) =>
     marca
@@ -236,6 +273,7 @@ export function construirCuerpos(
   const encabezado = saludo(opciones.nombre);
   const detalles = opciones.detalles ?? [];
   const secciones = (opciones.secciones ?? []).filter((s) => s.items.length > 0);
+  const tablas = (opciones.tablas ?? []).filter((t) => t.filas.length > 0);
   const vence = opciones.mencionarVencimiento === true;
 
   // Sin destino no hay botón, y tampoco la línea "copie esta dirección": las dos hablan de una
@@ -250,6 +288,7 @@ export function construirCuerpos(
     ...(detalles.length > 0
       ? ["", ...detalles.map((d) => `- ${d.etiqueta}: ${d.valor}`)]
       : []),
+    ...tablas.flatMap(tablaTexto),
     ...secciones.flatMap(seccionTexto),
     "",
     ...(destino ? [`${destino.boton}: ${destino.enlace}`, ""] : []),
@@ -272,6 +311,7 @@ export function construirCuerpos(
     : "";
 
   const seccionesHtml = secciones.map(seccionHtml).join("\n      ");
+  const tablasHtml = tablas.map(tablaHtml).join("\n      ");
 
   const notaFinal = [vence ? escaparHtml(VENCIMIENTO) : "", copia.cierre ? escaparHtml(copia.cierre) : ""]
     .filter(Boolean)
@@ -285,6 +325,7 @@ export function construirCuerpos(
       <p style="margin:0 0 16px;font-size:15px;">${escaparHtml(encabezado)}</p>
       <p style="margin:0 0 24px;font-size:15px;line-height:1.5;">${escaparHtml(copia.intro)}</p>
       ${detallesHtml}
+      ${tablasHtml}
       ${seccionesHtml}
       ${destino
         ? `<p style="margin:0 0 24px;">

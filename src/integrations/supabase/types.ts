@@ -700,6 +700,7 @@ export type Database = {
           anio_fiscal_override: boolean
           approval_required: boolean
           client_id: string
+          contract_date: string | null
           contract_file_path: string | null
           created_at: string | null
           created_by_staff_id: string | null
@@ -732,6 +733,7 @@ export type Database = {
           anio_fiscal_override?: boolean
           approval_required?: boolean
           client_id: string
+          contract_date?: string | null
           contract_file_path?: string | null
           created_at?: string | null
           created_by_staff_id?: string | null
@@ -764,6 +766,7 @@ export type Database = {
           anio_fiscal_override?: boolean
           approval_required?: boolean
           client_id?: string
+          contract_date?: string | null
           contract_file_path?: string | null
           created_at?: string | null
           created_by_staff_id?: string | null
@@ -4646,6 +4649,7 @@ export type Database = {
           p_anio_fiscal_override: boolean
           p_approval_required: boolean
           p_client_id: string
+          p_contract_date?: string
           p_contract_file_path?: string
           p_encargado_id?: string
           p_end_date: string
@@ -4672,6 +4676,7 @@ export type Database = {
           anio_fiscal_override: boolean
           approval_required: boolean
           client_id: string
+          contract_date: string | null
           contract_file_path: string | null
           created_at: string | null
           created_by_staff_id: string | null

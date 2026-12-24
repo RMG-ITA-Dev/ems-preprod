@@ -95,7 +95,8 @@ describe("servicios table (migración cero, consolidado)", () => {
   });
 
   it("create_engagement_with_code takes p_taxonomy_id with a default of NULL", () => {
-    expect(sql).toContain("p_taxonomy_id uuid DEFAULT NULL::uuid) RETURNS public.engagements");
+    // 2026-12-22: p_contract_date va despues, tambien con DEFAULT NULL.
+    expect(sql).toContain("p_taxonomy_id uuid DEFAULT NULL::uuid, p_contract_date date DEFAULT NULL::date) RETURNS public.engagements");
   });
 
   it("RPC validates the taxonomy is active when provided", () => {

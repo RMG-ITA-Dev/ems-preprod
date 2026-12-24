@@ -26,6 +26,19 @@
 
 BEGIN;
 
+-- Solicitud de Facturacion (docs/plan-solicitud-facturacion.md): esta suite prueba facturar y cobrar, no la
+-- solicitud. Sus cuotas nacen exentas, como las que ya se pidieron por Excel antes del despliegue (P9). El
+-- trigger y su funcion viven solo en esta transaccion (ROLLBACK al final). zzz_: corre despues del guard.
+-- La solicitud se prueba en rpc-solicitud-facturacion.sql, sin este atajo.
+CREATE FUNCTION public.zzz_test_billing_request_exempt() RETURNS trigger LANGUAGE plpgsql AS $sf$
+BEGIN NEW.billing_request_exempt := true; RETURN NEW; END $sf$;
+CREATE TRIGGER zzz_test_billing_request_exempt BEFORE INSERT ON public.wo_payment_installments
+  FOR EACH ROW EXECUTE FUNCTION public.zzz_test_billing_request_exempt();
+-- ALWAYS: algunas suites cargan datos con session_replication_role = replica.
+ALTER TABLE public.wo_payment_installments ENABLE ALWAYS TRIGGER zzz_test_billing_request_exempt;
+UPDATE public.wo_payment_installments SET billing_request_exempt = true WHERE NOT billing_request_exempt;
+
+
 INSERT INTO public.clients (client_id, client_legal_name, tax_id) VALUES
   ('60817178-0000-4000-8000-000000000001', 'Cliente 0817-178', 'NIT-0817178');
 

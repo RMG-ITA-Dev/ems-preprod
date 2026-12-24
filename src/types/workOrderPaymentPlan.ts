@@ -71,6 +71,9 @@ export interface PaymentInstallmentInput {
   // cliente los gastos ya ejecutados: va fuera del reparto (porcentaje 0), la crea y la edita
   // solo Contabilidad, y la pantalla del plan no la manda al guardar. undefined = 'fee'.
   installment_type?: 'fee' | 'expense_reimbursement';
+  // Solicitud de Facturacion (P9): cuota ya pedida por Excel antes del despliegue. Se factura sin
+  // solicitud en el EMS y la pantalla no ofrece enviarla. Solo se escribe desde el SQL Editor.
+  billing_request_exempt?: boolean;
   // Suma de los gastos vinculados a la fila. Queda como referencia de lo realmente gastado
   // cuando Contabilidad corrige el monto a facturar.
   net_amount?: number | null;

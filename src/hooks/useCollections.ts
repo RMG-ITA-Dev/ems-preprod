@@ -26,6 +26,11 @@ export interface CollectionsFilters {
   search?: string | null;
   includeExpenseRows?: boolean;
   /**
+   * Solicitud de Facturacion (Fase 3): "enviada" deja solo las cuotas cuya ultima solicitud esta
+   * en manos de Cobranzas. Filtra la pestana; los totales de la cabecera no cambian.
+   */
+  billingRequest?: "enviada" | null;
+  /**
    * El orden lo decide el SERVIDOR, no la pantalla, porque la lista viene paginada: agrupar en
    * el cliente sobre un orden por fecha parte una orden de 12 cuotas entre dos páginas.
    * `ot` deja contiguas las cuotas de una misma orden; `fecha`, lo que vence primero.
@@ -87,6 +92,11 @@ export interface CollectionsRow {
   was_rescheduled: boolean;
   has_notes: boolean;
   contact: CollectionsContact | null;
+  /** Solicitud de Facturacion: la ultima de la cuota (null = nunca se envio). */
+  billing_request_id?: string | null;
+  billing_request_status?: "enviada" | "devuelta" | "retirada" | "facturada" | null;
+  /** P9: cuota ya pedida por Excel; se factura sin solicitud. */
+  billing_request_exempt?: boolean;
 }
 
 /** Totales por moneda: `{ BOB: 1234, USD: 56 }`. Nunca se suman entre sí. */
@@ -151,6 +161,7 @@ export function useCollections(filters: CollectionsFilters, enabled = true) {
         p_order: filters.order ?? "fecha",
         p_limit: filters.limit ?? 50,
         p_offset: filters.offset ?? 0,
+        p_billing_request: filters.billingRequest ?? null,
       });
       if (error) throw error;
       return normalize(data, filters);

@@ -45,7 +45,15 @@ vi.mock("react-i18next", () => ({
 const mockUpdateStatus = vi.hoisted(() => vi.fn());
 const mockUpdateExchangeRate = vi.hoisted(() => vi.fn());
 const saveGate = vi.hoisted(() => ({ next: undefined as ((v: unknown) => Promise<void>) | undefined }));
+// Solicitud de Facturacion: sin solicitudes (las cubre WorkOrderPaymentPlanSection.billingRequest.test.tsx).
+vi.mock("@/hooks/useBillingRequests", () => ({
+  useBillingRequests: () => ({ data: [] }),
+  useBillingRequestPreview: () => ({ data: undefined, error: null, isFetching: false }),
+}));
 vi.mock("@/hooks/mutations", () => ({
+  useSubmitBillingRequest: () => ({ mutate: vi.fn(), isPending: false }),
+  useWithdrawBillingRequest: () => ({ mutate: vi.fn(), isPending: false }),
+  useReturnBillingRequest: () => ({ mutate: vi.fn(), isPending: false }),
   useUpdateInstallmentStatus: () => ({ mutate: mockUpdateStatus, isPending: false }),
   useUpdateCollectionDate: () => ({ mutateAsync: vi.fn(), isPending: false }),
   // Los guardados de TC por celda salen por mutateAsync, encolados por celda. `saveGate` deja

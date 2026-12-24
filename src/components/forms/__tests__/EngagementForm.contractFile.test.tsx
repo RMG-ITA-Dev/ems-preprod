@@ -266,6 +266,37 @@ describe("EngagementForm — contract file upload (BUG 0625-151)", () => {
   });
 });
 
+// 2026-12-22 (Cobranzas): fecha del contrato. Solo encargos Cliente; obligatoria al crear.
+describe("EngagementForm — fecha del contrato", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockUseUserRole.mockReturnValue({ isAdmin: false });
+    mockUseCurrentStaff.mockReturnValue({ staffRecord: null });
+  });
+
+  it("al crear un encargo Cliente pide la fecha del contrato como obligatoria", () => {
+    render(<EngagementForm />);
+    expect(screen.getByText((_, el) => el?.textContent === "engagement.contractDate *")).toBeInTheDocument();
+    expect(screen.getByTestId("engagement-contract-date")).toBeInTheDocument();
+  });
+
+  it("en edición muestra la fecha guardada y no la marca obligatoria", () => {
+    render(<EngagementForm engagement={{ ...mockEngagement, contract_date: "2025-11-15" }} />);
+    expect(screen.getByText("engagement.contractDate")).toBeInTheDocument();
+    expect(screen.getByTestId("engagement-contract-date")).toHaveTextContent("15/11/2025");
+  });
+
+  it("un encargo anterior sin fecha la muestra vacía para completarla", () => {
+    render(<EngagementForm engagement={{ ...mockEngagement, contract_date: null }} />);
+    expect(screen.getByTestId("engagement-contract-date")).toHaveTextContent("common.pickDate");
+  });
+
+  it("un encargo administrativo no tiene fecha del contrato", () => {
+    render(<EngagementForm engagement={{ ...mockEngagement, funcion: 0, is_internal: true }} />);
+    expect(screen.queryByTestId("engagement-contract-date")).not.toBeInTheDocument();
+  });
+});
+
 describe("EngagementForm contract-required predicate (BUG 0625-151, pure logic mirror)", () => {
   // Mirrors the exact guard added to onSubmit in EngagementForm.tsx: block create-mode
   // submission only for client engagements missing an already-uploaded contract path.

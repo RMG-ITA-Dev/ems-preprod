@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { Trash2, AlertTriangle, Plus, Minus, CalendarClock, Check, X, MessageSquare, Percent, History } from "lucide-react";
+import { Trash2, ArrowRight, Info, AlertTriangle, Plus, Minus, CalendarClock, Check, CheckCircle2, X, MessageSquare, Percent, History, Send, Undo2, FileText, type LucideIcon } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import {
@@ -39,7 +39,22 @@ import {
   useAddInstallmentAdjustment,
   useDeleteInstallmentAdjustment,
   useSetInstallmentCurrency,
+  useWithdrawBillingRequest,
 } from "@/hooks/mutations";
+import { useBillingRequests } from "@/hooks/useBillingRequests";
+import {
+  latestRequestForInstallment,
+  requestsForInstallment,
+  staffName,
+  type BillingRequest,
+} from "@/lib/billingRequest";
+import {
+  BillingRequestReturnDialog,
+  BillingRequestSubmitDialog,
+  BillingRequestViewBody,
+  BillingRequestViewDialog,
+  BillingRequestViewHeading,
+} from "./BillingRequestDialog";
 import { useBillableExpenses, totalBillable } from "@/hooks/useBillableExpenses";
 import {
   useInstallmentAdjustments,
@@ -52,6 +67,8 @@ import { useLatestExchangeRate } from "@/hooks/useExchangeRate";
 import { useInstallmentNotes, notesForInstallment, planLevelNotes } from "@/hooks/useInstallmentNotes";
 import { useWorkOrderClientContacts } from "@/hooks/useClientContacts";
 import { InstallmentNotesThread } from "./InstallmentNotesThread";
+import { InstallmentFlowSteps, InstallmentFlowSummary } from "./InstallmentFlow";
+import { installmentFlow, isViewerTurn, summarizeFlows, type FlowViewer } from "@/lib/installmentFlow";
 import { DateField } from "./DateField";
 import { RateFromDatePicker } from "./RateFromDatePicker";
 import {
@@ -70,6 +87,7 @@ import {
   isPaymentRateCaptureEditable,
   computeConvertedAmount,
   applyExchangeRateMode,
+  autoReasonKey,
 } from "@/lib/workOrderPaymentPlan";
 import type {
   PaymentPlanInput,
@@ -112,6 +130,12 @@ interface WorkOrderPaymentPlanSectionProps {
    * lo cuenta.
    */
   collectionsApprovalStatus?: "Draft" | "Pending_Approval" | "Approved" | "Rejected" | null;
+  /**
+   * Solicitud de Facturacion: la OT aprobada, para cualquiera que mire. Con la OT aprobada,
+   * confirmar una cuota de honorarios es "Confirmar y solicitar facturacion" (plan §6.1); antes
+   * de aprobar no hay nada que facturar y se confirma como siempre.
+   */
+  woApproved?: boolean;
   /**
    * Cobranzas Fase 4 (decisión Q16): quién participa del hilo de notas — gerente y socio del
    * encargo, Contabilidad y admin. Es un conjunto más amplio que `canEditPaymentPlan`: el
@@ -186,6 +210,47 @@ type RateLookup =
   | { status: "none" }
   | { status: "stale" };
 
+// Historial de la cuota: un icono y un tono por tipo de evento, para leer la linea de tiempo de un
+// vistazo (verde = se avanzo, ambar = algo volvio atras, azul = tramite, gris = correccion).
+type EventTone = "info" | "success" | "warning" | "destructive" | "muted";
+const EVENT_TONE: Record<EventTone, string> = {
+  info: "border-info/40 bg-info/15 text-info",
+  success: "border-success/40 bg-success/15 text-success",
+  warning: "border-warning/40 bg-warning/15 text-warning",
+  destructive: "border-destructive/40 bg-destructive/15 text-destructive",
+  muted: "border-border bg-muted text-muted-foreground",
+};
+function eventVisual(ev: InstallmentEvent): { icon: LucideIcon; tone: EventTone } {
+  switch (ev.action) {
+    case "billing_request_sent":
+      return { icon: Send, tone: "info" };
+    case "billing_request_returned":
+      return { icon: Undo2, tone: "warning" };
+    case "billing_request_withdrawn":
+      return { icon: Undo2, tone: "muted" };
+    case "confirmation":
+      return ev.new_date ? { icon: Check, tone: "success" } : { icon: X, tone: "warning" };
+    case "rescheduled":
+    case "payment_date_corrected":
+      return { icon: CalendarClock, tone: "muted" };
+    case "status_change":
+      if (ev.to_status === "Completed") return { icon: CheckCircle2, tone: "success" };
+      if (ev.to_status === "Overdue") return { icon: AlertTriangle, tone: "destructive" };
+      return { icon: FileText, tone: "info" };
+    case "adjustment":
+    case "adjustment_removed":
+    case "reimbursement_amount_changed":
+      return { icon: Percent, tone: "muted" };
+    default:
+      return { icon: History, tone: "muted" };
+  }
+}
+
+// Acciones de la fila con forma de BOTON (rectangulo con borde y sombra), para que no se lean como
+// las insignias de estado, que son pildoras sin borde.
+const ROW_ACTION =
+  "inline-flex h-7 items-center gap-1 rounded-md border border-input bg-background px-2.5 text-xs font-medium shadow-sm transition-colors hover:bg-accent hover:text-accent-foreground";
+
 export function WorkOrderPaymentPlanSection({
   woId,
   currency,
@@ -199,6 +264,7 @@ export function WorkOrderPaymentPlanSection({
   onPlanRateLookupChange,
   onNotesDirtyChange,
   collectionsApprovalStatus = null,
+  woApproved = false,
   canWriteNotes = false,
   expenseRows = [],
   canBillExpenses = false,
@@ -243,6 +309,26 @@ export function WorkOrderPaymentPlanSection({
   const [notesDialog, setNotesDialog] = useState<{ idx: number } | null>(null);
   const rescheduleInstallment = useRescheduleInstallment();
   const recordConfirmation = useRecordInstallmentConfirmation();
+  // Solicitud de Facturacion: todas las versiones de todas las cuotas de la OT, en UNA consulta.
+  const { data: billingRequests } = useBillingRequests(woId || undefined);
+  const withdrawBillingRequest = useWithdrawBillingRequest();
+  const [billingSubmit, setBillingSubmit] = useState<
+    {
+      installmentId: string;
+      number: number;
+      expectedInvoiceDate: string | null;
+      newInvoiceDate?: string;
+      paymentDays?: number;
+    } | null
+  >(null);
+  // 2026-12-22 (reporte de Cobranzas): confirmar una cuota cuya fecha de facturacion ya paso pide antes la
+  // fecha real (de hoy en adelante). `mode` dice a donde sigue: la solicitud o la confirmacion simple.
+  const [pastDateDialog, setPastDateDialog] = useState<{ idx: number; mode: "billing" | "confirm" } | null>(null);
+  const [pastDateValue, setPastDateValue] = useState("");
+  const [billingView, setBillingView] = useState<BillingRequest | null>(null);
+  const [billingWithdraw, setBillingWithdraw] = useState<BillingRequest | null>(null);
+  const [billingWithdrawReason, setBillingWithdrawReason] = useState("");
+  const [billingReturn, setBillingReturn] = useState<BillingRequest | null>(null);
   // `notConfirmed` abre el mismo diálogo que `reschedule` pero además registra que el
   // cliente dijo que no: es el flujo de un solo paso que pidió el operador (Q11).
   const [scheduleDialog, setScheduleDialog] = useState<
@@ -405,6 +491,15 @@ export function WorkOrderPaymentPlanSection({
   // Por ID de cuota y no por posición en `installments`: las filas de gastos facturados viven
   // en otro arreglo (`expenseRows`) y también tienen bitácora.
   const [historyDialog, setHistoryDialog] = useState<{ installmentId: string; number: number } | null>(null);
+  // "Ver solicitud" desde el historial cambia el CONTENIDO del mismo modal (sin cerrar ni abrir
+  // otro) y "Volver" regresa a la linea de tiempo en el mismo punto del scroll.
+  const [historyView, setHistoryView] = useState<BillingRequest | null>(null);
+  const historyScrollTop = useRef(0);
+  const closeHistory = () => {
+    setHistoryDialog(null);
+    setHistoryView(null);
+    historyScrollTop.current = 0;
+  };
   const addAdjustment = useAddInstallmentAdjustment();
   const deleteAdjustment = useDeleteInstallmentAdjustment();
   const [adjustmentsDialog, setAdjustmentsDialog] = useState<{ installmentId: string } | null>(null);
@@ -441,6 +536,17 @@ export function WorkOrderPaymentPlanSection({
   const dialogInstallmentCompleted =
     installments.find((i) => i.installment_id === adjustmentsDialog?.installmentId)?.status === "Completed";
   const historyEvents = eventsForInstallment(events, historyDialog?.installmentId);
+  const historyRequests = requestsForInstallment(billingRequests, historyDialog?.installmentId);
+  // A que envio pertenece cada evento de la solicitud: los envios van en orden (version 1, 2...), asi
+  // que se cuentan los "enviada" de la bitacora de la mas vieja a la mas nueva.
+  const historyEventVersion = new Map<string, number>();
+  {
+    let version = 0;
+    for (const ev of [...historyEvents].reverse()) {
+      if (ev.action === "billing_request_sent") version += 1;
+      if (ev.action.startsWith("billing_request_") && version > 0) historyEventVersion.set(ev.event_id, version);
+    }
+  }
 
   /**
    * Una línea por evento, en el idioma del negocio. La tabla guarda el QUÉ en bruto
@@ -492,6 +598,12 @@ export function WorkOrderPaymentPlanSection({
         return t("workOrders.paymentPlan.historyReimbursementAmount", {
           amount: `${ev.currency ?? ""} ${formatAmount(ev.amount ?? 0, ev.currency ?? "BOB")}`.trim(),
         });
+      case "billing_request_sent":
+        return t("workOrders.billingRequest.historySent");
+      case "billing_request_returned":
+        return t("workOrders.billingRequest.historyReturned");
+      case "billing_request_withdrawn":
+        return t("workOrders.billingRequest.historyWithdrawn");
       default:
         return ev.action;
     }
@@ -1203,7 +1315,132 @@ export function WorkOrderPaymentPlanSection({
     setScheduleDialog(null);
   };
 
-  const handleConfirmClient = (idx: number) => {
+  /**
+   * Abre el cambio de estado de una cuota (el selector de la fila y, desde la Fase 3 de la Solicitud de
+   * Facturacion, el boton "Registrar facturada" de la solicitud enviada).
+   */
+  const startStatusChange = (inst: PaymentInstallmentInput, idx: number, s: PaymentInstallmentStatus) => {
+    if (rowRateLookupBusy(inst, idx)) return;
+    if (isPaymentPlanDirty && inst.installment_id) {
+      toast.error(t("workOrders.paymentPlan.validationSavePlanFirst"));
+      return;
+    }
+    if (s === "Invoiced" || s === "Completed" || s === "Overdue") {
+      // conta/fecha_pasada: sin TC protegido hasta que alguna de las ramas
+      // de abajo (o la persona, en el diálogo) lo fije.
+      let pinnedNow = false;
+      setDialogRatePinned(false);
+      setTransitionDate(initialTransitionDate(inst, s));
+      if (s === "Invoiced") {
+        // El modo decide el VALOR POR DEFECTO, no si se puede tocar:
+        // fijo trae el TC del plan, variable el del día (Q49).
+        // 1028-214: salvo que en Variable alguien ya haya traído el TC
+        // de una fecha desde la fila: esa elección se respeta.
+        // Solicitud de Facturacion (§6.2): si no, el TC con que el gerente pidió la factura es el
+        // valor inicial (editable). En modo fijo manda el del plan.
+        const requestRate = (() => {
+          const r = latestRequestForInstallment(billingRequests, inst.installment_id);
+          return r?.status === "enviada" && r.exchange_rate != null && r.currency === installmentCurrency(inst)
+            ? { rate: r.exchange_rate, date: r.rate_date }
+            : null;
+        })();
+        const prefill =
+          currentPlan.exchange_rate_mode === "fijo"
+            ? { rate: currentPlan.exchange_rate, date: null }
+            : inst.invoice_exchange_rate != null && inst.invoice_exchange_rate_date
+              ? { rate: inst.invoice_exchange_rate, date: inst.invoice_exchange_rate_date }
+              : requestRate ?? todayDialogRate();
+        setInvoiceRate(prefill.rate);
+        setInvoiceRateOriginDate(prefill.date);
+        setInvoiceRateDate("");
+        // Protegido: modo fijo, un TC que alguien ya trajo de una fecha o el de la solicitud.
+        pinnedNow =
+          currentPlan.exchange_rate_mode === "fijo" ||
+          (inst.invoice_exchange_rate != null && !!inst.invoice_exchange_rate_date) ||
+          requestRate != null;
+        setDialogRatePinned(pinnedNow);
+      }
+      if (s === "Completed") {
+        // Al cobrar, el TC por defecto es el del día: es el día en
+        // que el dinero entró. Lo que ya tenga la cuota se respeta
+        // si alguien lo capturó antes desde la columna.
+        const prefill =
+          inst.payment_exchange_rate != null
+            ? { rate: inst.payment_exchange_rate, date: inst.payment_exchange_rate_date ?? null }
+            : todayDialogRate();
+        setInvoiceRate(prefill.rate);
+        setInvoiceRateOriginDate(prefill.date);
+        setInvoiceRateDate("");
+        // Protegido: modo fijo, o un TC de pago ya capturado en la cuota.
+        setDialogRatePinned(
+          currentPlan.exchange_rate_mode === "fijo" || inst.payment_exchange_rate != null,
+        );
+      }
+      // El aviso de "otra fecha" era de la cuota anterior.
+      clearRateNote("dialog");
+      setPendingChange({ row: inst, newStatus: s });
+      // El TC prellenado es el de hoy; con otra fecha de arranque, el de ese día.
+      const startDate = initialTransitionDate(inst, s);
+      if (startDate !== today) void suggestRateForDate(inst, startDate, pinnedNow);
+    } else {
+      handleStatusChange(inst, s);
+    }
+  };
+
+  /** "Confirmar y solicitar facturacion", y tambien reenviar tras una devolucion o un retiro. */
+  const openBillingSubmit = (idx: number, newInvoiceDate?: string) => {
+    if (blockIfPlanDirty()) return;
+    const inst = installments[idx];
+    if (!inst?.installment_id) return;
+    setBillingSubmit({
+      installmentId: inst.installment_id,
+      number: idx + 1,
+      expectedInvoiceDate: currentInvoiceDate(inst),
+      ...(newInvoiceDate ? { newInvoiceDate, paymentDays: currentPlan.payment_days } : {}),
+    });
+  };
+
+  /**
+   * 2026-12-22 (reporte de Cobranzas): el SIAT no emite facturas con fecha anterior, asi que confirmar una
+   * fecha que ya paso deja un dato que nunca se cumple. Con la fecha vencida, primero se pide la fecha real
+   * (hoy en adelante) y la RPC reprograma y confirma en un paso. El admin queda libre para corregir datos.
+   */
+  const startConfirm = (idx: number, mode: "billing" | "confirm") => {
+    const inst = installments[idx];
+    const current = inst ? currentInvoiceDate(inst) : null;
+    if (!isAdminViewer && current && current < today) {
+      if (blockIfPlanDirty()) return;
+      setPastDateValue("");
+      setPastDateDialog({ idx, mode });
+      return;
+    }
+    if (mode === "billing") openBillingSubmit(idx);
+    else handleConfirmClient(idx);
+  };
+
+  const handlePastDateContinue = () => {
+    if (!pastDateDialog || !pastDateValue || pastDateValue < today) return;
+    const { idx, mode } = pastDateDialog;
+    setPastDateDialog(null);
+    if (mode === "billing") openBillingSubmit(idx, pastDateValue);
+    else handleConfirmClient(idx, pastDateValue);
+  };
+
+  const openBillingWithdraw = (request: BillingRequest) => {
+    if (blockIfPlanDirty()) return;
+    setBillingWithdrawReason("");
+    setBillingWithdraw(request);
+  };
+
+  const handleBillingWithdraw = () => {
+    if (!billingWithdraw) return;
+    withdrawBillingRequest.mutate(
+      { requestId: billingWithdraw.request_id, reason: billingWithdrawReason, woId },
+      { onSuccess: () => setBillingWithdraw(null) },
+    );
+  };
+
+  const handleConfirmClient = (idx: number, newInvoiceDate?: string) => {
     if (blockIfPlanDirty()) return;
     const inst = installments[idx];
     if (!inst?.installment_id) return;
@@ -1211,6 +1448,7 @@ export function WorkOrderPaymentPlanSection({
       installmentId: inst.installment_id,
       confirmed: true,
       expectedInvoiceDate: currentInvoiceDate(inst),
+      newInvoiceDate,
       paymentDays: currentPlan.payment_days,
       woId,
     });
@@ -1503,9 +1741,9 @@ export function WorkOrderPaymentPlanSection({
             onClick={() =>
               setHistoryDialog({ installmentId: row.installment_id!, number: row.installment_number ?? 0 })
             }
-            className="ml-1 inline-flex items-center rounded-full bg-muted/60 px-2 py-0.5 text-xs font-medium text-muted-foreground"
+            className={cn(ROW_ACTION, "ml-1")}
           >
-            <History className="mr-1 h-3 w-3" />
+            <History className="h-3.5 w-3.5" />
             {t("workOrders.paymentPlan.historyCount", { count: rowEvents.length })}
           </button>
         )}
@@ -1513,6 +1751,85 @@ export function WorkOrderPaymentPlanSection({
     );
     return { spent, billed, currencyCell, invoiceDate, paymentDate, statusCell };
   };
+
+  // Cobranzas (o admin) actua sobre la solicitud VIGENTE: devolverla al gerente o facturar con el
+  // dialogo de siempre, que arranca con el TC de la solicitud (§6.2). Lo usan el modal propio de la
+  // solicitud y el historial cuando la muestra; `done` cierra el que corresponda.
+  const billingActionsFor = (req: BillingRequest | null, done: () => void) => {
+    if (!req || req.status !== "enviada" || !isStatusEditable) return null;
+    const idx = installments.findIndex((i) => i.installment_id === req.installment_id);
+    const inst = installments[idx];
+    if (!inst || getInstallmentDisplay(inst).stage !== "Pending") return null;
+    return (
+      <>
+        <Button
+          variant="outline"
+          onClick={() => {
+            done();
+            setBillingReturn(req);
+          }}
+          data-testid="billing-request-return"
+        >
+          {t("workOrders.billingRequest.returnAction")}
+        </Button>
+        <Button
+          variant="submit"
+          onClick={() => {
+            done();
+            startStatusChange(inst, idx, "Invoiced");
+          }}
+          data-testid="billing-request-invoice"
+        >
+          {t("workOrders.billingRequest.invoiceAction")}
+        </Button>
+      </>
+    );
+  };
+
+  // ── Seguimiento de cuotas (franja por cuota + resumen) ─────────────────────────────
+  // Quién mira: el gerente confirma y solicita; Cobranzas factura y cobra; el admin hace
+  // las dos partes. Con la OT sin aprobar no hay recorrido que seguir.
+  const flowViewer: FlowViewer =
+    isAdminViewer || (canManageSchedule && isStatusEditable)
+      ? "both"
+      : canManageSchedule
+        ? "manager"
+        : isStatusEditable
+          ? "collections"
+          : "other";
+  const showFlow = woApproved;
+  const flowFor = (
+    inst: PaymentInstallmentInput,
+    display: ReturnType<typeof getInstallmentDisplay>,
+    request: BillingRequest | null,
+    usesRequest: boolean,
+  ) =>
+    installmentFlow({
+      stage: display.stage,
+      calendar: display.calendar,
+      isOverdue: display.isOverdue,
+      confirmationStatus: inst.confirmation_status,
+      usesBillingRequest: usesRequest,
+      requestStatus: request?.status ?? null,
+    });
+  const flowSummary = showFlow
+    ? summarizeFlows(
+        installments
+          .filter((i) => i.installment_id)
+          .map((i) =>
+            flowFor(
+              i,
+              getInstallmentDisplay(i),
+              latestRequestForInstallment(billingRequests, i.installment_id),
+              !i.billing_request_exempt,
+            ),
+          ),
+        flowViewer,
+      )
+    : null;
+  // # + 2 fechas + % + monto [+ moneda] [+ 2 TC] + 3 de cobranza + borrar
+  const tableColumnCount =
+    5 + (currency !== "BOB" && currency !== "USDT" ? 1 : 0) + (currency !== "BOB" ? 2 : 0) + 3 + 1;
 
   return (
     <>
@@ -1740,25 +2057,29 @@ export function WorkOrderPaymentPlanSection({
           </div>
         )}
 
+        {flowSummary && installments.some((i) => i.installment_id) && (
+          <InstallmentFlowSummary summary={flowSummary} viewer={flowViewer} />
+        )}
+
         {/* Installments table */}
         {installments.length > 0 && (
           <div className="overflow-x-auto">
             <table className="w-full text-sm border-separate border-spacing-0">
-              <thead>
-                <tr className="text-muted-foreground">
-                  <th rowSpan={2} className="text-left py-3 px-3 font-medium w-10 align-bottom border-b">
+              <thead className="[&_th]:bg-primary/10 [&_th]:text-foreground [&_th]:font-semibold">
+                <tr>
+                  <th rowSpan={2} className="text-left py-3 px-3 w-10 align-bottom border-b-2 border-b-primary/40">
                     {t("workOrders.paymentPlan.installmentNumber")}
                   </th>
-                  <th rowSpan={2} className="text-left py-3 px-3 font-medium min-w-[150px] align-bottom border-b">
+                  <th rowSpan={2} className="text-left py-3 px-3 min-w-[150px] align-bottom border-b-2 border-b-primary/40">
                     {t("workOrders.paymentPlan.agreedInvoiceDate")}
                   </th>
-                  <th rowSpan={2} className="text-left py-3 px-3 font-medium min-w-[115px] align-bottom border-b">
+                  <th rowSpan={2} className="text-left py-3 px-3 min-w-[115px] align-bottom border-b-2 border-b-primary/40">
                     {t("workOrders.paymentPlan.agreedPaymentDate")}
                   </th>
-                  <th rowSpan={2} className="text-left py-3 px-3 font-medium w-28 align-bottom border-b">
+                  <th rowSpan={2} className="text-left py-3 px-3 w-28 align-bottom border-b-2 border-b-primary/40">
                     {t("workOrders.paymentPlan.percentage")}
                   </th>
-                  <th rowSpan={2} className="text-right py-3 px-3 font-medium min-w-[115px] align-bottom border-b">
+                  <th rowSpan={2} className="text-right py-3 px-3 min-w-[115px] align-bottom border-b-2 border-b-primary/40">
                     {/* Ya no dice "(USD)" fijo: con una cuota en otra moneda, el encabezado
                         estaria mintiendo sobre media columna. La moneda va por fila. */}
                     {t("workOrders.paymentPlan.amount")}
@@ -1768,38 +2089,38 @@ export function WorkOrderPaymentPlanSection({
                       monedas en juego; en una OT en Bs no hay nada que elegir, y una OT en
                       USDT no mezcla. */}
                   {currency !== "BOB" && currency !== "USDT" && (
-                    <th rowSpan={2} className="text-left py-3 px-3 font-medium w-24 align-bottom border-b">
+                    <th rowSpan={2} className="text-left py-3 px-3 w-24 align-bottom border-b-2 border-b-primary/40">
                       {t("workOrders.paymentPlan.expenseRowsCurrency")}
                     </th>
                   )}
                   {currency !== "BOB" && (
-                    <th colSpan={2} className="text-center py-2 px-3 font-medium border-b border-l border-r border-border/50 bg-muted/20 text-muted-foreground text-xs uppercase tracking-wide">
+                    <th colSpan={2} className="text-center py-2 px-3 border-b border-l border-r border-border/50 text-primary text-xs uppercase tracking-wide">
                       {t("workOrders.paymentPlan.exchangeRate")}
                     </th>
                   )}
-                  <th colSpan={3} className="text-center py-2 px-3 font-medium border-b border-l border-r border-border/50 bg-muted/20 text-muted-foreground text-xs uppercase tracking-wide">
+                  <th colSpan={3} className="text-center py-2 px-3 border-b border-l border-r border-border/50 text-primary text-xs uppercase tracking-wide">
                     {t("workOrders.paymentPlan.collectionTitle")}
                   </th>
-                  <th rowSpan={2} className="w-8 border-b" />
+                  <th rowSpan={2} className="w-8 border-b-2 border-b-primary/40" />
                 </tr>
-                <tr className="text-muted-foreground">
+                <tr>
                   {currency !== "BOB" && (
                     <>
-                      <th className="text-left py-2 px-3 font-medium text-xs min-w-[130px] border-b border-l border-border/50 bg-muted/10">
+                      <th className="text-left py-2 px-3 text-xs min-w-[130px] border-b-2 border-b-primary/40 border-l border-border/50">
                         {t("workOrders.paymentPlan.invoiceExchangeRate")}
                       </th>
-                      <th className="text-left py-2 px-3 font-medium text-xs min-w-[130px] border-b border-r border-border/50 bg-muted/10">
+                      <th className="text-left py-2 px-3 text-xs min-w-[130px] border-b-2 border-b-primary/40 border-r border-border/50">
                         {t("workOrders.paymentPlan.paymentExchangeRate")}
                       </th>
                     </>
                   )}
-                  <th className="text-left py-2 px-3 font-medium text-xs min-w-[120px] border-b border-l border-border/50 bg-muted/10">
+                  <th className="text-left py-2 px-3 text-xs min-w-[120px] border-b-2 border-b-primary/40 border-l border-border/50">
                     {t("workOrders.paymentPlan.collectionInvoiceDate")}
                   </th>
-                  <th className="text-left py-2 px-3 font-medium text-xs min-w-[115px] border-b border-border/50 bg-muted/10">
+                  <th className="text-left py-2 px-3 text-xs min-w-[115px] border-b-2 border-b-primary/40 border-border/50">
                     {t("workOrders.paymentPlan.collectionPaymentDate")}
                   </th>
-                  <th className="text-left py-2 px-3 font-medium text-xs min-w-[135px] border-b border-r border-border/50 bg-muted/10">
+                  <th className="text-left py-2 px-3 text-xs min-w-[135px] border-b-2 border-b-primary/40 border-r border-border/50">
                     {t("workOrders.paymentPlan.status")}
                   </th>
                 </tr>
@@ -1824,6 +2145,14 @@ export function WorkOrderPaymentPlanSection({
                   const availableOptions = STATUS_TRANSITIONS[stage];
                   const rowNotes = notesForInstallment(notes, inst.installment_id);
                   const rowEvents = eventsForInstallment(events, inst.installment_id);
+                  // Solicitud de Facturacion. Las cuotas exentas (P9: ya pedidas por Excel) y las
+                  // de una OT sin aprobar se confirman como antes, sin solicitud.
+                  const billingRequest = latestRequestForInstallment(billingRequests, inst.installment_id);
+                  const billingOpen = billingRequest?.status === "enviada";
+                  const usesBillingRequest = woApproved && !inst.billing_request_exempt;
+                  // D17: sin solicitud enviada Cobranzas no factura (el admin si). El servidor lo
+                  // exige igual; aca se apaga la opcion y se dice por que.
+                  const invoiceNeedsRequest = usesBillingRequest && !billingOpen && !isAdminViewer;
                   // Cobranzas Fase 9: los ajustes vigentes de esta fila, en SU moneda. Un
                   // descuento va en la moneda de la cuota; una diferencia de cambio va en Bs y
                   // por eso no entra en esta suma.
@@ -1846,8 +2175,21 @@ export function WorkOrderPaymentPlanSection({
                           }
                         : null;
 
+                  // Franja de la cuota: etapa, a quién le toca y los botones de gestión, a lo
+                  // ancho y debajo de la fila (antes iban apretados bajo la fecha acordada).
+                  const flow = flowFor(inst, display, billingRequest, usesBillingRequest);
+                  const showActions = canManageSchedule && stage === "Pending" && !!inst.installment_id;
+                  const showStrip = !!inst.installment_id && (showFlow || showActions || (stage === "Pending" && !!billingRequest));
+                  const mine = showFlow && isViewerTurn(flow.owner, flowViewer);
+                  // Fondo alterno por cuota (la fila y su franja juntas), para no confundir de
+                  // qué cuota es cada franja.
+                  // bg-muted casi no se distingue de la tarjeta en modo oscuro (20% vs 18% de luz): se tine con
+                  // el color del texto, que da contraste en los dos temas.
+                  const zebra = idx % 2 === 1 ? "bg-foreground/[0.06]" : "bg-transparent";
+
                   return (
-                    <tr key={inst.installment_id ?? inst.installment_number} className="hover:bg-muted/20 transition-colors">
+                    <Fragment key={inst.installment_id ?? inst.installment_number}>
+                    <tr className={cn("transition-colors", zebra, showStrip && "[&>td]:border-b-0")}>
                       <td className="py-3 px-3 text-muted-foreground font-medium border-b border-border/50">
                         {idx + 1}
                       </td>
@@ -1861,100 +2203,12 @@ export function WorkOrderPaymentPlanSection({
                         />
                         {/* Cobranzas Fase 3 (issue #352). La fecha de arriba es la ACORDADA y
                             no se toca nunca: es el contrato. Lo que se mueve al reprogramar es
-                            la fecha VIGENTE, que se muestra acá debajo junto con la gestión de
-                            la confirmación con el cliente. */}
+                            la fecha VIGENTE, que se muestra acá debajo. La gestión (confirmar, solicitar,
+                            reprogramar) va en la franja de la cuota, debajo de la fila. */}
                         {inst.current_invoice_date && (
                           <div className="mt-1 text-xs text-muted-foreground">
                             <span className="font-medium">{t("workOrders.paymentPlan.currentInvoiceDateLabel")}</span>{" "}
                             <span className="font-mono">{fmtDate(inst.current_invoice_date)}</span>
-                          </div>
-                        )}
-                        {canManageSchedule && stage === "Pending" && inst.installment_id && (
-                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                            {/* El check sólo aparece cuando la fecha está encima (≤7 días) o
-                                ya pasó: antes de eso preguntarle al cliente no tiene sentido. */}
-                            {(display.calendar === "billing_due_soon" || display.calendar === "billing_late") &&
-                              inst.confirmation_status !== "confirmada" && (
-                                <>
-                                  <span className="text-xs text-muted-foreground">
-                                    {t("workOrders.paymentPlan.confirmCheckLabel")}
-                                  </span>
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="outline"
-                                    className="h-6 px-2 text-xs"
-                                    onClick={() => handleConfirmClient(idx)}
-                                  >
-                                    <Check className="h-3 w-3 mr-1" />
-                                    {t("workOrders.paymentPlan.confirmYes")}
-                                  </Button>
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="outline"
-                                    className="h-6 px-2 text-xs"
-                                    onClick={() => openScheduleDialog(idx, "notConfirmed")}
-                                  >
-                                    <X className="h-3 w-3 mr-1" />
-                                    {t("workOrders.paymentPlan.confirmNo")}
-                                  </Button>
-                                </>
-                              )}
-                            {inst.confirmation_status === "confirmada" && (
-                              <>
-                                <span
-                                  title={t("workOrders.paymentPlan.confirmedTooltip", {
-                                    date: fmtDate(inst.confirmed_for_date ?? null),
-                                    by: "",
-                                  })}
-                                  className="inline-flex items-center rounded-full bg-success/15 px-2 py-0.5 text-xs font-medium text-success"
-                                >
-                                  <Check className="h-3 w-3 mr-1" />
-                                  {t("workOrders.paymentPlan.confirmationConfirmed")}
-                                </span>
-                                {/* Una confirmación se puede dar vuelta: el cliente confirma y
-                                    después llama para decir que no, y hasta acá eso no tenía
-                                    salida por pantalla. Sirve también para el clic errado. No
-                                    hay un "deshacer" a secas a propósito: cambiar un hecho ya
-                                    registrado exige motivo y fecha nueva, que es justo lo que
-                                    pide este camino. */}
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="ghost"
-                                  className="h-6 px-2 text-xs"
-                                  onClick={() => openScheduleDialog(idx, "notConfirmed")}
-                                >
-                                  <X className="h-3 w-3 mr-1" />
-                                  {t("workOrders.paymentPlan.confirmNo")}
-                                </Button>
-                              </>
-                            )}
-                            {inst.confirmation_status === "no_confirmada" && (
-                              // Dice "la fecha ANTERIOR" a propósito: este estado sólo existe
-                              // justo después de una reprogramación, así que el chip habla de
-                              // la fecha rechazada mientras los botones de al lado preguntan
-                              // por la nueva. Sin esa palabra, las dos cosas se leían como si
-                              // hablaran de la misma fecha. Cuál era queda en el historial:
-                              // el RPC borra `confirmed_for_date` al rechazar.
-                              <span
-                                title={t("workOrders.paymentPlan.confirmationNotConfirmedTooltip")}
-                                className="inline-flex items-center rounded-full bg-warning/15 px-2 py-0.5 text-xs font-medium text-warning"
-                              >
-                                {t("workOrders.paymentPlan.confirmationNotConfirmed")}
-                              </span>
-                            )}
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              className="h-6 px-2 text-xs"
-                              onClick={() => openScheduleDialog(idx, "reschedule")}
-                            >
-                              <CalendarClock className="h-3 w-3 mr-1" />
-                              {t("workOrders.paymentPlan.rescheduleAction")}
-                            </Button>
                           </div>
                         )}
                       </td>
@@ -2000,8 +2254,8 @@ export function WorkOrderPaymentPlanSection({
                           <Button
                             type="button"
                             size="sm"
-                            variant="ghost"
-                            className="mt-0.5 h-6 px-2 text-xs font-normal"
+                            variant="outline"
+                            className="mt-0.5 h-7 px-2.5 text-xs font-normal"
                             onClick={() => openAdjustments(inst.installment_id!)}
                           >
                             <Percent className="mr-1 h-3 w-3" />
@@ -2258,65 +2512,7 @@ export function WorkOrderPaymentPlanSection({
                             // lo congelaría, perdiendo el de la fecha recién elegida. Se espera a que
                             // la consulta vuelva.
                             disabled={rowRateLookupBusy(inst, idx)}
-                            onValueChange={(val) => {
-                              const s = val as PaymentInstallmentStatus;
-                              if (rowRateLookupBusy(inst, idx)) return;
-                              if (isPaymentPlanDirty && inst.installment_id) {
-                                toast.error(t("workOrders.paymentPlan.validationSavePlanFirst"));
-                                return;
-                              }
-                              if (s === "Invoiced" || s === "Completed" || s === "Overdue") {
-                                // conta/fecha_pasada: sin TC protegido hasta que alguna de las ramas
-                                // de abajo (o la persona, en el diálogo) lo fije.
-                                let pinnedNow = false;
-                                setDialogRatePinned(false);
-                                setTransitionDate(initialTransitionDate(inst, s));
-                                if (s === "Invoiced") {
-                                  // El modo decide el VALOR POR DEFECTO, no si se puede tocar:
-                                  // fijo trae el TC del plan, variable el del día (Q49).
-                                  // 1028-214: salvo que en Variable alguien ya haya traído el TC
-                                  // de una fecha desde la fila: esa elección se respeta.
-                                  const prefill =
-                                    currentPlan.exchange_rate_mode === "fijo"
-                                      ? { rate: currentPlan.exchange_rate, date: null }
-                                      : inst.invoice_exchange_rate != null && inst.invoice_exchange_rate_date
-                                        ? { rate: inst.invoice_exchange_rate, date: inst.invoice_exchange_rate_date }
-                                        : todayDialogRate();
-                                  setInvoiceRate(prefill.rate);
-                                  setInvoiceRateOriginDate(prefill.date);
-                                  setInvoiceRateDate("");
-                                  // Protegido: modo fijo, o un TC que alguien ya trajo de una fecha.
-                                  pinnedNow =
-                                    currentPlan.exchange_rate_mode === "fijo" ||
-                                    (inst.invoice_exchange_rate != null && !!inst.invoice_exchange_rate_date);
-                                  setDialogRatePinned(pinnedNow);
-                                }
-                                if (s === "Completed") {
-                                  // Al cobrar, el TC por defecto es el del día: es el día en
-                                  // que el dinero entró. Lo que ya tenga la cuota se respeta
-                                  // si alguien lo capturó antes desde la columna.
-                                  const prefill =
-                                    inst.payment_exchange_rate != null
-                                      ? { rate: inst.payment_exchange_rate, date: inst.payment_exchange_rate_date ?? null }
-                                      : todayDialogRate();
-                                  setInvoiceRate(prefill.rate);
-                                  setInvoiceRateOriginDate(prefill.date);
-                                  setInvoiceRateDate("");
-                                  // Protegido: modo fijo, o un TC de pago ya capturado en la cuota.
-                                  setDialogRatePinned(
-                                    currentPlan.exchange_rate_mode === "fijo" || inst.payment_exchange_rate != null,
-                                  );
-                                }
-                                // El aviso de "otra fecha" era de la cuota anterior.
-                                clearRateNote("dialog");
-                                setPendingChange({ row: inst, newStatus: s });
-                                // El TC prellenado es el de hoy; con otra fecha de arranque, el de ese día.
-                                const startDate = initialTransitionDate(inst, s);
-                                if (startDate !== today) void suggestRateForDate(inst, startDate, pinnedNow);
-                              } else {
-                                handleStatusChange(inst, s);
-                              }
-                            }}
+                            onValueChange={(val) => startStatusChange(inst, idx, val as PaymentInstallmentStatus)}
                           >
                             <SelectTrigger className={cn("h-8 text-sm", STATUS_COLORS[stage])}>
                               <SelectValue />
@@ -2326,15 +2522,20 @@ export function WorkOrderPaymentPlanSection({
                               <SelectItem value={stage} disabled className={cn("opacity-50", STATUS_COLORS[stage])}>
                                 {t(`workOrders.paymentPlan.status${stage}`)}
                               </SelectItem>
-                              {availableOptions.map((val) => (
-                                <SelectItem
-                                  key={val}
-                                  value={val}
-                                  className={STATUS_COLORS[val]}
-                                >
-                                  {t(`workOrders.paymentPlan.status${val}`)}
-                                </SelectItem>
-                              ))}
+                              {availableOptions.map((val) => {
+                                const blocked = val === "Invoiced" && stage === "Pending" && invoiceNeedsRequest;
+                                return (
+                                  <SelectItem
+                                    key={val}
+                                    value={val}
+                                    disabled={blocked}
+                                    className={STATUS_COLORS[val]}
+                                  >
+                                    {t(`workOrders.paymentPlan.status${val}`)}
+                                    {blocked && ` (${t("workOrders.billingRequest.invoiceNeedsRequestShort")})`}
+                                  </SelectItem>
+                                );
+                              })}
                             </SelectContent>
                           </Select>
                         ) : (
@@ -2378,14 +2579,9 @@ export function WorkOrderPaymentPlanSection({
                             type="button"
                             onClick={() => setNotesDialog({ idx })}
                             aria-label={t("workOrders.paymentPlan.notesDialogTitle", { number: idx + 1 })}
-                            className={cn(
-                              "inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium",
-                              rowNotes.length > 0
-                                ? "bg-warning/15 text-warning"
-                                : "bg-muted/60 text-muted-foreground",
-                            )}
+                            className={cn(ROW_ACTION, rowNotes.length > 0 && "border-warning/60 text-warning")}
                           >
-                            <MessageSquare className="h-3 w-3 mr-1" />
+                            <MessageSquare className="h-3.5 w-3.5" />
                             {rowNotes.length > 0
                               ? t("workOrders.paymentPlan.notesCount", { count: rowNotes.length })
                               : t("workOrders.paymentPlan.notesAdd")}
@@ -2400,9 +2596,9 @@ export function WorkOrderPaymentPlanSection({
                           <button
                             type="button"
                             onClick={() => setHistoryDialog({ installmentId: inst.installment_id!, number: idx + 1 })}
-                            className="inline-flex items-center rounded-full bg-muted/60 px-2 py-0.5 text-xs font-medium text-muted-foreground"
+                            className={ROW_ACTION}
                           >
-                            <History className="mr-1 h-3 w-3" />
+                            <History className="h-3.5 w-3.5" />
                             {t("workOrders.paymentPlan.historyCount", { count: rowEvents.length })}
                           </button>
                         )}
@@ -2423,12 +2619,251 @@ export function WorkOrderPaymentPlanSection({
                         )}
                       </td>
                     </tr>
+                    {showStrip && (
+                      <tr data-testid={`installment-flow-${idx}`}>
+                        <td colSpan={tableColumnCount} className={cn("px-3 pb-3 pt-0 border-b border-border/50", zebra)}>
+                          <div
+                            className={cn(
+                              "sticky left-0 flex w-[calc(100vw-4rem)] flex-wrap items-center justify-between gap-x-4 md:static md:w-0 md:min-w-full gap-y-2 rounded-md border px-3 py-2",
+                              mine ? "border-primary/40 bg-primary/5" : "border-border/60 bg-muted/10",
+                            )}
+                          >
+                            {showFlow ? (
+                              <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
+                                <InstallmentFlowSteps steps={flow.steps} />
+                                <span className="text-xs text-muted-foreground" data-testid={`installment-flow-next-${idx}`}>
+                                  {flow.owner !== "none" && (
+                                    <span className="font-medium text-foreground">
+                                      {mine
+                                        ? t("workOrders.paymentPlan.flow.ownerYou")
+                                        : t(`workOrders.paymentPlan.flow.owner_${flow.owner}`)}
+                                      {": "}
+                                    </span>
+                                  )}
+                                  {t(`workOrders.paymentPlan.flow.next_${flow.next}`)}
+                                  {flow.next === "fix_request" && billingRequest?.close_reason && (
+                                    <span className="text-warning">
+                                      {" "}
+                                      {t("workOrders.paymentPlan.flow.returnReason", { reason: billingRequest.close_reason })}
+                                    </span>
+                                  )}
+                                </span>
+                              </div>
+                            ) : (
+                              <span />
+                            )}
+                            <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+                                  {canManageSchedule && stage === "Pending" && inst.installment_id && (
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      {/* El check sólo aparece cuando la fecha está encima (≤7 días) o
+                                          ya pasó: antes de eso preguntarle al cliente no tiene sentido. */}
+                                      {(display.calendar === "billing_due_soon" || display.calendar === "billing_late") &&
+                                        inst.confirmation_status !== "confirmada" && (
+                                          <>
+                                            <span className="text-xs text-muted-foreground">
+                                              {t("workOrders.paymentPlan.confirmCheckLabel")}
+                                            </span>
+                                            {usesBillingRequest ? (
+                                              <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="outline"
+                                                className="h-7 px-2.5 text-xs"
+                                                onClick={() => startConfirm(idx, "billing")}
+                                                data-testid={`billing-request-confirm-${idx}`}
+                                              >
+                                                <Send className="h-3 w-3 mr-1" />
+                                                {t("workOrders.billingRequest.confirmAndRequest")}
+                                              </Button>
+                                            ) : (
+                                              <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="outline"
+                                                className="h-7 px-2.5 text-xs"
+                                                onClick={() => startConfirm(idx, "confirm")}
+                                                data-testid={`installment-confirm-${idx}`}
+                                              >
+                                                <Check className="h-3 w-3 mr-1" />
+                                                {t("workOrders.paymentPlan.confirmYes")}
+                                              </Button>
+                                            )}
+                                            <Button
+                                              type="button"
+                                              size="sm"
+                                              variant="outline"
+                                              className="h-7 px-2.5 text-xs"
+                                              onClick={() => openScheduleDialog(idx, "notConfirmed")}
+                                            >
+                                              <X className="h-3 w-3 mr-1" />
+                                              {t("workOrders.paymentPlan.confirmNo")}
+                                            </Button>
+                                          </>
+                                        )}
+                                      {inst.confirmation_status === "confirmada" && (
+                                        <>
+                                          <span
+                                            title={t("workOrders.paymentPlan.confirmedTooltip", {
+                                              date: fmtDate(inst.confirmed_for_date ?? null),
+                                              by: "",
+                                            })}
+                                            className="inline-flex items-center rounded-full bg-success/15 px-2 py-0.5 text-xs font-medium text-success"
+                                          >
+                                            <Check className="h-3 w-3 mr-1" />
+                                            {t("workOrders.paymentPlan.confirmationConfirmed")}
+                                          </span>
+                                          {/* Una confirmación se puede dar vuelta: el cliente confirma y
+                                              después llama para decir que no, y hasta acá eso no tenía
+                                              salida por pantalla. Sirve también para el clic errado. No
+                                              hay un "deshacer" a secas a propósito: cambiar un hecho ya
+                                              registrado exige motivo y fecha nueva, que es justo lo que
+                                              pide este camino. */}
+                                          {usesBillingRequest && !billingOpen && (
+                                            // Confirmada sin solicitud vigente: la primera (confirmada antes de
+                                            // la OT aprobada), o reenviar tras una devolucion o un retiro.
+                                            <Button
+                                              type="button"
+                                              size="sm"
+                                              variant="outline"
+                                              className="h-7 px-2.5 text-xs"
+                                              onClick={() => startConfirm(idx, "billing")}
+                                              data-testid={`billing-request-send-${idx}`}
+                                            >
+                                              <Send className="h-3 w-3 mr-1" />
+                                              {billingRequest?.status === "devuelta"
+                                                ? t("workOrders.billingRequest.fixAndResend")
+                                                : billingRequest?.status === "retirada"
+                                                  ? t("workOrders.billingRequest.resend")
+                                                  : t("workOrders.billingRequest.request")}
+                                            </Button>
+                                          )}
+                                          {billingOpen && billingRequest && (
+                                            <Button
+                                              type="button"
+                                              size="sm"
+                                              variant="outline"
+                                              className="h-7 px-2.5 text-xs"
+                                              onClick={() => openBillingWithdraw(billingRequest)}
+                                              data-testid={`billing-request-withdraw-${idx}`}
+                                            >
+                                              <Undo2 className="h-3 w-3 mr-1" />
+                                              {t("workOrders.billingRequest.withdrawAction")}
+                                            </Button>
+                                          )}
+                                          {billingOpen ? (
+                                            <span tabIndex={0} title={t("workOrders.billingRequest.lockedTooltip")}>
+                                              <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="outline"
+                                                className="h-7 px-2.5 text-xs pointer-events-none"
+                                                disabled
+                                              >
+                                                <X className="h-3 w-3 mr-1" />
+                                                {t("workOrders.paymentPlan.confirmNo")}
+                                              </Button>
+                                            </span>
+                                          ) : (
+                                            <Button
+                                              type="button"
+                                              size="sm"
+                                              variant="outline"
+                                              className="h-7 px-2.5 text-xs"
+                                              onClick={() => openScheduleDialog(idx, "notConfirmed")}
+                                            >
+                                              <X className="h-3 w-3 mr-1" />
+                                              {t("workOrders.paymentPlan.confirmNo")}
+                                            </Button>
+                                          )}
+                                        </>
+                                      )}
+                                      {inst.confirmation_status === "no_confirmada" && (
+                                        // Dice "la fecha ANTERIOR" a propósito: este estado sólo existe
+                                        // justo después de una reprogramación, así que el chip habla de
+                                        // la fecha rechazada mientras los botones de al lado preguntan
+                                        // por la nueva. Sin esa palabra, las dos cosas se leían como si
+                                        // hablaran de la misma fecha. Cuál era queda en el historial:
+                                        // el RPC borra `confirmed_for_date` al rechazar.
+                                        <span
+                                          title={t("workOrders.paymentPlan.confirmationNotConfirmedTooltip")}
+                                          className="inline-flex items-center rounded-full bg-warning/15 px-2 py-0.5 text-xs font-medium text-warning"
+                                        >
+                                          {t("workOrders.paymentPlan.confirmationNotConfirmed")}
+                                        </span>
+                                      )}
+                                      {billingOpen ? (
+                                        // D12: con la solicitud en manos de Cobranzas la fecha no se mueve.
+                                        // Un boton apagado no dispara el tooltip: lo lleva el span.
+                                        <span
+                                          tabIndex={0}
+                                          title={t("workOrders.billingRequest.lockedTooltip")}
+                                          data-testid={`billing-request-reschedule-locked-${idx}`}
+                                        >
+                                          <Button
+                                            type="button"
+                                            size="sm"
+                                            variant="outline"
+                                            className="h-7 px-2.5 text-xs pointer-events-none"
+                                            disabled
+                                          >
+                                            <CalendarClock className="h-3 w-3 mr-1" />
+                                            {t("workOrders.paymentPlan.rescheduleAction")}
+                                          </Button>
+                                        </span>
+                                      ) : (
+                                        <Button
+                                          type="button"
+                                          size="sm"
+                                          variant="outline"
+                                          className="h-7 px-2.5 text-xs"
+                                          onClick={() => openScheduleDialog(idx, "reschedule")}
+                                        >
+                                          <CalendarClock className="h-3 w-3 mr-1" />
+                                          {t("workOrders.paymentPlan.rescheduleAction")}
+                                        </Button>
+                                      )}
+                                    </div>
+                                  )}
+                                  {/* Estado de la solicitud: lo ve todo el que mira el plan (Cobranzas sabe
+                                      que le toca; el socio, de quien es el atraso). Abre la foto enviada. */}
+                                  {stage === "Pending" && billingRequest && billingRequest.status !== "facturada" && (
+                                    <div>
+                                      <button
+                                        type="button"
+                                        onClick={() => setBillingView(billingRequest)}
+                                        title={
+                                          billingRequest.status === "devuelta"
+                                            ? t("workOrders.billingRequest.returnedReason", {
+                                                by: staffName(billingRequest.closer) || t("workOrders.paymentPlan.historyUnknownActor"),
+                                                reason: billingRequest.close_reason ?? "",
+                                              })
+                                            : t("workOrders.billingRequest.viewAction")
+                                        }
+                                        data-testid={`billing-request-chip-${idx}`}
+                                        className={cn(
+                                          ROW_ACTION,
+                                          billingRequest.status === "enviada" && "border-info/60 text-info",
+                                          billingRequest.status === "devuelta" && "border-warning/60 text-warning",
+                                          billingRequest.status === "retirada" && "text-muted-foreground",
+                                        )}
+                                      >
+                                        <FileText className="h-3.5 w-3.5" />
+                                        {t(`workOrders.billingRequest.chip_${billingRequest.status}`)}
+                                      </button>
+                                    </div>
+                                  )}
+                            </div>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                    </Fragment>
                   );
                 })}
               </tbody>
               <tfoot>
-                <tr className="border-t font-semibold">
-                  <td className="py-3 px-3 text-muted-foreground uppercase text-xs tracking-wide" colSpan={3}>
+                <tr className="font-semibold [&>td]:border-t-2 [&>td]:border-primary/40 [&>td]:bg-primary/10">
+                  <td className="py-3 px-3 text-foreground uppercase text-xs tracking-wide" colSpan={3}>
                     {t("workOrders.paymentPlan.total")}
                   </td>
                   <td className="py-3 px-3">
@@ -2830,7 +3265,18 @@ export function WorkOrderPaymentPlanSection({
         <div className="space-y-3">
           <div className="space-y-1.5">
             <Label htmlFor="reschedule-date">{t("workOrders.paymentPlan.rescheduleNewDate")}</Label>
-            <DateField id="reschedule-date" value={scheduleDate} onChange={setScheduleDate} />
+            {/* 2026-12-22: de hoy en adelante (el SIAT no emite facturas con fecha anterior). El admin
+                queda libre para corregir datos. El servidor lo exige igual. */}
+            <DateField
+              id="reschedule-date"
+              testId="reschedule-date"
+              value={scheduleDate}
+              onChange={setScheduleDate}
+              minDate={isAdminViewer ? undefined : today}
+            />
+            {!isAdminViewer && (
+              <p className="text-xs text-muted-foreground">{t("workOrders.paymentPlan.rescheduleMinHint")}</p>
+            )}
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="reschedule-reason">{t("workOrders.paymentPlan.rescheduleReason")}</Label>
@@ -2851,10 +3297,91 @@ export function WorkOrderPaymentPlanSection({
             /* Motivo y fecha son obligatorios: sin ellos la cuota quedaría marcada como
                problemática sin decir qué pasa ni para cuándo, que es justo el vacío que
                describe el issue. El servidor los exige igual. */
-            disabled={!scheduleDate || !scheduleReason.trim()}
+            disabled={
+              !scheduleDate || !scheduleReason.trim() || (!isAdminViewer && scheduleDate < today)
+            }
             onClick={handleScheduleSubmit}
           >
             {t("workOrders.paymentPlan.rescheduleAction")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
+    {/* 2026-12-22 (reporte de Cobranzas): confirmar una cuota con la fecha de facturacion vencida pide
+        la fecha real, de hoy en adelante. Despues sigue a la solicitud o a la confirmacion simple. */}
+    <Dialog open={!!pastDateDialog} onOpenChange={(open) => { if (!open) setPastDateDialog(null); }}>
+      <DialogContent className="max-w-md" data-testid="past-date-dialog">
+        <DialogHeader className="pr-6">
+          <div className="flex items-start gap-3">
+            <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-warning/15 text-warning">
+              <CalendarClock className="h-5 w-5" />
+            </span>
+            <div className="space-y-1 text-left">
+              <DialogTitle>{t("workOrders.paymentPlan.pastDateTitle")}</DialogTitle>
+              <DialogDescription>
+                {t("workOrders.paymentPlan.pastDateDesc", {
+                  number: (pastDateDialog?.idx ?? 0) + 1,
+                  date: fmtDate(
+                    pastDateDialog && installments[pastDateDialog.idx]
+                      ? currentInvoiceDate(installments[pastDateDialog.idx])
+                      : null,
+                  ),
+                })}
+              </DialogDescription>
+            </div>
+          </div>
+        </DialogHeader>
+
+        {/* Antes y despues: la fecha vencida, tachada, y la nueva que elige el gerente. */}
+        <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-[auto_auto_minmax(0,1fr)]">
+          <div className="space-y-1.5">
+            <span className="text-xs font-medium text-muted-foreground">
+              {t("workOrders.paymentPlan.pastDateExpired")}
+            </span>
+            <div
+              className="flex h-10 items-center rounded-md border border-dashed border-warning/50 bg-warning/5 px-3 text-sm text-muted-foreground line-through"
+              data-testid="past-date-expired"
+            >
+              {fmtDate(
+                pastDateDialog && installments[pastDateDialog.idx]
+                  ? currentInvoiceDate(installments[pastDateDialog.idx])
+                  : null,
+              )}
+            </div>
+          </div>
+          <ArrowRight className="mb-3 hidden h-4 w-4 text-muted-foreground sm:block" aria-hidden />
+          <div className="space-y-1.5">
+            <Label htmlFor="past-date-value" className="text-xs">
+              {t("workOrders.paymentPlan.pastDateLabel")}
+            </Label>
+            <DateField
+              id="past-date-value"
+              testId="past-date-value"
+              value={pastDateValue}
+              onChange={setPastDateValue}
+              minDate={today}
+            />
+          </div>
+        </div>
+
+        <div className="flex items-start gap-2 rounded-md bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
+          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+          <span>{t("workOrders.paymentPlan.pastDateNote")}</span>
+        </div>
+
+        <DialogFooter className="gap-2">
+          <Button variant="cancel" onClick={() => setPastDateDialog(null)}>
+            {t("common.cancel")}
+          </Button>
+          <Button
+            variant="submit"
+            disabled={!pastDateValue || pastDateValue < today}
+            onClick={handlePastDateContinue}
+            data-testid="past-date-continue"
+          >
+            {t("workOrders.paymentPlan.pastDateContinue")}
+            <ArrowRight className="h-4 w-4" aria-hidden />
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -2927,7 +3454,7 @@ export function WorkOrderPaymentPlanSection({
                   <Button
                     type="button"
                     size="sm"
-                    variant="ghost"
+                    variant="outline"
                     className="h-6 shrink-0 px-2 text-xs"
                     onClick={() =>
                       deleteAdjustment.mutate({ adjustmentId: adj.adjustment_id, woId })
@@ -3061,37 +3588,192 @@ export function WorkOrderPaymentPlanSection({
 
     {/* La bitácora de una cuota. Es de SOLO lectura y no tiene acciones a propósito: su valor
         está en que nadie la pueda tocar, ni siquiera quien la generó. */}
-    <Dialog open={!!historyDialog} onOpenChange={(open) => { if (!open) setHistoryDialog(null); }}>
-      <DialogContent className="max-w-lg">
+    <Dialog open={!!historyDialog} onOpenChange={(open) => { if (!open) closeHistory(); }}>
+      {/* Cabecera y pie quedan fijos; solo el contenido se desplaza. Con una solicitud abierta el
+          modal se ensancha para sus dos columnas. */}
+      <DialogContent
+        className={cn(
+          "flex max-h-[90vh] flex-col overflow-hidden transition-[max-width] duration-200",
+          historyView ? "max-w-3xl" : "max-w-lg",
+        )}
+      >
+        {historyView ? (
+          <>
+            <DialogHeader className="pr-6">
+              <BillingRequestViewHeading request={historyView} />
+            </DialogHeader>
+            <div className="-mx-4 min-h-0 flex-1 overflow-y-auto px-4 sm:-mx-6 sm:px-6" data-testid="history-request-view">
+              <BillingRequestViewBody request={historyView} />
+            </div>
+          </>
+        ) : (
+        <>
         <DialogHeader>
           <DialogTitle>
             {t("workOrders.paymentPlan.historyTitle", { number: historyDialog?.number ?? 1 })}
           </DialogTitle>
           <DialogDescription>{t("workOrders.paymentPlan.historyDesc")}</DialogDescription>
         </DialogHeader>
-        <div className="max-h-80 space-y-2 overflow-y-auto">
-          {historyEvents.map((ev) => (
-            <div key={ev.event_id} className="rounded-md border border-border/60 p-2.5 text-sm">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <span className="font-medium">{describeEvent(ev)}</span>
-                <span className="font-mono text-xs text-muted-foreground">
-                  {new Date(ev.created_at).toLocaleString("es-BO", {
-                    day: "2-digit", month: "2-digit", year: "numeric",
-                    hour: "2-digit", minute: "2-digit",
-                  })}
+        {/* Linea de tiempo, de lo mas nuevo a lo mas viejo. */}
+        <div
+          className="-mx-4 min-h-0 flex-1 overflow-y-auto px-4 sm:-mx-6 sm:px-6"
+          data-history-scroll
+          ref={(el) => {
+            // Al volver de una solicitud, la lista arranca donde estaba.
+            if (el && historyScrollTop.current) {
+              el.scrollTop = historyScrollTop.current;
+              historyScrollTop.current = 0;
+            }
+          }}
+        >
+        <ol
+          className="relative space-y-4 pl-10 before:absolute before:bottom-3 before:left-[0.875rem] before:top-3 before:w-px before:bg-border"
+          data-testid="installment-history"
+        >
+          {historyEvents.map((ev) => {
+            const visual = eventVisual(ev);
+            const Icon = visual.icon;
+            const version = historyEventVersion.get(ev.event_id);
+            const request =
+              ev.action === "billing_request_sent" && version
+                ? historyRequests.find((r) => r.version === version) ?? null
+                : null;
+            return (
+              <li key={ev.event_id} className="relative">
+                <span
+                  className={cn(
+                    "absolute -left-10 top-0 flex h-7 w-7 items-center justify-center rounded-full border",
+                    EVENT_TONE[visual.tone],
+                  )}
+                  aria-hidden
+                >
+                  <Icon className="h-3.5 w-3.5" />
                 </span>
-              </div>
-              {ev.reason && <p className="mt-1 text-xs text-muted-foreground">{ev.reason}</p>}
-              <p className="mt-1 text-xs text-muted-foreground">
-                {[ev.actor?.first_name, ev.actor?.last_name].filter(Boolean).join(" ") ||
-                  t("workOrders.paymentPlan.historyUnknownActor")}
-              </p>
-            </div>
-          ))}
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <p className="text-sm font-medium leading-7">{describeEvent(ev)}</p>
+                  {version && (
+                    <span className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">
+                      {t("workOrders.billingRequest.historyVersion", { version })}
+                    </span>
+                  )}
+                  {request && (
+                    <span
+                      className={cn(
+                        "inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium",
+                        request.status === "enviada" && "bg-info/15 text-info",
+                        request.status === "devuelta" && "bg-warning/15 text-warning",
+                        request.status === "retirada" && "bg-muted text-muted-foreground",
+                        request.status === "facturada" && "bg-success/15 text-success",
+                      )}
+                    >
+                      {t(`workOrders.billingRequest.status_${request.status}`)}
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  <span className="font-mono">
+                    {new Date(ev.created_at).toLocaleString("es-BO", {
+                      day: "2-digit", month: "2-digit", year: "numeric",
+                      hour: "2-digit", minute: "2-digit",
+                    })}
+                  </span>
+                  {" · "}
+                  {[ev.actor?.first_name, ev.actor?.last_name].filter(Boolean).join(" ") ||
+                    t("workOrders.paymentPlan.historyUnknownActor")}
+                </p>
+                {ev.reason && (
+                  <p className="mt-1.5 rounded-md border-l-2 border-warning/60 bg-muted/40 px-2.5 py-1.5 text-xs">
+                    {autoReasonKey(ev.reason) ? t(autoReasonKey(ev.reason)!) : ev.reason}
+                  </p>
+                )}
+                {request && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="mt-2 h-7 px-2.5 text-xs"
+                    onClick={(e) => {
+                      const scroller = (e.currentTarget as HTMLElement).closest("[data-history-scroll]");
+                      historyScrollTop.current = scroller?.scrollTop ?? 0;
+                      setHistoryView(request);
+                    }}
+                  >
+                    <FileText className="h-3.5 w-3.5" />
+                    {t("workOrders.billingRequest.viewAction")}
+                  </Button>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+        </div>
+        </>
+        )}
+        <DialogFooter className="gap-2 border-t border-border/60 pt-4">
+          {historyView && (
+            <Button
+              variant="outline"
+              onClick={() => setHistoryView(null)}
+              className="sm:mr-auto"
+              data-testid="billing-request-back"
+            >
+              {t("workOrders.billingRequest.backToHistory")}
+            </Button>
+          )}
+          {historyView && billingActionsFor(historyView, closeHistory)}
+          <Button variant="cancel" onClick={closeHistory}>
+            {t("common.close")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
+    <BillingRequestSubmitDialog
+      target={billingSubmit}
+      woId={woId}
+      lastRequest={latestRequestForInstallment(billingRequests, billingSubmit?.installmentId)}
+      onClose={() => setBillingSubmit(null)}
+    />
+
+    <BillingRequestViewDialog
+      request={billingView}
+      onClose={() => setBillingView(null)}
+      actions={billingActionsFor(billingView, () => setBillingView(null))}
+    />
+
+    <BillingRequestReturnDialog request={billingReturn} onClose={() => setBillingReturn(null)} />
+
+    <Dialog
+      open={!!billingWithdraw}
+      onOpenChange={(open) => { if (!open && !withdrawBillingRequest.isPending) setBillingWithdraw(null); }}
+    >
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>{t("workOrders.billingRequest.withdrawTitle")}</DialogTitle>
+          <DialogDescription>{t("workOrders.billingRequest.withdrawDesc")}</DialogDescription>
+        </DialogHeader>
+        <div className="space-y-1.5">
+          <Label htmlFor="billing-withdraw-reason">{t("workOrders.billingRequest.withdrawReason")}</Label>
+          <Textarea
+            id="billing-withdraw-reason"
+            data-testid="billing-withdraw-reason"
+            value={billingWithdrawReason}
+            onChange={(e) => setBillingWithdrawReason(e.target.value)}
+            rows={3}
+            placeholder={t("workOrders.billingRequest.withdrawReasonPlaceholder")}
+          />
         </div>
         <DialogFooter>
-          <Button variant="cancel" onClick={() => setHistoryDialog(null)}>
-            {t("common.close")}
+          <Button variant="cancel" onClick={() => setBillingWithdraw(null)} disabled={withdrawBillingRequest.isPending}>
+            {t("common.cancel")}
+          </Button>
+          <Button
+            variant="destructive"
+            onClick={handleBillingWithdraw}
+            disabled={withdrawBillingRequest.isPending}
+            data-testid="billing-withdraw-confirm"
+          >
+            {t("workOrders.billingRequest.withdrawAction")}
           </Button>
         </DialogFooter>
       </DialogContent>

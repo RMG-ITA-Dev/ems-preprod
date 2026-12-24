@@ -20,7 +20,11 @@ export type InstallmentEventAction =
   | "adjustment"
   | "adjustment_removed"
   | "payment_date_corrected"
-  | "reimbursement_amount_changed";
+  | "reimbursement_amount_changed"
+  // Solicitud de Facturacion: envio, devolucion de Cobranzas y retiro del gerente.
+  | "billing_request_sent"
+  | "billing_request_returned"
+  | "billing_request_withdrawn";
 
 export interface InstallmentEvent {
   event_id: string;

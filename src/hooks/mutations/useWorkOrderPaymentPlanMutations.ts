@@ -6,6 +6,7 @@ import i18n from "@/i18n";
 import type { PaymentPlanInput, PaymentInstallmentInput, PaymentInstallmentStatus } from "@/types/workOrderPaymentPlan";
 import { computePaymentDate, todayInLaPaz } from "@/lib/workOrderPaymentPlan";
 import { rpcUntyped } from "@/lib/rpcUntyped";
+import { billingRequestErrorKey } from "@/lib/billingRequest";
 
 // 0722-156b (Fase 2): trg_wo_payment_plan_guard_exchange_rate / trg_wo_payment_
 // installments_guard_exchange_rate (migración 20260905172820) rechazan un cambio de
@@ -36,6 +37,9 @@ const INSTALLMENT_FORBIDDEN_TOKEN = "INSTALLMENT_FORBIDDEN";
 // La UI ya las exige, pero el servidor es el que manda y su mensaje merece traduccion propia.
 const INSTALLMENT_REASON_REQUIRED_TOKEN = "INSTALLMENT_REASON_REQUIRED";
 const INSTALLMENT_DATE_REQUIRED_TOKEN = "INSTALLMENT_DATE_REQUIRED";
+// 2026-12-22 (reporte de Cobranzas): ninguna accion del gerente deja una fecha de facturacion anterior a
+// hoy (el SIAT no emite facturas con fecha pasada). La pantalla ya lo limita; el servidor lo exige igual.
+const INSTALLMENT_DATE_PAST_TOKEN = "INSTALLMENT_DATE_PAST";
 // conta/fecha_pasada: la fecha de factura o de pago la elige la persona. Si el navegador está
 // adelantado respecto de La Paz o la fecha de pago queda antes de la de factura, la RPC la
 // rechaza con estos tokens y el mensaje debe decir qué pasó (no el genérico).
@@ -104,6 +108,10 @@ function isInstallmentDateRequiredError(error: unknown): boolean {
   return errorMessageOf(error).includes(INSTALLMENT_DATE_REQUIRED_TOKEN);
 }
 
+function isInstallmentDatePastError(error: unknown): boolean {
+  return errorMessageOf(error).includes(INSTALLMENT_DATE_PAST_TOKEN);
+}
+
 function isInstallmentDateFutureError(error: unknown): boolean {
   return errorMessageOf(error).includes(INSTALLMENT_DATE_FUTURE_TOKEN);
 }
@@ -165,6 +173,13 @@ function isExchangeRateUnavailableError(error: unknown): boolean {
 }
 
 function handlePaymentPlanError(error: unknown, operation: string): void {
+  // Solicitud de Facturacion: sus tokens (BILLING_REQUEST_*) tambien llegan al facturar y al
+  // reprogramar, por el candado del guard.
+  const billingKey = billingRequestErrorKey(errorMessageOf(error));
+  if (billingKey) {
+    toast.error(i18n.t(billingKey));
+    return;
+  }
   if (isInstallmentStaleError(error)) {
     toast.error(i18n.t("workOrders.paymentPlan.errorInstallmentStale"));
     return;
@@ -179,6 +194,10 @@ function handlePaymentPlanError(error: unknown, operation: string): void {
   }
   if (isInstallmentDateRequiredError(error)) {
     toast.error(i18n.t("workOrders.paymentPlan.errorNewDateRequired"));
+    return;
+  }
+  if (isInstallmentDatePastError(error)) {
+    toast.error(i18n.t("workOrders.paymentPlan.errorInstallmentDatePast"));
     return;
   }
   if (isInstallmentDateFutureError(error)) {
@@ -275,6 +294,9 @@ function invalidateInstallmentViews(
   queryClient.invalidateQueries({ queryKey: ["work_order", woId] });
   queryClient.invalidateQueries({ queryKey: ["installment_events", woId] });
   queryClient.invalidateQueries({ queryKey: ["collections"] });
+  // Facturar cierra la solicitud enviada (trigger), asi que el chip de la fila tambien cambia.
+  queryClient.invalidateQueries({ queryKey: ["billing_requests", woId] });
+  queryClient.invalidateQueries({ queryKey: ["billing_request"] });
 }
 
 // Create or update the plan header row.
@@ -568,6 +590,8 @@ export function useRecordInstallmentConfirmation() {
       expectedInvoiceDate: string | null;
       // Obligatorios cuando el cliente NO confirma: sin motivo y sin fecha nueva, la cuota
       // quedaría marcada como problemática sin decir qué pasa ni para cuándo.
+      // Tambien al confirmar una cuota cuya fecha ya paso: la fecha real, de hoy en adelante. La RPC
+      // reprograma con motivo automatico y confirma la fecha nueva en el mismo paso.
       note?: string;
       newInvoiceDate?: string;
       paymentDays: number;
@@ -590,6 +614,95 @@ export function useRecordInstallmentConfirmation() {
       queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     },
     onError: (error: unknown) => handlePaymentPlanError(error, "recording installment confirmation"),
+  });
+}
+
+// ── Solicitud de Facturacion (docs/plan-solicitud-facturacion.md) ───────────────────────
+// Enviar y retirar son del gerente del encargo (o admin, D13); devolver, de Cobranzas (o admin).
+// El servidor arma la foto: la pantalla manda solo la glosa y la fecha del TC. Enviar tambien
+// confirma la cuota con el cliente, en el mismo paso.
+
+export function useSubmitBillingRequest() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      installmentId,
+      expectedInvoiceDate,
+      glosa,
+      rateDate,
+      newInvoiceDate,
+      paymentDays,
+    }: {
+      installmentId: string;
+      /** La fecha vigente que la pantalla tenia al abrir: control de concurrencia (INSTALLMENT_STALE). */
+      expectedInvoiceDate: string | null;
+      glosa: string;
+      rateDate: string | null;
+      /**
+       * Solo cuando la fecha vigente ya paso: la fecha real de facturacion (hoy en adelante). La RPC
+       * reprograma con motivo automatico y la solicitud sale con la fecha nueva.
+       */
+      newInvoiceDate?: string;
+      paymentDays?: number;
+      woId: string;
+    }) => {
+      const { error } = await rpcUntyped("submit_billing_request", {
+        p_installment_id: installmentId,
+        p_expected_invoice_date: expectedInvoiceDate,
+        p_glosa: glosa,
+        p_rate_date: rateDate,
+        // Sin fecha nueva no se mandan: la llamada queda igual a la de siempre.
+        ...(newInvoiceDate
+          ? {
+              p_new_invoice_date: newInvoiceDate,
+              p_new_payment_due_date: computePaymentDate(newInvoiceDate, paymentDays ?? 30),
+            }
+          : {}),
+      });
+      if (error) throw error;
+    },
+    onSuccess: (_data, variables) => {
+      invalidateInstallmentViews(queryClient, variables.woId);
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      toast.success(i18n.t("workOrders.billingRequest.sentToast"));
+    },
+    onError: (error: unknown) => handlePaymentPlanError(error, "sending billing request"),
+  });
+}
+
+export function useWithdrawBillingRequest() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ requestId, reason }: { requestId: string; reason?: string; woId: string }) => {
+      const { error } = await rpcUntyped("withdraw_billing_request", {
+        p_request_id: requestId,
+        p_reason: reason?.trim() ? reason.trim() : null,
+      });
+      if (error) throw error;
+    },
+    onSuccess: (_data, variables) => {
+      invalidateInstallmentViews(queryClient, variables.woId);
+      toast.success(i18n.t("workOrders.billingRequest.withdrawnToast"));
+    },
+    onError: (error: unknown) => handlePaymentPlanError(error, "withdrawing billing request"),
+  });
+}
+
+export function useReturnBillingRequest() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ requestId, reason }: { requestId: string; reason: string; woId: string }) => {
+      const { error } = await rpcUntyped("return_billing_request", {
+        p_request_id: requestId,
+        p_reason: reason,
+      });
+      if (error) throw error;
+    },
+    onSuccess: (_data, variables) => {
+      invalidateInstallmentViews(queryClient, variables.woId);
+      toast.success(i18n.t("workOrders.billingRequest.returnedToast"));
+    },
+    onError: (error: unknown) => handlePaymentPlanError(error, "returning billing request"),
   });
 }
 

@@ -39,6 +39,19 @@
 
 BEGIN;
 
+-- Solicitud de Facturacion (docs/plan-solicitud-facturacion.md): esta suite prueba facturar y cobrar, no la
+-- solicitud. Sus cuotas nacen exentas, como las que ya se pidieron por Excel antes del despliegue (P9). El
+-- trigger y su funcion viven solo en esta transaccion (ROLLBACK al final). zzz_: corre despues del guard.
+-- La solicitud se prueba en rpc-solicitud-facturacion.sql, sin este atajo.
+CREATE FUNCTION public.zzz_test_billing_request_exempt() RETURNS trigger LANGUAGE plpgsql AS $sf$
+BEGIN NEW.billing_request_exempt := true; RETURN NEW; END $sf$;
+CREATE TRIGGER zzz_test_billing_request_exempt BEFORE INSERT ON public.wo_payment_installments
+  FOR EACH ROW EXECUTE FUNCTION public.zzz_test_billing_request_exempt();
+-- ALWAYS: algunas suites cargan datos con session_replication_role = replica.
+ALTER TABLE public.wo_payment_installments ENABLE ALWAYS TRIGGER zzz_test_billing_request_exempt;
+UPDATE public.wo_payment_installments SET billing_request_exempt = true WHERE NOT billing_request_exempt;
+
+
 -- ── Fixtures ────────────────────────────────────────────────────────────────
 DO $$
 BEGIN
@@ -247,8 +260,8 @@ BEGIN
   -- + 1 del rechazo de clientes: client.rejected.
   -- + 2 de 1110-220 plan_v5: engagement.partner_approval_requested y engagement.partner_approval_decided (firma del Socio
   --   de un no-Cliente sin OT: pedido al Socio y decisión al creador).
-  IF v_types <> 109 THEN
-    RAISE EXCEPTION 'TEST FAIL — % tipos sembrados, se esperaban 109 (100 del seed + 9 de notif)', v_types;
+  IF v_types <> 112 THEN
+    RAISE EXCEPTION 'TEST FAIL — % tipos sembrados, se esperaban 112 (100 del seed + 9 de notif + 3 de la solicitud de facturacion)', v_types;
   END IF;
   -- 492 = 464 + 28 concesiones nuevas de 0923-209 (1 admin/firm + 10 assigned + 17 own). El
   -- own de reversal_rejected creció de 11 a 17 en la review iteración 1 (hallazgo #3): cubre a
@@ -295,10 +308,11 @@ BEGIN
   -- usa ON CONFLICT DO NOTHING, así que el total no cambia: sigue siendo 831 (la unión de ambos cambios es el mismo conjunto).
   -- +4 (10/12/2026, R16): senior, semisenior, ita_senior y tax_senior reciben engagement.owners.changed con alcance own
   -- (solo el aviso de SALIDA de un cargo). 831 + 4 = 835.
+  -- +7 (22/12/2026, Solicitud de Facturacion): concesiones de los 3 tipos nuevos de la solicitud. 835 + 7 = 842.
   -- -6 (21/12/2026, senior_partner sin horas propias; bugs/EMS/horas/senior_partner/plan_v2.md §6 F): timesheet.overdue, timesheet.reverted,
-  -- timesheet.pending_approval y los tres veredictos de horas propias salen de senior_partner. 835 - 6 = 829.
-  IF v_grants <> 829 THEN
-    RAISE EXCEPTION 'TEST FAIL — % concesiones, se esperaban 829', v_grants;
+  -- timesheet.pending_approval y los tres veredictos de horas propias salen de senior_partner. 842 - 6 = 836.
+  IF v_grants <> 836 THEN
+    RAISE EXCEPTION 'TEST FAIL — % concesiones, se esperaban 836', v_grants;
   END IF;
   -- 08/12/2026: un gerente al que le rechazan las horas se entera (el ita_manager no recibia nada); los roles que no envian horas siguen sin el aviso.
   IF (SELECT count(*) FROM public.notification_role_types
@@ -342,7 +356,7 @@ BEGIN
   IF v_roles <> 24 THEN
     RAISE EXCEPTION 'TEST FAIL — % roles con notificaciones, se esperaban los 24', v_roles;
   END IF;
-  RAISE NOTICE 'PASS — seed + notif convergen a la matriz: 109 tipos, 835 concesiones, 24 roles';
+  RAISE NOTICE 'PASS — seed + notif convergen a la matriz: 112 tipos, 836 concesiones, 24 roles';
 
   -- La FK a authorization_roles ya lo garantiza, pero un seed mal generado podría
   -- referenciar un role_key que exista y no corresponda: esto lo hace explícito.

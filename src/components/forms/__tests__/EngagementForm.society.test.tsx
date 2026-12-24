@@ -39,6 +39,14 @@ if (typeof (globalThis as any).ResizeObserver === "undefined") {
   };
 }
 
+// 2026-12-22: el campo "Fecha del contrato" (DateField) trae su propio calendario; se reemplaza por un
+// input para que las consultas de esta suite sigan encontrando solo los calendarios de inicio y fin.
+vi.mock("@/components/forms/DateField", () => ({
+  DateField: ({ value, onChange, testId }: { value: string; onChange: (v: string) => void; testId?: string }) => (
+    <input data-testid={testId} value={value} onChange={(e) => onChange(e.target.value)} />
+  ),
+}));
+
 vi.mock("react-router-dom", async () => {
   const actual = await vi.importActual("react-router-dom");
   return { ...actual, useNavigate: () => vi.fn() };

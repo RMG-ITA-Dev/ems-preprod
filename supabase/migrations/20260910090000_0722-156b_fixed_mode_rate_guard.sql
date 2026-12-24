@@ -65,6 +65,11 @@ BEGIN
     IF NEW.invoice_exchange_rate_date IS NOT NULL OR NEW.payment_exchange_rate_date IS NOT NULL THEN
       RAISE EXCEPTION 'EXCHANGE_RATE_FORBIDDEN: una cuota nueva no puede traer la cotizacion de origen del tipo de cambio';
     END IF;
+    -- Solicitud de Facturacion (P9): la exencion solo la pone el script de despliegue, sin
+    -- sesion. Una cuota nueva con sesion nace sin exencion.
+    IF NEW.billing_request_exempt AND auth.uid() IS NOT NULL THEN
+      RAISE EXCEPTION 'BILLING_REQUEST_EXEMPT_FORBIDDEN: la exencion de solicitud de facturacion no se puede asignar';
+    END IF;
 
     -- MUST FIX review iteracion 18 #1: se resuelve el plan por NEW.plan_id (la
     -- referencia que la fila declara), no por NEW.wo_id -- un wo_id que no coincida
@@ -141,6 +146,31 @@ BEGIN
   -- vinculados) y convertirla dejaria el plan sin cuadrar, sin que nada lo avise.
   IF NEW.installment_type IS DISTINCT FROM OLD.installment_type THEN
     RAISE EXCEPTION 'INSTALLMENT_TYPE_IMMUTABLE: el tipo de una cuota no se puede cambiar';
+  END IF;
+
+  -- Solicitud de Facturacion (P9): la exencion la pone solo el script de despliegue (sin
+  -- sesion). Si la pudiera cambiar quien tiene escritura sobre la cuota (gerente o Cobranzas),
+  -- seria una forma de saltarse la solicitud.
+  IF NEW.billing_request_exempt IS DISTINCT FROM OLD.billing_request_exempt AND auth.uid() IS NOT NULL THEN
+    RAISE EXCEPTION 'BILLING_REQUEST_EXEMPT_FORBIDDEN: la exencion de solicitud de facturacion no se puede cambiar';
+  END IF;
+
+  -- Solicitud de Facturacion (D12, V2): con la solicitud enviada, Cobranzas trabaja con la foto
+  -- que se le mando. Ni el gerente (politica "Manager can manage payment installments") ni
+  -- nadie puede mover la fecha, la confirmacion, el porcentaje, el monto o la moneda por un
+  -- UPDATE directo: primero se retira la solicitud. Admin incluido, por la misma razon.
+  -- La transicion a Facturada NO esta en la lista: es justamente como se cierra la solicitud.
+  IF (NEW.current_invoice_date IS DISTINCT FROM OLD.current_invoice_date
+      OR NEW.current_payment_date IS DISTINCT FROM OLD.current_payment_date
+      OR NEW.agreed_invoice_date IS DISTINCT FROM OLD.agreed_invoice_date
+      OR NEW.confirmation_status IS DISTINCT FROM OLD.confirmation_status
+      OR NEW.confirmed_for_date IS DISTINCT FROM OLD.confirmed_for_date
+      OR NEW.percentage IS DISTINCT FROM OLD.percentage
+      OR NEW.amount IS DISTINCT FROM OLD.amount
+      OR NEW.currency IS DISTINCT FROM OLD.currency)
+     AND EXISTS (SELECT 1 FROM public.wo_installment_billing_requests r
+                  WHERE r.installment_id = OLD.installment_id AND r.status = 'enviada') THEN
+    RAISE EXCEPTION 'BILLING_REQUEST_OPEN: la cuota tiene una solicitud de facturacion enviada a Cobranzas; retirela antes de cambiarla';
   END IF;
 
   -- MUST FIX review iteracion 16 #1 (greptile + codex): la policy RLS "Accounting can
@@ -250,6 +280,22 @@ BEGIN
     END;
     IF NOT v_legal_transition THEN
       RAISE EXCEPTION 'INVALID_STATUS_TRANSITION: % -> % no es una transicion de estado permitida', OLD.status, NEW.status;
+    END IF;
+
+    -- Solicitud de Facturacion (D17, V1): Cobranzas factura una cuota de honorarios solo si el
+    -- gerente le mando la solicitud. Va en el guard y no solo en invoice_installment porque
+    -- Cobranzas tiene politica UPDATE sobre la tabla y podia facturar por un UPDATE directo.
+    -- Excepciones: admin (por role_key), la fila de gastos ejecutados (D18), las cuotas que ya
+    -- se pidieron por Excel antes del despliegue (billing_request_exempt, P9) y los procesos
+    -- sin sesion (SQL Editor, ETL).
+    IF OLD.status = 'Pending' AND NEW.status = 'Invoiced'
+       AND OLD.installment_type = 'fee'
+       AND NOT OLD.billing_request_exempt
+       AND auth.uid() IS NOT NULL
+       AND public.current_role_key() IS DISTINCT FROM 'admin'
+       AND NOT EXISTS (SELECT 1 FROM public.wo_installment_billing_requests r
+                        WHERE r.installment_id = OLD.installment_id AND r.status = 'enviada') THEN
+      RAISE EXCEPTION 'BILLING_REQUEST_REQUIRED: la cuota no tiene una solicitud de facturacion enviada por el gerente';
     END IF;
 
     -- Iteración 17 #2 (codex): la UI (isStatusEditable) exige la OT Aprobada para

@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { AlertTriangle, Download, FileSpreadsheet, Loader2, MessageSquare, CalendarClock, Search, Receipt } from "lucide-react";
+import { AlertTriangle, FileSpreadsheet, FileText, Loader2, MessageSquare, CalendarClock, Search, Receipt } from "lucide-react";
 import { toast } from "sonner";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -25,7 +25,9 @@ import {
   type CollectionsRow,
   type CollectionsTab,
 } from "@/hooks/useCollections";
-import { exportCollectionsToExcel } from "@/lib/collectionsExport";
+import { useBillingRequest } from "@/hooks/useBillingRequests";
+import type { BillingRequest } from "@/lib/billingRequest";
+import { BillingRequestReturnDialog, BillingRequestViewDialog } from "@/components/forms/BillingRequestDialog";
 import {
   buildCollectionsReportLabels,
   exportCollectionsReport,
@@ -97,6 +99,12 @@ export default function Collections() {
   // Agrupado por OT de entrada: quien cobra trabaja orden por orden, no cuota suelta por
   // cuota suelta (decisión del operador 2026-10-21).
   const groupBy = (params.get("agrupar") ?? "ot") as GroupBy;
+  // Solicitud de Facturacion (Fase 3): la bandeja de "confirmadas sin facturar". Solo tiene
+  // sentido en "Por facturar": en las otras pestanas la cuota ya se facturo.
+  const onlyRequested = tab === "por_facturar" && params.get("solicitud") === "enviada";
+  const [viewRequestId, setViewRequestId] = useState<string | null>(null);
+  const [returnRequest, setReturnRequest] = useState<BillingRequest | null>(null);
+  const { data: viewRequest } = useBillingRequest(viewRequestId);
 
   // Escribe en la URL con replace para no llenar el historial: volver atrás tiene que salir de
   // Cobranzas, no deshacer filtro por filtro.
@@ -132,12 +140,13 @@ export default function Collections() {
       dateTo: dateTo || null,
       search: search.trim() || null,
       includeExpenseRows,
+      billingRequest: onlyRequested ? ("enviada" as const) : null,
       // Agrupar por OT sólo sirve si el servidor devuelve juntas las cuotas de cada orden.
       order: groupBy === "ot" ? ("ot" as const) : ("fecha" as const),
       limit: PAGE_SIZE,
       offset: page * PAGE_SIZE,
     }),
-    [tab, societyId, practica, managerId, currency, dateFrom, dateTo, search, includeExpenseRows, groupBy, page],
+    [tab, societyId, practica, managerId, currency, dateFrom, dateTo, search, includeExpenseRows, onlyRequested, groupBy, page],
   );
 
   const enabled = !roleLoading && !roleError && canView;
@@ -156,36 +165,6 @@ export default function Collections() {
     row.calendar_state === "overdue"
       ? t("collections.statusOverdue")
       : t(`workOrders.paymentPlan.status${row.status}`);
-
-  const handleExport = () => {
-    void exportCollectionsToExcel(
-      rows,
-      {
-        client: t("collections.colClient"),
-        taxId: t("collections.colTaxId"),
-        engagement: t("collections.colEngagement"),
-        manager: t("collections.colManager"),
-        installment: t("collections.colInstallment"),
-        type: t("collections.colType"),
-        amount: t("collections.colAmount"),
-        toCollect: t("collections.colToCollect"),
-        exchangeDifference: t("collections.colExchangeDifference"),
-        currency: t("collections.colCurrency"),
-        agreedDate: t("collections.colAgreedDate"),
-        currentDate: t("collections.colCurrentDate"),
-        status: t("collections.colStatus"),
-        daysOverdue: t("collections.colDaysOverdue"),
-        contactName: t("collections.colContactName"),
-        contactEmail: t("collections.colContactEmail"),
-        contactPhone: t("collections.colContactPhone"),
-        sheetName: t("collections.title"),
-        typeFee: t("collections.typeFee"),
-        typeExpense: t("collections.typeExpense"),
-        statusLabel,
-      },
-      `cobranzas-${tab}-${data?.today ?? ""}.xlsx`,
-    );
-  };
 
   // Reporte Excel de Cobranzas (docs/plan-reporte-excel-cobranzas.md): las cuatro pestañas juntas
   // con los filtros de la pantalla. Se pide al servidor recién al hacer clic, sin paginar.
@@ -372,6 +351,49 @@ export default function Collections() {
     </>
   );
 
+  /**
+   * Estado de la solicitud de facturacion de una cuota de honorarios Pendiente: si el gerente ya
+   * la pidio (se puede facturar), si se devolvio o retiro, o si todavia no la pidio. En la tabla
+   * abre la solicitud; en la tarjeta movil (que ya es un boton) solo se muestra.
+   */
+  const billingChip = (row: CollectionsRow, interactive: boolean) => {
+    if (row.installment_type !== "fee" || row.status !== "Pending" || row.billing_request_exempt) return null;
+    const status = row.billing_request_status ?? null;
+    if (status === "facturada") return null;
+    const className = cn(
+      "ml-1 inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium",
+      status === "enviada" && "bg-info/15 text-info",
+      status === "devuelta" && "bg-warning/15 text-warning",
+      (status === "retirada" || status === null) && "bg-muted/60 text-muted-foreground",
+    );
+    const label = status
+      ? t(`workOrders.billingRequest.chip_${status}`)
+      : t("workOrders.billingRequest.chip_none");
+    if (!interactive || !row.billing_request_id) {
+      return (
+        <span className={className} title={status ? undefined : t("workOrders.billingRequest.noRequestTooltip")}>
+          {label}
+        </span>
+      );
+    }
+    const requestId = row.billing_request_id;
+    return (
+      <button
+        type="button"
+        className={cn(className, "border border-current/30 hover:underline")}
+        title={t("workOrders.billingRequest.viewAction")}
+        data-testid={`collections-billing-chip-${row.installment_id}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          setViewRequestId(requestId);
+        }}
+      >
+        <FileText className="mr-1 h-3 w-3" />
+        {label}
+      </button>
+    );
+  };
+
   const contactBlock = (row: CollectionsRow) =>
     row.contact ? (
       <>
@@ -420,6 +442,7 @@ export default function Collections() {
       </TableCell>
       <TableCell>
         {statusChip(row)}
+        {billingChip(row, true)}
       </TableCell>
       <TableCell className="text-xs">
         {contactBlock(row)}
@@ -467,7 +490,7 @@ export default function Collections() {
             {t("collections.colDaysOverdue")}: {row.days_overdue}
           </span>
         )}
-        <span>{statusChip(row)}</span>
+        <span>{statusChip(row)}{billingChip(row, false)}</span>
       </div>
       <div className="text-xs">{contactBlock(row)}</div>
     </button>
@@ -625,6 +648,19 @@ export default function Collections() {
                     </SelectContent>
                   </Select>
                 </div>
+                {tab === "por_facturar" && (
+                  <div className="flex items-center gap-2">
+                    <Switch
+                      id="only-billing-requested"
+                      data-testid="collections-only-requested"
+                      checked={onlyRequested}
+                      onCheckedChange={(v) => setParam("solicitud", v ? "enviada" : null)}
+                    />
+                    <Label htmlFor="only-billing-requested" className="text-xs">
+                      {t("collections.onlyBillingRequested")}
+                    </Label>
+                  </div>
+                )}
                 <div className="flex items-center gap-2">
                   <Switch
                     id="include-expense-rows"
@@ -637,16 +673,6 @@ export default function Collections() {
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={rows.length === 0}
-                  onClick={handleExport}
-                >
-                  <Download className="mr-1 h-4 w-4" />
-                  {t("collections.export")}
-                </Button>
                 <Button
                   type="button"
                   variant="outline"
@@ -763,6 +789,36 @@ export default function Collections() {
             )}
           </CardContent>
         </Card>
+
+        {/* Solicitud de Facturacion: Cobranzas la lee aca y la devuelve si falta algo. Facturar se
+            hace en la OT, con el dialogo de siempre (TC, fecha real y notas de la cuota). */}
+        <BillingRequestViewDialog
+          request={viewRequestId ? viewRequest ?? null : null}
+          onClose={() => setViewRequestId(null)}
+          actions={
+            viewRequest?.status === "enviada" ? (
+              <>
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setReturnRequest(viewRequest);
+                    setViewRequestId(null);
+                  }}
+                  data-testid="collections-billing-return"
+                >
+                  {t("workOrders.billingRequest.returnAction")}
+                </Button>
+                <Button
+                  onClick={() => navigate(`/work-orders/${viewRequest.wo_id}`)}
+                  data-testid="collections-billing-open-wo"
+                >
+                  {t("workOrders.billingRequest.invoiceInWorkOrder")}
+                </Button>
+              </>
+            ) : null
+          }
+        />
+        <BillingRequestReturnDialog request={returnRequest} onClose={() => setReturnRequest(null)} />
       </>
     );
   }

@@ -363,7 +363,8 @@ DO $$
 DECLARE t text;
 BEGIN
   FOREACH t IN ARRAY ARRAY['wo_budget_lines','wo_expense_budget','wo_payment_plan','wo_payment_installments',
-                           'wo_installment_adjustments','wo_installment_events','wo_installment_notes']
+                           'wo_installment_adjustments','wo_installment_events','wo_installment_notes',
+                           'wo_installment_billing_requests']
   LOOP
     EXECUTE format('DROP POLICY IF EXISTS "society scope" ON public.%I', t);
     EXECUTE format('CREATE POLICY "society scope" ON public.%I AS RESTRICTIVE FOR ALL TO authenticated '

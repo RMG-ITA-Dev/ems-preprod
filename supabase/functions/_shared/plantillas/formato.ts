@@ -37,6 +37,22 @@ export function fechaDdMmAaaa(valor: string): string {
  *
  * Lo que no sea un número sale tal cual, igual que las fechas.
  */
+/**
+ * Monto CON centavos, para la Solicitud de Facturación: ahí la cifra no es una referencia sino lo
+ * que se va a facturar, y Contabilidad contó facturas rechazadas por 20 centavos. Es la excepción a
+ * la regla de `montoConMoneda`. Miles con punto y decimales con coma, a mano por la misma razón
+ * (ICU distinto en Deno y en Node).
+ */
+export function montoConCentavos(valor: unknown, moneda?: unknown): string {
+  const numero = Number(valor);
+  if (valor === null || valor === undefined || valor === "" || !Number.isFinite(numero)) return String(valor ?? "");
+  const centavos = Math.round(Math.abs(numero) * 100);
+  const entero = Math.floor(centavos / 100).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+  const decimales = (centavos % 100).toString().padStart(2, "0");
+  const divisa = typeof moneda === "string" && moneda.trim() ? `${moneda.trim()} ` : "";
+  return `${divisa}${numero < 0 ? "-" : ""}${entero},${decimales}`;
+}
+
 export function montoConMoneda(valor: string, moneda: unknown): string {
   const numero = Number(valor);
   if (!Number.isFinite(numero)) return valor;

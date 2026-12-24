@@ -195,6 +195,27 @@ export const TEXTOS_NOTIFICACION: Record<string, Copia> = {
     intro: "El gerente confirmó con el cliente la fecha de facturación de una cuota del plan de pagos.",
     boton: "Ver plan de pagos",
   },
+  // Solicitud de Facturación (docs/plan-solicitud-facturacion.md). La enviada lleva las tablas del
+  // Excel que reemplaza (las arma ./solicitudFacturacion.ts). Va a Cobranzas y al Gerente de
+  // Contabilidad, con copia al gerente y al socio; nunca al cliente.
+  "wo.billing_request.sent": {
+    asunto: "Solicitud de facturación",
+    intro:
+      "El gerente del encargo confirmó la facturación de una cuota y envía los datos para emitir la factura. Este correo queda como respaldo de lo solicitado.",
+    boton: "Ver plan de pagos",
+  },
+  "wo.billing_request.sent:resent": {
+    asunto: "Solicitud de facturación (reenvío)",
+    intro:
+      "El gerente del encargo corrigió y volvió a enviar la solicitud de facturación de una cuota. Los datos de abajo reemplazan a los del envío anterior.",
+    boton: "Ver plan de pagos",
+  },
+  // El motivo va en las líneas de detalle.
+  "wo.billing_request.returned": {
+    asunto: "Solicitud de facturación devuelta",
+    intro: "Cobranzas devolvió la solicitud de facturación de una cuota. Corrija los datos observados y vuelva a enviarla.",
+    boton: "Ver plan de pagos",
+  },
   // La nueva fecha y el motivo van en las líneas de detalle.
   "wo.installment.not_confirmed": {
     asunto: "Cuota no confirmada por el cliente",
@@ -328,6 +349,9 @@ export const DETALLES_PAYLOAD: { clave: string; etiqueta: string; formato?: "fec
   { clave: "activity_code", etiqueta: "Actividad" },
   { clave: "amount", etiqueta: "Monto", formato: "monto" },
   { clave: "confirmed_by_name", etiqueta: "Confirmada por" },
+  // Solicitud de Facturación: quién la envió y quién la devolvió.
+  { clave: "sent_by_name", etiqueta: "Enviada por" },
+  { clave: "closed_by_name", etiqueta: "Devuelta por" },
   { clave: "decision", etiqueta: "Decisión" },
   { clave: "reason", etiqueta: "Motivo" },
   { clave: "notes", etiqueta: "Observaciones" },

@@ -22,6 +22,19 @@
 
 BEGIN;
 
+-- Solicitud de Facturacion (docs/plan-solicitud-facturacion.md): esta suite prueba facturar y cobrar, no la
+-- solicitud. Sus cuotas nacen exentas, como las que ya se pidieron por Excel antes del despliegue (P9). El
+-- trigger y su funcion viven solo en esta transaccion (ROLLBACK al final). zzz_: corre despues del guard.
+-- La solicitud se prueba en rpc-solicitud-facturacion.sql, sin este atajo.
+CREATE FUNCTION public.zzz_test_billing_request_exempt() RETURNS trigger LANGUAGE plpgsql AS $sf$
+BEGIN NEW.billing_request_exempt := true; RETURN NEW; END $sf$;
+CREATE TRIGGER zzz_test_billing_request_exempt BEFORE INSERT ON public.wo_payment_installments
+  FOR EACH ROW EXECUTE FUNCTION public.zzz_test_billing_request_exempt();
+-- ALWAYS: algunas suites cargan datos con session_replication_role = replica.
+ALTER TABLE public.wo_payment_installments ENABLE ALWAYS TRIGGER zzz_test_billing_request_exempt;
+UPDATE public.wo_payment_installments SET billing_request_exempt = true WHERE NOT billing_request_exempt;
+
+
 -- ── Fixtures ──────────────────────────────────────────────────────────
 INSERT INTO public.practicas (practica_id, name, code, abbreviation)
 VALUES ('5e000000-0000-4000-8000-0000000000f1', 'CF1 Practice', 1, 'AUD')
@@ -716,6 +729,62 @@ BEGIN
     RAISE EXCEPTION 'TEST FAIL - la bitacora no guardo el motivo de la no confirmacion';
   END IF;
   RAISE NOTICE 'PASS - "no confirma" registra motivo, reprograma y marca la cuota, en un paso';
+
+  -- 9.f2 (2026-12-22, reporte de Cobranzas) Ninguna accion del gerente deja una fecha de facturacion anterior a
+  -- hoy: el SIAT no emite facturas con fecha pasada. El admin queda libre para corregir datos.
+  denied := false;
+  BEGIN
+    PERFORM public.reschedule_installment(v_i3, v_today - 1, v_today + 24, 'fecha pasada', v_today + 120);
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'INSTALLMENT_DATE_PAST%' THEN denied := true; ELSE RAISE; END IF;
+  END;
+  IF NOT denied THEN
+    RAISE EXCEPTION 'TEST FAIL - el gerente pudo reprogramar a una fecha anterior a hoy';
+  END IF;
+
+  denied := false;
+  BEGIN
+    PERFORM public.record_installment_confirmation(v_i3, false, v_today + 120, 'no paga', v_today - 1, v_today + 24);
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'INSTALLMENT_DATE_PAST%' THEN denied := true; ELSE RAISE; END IF;
+  END;
+  IF NOT denied THEN
+    RAISE EXCEPTION 'TEST FAIL - "no confirma" acepto una fecha nueva anterior a hoy';
+  END IF;
+
+  -- El admin si puede: asi queda una cuota con la fecha ya vencida, como la del reporte.
+  PERFORM pg_temp.impersonate(c_admin);
+  v_row := public.reschedule_installment(v_i3, v_today - 5, v_today + 20, 'correccion de datos', v_today + 120);
+  IF v_row.current_invoice_date <> v_today - 5 THEN
+    RAISE EXCEPTION 'TEST FAIL - el admin no pudo corregir la fecha a una pasada';
+  END IF;
+
+  -- Confirmar una fecha vencida sin indicar la real se rechaza.
+  PERFORM pg_temp.impersonate(c_manager);
+  denied := false;
+  BEGIN
+    PERFORM public.record_installment_confirmation(v_i3, true, v_today - 5);
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'INSTALLMENT_DATE_PAST%' THEN denied := true; ELSE RAISE; END IF;
+  END;
+  IF NOT denied THEN
+    RAISE EXCEPTION 'TEST FAIL - se confirmo una fecha de facturacion que ya paso';
+  END IF;
+
+  -- Con la fecha real: reprograma con motivo automatico y confirma la fecha nueva, en un paso.
+  v_row := public.record_installment_confirmation(v_i3, true, v_today - 5, NULL, v_today + 2, v_today + 27);
+  IF v_row.confirmation_status <> 'confirmada' OR v_row.confirmed_for_date <> v_today + 2
+     OR v_row.current_invoice_date <> v_today + 2 THEN
+    RAISE EXCEPTION 'TEST FAIL - confirmar con la fecha real no movio y confirmo la cuota: %', v_row;
+  END IF;
+  SELECT COUNT(*) INTO v_n FROM public.wo_installment_events
+   WHERE installment_id = v_i3 AND action = 'rescheduled'
+     AND old_date = v_today - 5 AND new_date = v_today + 2
+     AND reason = 'Fecha de facturación vencida al confirmar';
+  IF v_n <> 1 THEN
+    RAISE EXCEPTION 'TEST FAIL - la bitacora no registro la reprogramacion automatica al confirmar';
+  END IF;
+  RAISE NOTICE 'PASS - fechas de facturacion de hoy en adelante; confirmar una vencida pide la fecha real';
 
   -- 9.g Una cuota ya facturada no se reprograma: su fecha de facturacion ya es un hecho.
   PERFORM pg_temp.impersonate(c_manager);

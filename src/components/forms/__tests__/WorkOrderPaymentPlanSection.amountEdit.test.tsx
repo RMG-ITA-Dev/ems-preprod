@@ -43,7 +43,15 @@ vi.mock("react-i18next", () => ({
 const toastMock = vi.hoisted(() => ({ error: vi.fn(), warning: vi.fn(), success: vi.fn(), info: vi.fn() }));
 vi.mock("sonner", () => ({ toast: toastMock }));
 
+// Solicitud de Facturacion: sin solicitudes (las cubre WorkOrderPaymentPlanSection.billingRequest.test.tsx).
+vi.mock("@/hooks/useBillingRequests", () => ({
+  useBillingRequests: () => ({ data: [] }),
+  useBillingRequestPreview: () => ({ data: undefined, error: null, isFetching: false }),
+}));
 vi.mock("@/hooks/mutations", () => ({
+  useSubmitBillingRequest: () => ({ mutate: vi.fn(), isPending: false }),
+  useWithdrawBillingRequest: () => ({ mutate: vi.fn(), isPending: false }),
+  useReturnBillingRequest: () => ({ mutate: vi.fn(), isPending: false }),
   useUpdateInstallmentStatus: () => ({ mutate: vi.fn(), isPending: false }),
   useUpdateCollectionDate: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useUpdateInstallmentExchangeRate: () => ({ mutate: vi.fn(), mutateAsync: vi.fn().mockResolvedValue(undefined), isPending: false }),

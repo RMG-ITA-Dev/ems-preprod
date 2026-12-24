@@ -105,6 +105,7 @@ CREATE FUNCTION public.list_portfolio_engagements() RETURNS jsonb
         'specialist_it_id',           e.specialist_it_id,
         'specialist_tax_id',          e.specialist_tax_id,
         'contract_file_path',         e.contract_file_path,
+        'contract_date',              e.contract_date,            -- 2026-12-22: fecha del contrato (Cobranzas)
         'created_by_staff_id',        e.created_by_staff_id,
         'engagement_state_override',  e.engagement_state_override,
         'taxonomy_id',                e.taxonomy_id,

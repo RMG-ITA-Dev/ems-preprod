@@ -23,6 +23,19 @@
 
 BEGIN;
 
+-- Solicitud de Facturacion (docs/plan-solicitud-facturacion.md): esta suite prueba facturar y cobrar, no la
+-- solicitud. Sus cuotas nacen exentas, como las que ya se pidieron por Excel antes del despliegue (P9). El
+-- trigger y su funcion viven solo en esta transaccion (ROLLBACK al final). zzz_: corre despues del guard.
+-- La solicitud se prueba en rpc-solicitud-facturacion.sql, sin este atajo.
+CREATE FUNCTION public.zzz_test_billing_request_exempt() RETURNS trigger LANGUAGE plpgsql AS $sf$
+BEGIN NEW.billing_request_exempt := true; RETURN NEW; END $sf$;
+CREATE TRIGGER zzz_test_billing_request_exempt BEFORE INSERT ON public.wo_payment_installments
+  FOR EACH ROW EXECUTE FUNCTION public.zzz_test_billing_request_exempt();
+-- ALWAYS: algunas suites cargan datos con session_replication_role = replica.
+ALTER TABLE public.wo_payment_installments ENABLE ALWAYS TRIGGER zzz_test_billing_request_exempt;
+UPDATE public.wo_payment_installments SET billing_request_exempt = true WHERE NOT billing_request_exempt;
+
+
 CREATE FUNCTION pg_temp.sid(p_n integer) RETURNS uuid LANGUAGE sql IMMUTABLE AS $$
   SELECT ('5ad00000-0000-4000-8000-' || lpad(to_hex(p_n), 12, '0'))::uuid
 $$;
@@ -359,6 +372,9 @@ BEGIN
   PERFORM pg_temp.expect('caso 8: el gerente no recibe campana de la confirmacion',
     (SELECT COUNT(*)::text FROM public.notifications
       WHERE type_key = 'wo.installment.confirmed' AND recipient_staff_id = pg_temp.sid(1)), '0');
+  PERFORM pg_temp.expect('caso 8 (2026-12-22): el aviso nombra al cliente por su razon social',
+    (SELECT string_agg(DISTINCT payload->>'client_name', ',') FROM public.notifications
+      WHERE type_key = 'wo.installment.confirmed'), 'NR Cliente');
   PERFORM pg_temp.expect('caso 8: correo a los dos analistas',
     (SELECT COUNT(*)::text FROM public.notification_emails WHERE type_key = 'wo.installment.confirmed'), '2');
   PERFORM pg_temp.expect('caso 8 y 19: el gerente queda en cc_staff_ids de la primera fila',
@@ -396,6 +412,9 @@ BEGIN
   PERFORM pg_temp.expect('caso 9: con la fecha nueva',
     (SELECT COUNT(*)::text FROM public.notifications
       WHERE type_key = 'wo.installment.not_confirmed' AND COALESCE(payload->>'new_date', '') <> ''), '2');
+  PERFORM pg_temp.expect('caso 9 (2026-12-22): con el cliente',
+    (SELECT COUNT(*)::text FROM public.notifications
+      WHERE type_key = 'wo.installment.not_confirmed' AND payload->>'client_name' = 'NR Cliente'), '2');
   PERFORM pg_temp.expect('caso 9: y ningun rescheduled',
     (SELECT COUNT(*)::text FROM public.notifications WHERE type_key = 'wo.installment.rescheduled'), '0');
   PERFORM pg_temp.expect('caso 9: correo con copia al gerente',
