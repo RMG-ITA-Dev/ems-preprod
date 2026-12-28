@@ -25,7 +25,8 @@ export interface WeekStatus {
 export function useWeekStatuses(
   staffId: string | undefined,
   startDate: string,
-  endDate: string
+  endDate: string,
+  options?: { alwaysRefetch?: boolean }
 ) {
   return useQuery({
     queryKey: ['week-statuses', staffId, startDate, endDate],
@@ -40,5 +41,6 @@ export function useWeekStatuses(
     },
     enabled: !!staffId && !!startDate && !!endDate,
     staleTime: 5 * 60 * 1000,
+    refetchOnMount: options?.alwaysRefetch ? 'always' : true,
   });
 }

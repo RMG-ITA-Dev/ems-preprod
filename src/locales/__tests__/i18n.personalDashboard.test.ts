@@ -12,11 +12,11 @@ const personalEn = (en as any).dashboard.personal;
 
 const EXPECTED_KEYS = [
   "empty.noStaffRecord",
-  "empty.noAttention",
   "empty.noAssignments",
   "empty.noFunds",
   "empty.noDeadlines",
   "empty.noHistorical",
+  "empty.noHistoricalExpenses",
   "header.operationalWindow",
   "header.historicalPeriod",
   "units.hours",
@@ -33,36 +33,20 @@ const EXPECTED_KEYS = [
   "attention.fundOverdue",
   "attention.fundDueSoon",
   "kpi.thisWeek",
-  "kpi.savedOfPlanned",
-  "kpi.forecastHours",
-  "kpi.remaining",
-  "kpi.weeklyStatus",
-  "kpi.approvedHours",
-  "kpi.nextAssignment",
-  "kpi.startsOn",
-  "kpi.hoursPerWeek",
-  "kpi.noUpcomingAssignment",
-  "kpi.funds",
-  "kpi.noFundActions",
-  "kpi.expenseIssues",
-  "load.title",
-  "load.planned",
-  "load.saved",
-  "load.thisWeek",
-  "load.weekPlus",
+  "kpi.loggedHours",
+  "kpi.weeklyReference",
   "assignments.title",
   "assignments.engagement",
   "assignments.function",
-  "assignments.assigned",
-  "assignments.saved",
-  "assignments.total",
-  "assignments.clientTotal",
-  "assignments.nonClientTotal",
+  "assignments.endDate",
+  "assignments.reference",
+  "assignments.executed",
+  "assignments.viewAll",
+  "assignments.showLess",
   "function.administrative",
   "function.client",
   "function.training",
   "function.quality",
-  "function.unclassified",
   "compliance.title",
   "compliance.savedHours",
   "compliance.approvedHours",
@@ -76,6 +60,10 @@ const EXPECTED_KEYS = [
   "compliance.status.notSubmitted",
   "compliance.status.notLogged",
   "compliance.status.future",
+  "compliance.week",
+  "compliance.weekRange",
+  "compliance.previous",
+  "compliance.next",
   "funds.title",
   "funds.currency.bob",
   "funds.currency.usd",
@@ -93,6 +81,9 @@ const EXPECTED_KEYS = [
   "funds.status.delivered",
   "funds.status.inSettlement",
   "funds.status.reviewed",
+  "funds.status.expired",
+  "funds.createRequest",
+  "funds.addExpenses",
   "deadlines.title",
   "deadlines.timesheetDue",
   "deadlines.fundDueToday",
@@ -103,7 +94,77 @@ const EXPECTED_KEYS = [
   "deadlines.expenseCorrection",
   "management.title",
   "management.approvals",
+  "management.workOrders",
+  "management.people",
+  "management.requests",
+  "management.expenses",
+  "management.requesters",
+  "management.viewRequests",
+  "management.viewExpenses",
   "historical.title",
+  "historical.tabs.hours",
+  "historical.tabs.expenses",
+  "historical.fiscalWeek",
+  "historical.month",
+  "historical.allPeriods",
+  "historical.search",
+  "historical.period",
+  "historical.code",
+  "historical.client",
+  "historical.function",
+  "historical.hours",
+  "historical.date",
+  "historical.request",
+  "historical.description",
+  "historical.status",
+  "historical.amountBob",
+  "historical.amountUsd",
+  "historical.total",
+  "historical.export",
+  "historical.exportError",
+  "historical.filename",
+  "historical.noResults",
+  "closing.title",
+  "closing.endDate",
+  "closing.approved",
+  "closing.empty",
+  "chart.title",
+  "chart.state.saved",
+  "chart.state.pending",
+  "chart.state.noLine",
+  "chart.state.approved",
+  "chart.state.rejected",
+  "chart.byEngagement",
+  "chart.byFunction",
+  "chart.empty",
+  "group.all",
+  "group.administrative",
+  "group.client",
+  "error.load",
+  "error.retry",
+];
+
+const RETIRED_KEYS = [
+  "empty.noAttention",
+  "function.unclassified",
+  "kpi.savedOfPlanned",
+  "kpi.forecastHours",
+  "kpi.remaining",
+  "kpi.weeklyStatus",
+  "kpi.approvedHours",
+  "kpi.nextAssignment",
+  "kpi.startsOn",
+  "kpi.hoursPerWeek",
+  "kpi.noUpcomingAssignment",
+  "kpi.funds",
+  "kpi.noFundActions",
+  "kpi.expenseIssues",
+  "load",
+  "assignments.assigned",
+  "assignments.saved",
+  "assignments.total",
+  "assignments.clientTotal",
+  "assignments.nonClientTotal",
   "historical.savedHours",
   "historical.byEngagement",
 ];
@@ -136,6 +197,19 @@ describe("dashboard.personal.* i18n (dash_personal, plan_v2.md §8.3)", () => {
     expect(mismatches).toEqual([]);
   });
 
+  it.each(RETIRED_KEYS)("la clave retirada '%s' ya no existe", (path) => {
+    expect(getPath(personalEs, path)).toBeUndefined();
+    expect(getPath(personalEn, path)).toBeUndefined();
+  });
+
+  it("textos de decisiones.md §4.4", () => {
+    expect(personalEs.kpi.loggedHours).toBe("{{hours}} h registradas");
+    expect(personalEn.kpi.weeklyReference).toBe("Weekly reference · {{hours}} h");
+    expect(personalEs.management.title).toBe("Gestión de aprobaciones");
+    expect((es as any).fundRequestExpense.cannotAddNow).toBeTypeOf("string");
+    expect((en as any).fundRequestExpense.cannotAddNow).toBeTypeOf("string");
+  });
+
   it("textos críticos exactos (ES)", () => {
     expect(personalEs.compliance.status.rejected).toBe("Rechazado");
     expect(personalEs.deadlines.fundDueToday).toBe("Rendición vence hoy");
@@ -161,7 +235,7 @@ describe("dashboard.personal.* i18n (dash_personal, plan_v2.md §8.3)", () => {
   it("aprobado_gerente se presenta como Pendiente de contabilidad, nunca como un estado nuevo inventado", () => {
     // decisiones.md §3: mismo texto tanto en fund_requests.status como en
     // fund_request_expenses.status -- una sola clave de presentación (funds.status.pendingAccounting)
-    // reutilizada por ambos dominios en PersonalTab.tsx.
+    // reutilizada por ambos dominios (personalLabels.ts).
     expect(personalEs.funds.status.pendingAccounting).toBe(personalEs.funds.pendingAccounting);
   });
 

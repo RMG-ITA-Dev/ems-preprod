@@ -4,6 +4,8 @@ import userEvent from "@testing-library/user-event";
 
 const mockNavigate = vi.fn();
 
+import { MemoryRouter } from "react-router-dom";
+
 vi.mock("react-router-dom", async () => {
   const actual = await vi.importActual("react-router-dom");
   return { ...actual, useNavigate: () => mockNavigate };
@@ -18,6 +20,7 @@ vi.mock("@/hooks/useAuthorization", () => ({
 
 vi.mock("@/hooks/useAuth", () => ({ useAuth: () => ({ user: { email: "test@test.com" }, session: {} }) }));
 vi.mock("@/hooks/useCurrentStaff", () => ({ useCurrentStaff: () => ({ staffRecord: null, isLoading: true }) }));
+vi.mock("@/hooks/useWeekStatuses", () => ({ useWeekStatuses: () => ({ data: [] }) }));
 vi.mock("@/hooks/useTimesheetPolicies", () => ({ useTimesheetPolicies: () => ({ data: null }) }));
 vi.mock("@/hooks/useTimesheetWeek", () => ({ useTimesheetWeek: () => ({ period: null, entries: [], engagements: [], activities: [], isLoading: true, isError: false, error: null }) }));
 vi.mock("@/hooks/useHolidays", () => ({ useHolidaysForWeek: () => new Map(), useHolidayEngagementId: () => null }));
@@ -54,17 +57,17 @@ describe("TimeSheet focus-mode", () => {
   beforeEach(() => { vi.clearAllMocks(); });
 
   it("TF1: renders focusMode in loading branch", () => {
-    render(<TimeSheet />);
+    render(<MemoryRouter><TimeSheet /></MemoryRouter>);
     expect(screen.getByTestId("app-layout").dataset.focusMode).toBe("true");
   });
 
   it("TF2: renders Back button in loading branch", () => {
-    render(<TimeSheet />);
+    render(<MemoryRouter><TimeSheet /></MemoryRouter>);
     expect(screen.getByText("common.back")).toBeInTheDocument();
   });
 
   it("TF3: Back button navigates on click", async () => {
-    render(<TimeSheet />);
+    render(<MemoryRouter><TimeSheet /></MemoryRouter>);
     const user = userEvent.setup();
     await user.click(screen.getByText("common.back"));
     expect(mockNavigate).toHaveBeenCalled();

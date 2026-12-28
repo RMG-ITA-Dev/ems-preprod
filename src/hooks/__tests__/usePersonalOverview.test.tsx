@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React from "react";
 
 // dash_personal (bugs/dashboard/personal/plan_v2.md §9.2): hook delgado sobre el RPC
-// personal_overview -- un round-trip, mismo patrón de mock que useEncargoOverview.test.tsx,
+// personal_overview_v2 -- un round-trip, mismo patrón de mock que useEncargoOverview.test.tsx,
 // con .abortSignal() encadenado. El RPC deriva staff_id de la sesión: este hook NUNCA envía
 // staff_id ni p_as_of, solo los 2 parámetros de rango histórico.
 
@@ -41,12 +41,12 @@ describe("usePersonalOverview", () => {
     mockAbortSignal.mockResolvedValue({ data: PAYLOAD, error: null });
   });
 
-  it("(a) llama exactamente a personal_overview con .abortSignal(signal)", async () => {
+  it("(a) llama exactamente a personal_overview_v2 con .abortSignal(signal)", async () => {
     const { wrapper } = createWrapper();
     const view = renderHook(() => usePersonalOverview("2026-01-01", "2026-12-31"), { wrapper });
     await waitFor(() => expect(view.result.current.isLoading).toBe(false));
 
-    expect(mockRpc).toHaveBeenCalledWith("personal_overview", {
+    expect(mockRpc).toHaveBeenCalledWith("personal_overview_v2", {
       p_history_start: "2026-01-01",
       p_history_end: "2026-12-31",
     });
@@ -69,7 +69,7 @@ describe("usePersonalOverview", () => {
     const { wrapper, qc } = createWrapper();
     renderHook(() => usePersonalOverview("2026-01-01", "2026-12-31"), { wrapper });
     await waitFor(() => expect(mockRpc).toHaveBeenCalled());
-    const queries = qc.getQueryCache().findAll({ queryKey: ["dashboard", "personal", "overview"] });
+    const queries = qc.getQueryCache().findAll({ queryKey: ["dashboard", "personal", "overview-v2"] });
     expect(
       queries.some((q) => q.queryKey.includes("2026-01-01") && q.queryKey.includes("2026-12-31")),
     ).toBe(true);

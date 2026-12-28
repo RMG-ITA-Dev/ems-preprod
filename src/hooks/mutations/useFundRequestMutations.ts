@@ -40,6 +40,8 @@ const invalidateAll = (qc: ReturnType<typeof useQueryClient>, id?: string) => {
   if (id) qc.invalidateQueries({ queryKey: ["fund_request", id] });
   // La bitácora la escriben triggers: cualquier cambio de estado agrega eventos.
   qc.invalidateQueries({ queryKey: ["fund_request_events"] });
+  // dash_personal: la pestaña Personal muestra solicitudes y gastos propios.
+  qc.invalidateQueries({ queryKey: ["dashboard", "personal"] });
 };
 
 export function useCreateFundRequest() {

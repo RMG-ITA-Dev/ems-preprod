@@ -194,6 +194,7 @@ function invalidateReversalQueries(queryClient: ReturnType<typeof useQueryClient
   queryClient.invalidateQueries({ queryKey: ["timesheet-week"] });
   queryClient.invalidateQueries({ queryKey: ["timesheet-period"] });
   queryClient.invalidateQueries({ queryKey: ["reversal-requests"] });
+  queryClient.invalidateQueries({ queryKey: ["week-statuses"] });
   queryClient.invalidateQueries({ queryKey: ["approved-approval-groups"] });
   queryClient.invalidateQueries({ queryKey: ["notifications"] });
 }

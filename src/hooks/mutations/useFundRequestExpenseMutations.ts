@@ -60,6 +60,8 @@ const invalidate = (
   qc.invalidateQueries({ queryKey: ["fund_request_expense_counts"] });
   // La bitácora la escriben triggers: cualquier cambio de estado agrega eventos.
   qc.invalidateQueries({ queryKey: ["fund_request_events"] });
+  // dash_personal: la pestaña Personal muestra solicitudes y gastos propios.
+  qc.invalidateQueries({ queryKey: ["dashboard", "personal"] });
 };
 
 export function useCreateFundRequestExpense() {
