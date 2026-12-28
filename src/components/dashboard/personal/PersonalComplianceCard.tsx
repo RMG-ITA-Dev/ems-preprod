@@ -33,10 +33,16 @@ export default function PersonalComplianceCard({ weeks, currentWeekStart }: Prop
     if (el) setOverflows(el.scrollWidth > el.clientWidth + 1);
   }, []);
 
+  // El ancho del contenedor también cambia sin redimensionar la ventana (barra lateral).
   useEffect(() => {
     measure();
     window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    if (scroller.current) observer?.observe(scroller.current);
+    return () => {
+      window.removeEventListener("resize", measure);
+      observer?.disconnect();
+    };
   }, [measure, weeks]);
 
   // Al cargar o cambiar de período se muestra la semana actual (o la última del período).

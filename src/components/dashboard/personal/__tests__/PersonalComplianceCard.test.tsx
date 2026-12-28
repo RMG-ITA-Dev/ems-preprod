@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { act, render, screen, fireEvent } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import PersonalComplianceCard from "../PersonalComplianceCard";
 import type { ComplianceWeekStatus, PersonalComplianceWeek } from "@/components/dashboard/tabs/personalOverviewTypes";
@@ -51,6 +51,28 @@ describe("PersonalComplianceCard", () => {
     expect(current.className).toContain("bg-success/10");
     expect(draft.className).toContain("bg-muted");
     expect(draft.className).not.toContain("border-info");
+  });
+
+  it("un cambio de ancho del contenedor, sin redimensionar la ventana, muestra las flechas", () => {
+    let resize: () => void = () => {};
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: () => void) {
+          resize = callback;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    renderCard();
+    const scroller = weekButtons()[0].parentElement!;
+    expect(screen.queryByLabelText("dashboard.personal.compliance.next")).not.toBeInTheDocument();
+    Object.defineProperty(scroller, "scrollWidth", { configurable: true, value: 500 });
+    Object.defineProperty(scroller, "clientWidth", { configurable: true, value: 300 });
+    act(() => resize());
+    expect(screen.getByLabelText("dashboard.personal.compliance.next")).toBeInTheDocument();
+    vi.unstubAllGlobals();
   });
 
   it("al elegir una semana muestra estado, horas y el acceso a la boleta", () => {

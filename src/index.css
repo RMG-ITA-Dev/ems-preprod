@@ -95,7 +95,7 @@
     --brand-blue-light: 226 33% 57%;
 
     /* Week calendar rejected status (violet) */
-    --week-rejected: 290 50% 65%;
+    --week-not-reported: 290 50% 65%;
     
     /* Tracker control buttons */
     --tracker-start: 186 100% 29%;
@@ -174,7 +174,7 @@
     --brand-blue-light: 226 33% 57%;
 
     /* WEEK CALENDAR */
-    --week-rejected: 290 45% 60%;
+    --week-not-reported: 290 45% 60%;
 
     /* TRACKER */
     --tracker-start: 186 100% 35%;

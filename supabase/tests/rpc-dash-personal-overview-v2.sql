@@ -323,6 +323,18 @@ BEGIN
   PERFORM pg_temp.chk((pg_temp.asg(v, 9)->>'end_date')::date = pg_temp.today() - 10, 'fecha fin del ENCARGO, no de la asignación');
   PERFORM pg_temp.chk(pg_temp.asg(v, 4)->>'client_short_name' IS NULL
     AND pg_temp.asg(v, 4)->>'client_legal_name' = 'Cliente Sin Corto 902270', 'sin nombre corto viaja el legal');
+  -- engagement_name en los encargos asignados y en la gráfica (E8 es administrativo).
+  PERFORM pg_temp.chk(pg_temp.asg(v, 8)->>'engagement_name' = 'E902270 8'
+    AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v->'assigned_engagements') x
+                     JOIN public.engagements e ON e.engagement_id = (x->>'engagement_id')::uuid
+                    WHERE x->>'engagement_name' IS DISTINCT FROM e.engagement_name),
+    'assigned_engagements trae el nombre del encargo');
+  PERFORM pg_temp.chk((SELECT bool_and(i->>'engagement_name' IS NOT DISTINCT FROM e.engagement_name)
+                              AND bool_or((i->>'engagement_id')::uuid = pg_temp.en(8))
+                         FROM jsonb_array_elements(v->'hours_chart_weeks') w
+                         CROSS JOIN LATERAL jsonb_array_elements(w->'items') i
+                         JOIN public.engagements e ON e.engagement_id = (i->>'engagement_id')::uuid),
+    'los items de la gráfica traen el nombre del encargo, incluido el administrativo');
   RAISE NOTICE 'OK V2-04';
 END $$;
 

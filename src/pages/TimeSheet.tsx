@@ -17,6 +17,7 @@ import { useAdminActivityId } from "@/hooks/useAdminActivity";
 import { useTimesheetPolicies } from "@/hooks/useTimesheetPolicies";
 import { useTimesheetWeek } from "@/hooks/useTimesheetWeek";
 import { useTimesheetEntryWeek } from "@/hooks/useTimesheetEntryWeek";
+import { TimesheetPendingNotice } from "@/components/timesheet/TimesheetPendingNotice";
 import { useCurrentStaff } from "@/hooks/useCurrentStaff";
 import { useAuthorization } from "@/hooks/useAuthorization";
 import { useAuth } from "@/hooks/useAuth";
@@ -152,13 +153,17 @@ const TimeSheet = () => {
     getWeekMonday(new Date())
   );
   // Al entrar: la semana del enlace o, sin ella, la pendiente más antigua (timesheetEntryWeek.ts).
-  const { isResolved: entryWeekResolved } = useTimesheetEntryWeek({
+  const logsOwnHours = !cannotSubmitOwnHours && can?.("timesheet.create") !== false;
+  // requestWeekChange se declara más abajo (usa el estado de guardado): el hook lo lee por esta ref.
+  const requestWeekChangeRef = useRef<(week: Date) => void>(() => {});
+  const { isResolved: entryWeekResolved, autoOpenedWeek, pendingRange } = useTimesheetEntryWeek({
     staff: staffRecord,
     isLoading: staffLoading || !!policiesPending || !!settingsLoading || authzStatus === "loading",
     retroDays: policies?.employeeRetroDays ?? 30,
     trackingStart: globalSettings?.find((s) => s.setting_key === "TS_TRACKING_START_DATE")?.setting_value,
-    searchPending: !cannotSubmitOwnHours && can?.("timesheet.create") !== false,
+    searchPending: logsOwnHours,
     onResolve: setCurrentWeekStart,
+    onRequest: (week) => requestWeekChangeRef.current(week),
   });
 
   // Save status state (BUG #29)
@@ -364,12 +369,14 @@ const TimeSheet = () => {
   // necesita confirmar: la grilla lo guarda antes de cambiar.
   const [pendingWeekChange, setPendingWeekChange] = useState<Date | null>(null);
   const requestWeekChange = (target: Date) => {
+    if (target.getTime() === currentWeekStart.getTime()) return;
     if (saveStatus === "error") {
       setPendingWeekChange(target);
       return;
     }
     setCurrentWeekStart(target);
   };
+  requestWeekChangeRef.current = requestWeekChange;
 
   const handlePreviousWeek = () => {
     requestWeekChange(getPreviousWeek(currentWeekStart));
@@ -817,7 +824,15 @@ const TimeSheet = () => {
           onWeekSelect={requestWeekChange}
           earliestWeekStart={earliestWeekStart}
           latestWeekStart={latestWeekStart}
+          staffId={logsOwnHours ? staffRecord.staff_id : undefined}
+        />
+
+        <TimesheetPendingNotice
           staffId={staffRecord.staff_id}
+          range={pendingRange}
+          currentWeekStart={currentWeekStart}
+          autoOpenedWeek={autoOpenedWeek}
+          onGoToCurrent={() => requestWeekChange(getWeekMonday(new Date()))}
         />
 
         {/* BUG #22: Before hire date warning */}

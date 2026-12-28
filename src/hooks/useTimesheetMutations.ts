@@ -304,6 +304,7 @@ export function useSubmitTimesheet() {
     onSuccess: (data, variables) => {
       queryClient.invalidateQueries({ queryKey: ["timesheet-period"] });
       queryClient.invalidateQueries({ queryKey: ["period-line-approvals"] });
+      queryClient.invalidateQueries({ queryKey: ["week-statuses"] });
       queryClient.invalidateQueries({ queryKey: ["pending-approvals"] });
       // dash_cartera/encargo/personal/socio: sus RPC (portfolio_overview,
       // engagement_overview, personal_overview, partner_overview) leen horas/aprobaciones,
@@ -385,6 +386,7 @@ export function useUnsubmitTimesheet() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["timesheet-period"] });
       queryClient.invalidateQueries({ queryKey: ["period-line-approvals"] });
+      queryClient.invalidateQueries({ queryKey: ["week-statuses"] });
       queryClient.invalidateQueries({ queryKey: ["pending-approvals"] });
       // dash_cartera/encargo/personal/socio: sus RPC (portfolio_overview,
       // engagement_overview, personal_overview, partner_overview) leen horas/aprobaciones,

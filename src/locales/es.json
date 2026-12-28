@@ -12,6 +12,11 @@
         "vigente": "Vigente",
         "stale": "Último dato conocido (no es de hoy)"
       }
+    },
+    "fiscalWeek": {
+      "label": "Semana {{week}}",
+      "short": "S{{week}}",
+      "open": "Semana {{week}} · FY{{year}} · Abrir calendario"
     }
   },
   "notFound": {
@@ -2353,6 +2358,20 @@
       "rejected": "Rechazado",
       "notReported": "Sin registrar",
       "currentWeek": "Semana actual"
+    },
+    "calendar": {
+      "fyColumn": "FY",
+      "fyColumnLabel": "Semana fiscal"
+    },
+    "pendingNotice": {
+      "openedRejected": "Abrimos la semana {{week}} ({{start}} – {{end}}): tiene líneas rechazadas pendientes de corrección y reenvío.",
+      "openedNotSubmitted": "Abrimos la semana {{week}} ({{start}} – {{end}}): está pendiente de envío.",
+      "currentOutside": "Esta semana está pendiente y fuera del plazo de edición.",
+      "outside_one": "Tienes {{count}} semana pendiente fuera del plazo de edición: {{weeks}}",
+      "outside_other": "Tienes {{count}} semanas pendientes fuera del plazo de edición: {{weeks}}",
+      "weekItem": "Semana {{week}} ({{start}})",
+      "more": "y {{count}} más",
+      "goToCurrent": "Ir a la semana actual"
     }
   },
   "workOrders": {

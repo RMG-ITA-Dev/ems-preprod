@@ -19,6 +19,7 @@ import { useTheme } from "@/components/theme/ThemeProvider";
 import { Badge } from "@/components/ui/badge";
 import { RunningTimerChip } from "@/components/tracker/RunningTimerChip";
 import { ExchangeRateIndicator } from "@/components/layout/ExchangeRateIndicator";
+import { FiscalWeekIndicator } from "@/components/layout/FiscalWeekIndicator";
 import { ThemeToggle } from "@/components/theme/ThemeToggle";
 import { useAuthorization } from "@/hooks/useAuthorization";
 import { accountDisplayName, accountInitials, roleReplacesCategory } from "@/lib/userDisplay";
@@ -154,12 +155,13 @@ export function AppHeader({ title = "Dashboard", focusMode }: AppHeaderProps) {
         </div>
       </div>
 
-      {/* Right zone: running timer chip + exchange rate + bell + purple user name + avatar dropdown.
+      {/* Right zone: running timer chip + fiscal week + exchange rate + bell + purple user name + avatar dropdown.
           No min-w-0 here on purpose: its 1fr track must keep at least the width of its content, so
           on narrow screens the title (left, truncated) gives way instead of this zone overlapping
           the brand. */}
-      <div className="flex items-center gap-2 lg:gap-3 justify-self-end shrink-0">
+      <div className="flex items-center gap-1.5 sm:gap-2 lg:gap-3 justify-self-end shrink-0">
         <RunningTimerChip />
+        <FiscalWeekIndicator />
         <ExchangeRateIndicator />
         <NotificationsPanel />
         <div className="hidden sm:block">

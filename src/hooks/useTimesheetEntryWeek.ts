@@ -7,6 +7,8 @@ import {
   oldestPendingWeek,
   parseRequestedWeek,
   pendingSearchRange,
+  splitPendingWeeks,
+  type PendingSearchRange,
 } from "@/lib/timesheetEntryWeek";
 
 interface Params {
@@ -18,37 +20,56 @@ interface Params {
   /** false para quien no envía horas propias: se queda en la semana actual. */
   searchPending: boolean;
   onResolve: (week: Date) => void;
+  /** Cambio de semana pedido por un ?week que llega con la hoja ya abierta. */
+  onRequest: (week: Date) => void;
 }
 
-/** Decide UNA vez, al entrar, qué semana abrir. Después manda la navegación del usuario. */
-export function useTimesheetEntryWeek(params: Params): { isResolved: boolean } {
-  const { staff, isLoading, retroDays, trackingStart, searchPending, onResolve } = params;
+/** Decide UNA vez, al entrar, qué semana abrir. Después solo atiende un ?week nuevo. */
+export function useTimesheetEntryWeek(params: Params): {
+  isResolved: boolean;
+  /** Lunes de la pendiente que se abrió sola, o null. */
+  autoOpenedWeek: string | null;
+  /** Rango donde se buscan pendientes; null si no se buscan. */
+  pendingRange: PendingSearchRange | null;
+} {
+  const { staff, isLoading, retroDays, trackingStart, searchPending, onResolve, onRequest } = params;
   const [searchParams, setSearchParams] = useSearchParams();
-  const [rawWeek] = useState(() => searchParams.get(TIMESHEET_WEEK_PARAM));
+  const rawWeek = searchParams.get(TIMESHEET_WEEK_PARAM);
   // Ref para el caso sin salto: decidir no debe costar un render extra de toda la hoja.
   const decided = useRef(false);
-  const [, setJumped] = useState(false);
+  const [autoOpenedWeek, setAutoOpenedWeek] = useState<string | null>(null);
+  const onRequestRef = useRef(onRequest);
+  onRequestRef.current = onRequest;
 
   const requested = parseRequestedWeek(rawWeek, staff?.hire_date, staff?.termination_date);
-  const range =
-    !decided.current && !isLoading && !requested && searchPending && staff
-      ? pendingSearchRange(new Date(), retroDays, trackingStart)
-      : null;
+  const pendingRange =
+    !isLoading && searchPending && staff ? pendingSearchRange(new Date(), retroDays, trackingStart) : null;
+  const range = !decided.current && !requested ? pendingRange : null;
   const statuses = useWeekStatuses(range ? staff?.staff_id : undefined, range?.start ?? "", range?.end ?? "", {
     alwaysRefetch: true,
   });
   // Con datos en caché se espera a la relectura: la semana pudo haberse enviado desde entonces.
   const waitingStatuses =
     !!range && !statuses.isError && (statuses.data === undefined || (!!statuses.isFetching && !statuses.isFetchedAfterMount));
-  const pending = range && !waitingStatuses ? oldestPendingWeek(statuses.data ?? []) : null;
+  const pending =
+    range && !waitingStatuses
+      ? oldestPendingWeek(splitPendingWeeks(statuses.data ?? [], range.editableStart).editable)
+      : null;
   const target = requested ?? (pending ? parseISO(pending) : null);
+  // Primitivos para que el efecto no se repita en cada render por un Date nuevo.
+  const targetTime = target?.getTime() ?? null;
+  const requestedTime = requested?.getTime() ?? null;
 
   useEffect(() => {
-    if (decided.current || isLoading || waitingStatuses) return;
-    decided.current = true;
-    if (target) {
-      onResolve(target);
-      setJumped(true);
+    if (!decided.current) {
+      if (isLoading || waitingStatuses) return;
+      decided.current = true;
+      if (targetTime !== null) {
+        onResolve(new Date(targetTime));
+        if (requestedTime === null) setAutoOpenedWeek(pending);
+      }
+    } else if (requestedTime !== null) {
+      onRequestRef.current(new Date(requestedTime));
     }
     if (rawWeek !== null) {
       setSearchParams(
@@ -60,7 +81,11 @@ export function useTimesheetEntryWeek(params: Params): { isResolved: boolean } {
         { replace: true },
       );
     }
-  }, [isLoading, waitingStatuses, target, onResolve, rawWeek, setSearchParams]);
+  }, [isLoading, waitingStatuses, targetTime, requestedTime, pending, onResolve, rawWeek, setSearchParams]);
 
-  return { isResolved: decided.current || (!isLoading && !waitingStatuses && !target) };
+  return {
+    isResolved: decided.current || (!isLoading && !waitingStatuses && !target),
+    autoOpenedWeek,
+    pendingRange,
+  };
 }

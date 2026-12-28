@@ -1,5 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { oldestPendingWeek, parseRequestedWeek, pendingSearchRange, timesheetWeekPath } from "../timesheetEntryWeek";
+import {
+  oldestPendingWeek,
+  parseRequestedWeek,
+  pendingSearchRange,
+  splitPendingWeeks,
+  timesheetWeekPath,
+} from "../timesheetEntryWeek";
 import { toISODateString } from "../timesheetUtils";
 
 const today = new Date(2026, 11, 28); // lunes
@@ -20,18 +26,43 @@ describe("parseRequestedWeek", () => {
 });
 
 describe("pendingSearchRange", () => {
-  it("no empieza antes del arranque de la carga (primera semana completa)", () => {
-    expect(pendingSearchRange(today, 90, "2026-11-01")).toEqual({ start: "2026-11-02", end: "2026-12-27" });
+  it("busca desde el arranque de la carga (primera semana completa) hasta el domingo anterior", () => {
+    expect(pendingSearchRange(today, 90, "2026-11-01")).toMatchObject({ start: "2026-11-02", end: "2026-12-27" });
   });
 
-  it("no incluye semanas que ya no se pueden editar", () => {
+  it("marca el primer lunes que todavía se puede editar", () => {
     // Con 24 días, la semana del 30/11 (viernes 04/12) es la más antigua editable.
-    expect(pendingSearchRange(today, 24, "2026-11-01")?.start).toBe("2026-11-30");
-    expect(pendingSearchRange(today, 23, "2026-11-01")?.start).toBe("2026-12-07");
+    expect(pendingSearchRange(today, 24, "2026-11-01")).toMatchObject({
+      start: "2026-11-02",
+      editableStart: "2026-11-30",
+    });
+    expect(pendingSearchRange(today, 23, "2026-11-01")?.editableStart).toBe("2026-12-07");
   });
 
-  it("devuelve null si el arranque es posterior a la última semana pasada", () => {
+  it("respeta un arranque posterior y devuelve null si no queda ninguna semana pasada", () => {
+    expect(pendingSearchRange(today, 90, "2026-12-09")?.start).toBe("2026-12-14");
     expect(pendingSearchRange(today, 47, "2027-01-04")).toBeNull();
+  });
+});
+
+describe("splitPendingWeeks", () => {
+  const weeks = [
+    week("2026-12-07", "DRAFT"),
+    week("2026-11-30", "REJECTED"),
+    week("2026-11-23", "APPROVED"),
+    week("2026-11-16", "NOT_LOGGED", 0),
+    week("2026-11-09", "NOT_SUBMITTED"),
+  ];
+  const starts = (list: { week_start: string }[]) => list.map((w) => w.week_start);
+
+  it("separa las pendientes según el plazo de 24 o 23 días, ordenadas", () => {
+    const with24 = splitPendingWeeks(weeks, pendingSearchRange(today, 24, "2026-11-01")!.editableStart);
+    expect(starts(with24.editable)).toEqual(["2026-11-30", "2026-12-07"]);
+    expect(starts(with24.outside)).toEqual(["2026-11-09"]);
+
+    const with23 = splitPendingWeeks(weeks, pendingSearchRange(today, 23, "2026-11-01")!.editableStart);
+    expect(starts(with23.editable)).toEqual(["2026-12-07"]);
+    expect(starts(with23.outside)).toEqual(["2026-11-09", "2026-11-30"]);
   });
 });
 

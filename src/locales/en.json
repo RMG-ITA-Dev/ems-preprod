@@ -12,6 +12,11 @@
         "vigente": "Current",
         "stale": "Last known value (not today's)"
       }
+    },
+    "fiscalWeek": {
+      "label": "Week {{week}}",
+      "short": "W{{week}}",
+      "open": "Week {{week}} · FY{{year}} · Open calendar"
     }
   },
   "notFound": {
@@ -2353,6 +2358,20 @@
       "rejected": "Rejected",
       "notReported": "Not reported",
       "currentWeek": "Current week"
+    },
+    "calendar": {
+      "fyColumn": "FY",
+      "fyColumnLabel": "Fiscal week"
+    },
+    "pendingNotice": {
+      "openedRejected": "We opened week {{week}} ({{start}} – {{end}}): it has rejected lines awaiting correction and resubmission.",
+      "openedNotSubmitted": "We opened week {{week}} ({{start}} – {{end}}): it has not been submitted yet.",
+      "currentOutside": "This week is pending and outside the editing window.",
+      "outside_one": "You have {{count}} pending week outside the editing window: {{weeks}}",
+      "outside_other": "You have {{count}} pending weeks outside the editing window: {{weeks}}",
+      "weekItem": "Week {{week}} ({{start}})",
+      "more": "and {{count}} more",
+      "goToCurrent": "Go to current week"
     }
   },
   "workOrders": {

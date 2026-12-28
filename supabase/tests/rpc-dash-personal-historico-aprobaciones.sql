@@ -271,6 +271,10 @@ BEGIN
   PERFORM pg_temp.chk(pg_temp.has_eng(v, 3) AND pg_temp.eng_hours(v, 3) = 0 AND 20 = ANY (pg_temp.fre_ids(v)),
     'HA-03: encargo con gasto y sin horas propias');
   PERFORM pg_temp.chk((v->'engagements'->0->>'client_short_name') = 'Corto902271', 'nombre corto');
+  PERFORM pg_temp.chk((SELECT bool_and(x->>'engagement_name' IS NOT DISTINCT FROM e.engagement_name)
+                         FROM jsonb_array_elements(v->'engagements') x
+                         JOIN public.engagements e ON e.engagement_id = (x->>'engagement_id')::uuid),
+    'engagements trae el nombre del encargo');
   RAISE NOTICE 'OK HA-02/HA-03';
 END $$;
 
