@@ -52,7 +52,8 @@ export function useTimesheetEntryWeek(params: Params): {
   const waitingStatuses =
     !!range && !statuses.isError && (statuses.data === undefined || (!!statuses.isFetching && !statuses.isFetchedAfterMount));
   const pending =
-    range && !waitingStatuses
+    // Si la relectura falló, la caché puede traer una semana ya enviada: se abre la actual.
+    range && !waitingStatuses && !statuses.isError
       ? oldestPendingWeek(splitPendingWeeks(statuses.data ?? [], range.editableStart).editable)
       : null;
   const target = requested ?? (pending ? parseISO(pending) : null);

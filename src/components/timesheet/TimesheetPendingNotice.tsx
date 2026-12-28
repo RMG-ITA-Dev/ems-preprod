@@ -24,8 +24,8 @@ interface Props {
 
 export function TimesheetPendingNotice({ staffId, range, currentWeekStart, autoOpenedWeek, onGoToCurrent }: Props) {
   const { t } = useTranslation();
-  const { data } = useWeekStatuses(range ? staffId : undefined, range?.start ?? "", range?.end ?? "");
-  if (!range || !data) return null;
+  const { data, isError } = useWeekStatuses(range ? staffId : undefined, range?.start ?? "", range?.end ?? "");
+  if (!range || !data || isError) return null;
 
   const { editable, outside } = splitPendingWeeks(data, range.editableStart);
   const viewed = toISODateString(currentWeekStart);

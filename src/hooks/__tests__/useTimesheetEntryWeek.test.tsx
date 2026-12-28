@@ -89,6 +89,13 @@ describe("useTimesheetEntryWeek", () => {
     expect(opened()).toEqual([]);
   });
 
+  it("si la relectura falla no usa la pendiente que quedó en caché", () => {
+    statuses.value = { ...statuses.value, isError: true, isFetchedAfterMount: true };
+    const { view, opened } = run("/timesheet");
+    expect(view.result.current.isResolved).toBe(true);
+    expect(opened()).toEqual([]);
+  });
+
   it("un ?week que llega con la hoja abierta pide el cambio de semana y se quita de la URL", () => {
     const { view, opened, requestedWeeks } = run("/timesheet");
     act(() => view.result.current.navigate("/timesheet?week=2026-12-16"));

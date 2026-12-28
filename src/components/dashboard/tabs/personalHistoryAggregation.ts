@@ -1,4 +1,5 @@
 import { sumHours } from "@/lib/formatHours";
+import { safeNumber } from "@/lib/queryHelpers";
 import { clientLabel, isClientFunction } from "./personalOverviewAggregation";
 import type {
   PersonalCurrency,
@@ -88,7 +89,7 @@ export function filterHours(payload: PersonalHistoryPayload, filters: HistoryFil
     if (filters.period !== ALL_PERIODS && period !== filters.period) continue;
     const key = `${period}:${row.engagement_id}`;
     const current = grouped.get(key) ?? { period, engagement, values: [] };
-    current.values.push(Number(row.hours));
+    current.values.push(safeNumber(row.hours));
     grouped.set(key, current);
   }
   return [...grouped.values()]
@@ -127,6 +128,6 @@ export function periodOptions(payload: PersonalHistoryPayload, view: HistoryView
 /** Importes por moneda; BOB y USD nunca se suman entre sí. */
 export function totalsByCurrency(rows: PersonalHistoryExpense[]): Record<PersonalCurrency, number> {
   const sum = (currency: PersonalCurrency) =>
-    sumHours(rows.filter((r) => r.currency === currency).map((r) => Number(r.amount)));
+    sumHours(rows.filter((r) => r.currency === currency).map((r) => safeNumber(r.amount)));
   return { BOB: sum("BOB"), USD: sum("USD") };
 }

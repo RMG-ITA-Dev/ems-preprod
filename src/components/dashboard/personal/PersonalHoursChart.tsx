@@ -1,4 +1,4 @@
-import { useMemo, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type SetStateAction } from "react";
 import { useTranslation } from "react-i18next";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -33,6 +33,9 @@ const BUCKET_LABEL_KEY: Record<HoursBucket, string> = {
 const HATCH: CSSProperties = {
   backgroundImage: "repeating-linear-gradient(45deg, transparent 0 3px, hsl(var(--card) / 0.75) 3px 6px)",
 };
+
+/** Margen para pasar del bloque al detalle (o volver) sin que se cierre. */
+const CLOSE_DELAY_MS = 150;
 
 const LEGEND_BUCKETS: HoursBucket[] = ["saved", "pending", "no_line", "approved", "rejected"];
 
@@ -98,7 +101,7 @@ interface WeekColumnProps {
   week: HoursChartWeek;
   max: number;
   openKey: string | null;
-  setOpenKey: (key: string | null) => void;
+  setOpenKey: Dispatch<SetStateAction<string | null>>;
   hours: (n: number) => string;
 }
 
@@ -175,7 +178,7 @@ interface ChartBlockProps {
   siblings: HoursChartBlock[];
   height: string;
   openKey: string | null;
-  setOpenKey: (key: string | null) => void;
+  setOpenKey: Dispatch<SetStateAction<string | null>>;
   hours: (n: number) => string;
   weekLabel: string;
 }
@@ -184,10 +187,40 @@ function ChartBlock({ id, block, siblings, height, openKey, setOpenKey, hours, w
   const { t } = useTranslation();
   const label = `${engagementLabel(block)} · ${t(BUCKET_LABEL_KEY[block.bucket])} · ${hours(block.hours)}`;
 
+  // El detalle sigue abierto mientras el puntero o el foco estén en el bloque o dentro de él: con
+  // muchos encargos hay que entrar para desplazar la lista.
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const pointerInContent = useRef(false);
+  const closeTimer = useRef<ReturnType<typeof setTimeout>>();
+  const inContent = (node: Element | null) => !!node && !!contentRef.current?.contains(node);
+  const cancelClose = () => clearTimeout(closeTimer.current);
+  const close = () => {
+    cancelClose();
+    pointerInContent.current = false;
+    // Solo cierra el propio: otro bloque puede haber abierto el suyo mientras tanto.
+    setOpenKey((key) => (key === id ? null : key));
+  };
+  const open = () => {
+    cancelClose();
+    setOpenKey(id);
+  };
+  const scheduleClose = () => {
+    cancelClose();
+    closeTimer.current = setTimeout(() => {
+      const focused = document.activeElement;
+      if (focused !== triggerRef.current && !inContent(focused)) close();
+    }, CLOSE_DELAY_MS);
+  };
+  useEffect(() => () => clearTimeout(closeTimer.current), []);
+  // El bloque elegido queda a la vista aunque la lista no quepa.
+  const showActive = useCallback((node: HTMLLIElement | null) => node?.scrollIntoView?.({ block: "nearest" }), []);
+
   return (
-    <Popover open={openKey === id} onOpenChange={(open) => !open && setOpenKey(null)}>
+    <Popover open={openKey === id} onOpenChange={(next) => !next && close()}>
       <PopoverTrigger asChild>
         <button
+          ref={triggerRef}
           type="button"
           aria-label={label}
           data-bucket={block.bucket}
@@ -201,17 +234,47 @@ function ChartBlock({ id, block, siblings, height, openKey, setOpenKey, hours, w
           // preventDefault: que el clic no alterne; en táctil el foco ya lo abrió.
           onClick={(e) => {
             e.preventDefault();
-            setOpenKey(id);
+            open();
+            // Con Enter o Espacio (sin clics del puntero) se entra al detalle para recorrerlo.
+            if (e.detail === 0) contentRef.current?.focus();
           }}
-          onMouseEnter={() => setOpenKey(id)}
-          onMouseLeave={() => setOpenKey(null)}
-          onFocus={() => setOpenKey(id)}
-          onBlur={() => setOpenKey(null)}
+          onMouseEnter={open}
+          onMouseLeave={scheduleClose}
+          onFocus={open}
+          onBlur={(e) => {
+            if (!pointerInContent.current && !inContent(e.relatedTarget)) close();
+          }}
         />
       </PopoverTrigger>
       <PopoverContent
+        ref={contentRef}
         side="top"
+        // Pegado al bloque: con separación, el puntero cruzaría el bloque vecino y cambiaría el detalle.
+        sideOffset={0}
         className="max-h-64 w-64 overflow-y-auto p-2 text-xs"
+        onPointerEnter={() => {
+          pointerInContent.current = true;
+          cancelClose();
+        }}
+        onPointerDown={() => {
+          pointerInContent.current = true;
+        }}
+        onPointerLeave={(e) => {
+          // En táctil el puntero "sale" al levantar el dedo: ahí cierran el toque fuera y Escape.
+          if (e.pointerType === "touch") return;
+          pointerInContent.current = false;
+          scheduleClose();
+        }}
+        onBlur={(e) => {
+          if (e.relatedTarget !== triggerRef.current && !inContent(e.relatedTarget)) close();
+        }}
+        // El contenido va en un portal: se devuelve el foco al bloque para seguir desde ahí.
+        onKeyDown={(e) => {
+          if (e.key === "Tab") triggerRef.current?.focus();
+        }}
+        onEscapeKeyDown={() => {
+          if (inContent(document.activeElement)) triggerRef.current?.focus();
+        }}
         onOpenAutoFocus={(e) => e.preventDefault()}
         onCloseAutoFocus={(e) => e.preventDefault()}
       >
@@ -220,6 +283,7 @@ function ChartBlock({ id, block, siblings, height, openKey, setOpenKey, hours, w
           {[...siblings].reverse().map((s) => (
             <li
               key={s.key}
+              ref={s.key === block.key ? showActive : undefined}
               className={cn("flex items-start gap-2 rounded px-1 py-0.5", s.key === block.key && "bg-muted font-medium")}
             >
               <span

@@ -1,5 +1,5 @@
-import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent, within } from "@testing-library/react";
+import { describe, it, expect, vi, afterEach } from "vitest";
+import { act, render, screen, fireEvent, within } from "@testing-library/react";
 import PersonalHoursChart from "../PersonalHoursChart";
 import type { PersonalChartWeek, HoursBucket } from "@/components/dashboard/tabs/personalOverviewTypes";
 
@@ -66,6 +66,43 @@ describe("PersonalHoursChart", () => {
     expect(within(dialog).getByText("dashboard.personal.chart.state.approved")).toBeInTheDocument();
     expect(within(dialog).getByText("dashboard.personal.units.hours(24)")).toBeInTheDocument();
     expect(within(dialog).getAllByText("E1 – Corto").length).toBeGreaterThan(0);
+  });
+
+  const approved = () => screen.getByRole("button", { name: /dashboard\.personal\.chart\.state\.approved/ });
+  const passTime = () => act(() => void vi.advanceTimersByTime(500));
+  afterEach(() => vi.useRealTimers());
+
+  it("el detalle sigue abierto al pasar el puntero a la lista y se cierra al salir", () => {
+    vi.useFakeTimers();
+    render(<PersonalHoursChart weeks={weeks} />);
+    fireEvent.mouseEnter(approved());
+    fireEvent.mouseLeave(approved());
+    fireEvent.pointerEnter(screen.getByRole("dialog"));
+    passTime();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    fireEvent.pointerLeave(screen.getByRole("dialog"));
+    passTime();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("el puntero que sale del bloque sin entrar al detalle lo cierra", () => {
+    vi.useFakeTimers();
+    render(<PersonalHoursChart weeks={weeks} />);
+    fireEvent.mouseEnter(approved());
+    fireEvent.mouseLeave(approved());
+    passTime();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("con teclado se entra al detalle y Escape lo cierra devolviendo el foco al bloque", () => {
+    render(<PersonalHoursChart weeks={weeks} />);
+    act(() => approved().focus());
+    fireEvent.click(approved()); // Enter/Espacio: clic con detail 0
+    const detail = screen.getByRole("dialog");
+    expect(detail).toHaveFocus();
+    fireEvent.keyDown(detail, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(approved()).toHaveFocus();
   });
 
   it("sin horas muestra el estado vacío", () => {

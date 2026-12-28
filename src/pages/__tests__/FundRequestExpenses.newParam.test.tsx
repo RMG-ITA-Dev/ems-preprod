@@ -1,7 +1,7 @@
 import React from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 // dash_personal (plan_v2.md §8.3): `?new=1` abre el formulario de gasto una vez y solo si las reglas
@@ -19,6 +19,8 @@ vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
 let frQuery: Record<string, unknown>;
 let expQuery: Record<string, unknown>;
+/** Sustituye la consulta simulada por una real, para probar la caché. */
+let expHook: (() => unknown) | null = null;
 vi.mock("@/hooks/useCurrentStaff", () => ({
   useCurrentStaff: () => ({ staffRecord: { staff_id: "staff-1" }, isPending: false, isFetching: false, isError: false }),
 }));
@@ -26,7 +28,7 @@ vi.mock("@/hooks/useAuthorization", () => ({
   useAuthorization: () => ({ can: () => false, scope: () => null, isLoading: false }),
 }));
 vi.mock("@/hooks/useFundRequests", () => ({ useFundRequestById: () => frQuery }));
-vi.mock("@/hooks/useFundRequestExpenses", () => ({ useFundRequestExpenses: () => expQuery }));
+vi.mock("@/hooks/useFundRequestExpenses", () => ({ useFundRequestExpenses: () => (expHook ? expHook() : expQuery) }));
 vi.mock("@/hooks/useFundRequestEvents", () => ({ useFundRequestEvents: () => ({ data: [] }) }));
 vi.mock("@/hooks/mutations/useFundRequestExpenseMutations", () => ({
   useSubmitAllFundRequestExpenses: () => ({ mutateAsync: vi.fn(), isPending: false }),
@@ -66,14 +68,16 @@ const ready = (data: unknown, over: Record<string, unknown> = {}) => ({
   isLoading: false,
   isFetching: false,
   isError: false,
+  isFetchedAfterMount: true,
+  refetch: vi.fn(),
   ...over,
 });
 
 function Location() {
   return <div data-testid="search">{useLocation().search}</div>;
 }
-const tree = () => (
-  <QueryClientProvider client={new QueryClient()}>
+const tree = (client = new QueryClient()) => (
+  <QueryClientProvider client={client}>
     <MemoryRouter initialEntries={["/fund-requests/fr-1/expenses?new=1&x=1"]}>
       <FundRequestExpenses />
       <Location />
@@ -87,6 +91,7 @@ describe("FundRequestExpenses ?new=1", () => {
     vi.clearAllMocks();
     frQuery = ready(makeFr());
     expQuery = ready([]);
+    expHook = null;
   });
 
   it("abre el formulario y consume solo el parámetro new", () => {
@@ -111,6 +116,42 @@ describe("FundRequestExpenses ?new=1", () => {
   it("no abre si la lectura falló", () => {
     expQuery = ready([], { isError: true });
     render(tree());
+    expect(dialog()).toBeNull();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  const pendingBatch = [{ fre_id: "e", status: "pendiente_aprobacion", amount: 1 }];
+
+  /** Caché reciente (dentro del staleTime) y una respuesta distinta en el servidor. */
+  function withCache(cached: unknown[], server: () => Promise<unknown[]>) {
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: 60_000, retry: false } } });
+    client.setQueryData(["expenses"], cached);
+    const queryFn = vi.fn(server);
+    expHook = function useCachedExpenses() {
+      return useQuery({ queryKey: ["expenses"], queryFn });
+    };
+    render(tree(client));
+    return queryFn;
+  }
+
+  it("relee aunque la caché sea reciente y no abre si ya hay un lote pendiente", async () => {
+    const queryFn = withCache([], async () => pendingBatch);
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    expect(dialog()).toBeNull();
+  });
+
+  it("abre si el lote que estaba en caché ya fue decidido", async () => {
+    withCache(pendingBatch, async () => []);
+    await waitFor(() => expect(dialog()).toBeInTheDocument());
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("no abre si la relectura falla aunque haya datos en caché", async () => {
+    withCache([], async () => {
+      throw new Error("sin conexión");
+    });
+    await waitFor(() => expect(screen.getByTestId("search").textContent).toBe("?x=1"));
     expect(dialog()).toBeNull();
     expect(toast.error).not.toHaveBeenCalled();
   });

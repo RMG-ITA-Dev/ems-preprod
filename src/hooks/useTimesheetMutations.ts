@@ -130,6 +130,7 @@ export function useUpsertTimeEntry() {
     onSuccess: (_, variables) => {
       // Invalidate entries query to refetch
       queryClient.invalidateQueries({ queryKey: ["time-entries"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard", "personal"] });
     },
     onError: (error: Error) => {
       const errorMsg = error.message || '';
@@ -172,6 +173,7 @@ export function useDeleteTimeEntry() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["time-entries"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard", "personal"] });
     },
     onError: createMutationErrorHandler("deleting time entry"),
   });
@@ -191,6 +193,7 @@ export function useDeleteRowEntries() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["time-entries"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard", "personal"] });
     },
     // No onError here -- caller handles toast + logging to avoid duplicates
   });
@@ -216,6 +219,7 @@ export function useUpdateEntryActivity() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["time-entries"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard", "personal"] });
     },
     onError: (error: Error) => {
       const msg = error.message || '';
@@ -628,6 +632,7 @@ export function useCopyPreviousWeek() {
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["time-entries"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard", "personal"] });
       if (data.holidaySkippedCount > 0) {
         toast.info(
           i18n.t("timesheet.holidayEntriesSkipped", {
@@ -986,6 +991,7 @@ export function useCopyToCurrentWeek() {
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["time-entries"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard", "personal"] });
       if (data.copiedCount > 0) {
         toast.success(
           i18n.t("timesheet.copyToCurrentWeekSuccess", { count: data.copiedCount })

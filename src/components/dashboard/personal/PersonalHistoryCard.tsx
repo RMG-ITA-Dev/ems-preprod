@@ -10,6 +10,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { fiscalWeekParts } from "@/lib/fiscalWeekLabel";
 import { formatHours, sumHours } from "@/lib/formatHours";
 import { logger } from "@/lib/logger";
+import { safeNumber } from "@/lib/queryHelpers";
 import { exportPersonalHistory } from "@/lib/personalHistoryExport";
 import { clientLabel, engagementLabel, formatDDMMYYYY } from "@/components/dashboard/tabs/personalOverviewAggregation";
 import {
@@ -108,7 +109,7 @@ export default function PersonalHistoryCard({
           description: r.description ?? "",
           status: statusLabel(r.status),
           currency: r.currency,
-          amount: Number(r.amount),
+          amount: safeNumber(r.amount),
         })),
         {
           hoursSheet: t("dashboard.personal.historical.tabs.hours"),
@@ -296,7 +297,7 @@ export default function PersonalHistoryCard({
                     </div>
                     {r.description && <p className="text-muted-foreground">{r.description}</p>}
                     <p className="text-right font-mono">
-                      {t(`dashboard.personal.historical.${r.currency === "BOB" ? "amountBob" : "amountUsd"}`)}: {rounded(Number(r.amount))}
+                      {t(`dashboard.personal.historical.${r.currency === "BOB" ? "amountBob" : "amountUsd"}`)}: {rounded(safeNumber(r.amount))}
                     </p>
                   </div>
                 ))}
@@ -331,10 +332,10 @@ export default function PersonalHistoryCard({
                       <TableCell className="py-1.5">{engagementLabel(r.engagement)}</TableCell>
                       <TableCell className="py-1.5">{statusLabel(r.status)}</TableCell>
                       <TableCell className="py-1.5 text-right font-mono">
-                        {r.currency === "BOB" ? rounded(Number(r.amount)) : ""}
+                        {r.currency === "BOB" ? rounded(safeNumber(r.amount)) : ""}
                       </TableCell>
                       <TableCell className="py-1.5 text-right font-mono">
-                        {r.currency === "USD" ? rounded(Number(r.amount)) : ""}
+                        {r.currency === "USD" ? rounded(safeNumber(r.amount)) : ""}
                       </TableCell>
                     </TableRow>
                   ))}

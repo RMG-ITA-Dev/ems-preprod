@@ -78,12 +78,16 @@ const FundRequestExpenses = () => {
     isLoading: frLoading,
     isFetching: frFetching,
     isError: frError,
+    isFetchedAfterMount: frRefreshed,
+    refetch: refetchFr,
   } = useFundRequestById(id);
   const {
     data: expenses,
     isLoading: expLoading,
     isFetching: expFetching,
     isError: expError,
+    isFetchedAfterMount: expRefreshed,
+    refetch: refetchExpenses,
   } = useFundRequestExpenses(id);
   const { data: events } = useFundRequestEvents(id);
   const {
@@ -163,8 +167,15 @@ const FundRequestExpenses = () => {
   const stillReading =
     frLoading || expLoading || !!staffPending || !!frFetching || !!expFetching || !!staffFetching;
   const readFailed = !!frError || !!expError || !!staffError;
+  // La caché puede tener menos de 60 s y no releerse sola: el atajo pide una lectura nueva.
   useEffect(() => {
-    if (!openNewRequested || stillReading) return;
+    if (!openNewRequested) return;
+    void refetchFr();
+    void refetchExpenses();
+  }, [openNewRequested, refetchFr, refetchExpenses]);
+  const refreshed = !!frRefreshed && !!expRefreshed;
+  useEffect(() => {
+    if (!openNewRequested || !refreshed || stillReading) return;
     if (!readFailed) {
       if (canAddExpenses) setDialogExpense(null);
       else toast.error(t("fundRequestExpense.cannotAddNow"), { id: "cannot-add-expense" });
@@ -172,7 +183,7 @@ const FundRequestExpenses = () => {
     const next = new URLSearchParams(searchParams);
     next.delete("new");
     setSearchParams(next, { replace: true });
-  }, [openNewRequested, stillReading, readFailed, canAddExpenses, searchParams, setSearchParams, t]);
+  }, [openNewRequested, refreshed, stillReading, readFailed, canAddExpenses, searchParams, setSearchParams, t]);
 
   // Gastos que se pueden enviar en lote al gerente (excluye los devueltos por
   // contabilidad, que se reenvían individualmente).

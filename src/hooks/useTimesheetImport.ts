@@ -378,6 +378,7 @@ export function useTimesheetImport({ staffId }: { staffId: string }) {
 
       // Cache invalidation
       queryClient.invalidateQueries({ queryKey: ["time-entries"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard", "personal"] });
       queryClient.invalidateQueries({ queryKey: ["timesheet-period"] });
       queryClient.invalidateQueries({ queryKey: ["timer_entries"] });
       queryClient.invalidateQueries({ queryKey: ["timer_entries_unimported"] });

@@ -3,11 +3,11 @@ import { fireEvent, render, screen } from "@testing-library/react";
 
 // dash_personal (plan_addendum_v1.md §9.2).
 
-const statuses = vi.hoisted(() => ({ data: [] as unknown[] | undefined, calls: [] as unknown[] }));
+const statuses = vi.hoisted(() => ({ data: [] as unknown[] | undefined, calls: [] as unknown[], isError: false }));
 vi.mock("@/hooks/useWeekStatuses", () => ({
   useWeekStatuses: (staffId: string | undefined) => {
     statuses.calls.push(staffId);
-    return { data: statuses.data };
+    return { data: statuses.data, isError: statuses.isError };
   },
 }));
 vi.mock("react-i18next", () => ({
@@ -38,6 +38,7 @@ beforeEach(() => {
   vi.setSystemTime(new Date(2026, 11, 28, 10));
   statuses.calls = [];
   statuses.data = [];
+  statuses.isError = false;
   onGoToCurrent.mockClear();
 });
 afterEach(() => vi.useRealTimers());
@@ -50,6 +51,13 @@ describe("TimesheetPendingNotice", () => {
     expect(screen.queryByText(key("outside"))).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "timesheet.pendingNotice.goToCurrent" }));
     expect(onGoToCurrent).toHaveBeenCalledTimes(1);
+  });
+
+  it("si la consulta falla no muestra los datos que quedaron en caché", () => {
+    statuses.data = [week("2026-12-14", "DRAFT")];
+    statuses.isError = true;
+    renderNotice({ viewed: new Date(2026, 11, 14), autoOpenedWeek: "2026-12-14" });
+    expect(screen.queryByTestId("timesheet-pending-notice")).not.toBeInTheDocument();
   });
 
   it("una semana sin enviar usa su propio motivo", () => {
