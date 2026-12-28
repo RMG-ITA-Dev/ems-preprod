@@ -512,6 +512,11 @@ run supabase/migrations/20261221120000_senior_partner_excluir_horas_propias.sql
 run supabase/migrations/20261223120000_14_encargo_no_edicion.sql
 run supabase/migrations/20261223120000_14_encargo_no_edicion.sql
 
+# dash_personal (bugs/EMS/dashboard/personal/plan_v2.md): RPC de la pestaña Personal (panel v2, histórico y contadores de aprobación). Dos pasadas:
+# la migración es idempotente.
+run supabase/migrations/20261227120000_dash_personal_horas_fondos_historico.sql
+run supabase/migrations/20261227120000_dash_personal_horas_fondos_historico.sql
+
 # B5 dejo el privilegio POR DEFECTO de funciones del dueño sin EXECUTE para PUBLIC (lo que cree `postgres` nace cerrado). Se verifica AQUI, con el
 # estado de produccion, y despues se restaura SOLO para lo que creen las suites: ellas definen auxiliares en pg_temp (impersonate, try_as...) como
 # `postgres` y los llaman estando en el rol authenticated o anon; sin EXECUTE para PUBLIC darian "permission denied for function impersonate" (fallo
@@ -572,6 +577,8 @@ assert_suite supabase/tests/rpc-dash-cartera-portfolio-overview.sql 'CARTERA OVE
 assert_suite supabase/tests/rpc-dash-encargo-engagement-overview.sql 'ENGAGEMENT OVERVIEW RPC: ALL CHECKS PASSED'
 assert_suite supabase/tests/rpc-261215-horas-usadas.sql '261215 HORAS USADAS: ALL CHECKS PASSED'
 assert_suite supabase/tests/rpc-dash-personal-overview.sql 'PERSONAL OVERVIEW RPC: ALL CHECKS PASSED'
+assert_suite supabase/tests/rpc-dash-personal-overview-v2.sql 'PERSONAL OVERVIEW V2 RPC: ALL CHECKS PASSED'
+assert_suite supabase/tests/rpc-dash-personal-historico-aprobaciones.sql 'PERSONAL HISTORY AND APPROVALS RPC: ALL CHECKS PASSED'
 assert_suite supabase/tests/rpc-dash-seguimiento-horas-overview.sql 'HOURS TRACKING OVERVIEW RPC: ALL CHECKS PASSED'
 assert_suite supabase/tests/rpc-senior-partner-horas-propias.sql 'SENIOR PARTNER HORAS PROPIAS: ALL CHECKS PASSED'
 assert_suite supabase/tests/rpc-check-pending-hours-termination.sql 'CHECK PENDING HOURS TERMINATION: ALL CHECKS PASSED'

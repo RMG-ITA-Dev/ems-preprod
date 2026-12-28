@@ -1401,11 +1401,11 @@
     "personal": {
       "empty": {
         "noStaffRecord": "Your user has no associated staff record",
-        "noAttention": "There are no pending actions",
-        "noAssignments": "There are no assignments for this week",
+        "noAssignments": "You have no active assigned engagements",
         "noFunds": "There are no active funds or expense reports",
         "noDeadlines": "There are no deadlines in the operational window",
-        "noHistorical": "There are no saved hours in the period"
+        "noHistorical": "There are no logged hours in the period",
+        "noHistoricalExpenses": "There are no submitted expenses in the period"
       },
       "header": {
         "operationalWindow": "This week and the next 3",
@@ -1415,7 +1415,7 @@
         "hours": "{{hours}} h"
       },
       "attention": {
-        "title": "Actions require attention",
+        "title": "Actions requiring attention",
         "viewAll": "View all",
         "showLess": "Show less",
         "resolve": "Resolve",
@@ -1430,42 +1430,24 @@
       },
       "kpi": {
         "thisWeek": "This week",
-        "savedOfPlanned": "{{saved}} h of {{planned}} h",
-        "forecastHours": "Forecast: {{hours}} h",
-        "remaining": "{{hours}} h remaining",
-        "weeklyStatus": "Week: {{status}}",
-        "approvedHours": "Approved: {{hours}} h",
-        "nextAssignment": "Next assignment",
-        "startsOn": "Starts {{date}}",
-        "hoursPerWeek": "{{hours}} h per week",
-        "noUpcomingAssignment": "No upcoming assignments",
-        "funds": "Funds and expense reports",
-        "noFundActions": "No pending actions",
-        "expenseIssues": "Expenses to resolve: {{count}}"
-      },
-      "load": {
-        "title": "Planned vs. saved hours",
-        "planned": "Planned",
-        "saved": "Saved",
-        "thisWeek": "This week",
-        "weekPlus": "+{{count}} week"
+        "loggedHours": "{{hours}} h logged",
+        "weeklyReference": "Weekly reference · {{hours}} h"
       },
       "assignments": {
         "title": "Workload by engagement and function",
         "engagement": "Engagement",
         "function": "Function",
-        "assigned": "Assigned",
-        "saved": "Saved",
-        "total": "Total",
-        "clientTotal": "Client",
-        "nonClientTotal": "Non-client"
+        "endDate": "End date",
+        "reference": "Reference budget",
+        "executed": "Cumulative executed hours",
+        "viewAll": "View all ({{count}})",
+        "showLess": "Show less"
       },
       "function": {
         "administrative": "Administrative",
         "client": "Client",
         "training": "Training",
-        "quality": "Quality",
-        "unclassified": "Unclassified"
+        "quality": "Quality"
       },
       "compliance": {
         "title": "Timesheet compliance",
@@ -1482,7 +1464,11 @@
           "notSubmitted": "Not submitted",
           "notLogged": "Not logged",
           "future": "Future"
-        }
+        },
+        "week": "Week {{week}}",
+        "weekRange": "Week {{week}} · {{start}}–{{end}}",
+        "previous": "Previous weeks",
+        "next": "Next weeks"
       },
       "funds": {
         "title": "Funds and expense reports",
@@ -1504,8 +1490,11 @@
           "rejected": "Rejected",
           "delivered": "Funds delivered",
           "inSettlement": "In settlement",
-          "reviewed": "Reviewed by accounting"
-        }
+          "reviewed": "Reviewed by accounting",
+          "expired": "Expired"
+        },
+        "createRequest": "Create request",
+        "addExpenses": "Add expenses"
       },
       "deadlines": {
         "title": "Upcoming deadlines",
@@ -1518,13 +1507,70 @@
         "expenseCorrection": "{{code}} requires expense corrections"
       },
       "management": {
-        "title": "Management actions",
-        "approvals": "Go to approvals"
+        "title": "Approval management",
+        "approvals": "View hours to approve",
+        "workOrders": "Work orders",
+        "people": "People",
+        "requests": "Fund requests",
+        "expenses": "Expenses",
+        "requesters": "Requesters",
+        "viewRequests": "View requests to approve",
+        "viewExpenses": "View expenses to approve"
       },
       "historical": {
         "title": "Historical analysis",
-        "savedHours": "Saved hours",
-        "byEngagement": "Hours by engagement"
+        "tabs": {
+          "hours": "Hours",
+          "expenses": "Expenses"
+        },
+        "fiscalWeek": "Fiscal week",
+        "month": "Month",
+        "allPeriods": "Full history",
+        "search": "Search by code or client",
+        "period": "Period",
+        "code": "Code",
+        "client": "Client",
+        "function": "Function",
+        "hours": "Hours",
+        "date": "Date",
+        "request": "Request",
+        "description": "Description",
+        "status": "Status",
+        "amountBob": "Amount (BOB)",
+        "amountUsd": "Amount (USD)",
+        "total": "Total",
+        "export": "Export to Excel",
+        "exportError": "The Excel file could not be exported. Try again.",
+        "filename": "personal_history",
+        "noResults": "No results match these filters"
+      },
+      "closing": {
+        "title": "Engagements nearing completion",
+        "endDate": "Engagement end date",
+        "approved": "Approved",
+        "empty": "There are no engagements nearing completion"
+      },
+      "chart": {
+        "title": "Logged hours",
+        "state": {
+          "saved": "Saved but not submitted",
+          "pending": "Submitted · pending approval",
+          "noLine": "Submitted · no approval line",
+          "approved": "Approved",
+          "rejected": "Rejected"
+        },
+        "byEngagement": "By engagement and status",
+        "byFunction": "By function",
+        "empty": "There are no logged hours in these weeks"
+      },
+      "group": {
+        "all": "All",
+        "administrative": "Administrative",
+        "client": "Client"
+      },
+      "error": {
+        "load": "The information could not be loaded",
+        "retry": "Retry"
       }
     },
     "cartera": {
@@ -3934,7 +3980,8 @@
     "autoApproved": {
       "manager": "Approved by: System. The manager did not approve it by the end date.",
       "review": "Reviewed by: System. Accounting did not review it by day 5 (invoice accepted, no penalty)."
-    }
+    },
+    "cannotAddNow": "This request does not accept new expenses at this time"
   },
   "scheduler": {
     "title": "Scheduler",

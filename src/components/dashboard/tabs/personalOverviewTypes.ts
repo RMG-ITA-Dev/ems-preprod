@@ -1,8 +1,8 @@
-// dash_personal: contrato de datos de la pestaña "Personal" (payload de personal_overview())
-// + el factory "vacío seguro". Sigue el patrón de encargoOverviewTypes.ts/carteraOverviewTypes.ts
-// (bugs/dashboard/personal/plan_v2.md §5): archivo sin imports de React ni de Supabase, para
+// dash_personal: contrato de datos de la pestaña "Personal" (payloads de personal_overview_v2(),
+// personal_history() y personal_approval_summary()) + el factory "vacío seguro". Sigue el patrón de
+// encargoOverviewTypes.ts/carteraOverviewTypes.ts: archivo sin imports de React ni de Supabase, para
 // que cualquier módulo que importe solo tipos/el factory no arrastre esas dependencias.
-// Contrato exacto: bugs/dashboard/personal/plan_v2.md §3.2.
+// Contrato exacto: bugs/EMS/dashboard/personal/plan_v2.md §7.
 
 export type EngagementFunctionCode = 0 | 1 | 2 | 3 | null;
 
@@ -16,18 +16,35 @@ export interface PersonalOverviewMeta {
   generated_at: string;
 }
 
-export interface PersonalCurrentWeek {
-  planned_hours: number;
-  saved_hours: number;
-  forecast_hours: number;
-  approved_hours: number;
+/** Datos del encargo que comparten la gráfica, la carga y el histórico. */
+export interface PersonalEngagementRef {
+  engagement_id: string;
+  engagement_code: string | null;
+  engagement_name: string | null;
+  client_short_name: string | null;
+  client_legal_name: string | null;
+  function_code: EngagementFunctionCode;
 }
 
-export interface PersonalWorkloadWeek {
+/** Estado de las horas, como lo clasifica dashboard_internal.v_execution_hours. */
+export type HoursBucket = "saved" | "pending" | "no_line" | "approved" | "rejected";
+
+export interface PersonalChartItem extends PersonalEngagementRef {
+  bucket: HoursBucket;
+  hours: number;
+}
+
+export interface PersonalChartWeek {
   week_start: string;
   week_end: string;
-  planned_hours: number;
-  saved_hours: number;
+  items: PersonalChartItem[];
+}
+
+export interface PersonalAssignedEngagement extends PersonalEngagementRef {
+  end_date: string | null;
+  /** null = sin presupuesto de referencia (distinto de 0 horas ejecutadas). */
+  reference_hours: number | null;
+  executed_hours: number;
 }
 
 export interface PersonalAssignment {
@@ -40,15 +57,6 @@ export interface PersonalAssignment {
   end_date: string;
   hours_per_week: number;
   status: string;
-}
-
-export interface PersonalCurrentWeekEngagement {
-  engagement_id: string;
-  engagement_code: string | null;
-  engagement_name: string;
-  function_code: EngagementFunctionCode;
-  assigned_hours: number;
-  saved_hours: number;
 }
 
 export type ComplianceWeekStatus =
@@ -123,30 +131,52 @@ export interface PersonalFundRequest {
   due_back_date: string | null;
   amounts_by_currency: PersonalFundAmountsByCurrency[];
   expenses: PersonalFundExpense[];
-}
-
-export interface PersonalHistoricalByEngagement {
-  engagement_id: string;
-  engagement_code: string | null;
-  engagement_name: string;
-  function_code: EngagementFunctionCode;
-  saved_hours: number;
-}
-
-export interface PersonalHistorical {
-  saved_hours: number;
-  by_engagement: PersonalHistoricalByEngagement[];
+  can_add_expenses: boolean;
 }
 
 export interface PersonalOverviewPayload {
   meta: PersonalOverviewMeta;
-  current_week: PersonalCurrentWeek;
-  workload_weeks: PersonalWorkloadWeek[];
+  /** Semana actual y las tres anteriores, ascendente. */
+  hours_chart_weeks: PersonalChartWeek[];
+  assigned_engagements: PersonalAssignedEngagement[];
   assignments: PersonalAssignment[];
-  current_week_engagements: PersonalCurrentWeekEngagement[];
+  /** 12 semanas operativas (-9..+2): Atención y Vencimientos. No dependen del período. */
   compliance_weeks: PersonalComplianceWeek[];
+  /** Semanas del período elegido: tarjeta de Cumplimiento. */
+  period_compliance_weeks: PersonalComplianceWeek[];
   fund_requests: PersonalFundRequest[];
-  historical: PersonalHistorical;
+}
+
+export interface PersonalHistoryHours {
+  engagement_id: string;
+  week_start: string;
+  month_start: string;
+  hours: number;
+}
+
+export interface PersonalHistoryExpense {
+  fre_id: string;
+  engagement_id: string;
+  request_number: string | null;
+  expense_date: string;
+  status: string;
+  currency: PersonalCurrency;
+  amount: number;
+  description: string | null;
+}
+
+export interface PersonalHistoryPayload {
+  meta: { has_staff_record: boolean; history_start: string; history_end: string; through: string };
+  engagements: PersonalEngagementRef[];
+  hours: PersonalHistoryHours[];
+  expenses: PersonalHistoryExpense[];
+}
+
+/** Solo números: la RPC no expone nombres ni identificadores de terceros. */
+export interface PersonalApprovalSummary {
+  has_staff_record: boolean;
+  timesheets: { work_orders: number; people: number };
+  funds: { requests: number; expenses: number; requesters: number };
 }
 
 /** Payload "vacío seguro": usado mientras no hay datos (data: null) para que PersonalTab
@@ -163,12 +193,11 @@ export function emptyPersonalOverviewPayload(): PersonalOverviewPayload {
       history_end: today,
       generated_at: today,
     },
-    current_week: { planned_hours: 0, saved_hours: 0, forecast_hours: 0, approved_hours: 0 },
-    workload_weeks: [],
+    hours_chart_weeks: [],
+    assigned_engagements: [],
     assignments: [],
-    current_week_engagements: [],
     compliance_weeks: [],
+    period_compliance_weeks: [],
     fund_requests: [],
-    historical: { saved_hours: 0, by_engagement: [] },
   };
 }

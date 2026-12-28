@@ -2,11 +2,12 @@ import { safeNumber } from "@/lib/queryHelpers";
 import {
   emptyPersonalOverviewPayload,
   type PersonalOverviewPayload,
-  type PersonalAssignment,
-  type PersonalCurrentWeekEngagement,
   type PersonalFundRequest,
-  type EngagementFunctionCode,
   type PersonalCurrency,
+  type PersonalEngagementRef,
+  type PersonalAssignedEngagement,
+  type PersonalComplianceWeek,
+  type EngagementFunctionCode,
 } from "./personalOverviewTypes";
 
 // dash_personal (bugs/dashboard/personal/plan_v2.md §5.3): funciones puras sin React /
@@ -32,17 +33,16 @@ export function toPersonalViewModel(payload: PersonalOverviewPayload | null | un
       history_end: payload.meta?.history_end ?? empty.meta.history_end,
       generated_at: payload.meta?.generated_at ?? empty.meta.generated_at,
     },
-    current_week: {
-      planned_hours: n(payload.current_week?.planned_hours),
-      saved_hours: n(payload.current_week?.saved_hours),
-      forecast_hours: n(payload.current_week?.forecast_hours),
-      approved_hours: n(payload.current_week?.approved_hours),
-    },
-    workload_weeks: (payload.workload_weeks ?? []).map((w) => ({
+    hours_chart_weeks: (payload.hours_chart_weeks ?? []).map((w) => ({
       week_start: w.week_start,
       week_end: w.week_end,
-      planned_hours: n(w.planned_hours),
-      saved_hours: n(w.saved_hours),
+      items: (w.items ?? []).map((i) => ({ ...toEngagementRef(i), bucket: i.bucket, hours: n(i.hours) })),
+    })),
+    assigned_engagements: (payload.assigned_engagements ?? []).map((e) => ({
+      ...toEngagementRef(e),
+      end_date: e.end_date ?? null,
+      reference_hours: e.reference_hours === null || e.reference_hours === undefined ? null : n(e.reference_hours),
+      executed_hours: n(e.executed_hours),
     })),
     assignments: (payload.assignments ?? []).map((a) => ({
       assignment_id: a.assignment_id,
@@ -55,34 +55,8 @@ export function toPersonalViewModel(payload: PersonalOverviewPayload | null | un
       hours_per_week: n(a.hours_per_week),
       status: a.status,
     })),
-    current_week_engagements: (payload.current_week_engagements ?? []).map((e) => ({
-      engagement_id: e.engagement_id,
-      engagement_code: e.engagement_code ?? null,
-      engagement_name: e.engagement_name,
-      function_code: (e.function_code ?? null) as EngagementFunctionCode,
-      assigned_hours: n(e.assigned_hours),
-      saved_hours: n(e.saved_hours),
-    })),
-    compliance_weeks: (payload.compliance_weeks ?? []).map((w) => ({
-      week_start: w.week_start,
-      week_end: w.week_end,
-      status: w.status,
-      saved_hours: n(w.saved_hours),
-      approved_hours: n(w.approved_hours),
-      period_id: w.period_id ?? null,
-      deadline: w.deadline ?? null,
-      submitted_at: w.submitted_at ?? null,
-      review_notes: (w.review_notes ?? []).map((rn) => ({
-        approval_id: rn.approval_id,
-        approval_status: rn.approval_status,
-        engagement_id: rn.engagement_id,
-        engagement_code: rn.engagement_code ?? null,
-        engagement_name: rn.engagement_name,
-        activity_id: rn.activity_id,
-        activity_code: rn.activity_code ?? null,
-        notes: rn.notes,
-      })),
-    })),
+    compliance_weeks: (payload.compliance_weeks ?? []).map(toComplianceWeek),
+    period_compliance_weeks: (payload.period_compliance_weeks ?? []).map(toComplianceWeek),
     fund_requests: (payload.fund_requests ?? []).map((fr) => ({
       fund_request_id: fr.fund_request_id,
       request_number: fr.request_number ?? null,
@@ -98,6 +72,7 @@ export function toPersonalViewModel(payload: PersonalOverviewPayload | null | un
         manager_approved_amount: n(a.manager_approved_amount),
         accounting_reviewed_amount: n(a.accounting_reviewed_amount),
       })),
+      can_add_expenses: Boolean(fr.can_add_expenses),
       expenses: (fr.expenses ?? []).map((e) => ({
         expense_id: e.expense_id,
         expense_date: e.expense_date,
@@ -113,86 +88,81 @@ export function toPersonalViewModel(payload: PersonalOverviewPayload | null | un
         rejection_reason: e.rejection_reason ?? null,
       })),
     })),
-    historical: {
-      saved_hours: n(payload.historical?.saved_hours),
-      by_engagement: (payload.historical?.by_engagement ?? []).map((e) => ({
-        engagement_id: e.engagement_id,
-        engagement_code: e.engagement_code ?? null,
-        engagement_name: e.engagement_name,
-        function_code: (e.function_code ?? null) as EngagementFunctionCode,
-        saved_hours: n(e.saved_hours),
-      })),
-    },
   };
 }
 
-/** decisiones.md: "las horas no desaparecen"; nunca negativo. */
-export function remainingHours(plannedHours: number, savedHours: number): number {
-  return Math.max(safeNumber(plannedHours) - safeNumber(savedHours), 0);
-}
-
-/** Orden fijo de exhibición: Cliente(1) primero, luego Administrativa(0)/Capacitación(2)/
- * Calidad(3)/Sin clasificar(null) -- plan_v2.md §3.3/§8.1. */
-export const FUNCTION_ORDER: EngagementFunctionCode[] = [1, 0, 2, 3, null];
-
-export interface FunctionGroupRow {
-  function_code: EngagementFunctionCode;
-  assigned_hours: number;
-  saved_hours: number;
-}
-
-export interface FunctionGroupedTotals {
-  rows: FunctionGroupRow[];
-  clientTotal: { assigned_hours: number; saved_hours: number };
-  nonClientTotal: { assigned_hours: number; saved_hours: number };
-  grandTotal: { assigned_hours: number; saved_hours: number };
-}
-
-/** Agrupa current_week_engagements por engagements.funcion (0/1/2/3/NULL) -- plan_v2.md
- * §3.3: el resumen Cliente vs. no-cliente conserva las 4 funciones en el detalle. */
-export function groupByFunction(engagements: PersonalCurrentWeekEngagement[]): FunctionGroupedTotals {
-  const totals = new Map<EngagementFunctionCode, FunctionGroupRow>();
-  for (const code of FUNCTION_ORDER) {
-    totals.set(code, { function_code: code, assigned_hours: 0, saved_hours: 0 });
-  }
-  for (const e of engagements ?? []) {
-    const code = (e.function_code ?? null) as EngagementFunctionCode;
-    if (!totals.has(code)) totals.set(code, { function_code: code, assigned_hours: 0, saved_hours: 0 });
-    const row = totals.get(code)!;
-    row.assigned_hours += safeNumber(e.assigned_hours);
-    row.saved_hours += safeNumber(e.saved_hours);
-  }
-  const rows = [...totals.keys()]
-    .sort((a, b) => FUNCTION_ORDER.indexOf(a) - FUNCTION_ORDER.indexOf(b))
-    .map((code) => totals.get(code)!);
-  const clientRow = totals.get(1) ?? { function_code: 1 as EngagementFunctionCode, assigned_hours: 0, saved_hours: 0 };
-  const nonClientTotal = rows
-    .filter((r) => r.function_code !== 1)
-    .reduce(
-      (acc, r) => ({ assigned_hours: acc.assigned_hours + r.assigned_hours, saved_hours: acc.saved_hours + r.saved_hours }),
-      { assigned_hours: 0, saved_hours: 0 },
-    );
-  const grandTotal = {
-    assigned_hours: clientRow.assigned_hours + nonClientTotal.assigned_hours,
-    saved_hours: clientRow.saved_hours + nonClientTotal.saved_hours,
-  };
+function toEngagementRef(e: PersonalEngagementRef): PersonalEngagementRef {
   return {
-    rows,
-    clientTotal: { assigned_hours: clientRow.assigned_hours, saved_hours: clientRow.saved_hours },
-    nonClientTotal,
-    grandTotal,
+    engagement_id: e.engagement_id,
+    engagement_code: e.engagement_code ?? null,
+    engagement_name: e.engagement_name ?? null,
+    client_short_name: e.client_short_name ?? null,
+    client_legal_name: e.client_legal_name ?? null,
+    function_code: (e.function_code ?? null) as EngagementFunctionCode,
   };
 }
 
-/** KPI "Próxima asignación": la asignación propia con el start_date futuro más próximo
- * (empate: engagement_code). Selección determinista -- plan_v2.md §9.3. Solo mira
- * assignments[] (ya acotado a la ventana operativa por el RPC), nunca fechas pasadas. */
-export function nextAssignment(assignments: PersonalAssignment[], today: string): PersonalAssignment | null {
-  const upcoming = (assignments ?? []).filter((a) => a.start_date > today);
-  if (upcoming.length === 0) return null;
-  return [...upcoming].sort(
-    (a, b) => a.start_date.localeCompare(b.start_date) || (a.engagement_code ?? "").localeCompare(b.engagement_code ?? ""),
-  )[0];
+function toComplianceWeek(w: PersonalComplianceWeek): PersonalComplianceWeek {
+  return {
+    week_start: w.week_start,
+    week_end: w.week_end,
+    status: w.status,
+    saved_hours: safeNumber(w.saved_hours),
+    approved_hours: safeNumber(w.approved_hours),
+    period_id: w.period_id ?? null,
+    deadline: w.deadline ?? null,
+    submitted_at: w.submitted_at ?? null,
+    review_notes: (w.review_notes ?? []).map((rn) => ({
+      approval_id: rn.approval_id,
+      approval_status: rn.approval_status,
+      engagement_id: rn.engagement_id,
+      engagement_code: rn.engagement_code ?? null,
+      engagement_name: rn.engagement_name,
+      activity_id: rn.activity_id,
+      activity_code: rn.activity_code ?? null,
+      notes: rn.notes,
+    })),
+  };
+}
+
+/** Función 1 (o NULL, convención de datos legados) es Cliente; 0, 2 y 3 son Administrativas. */
+export function isClientFunction(code: EngagementFunctionCode | undefined): boolean {
+  return code === 1 || code === null || code === undefined;
+}
+
+/** Cliente: nombre corto del cliente (sin él, el legal). Administrativos: nombre del encargo,
+ * porque su cliente es siempre la propia firma. */
+export function clientLabel(e: {
+  function_code?: EngagementFunctionCode;
+  engagement_name?: string | null;
+  client_short_name?: string | null;
+  client_legal_name?: string | null;
+}): string {
+  if (!isClientFunction(e.function_code) && e.engagement_name?.trim()) return e.engagement_name.trim();
+  return e.client_short_name?.trim() || e.client_legal_name?.trim() || "—";
+}
+
+/** "código – cliente", o "código – encargo" en los administrativos. */
+export function engagementLabel(e: PersonalEngagementRef): string {
+  return `${e.engagement_code ?? "—"} – ${clientLabel(e)}`;
+}
+
+/** Próximos al cierre: los encargos asignados con fecha fin de hoy en adelante, por fecha fin del
+ * encargo (empate: código e id). Sin fecha fin o con fecha pasada quedan fuera. */
+export function closingEngagements(
+  engagements: PersonalAssignedEngagement[],
+  today: string,
+  max = 3,
+): PersonalAssignedEngagement[] {
+  return (engagements ?? [])
+    .filter((e): e is PersonalAssignedEngagement & { end_date: string } => !!e.end_date && e.end_date >= today)
+    .sort(
+      (a, b) =>
+        a.end_date.localeCompare(b.end_date) ||
+        (a.engagement_code ?? "").localeCompare(b.engagement_code ?? "") ||
+        a.engagement_id.localeCompare(b.engagement_id),
+    )
+    .slice(0, max);
 }
 
 export type AttentionItemKind =
@@ -276,33 +246,6 @@ export function buildAttentionItems(payload: PersonalOverviewPayload): Attention
   }
 
   return items.sort((a, b) => ATTENTION_PRIORITY[a.kind] - ATTENTION_PRIORITY[b.kind]);
-}
-
-/** El primer ítem de atención asociado a fondos/gastos, en el mismo orden de prioridad que
- * buildAttentionItems() -- alimenta la tarjeta KPI "Fondos y rendiciones" (plan_v2.md §"Fila
- * de KPIs"). null cuando no hay ninguna acción de fondos pendiente. */
-export function primaryFundAttention(items: AttentionItem[]): AttentionItem | null {
-  const fundKinds: AttentionItemKind[] = [
-    "fundOverdue",
-    "fundDueToday",
-    "expenseObserved",
-    "expenseRejected",
-    "missingReceipt",
-    "fundDueSoon",
-  ];
-  return items.find((i) => fundKinds.includes(i.kind)) ?? null;
-}
-
-/** Cantidad de gastos propios con algún problema (observado, rechazado o sin respaldo) --
- * cada gasto cuenta una sola vez aunque coincida con más de una condición. */
-export function expenseIssuesCount(payload: PersonalOverviewPayload): number {
-  let count = 0;
-  for (const fr of payload.fund_requests ?? []) {
-    for (const e of fr.expenses ?? []) {
-      if (e.status === "observado" || e.status === "rechazado" || !e.has_attachment) count += 1;
-    }
-  }
-  return count;
 }
 
 export type DeadlineItemKind =

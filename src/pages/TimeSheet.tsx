@@ -16,6 +16,7 @@ import { useHolidaysForWeek, useHolidayEngagementId } from "@/hooks/useHolidays"
 import { useAdminActivityId } from "@/hooks/useAdminActivity";
 import { useTimesheetPolicies } from "@/hooks/useTimesheetPolicies";
 import { useTimesheetWeek } from "@/hooks/useTimesheetWeek";
+import { useTimesheetEntryWeek } from "@/hooks/useTimesheetEntryWeek";
 import { useCurrentStaff } from "@/hooks/useCurrentStaff";
 import { useAuthorization } from "@/hooks/useAuthorization";
 import { useAuth } from "@/hooks/useAuth";
@@ -105,7 +106,7 @@ const TimeSheet = () => {
   // dedicado en la matriz para esto, así que se gatea por `role_key` directo en vez
   // de por permiso. `unsubmit_timesheet_safe` (RPC, `role IN ('partner','admin')`) ya
   // exige lo mismo del lado del servidor.
-  const { roleKey, status: authzStatus } = useAuthorization();
+  const { roleKey, status: authzStatus, can } = useAuthorization();
   const isAdmin = roleKey === "admin";
   // BUG 1113-235: rol para filtrar actividades de Auditoría (selector, arrastre y copias de semana).
   const activityRoleContext = useMemo(
@@ -119,7 +120,7 @@ const TimeSheet = () => {
 
   // Get policies
   const { data: policies, isPending: policiesPending } = useTimesheetPolicies();
-  const { data: globalSettings } = useGlobalSettings();
+  const { data: globalSettings, isLoading: settingsLoading } = useGlobalSettings();
   const workDays = policies?.workDays ?? 5;
   const monthEndRule = policies?.monthEndRule ?? "COMPLETE_SPANNING_WEEK";
   const autoSaveSeconds = policies?.autoSaveSeconds ?? 3;
@@ -150,6 +151,15 @@ const TimeSheet = () => {
   const [currentWeekStart, setCurrentWeekStart] = useState(() =>
     getWeekMonday(new Date())
   );
+  // Al entrar: la semana del enlace o, sin ella, la pendiente más antigua (timesheetEntryWeek.ts).
+  const { isResolved: entryWeekResolved } = useTimesheetEntryWeek({
+    staff: staffRecord,
+    isLoading: staffLoading || !!policiesPending || !!settingsLoading || authzStatus === "loading",
+    retroDays: policies?.employeeRetroDays ?? 30,
+    trackingStart: globalSettings?.find((s) => s.setting_key === "TS_TRACKING_START_DATE")?.setting_value,
+    searchPending: !cannotSubmitOwnHours && can?.("timesheet.create") !== false,
+    onResolve: setCurrentWeekStart,
+  });
 
   // Save status state (BUG #29)
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
@@ -252,7 +262,7 @@ const TimeSheet = () => {
   // desmontar la grilla: con ella se perdían las filas nuevas que el usuario aún no había llenado.
   // Es un ref (no estado) para no agregar un render: solo recuerda la última semana que terminó de cargar.
   const loadedWeekStartRef = useRef<string | null>(null);
-  const showWeekLoader = staffLoading || (isLoading && loadedWeekStartRef.current !== weekStartStr);
+  const showWeekLoader = staffLoading || !entryWeekResolved || (isLoading && loadedWeekStartRef.current !== weekStartStr);
   if (!staffLoading && !isLoading && !isError) loadedWeekStartRef.current = weekStartStr;
   const weekEndStr = toISODateString(weekInfo.weekDates[weekInfo.weekDates.length - 1]);
   const assignmentSegments = useStaffAssignmentSegments(

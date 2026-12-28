@@ -1,6 +1,6 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -73,10 +73,26 @@ const FundRequestExpenses = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
 
-  const { data: fr, isLoading: frLoading } = useFundRequestById(id);
-  const { data: expenses, isLoading: expLoading } = useFundRequestExpenses(id);
+  const {
+    data: fr,
+    isLoading: frLoading,
+    isFetching: frFetching,
+    isError: frError,
+  } = useFundRequestById(id);
+  const {
+    data: expenses,
+    isLoading: expLoading,
+    isFetching: expFetching,
+    isError: expError,
+  } = useFundRequestExpenses(id);
   const { data: events } = useFundRequestEvents(id);
-  const { staffRecord } = useCurrentStaff();
+  const {
+    staffRecord,
+    isPending: staffPending,
+    isFetching: staffFetching,
+    isError: staffError,
+  } = useCurrentStaff();
+  const [searchParams, setSearchParams] = useSearchParams();
   // "Ve todo el pedido" es el rol de Contabilidad (liquidación), no admin. El
   // comentario original decía "admin (contabilidad por ahora)": ahora se decide
   // por el permiso real, así que el Gerente y el Analista de Contabilidad
@@ -140,6 +156,23 @@ const FundRequestExpenses = () => {
   );
   const hasPendingBatch = (expenses ?? []).some((e) => e.status === "pendiente_aprobacion");
   const canAddExpenses = isRequester && windowOpen && !hasPendingBatch;
+
+  // `?new=1` (atajo "Subir gastos" del Dashboard Personal): abre el formulario de gasto una sola
+  // vez, y solo con datos recién leídos para no decidir sobre un lote o un estado viejo.
+  const openNewRequested = searchParams.get("new") === "1";
+  const stillReading =
+    frLoading || expLoading || !!staffPending || !!frFetching || !!expFetching || !!staffFetching;
+  const readFailed = !!frError || !!expError || !!staffError;
+  useEffect(() => {
+    if (!openNewRequested || stillReading) return;
+    if (!readFailed) {
+      if (canAddExpenses) setDialogExpense(null);
+      else toast.error(t("fundRequestExpense.cannotAddNow"), { id: "cannot-add-expense" });
+    }
+    const next = new URLSearchParams(searchParams);
+    next.delete("new");
+    setSearchParams(next, { replace: true });
+  }, [openNewRequested, stillReading, readFailed, canAddExpenses, searchParams, setSearchParams, t]);
 
   // Gastos que se pueden enviar en lote al gerente (excluye los devueltos por
   // contabilidad, que se reenvían individualmente).

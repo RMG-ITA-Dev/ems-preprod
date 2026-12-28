@@ -5,10 +5,10 @@ import {
   type PersonalOverviewPayload,
 } from "@/components/dashboard/tabs/personalOverviewTypes";
 
-// dash_personal (bugs/dashboard/personal/plan_v2.md §5, §7): un solo RPC SQL
-// `personal_overview` (SECURITY DEFINER, un round-trip) alimenta el detalle completo de la
+// dash_personal (bugs/dashboard/personal/plan_v2.md §5, §7): el RPC SQL
+// `personal_overview_v2` (SECURITY DEFINER, un round-trip) alimenta el detalle operativo de la
 // pestaña Personal -- reemplaza las 6 queryFns directas de PersonalTab.tsx + la 7ma de
-// PendingHoursAlert.tsx. `personal_overview` aún no está en
+// PendingHoursAlert.tsx. `personal_overview_v2` aún no está en
 // src/integrations/supabase/types.ts (se regenera tras aplicar la migración a un Supabase
 // real) -- mismo escape `as never` que useEncargoOverview.ts/useCarteraOverview.ts.
 //
@@ -20,11 +20,11 @@ import {
 
 export function usePersonalOverview(startDateStr: string, endDateStr: string) {
   return useQuery({
-    queryKey: ["dashboard", "personal", "overview", startDateStr, endDateStr],
+    queryKey: ["dashboard", "personal", "overview-v2", startDateStr, endDateStr],
     queryFn: async ({ signal }) => {
       const { data, error } = await supabase
         .rpc(
-          "personal_overview" as never,
+          "personal_overview_v2" as never,
           {
             p_history_start: startDateStr,
             p_history_end: endDateStr,

@@ -39,6 +39,11 @@ vi.mock("react-router-dom", async (importOriginal) => {
   return { ...actual, useNavigate: () => vi.fn(), useLocation: () => ({ pathname: "/timesheet" }) };
 });
 
+// La hoja espera a conocer el rol antes de elegir la semana de entrada.
+vi.mock("@/hooks/useAuthorization", () => ({
+  useAuthorization: () => ({ roleKey: "manager", status: "ready", can: () => true }),
+}));
+
 vi.mock("@/hooks/useCurrentStaff", () => ({
   useCurrentStaff: () => ({ staffRecord: { staff_id: "staff-1", hire_date: "2020-01-01" }, isLoading: false }),
 }));

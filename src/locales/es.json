@@ -1401,11 +1401,11 @@
     "personal": {
       "empty": {
         "noStaffRecord": "Tu usuario no tiene una ficha de personal asociada",
-        "noAttention": "No hay acciones pendientes",
-        "noAssignments": "No hay asignaciones para esta semana",
+        "noAssignments": "No tienes encargos activos asignados",
         "noFunds": "No hay fondos o rendiciones activas",
         "noDeadlines": "No hay vencimientos en la ventana operativa",
-        "noHistorical": "No hay horas guardadas en el período"
+        "noHistorical": "No hay horas registradas en el período",
+        "noHistoricalExpenses": "No hay gastos enviados en el período"
       },
       "header": {
         "operationalWindow": "Esta semana y las 3 siguientes",
@@ -1415,7 +1415,7 @@
         "hours": "{{hours}} h"
       },
       "attention": {
-        "title": "Acciones requieren atención",
+        "title": "Acciones que requieren atención",
         "viewAll": "Ver todo",
         "showLess": "Ver menos",
         "resolve": "Resolver",
@@ -1430,42 +1430,24 @@
       },
       "kpi": {
         "thisWeek": "Esta semana",
-        "savedOfPlanned": "{{saved}} h de {{planned}} h",
-        "forecastHours": "Pronosticadas: {{hours}} h",
-        "remaining": "{{hours}} h por registrar",
-        "weeklyStatus": "Semana: {{status}}",
-        "approvedHours": "Aprobadas: {{hours}} h",
-        "nextAssignment": "Próxima asignación",
-        "startsOn": "Inicia {{date}}",
-        "hoursPerWeek": "{{hours}} h por semana",
-        "noUpcomingAssignment": "Sin asignaciones próximas",
-        "funds": "Fondos y rendiciones",
-        "noFundActions": "Sin acciones pendientes",
-        "expenseIssues": "Gastos por resolver: {{count}}"
-      },
-      "load": {
-        "title": "Horas planificadas vs. guardadas",
-        "planned": "Planificadas",
-        "saved": "Guardadas",
-        "thisWeek": "Esta semana",
-        "weekPlus": "+{{count}} semana"
+        "loggedHours": "{{hours}} h registradas",
+        "weeklyReference": "Referencia semanal · {{hours}} h"
       },
       "assignments": {
         "title": "Carga por encargo y función",
         "engagement": "Encargo",
         "function": "Función",
-        "assigned": "Asignadas",
-        "saved": "Guardadas",
-        "total": "Total",
-        "clientTotal": "Cliente",
-        "nonClientTotal": "No cliente"
+        "endDate": "Fecha fin",
+        "reference": "Presupuesto de referencia",
+        "executed": "Horas ejecutadas acumuladas",
+        "viewAll": "Ver todos ({{count}})",
+        "showLess": "Ver menos"
       },
       "function": {
         "administrative": "Administrativa",
         "client": "Cliente",
         "training": "Capacitación",
-        "quality": "Calidad",
-        "unclassified": "Sin clasificar"
+        "quality": "Calidad"
       },
       "compliance": {
         "title": "Cumplimiento de timesheets",
@@ -1482,7 +1464,11 @@
           "notSubmitted": "Sin enviar",
           "notLogged": "Sin registrar",
           "future": "Futuro"
-        }
+        },
+        "week": "Semana {{week}}",
+        "weekRange": "Semana {{week}} · {{start}}–{{end}}",
+        "previous": "Semanas anteriores",
+        "next": "Semanas siguientes"
       },
       "funds": {
         "title": "Fondos y rendiciones",
@@ -1504,8 +1490,11 @@
           "rejected": "Rechazado",
           "delivered": "Fondos entregados",
           "inSettlement": "En liquidación",
-          "reviewed": "Revisado por contabilidad"
-        }
+          "reviewed": "Revisado por contabilidad",
+          "expired": "Vencido"
+        },
+        "createRequest": "Crear solicitud",
+        "addExpenses": "Subir gastos"
       },
       "deadlines": {
         "title": "Próximos vencimientos",
@@ -1518,13 +1507,70 @@
         "expenseCorrection": "{{code}} requiere corregir gastos"
       },
       "management": {
-        "title": "Acciones de gestión",
-        "approvals": "Ir a aprobaciones"
+        "title": "Gestión de aprobaciones",
+        "approvals": "Ver horas por aprobar",
+        "workOrders": "OT",
+        "people": "Personas",
+        "requests": "Solicitudes de fondos",
+        "expenses": "Gastos",
+        "requesters": "Solicitantes",
+        "viewRequests": "Ver solicitudes por aprobar",
+        "viewExpenses": "Ver gastos por aprobar"
       },
       "historical": {
         "title": "Análisis histórico",
-        "savedHours": "Horas guardadas",
-        "byEngagement": "Horas por encargo"
+        "tabs": {
+          "hours": "Horas",
+          "expenses": "Gastos"
+        },
+        "fiscalWeek": "Semana fiscal",
+        "month": "Mes",
+        "allPeriods": "Todo el historial",
+        "search": "Buscar por código o cliente",
+        "period": "Período",
+        "code": "Código",
+        "client": "Cliente",
+        "function": "Función",
+        "hours": "Horas",
+        "date": "Fecha",
+        "request": "Solicitud",
+        "description": "Descripción",
+        "status": "Estado",
+        "amountBob": "Importe (BOB)",
+        "amountUsd": "Importe (USD)",
+        "total": "Total",
+        "export": "Exportar Excel",
+        "exportError": "No se pudo exportar el Excel. Intenta de nuevo.",
+        "filename": "historial_personal",
+        "noResults": "No hay resultados con estos filtros"
+      },
+      "closing": {
+        "title": "Encargos próximos al cierre",
+        "endDate": "Fecha fin del encargo",
+        "approved": "Aprobado",
+        "empty": "No hay encargos próximos al cierre"
+      },
+      "chart": {
+        "title": "Horas registradas",
+        "state": {
+          "saved": "Guardadas sin enviar",
+          "pending": "Enviadas · pendientes de aprobación",
+          "noLine": "Enviadas · sin línea de aprobación",
+          "approved": "Aprobadas",
+          "rejected": "Rechazadas"
+        },
+        "byEngagement": "Por encargo y estado",
+        "byFunction": "Por función",
+        "empty": "No hay horas registradas en estas semanas"
+      },
+      "group": {
+        "all": "Todas",
+        "administrative": "Administrativas",
+        "client": "Cliente"
+      },
+      "error": {
+        "load": "No se pudo cargar la información",
+        "retry": "Reintentar"
       }
     },
     "cartera": {
@@ -3934,7 +3980,8 @@
     "autoApproved": {
       "manager": "Aprobado por: Sistema. El gerente no lo aprobó hasta la fecha fin.",
       "review": "Revisado por: Sistema. Contabilidad no lo revisó hasta el día 5 (factura correcta, sin penalidad)."
-    }
+    },
+    "cannotAddNow": "Esta solicitud no admite nuevos gastos en este momento"
   },
   "scheduler": {
     "title": "Planificador",
