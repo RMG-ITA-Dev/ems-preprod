@@ -44,7 +44,7 @@ export default function PersonalFundsCard({ requests, today }: Props) {
           </div>
         )}
         {can("fund_request.create") && (
-          <Button variant="outline" size="sm" asChild>
+          <Button size="sm" asChild>
             <Link to="/fund-requests/new">
               <Plus className="mr-1 h-4 w-4" />
               {t("dashboard.personal.funds.createRequest")}
@@ -165,7 +165,7 @@ function FundRequestBlock({
           <Link to={`/fund-requests/${fr.fund_request_id}/expenses`}>{t("dashboard.personal.funds.resolve")}</Link>
         </Button>
         {canAddExpenses && fr.can_add_expenses && (
-          <Button variant="outline" size="icon" className="h-9 w-9" asChild>
+          <Button size="icon" className="h-9 w-9" asChild>
             <Link
               to={`/fund-requests/${fr.fund_request_id}/expenses?new=1`}
               title={t("dashboard.personal.funds.addExpenses")}
