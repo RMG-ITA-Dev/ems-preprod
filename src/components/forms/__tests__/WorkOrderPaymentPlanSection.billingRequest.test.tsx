@@ -33,6 +33,7 @@ const h = vi.hoisted(() => ({
   events: [] as unknown[],
   withdraw: vi.fn(),
   recordConfirmation: vi.fn(),
+  updateStatus: vi.fn(),
 }));
 
 vi.mock("@/hooks/useBillingRequests", () => ({
@@ -75,7 +76,7 @@ vi.mock("@/components/forms/BillingRequestDialog", () => ({
 }));
 
 vi.mock("@/hooks/mutations", () => ({
-  useUpdateInstallmentStatus: () => ({ mutate: vi.fn(), isPending: false }),
+  useUpdateInstallmentStatus: () => ({ mutate: h.updateStatus, isPending: false }),
   useUpdateCollectionDate: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useUpdateInstallmentExchangeRate: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false }),
   useRescheduleInstallment: () => ({ mutate: vi.fn(), isPending: false }),
@@ -223,6 +224,7 @@ beforeEach(() => {
   h.events = [];
   h.withdraw.mockReset();
   h.recordConfirmation.mockReset();
+  h.updateStatus.mockReset();
 });
 
 describe("Solicitud de Facturacion en la fila de la cuota", () => {
@@ -386,6 +388,14 @@ describe("Solicitud de Facturacion: Cobranzas en la OT (Fase 3)", () => {
     expect(invoicedOption()).toBeEnabled();
   });
 
+  it("sin el permiso nuevo, elegir 'Facturado' con la solicitud enviada también abre la solicitud", () => {
+    h.requests = [request("enviada")];
+    renderSection({ ...cobranzas, installments: [installment({ confirmation_status: "confirmada" })] });
+    fireEvent.change(screen.getByTestId("select"), { target: { value: "Invoiced" } });
+    expect(screen.getByTestId("view-dialog")).toHaveAttribute("data-request", "req-enviada");
+    expect(screen.getByTestId("billing-request-return")).toBeInTheDocument();
+  });
+
   it("con la solicitud enviada: Devolver abre el motivo", () => {
     h.requests = [request("enviada")];
     renderSection({ ...cobranzas, installments: [installment({ confirmation_status: "confirmada" })] });
@@ -407,6 +417,101 @@ describe("Solicitud de Facturacion: Cobranzas en la OT (Fase 3)", () => {
     fireEvent.click(screen.getByTestId("billing-request-invoice"));
     expect(screen.getByText("workOrders.paymentPlan.confirmInvoicedTitle")).toBeInTheDocument();
     expect(screen.getByTestId("invoice-rate-input")).toHaveValue(6.96);
+  });
+
+  // Facturar sin solicitud (docs/plan-facturar-sin-solicitud.md): con el permiso, 'Facturado' se
+  // ofrece aunque falte la solicitud, y el diálogo pide el motivo.
+  describe("con el permiso de facturar sin solicitud", () => {
+    const conPermiso = {
+      ...cobranzas,
+      canInvoiceWithoutRequest: true,
+      billingContext: { clientName: "ACME SRL", engagementCode: "2027.111.001" },
+    };
+
+    it("'Facturado' queda habilitado y dice que es sin solicitud", () => {
+      renderSection({ ...conPermiso, installments: [installment({ confirmation_status: "confirmada" })] });
+      expect(invoicedOption()).toBeEnabled();
+      expect(invoicedOption().textContent).toContain("workOrders.billingRequest.invoiceWithoutRequestShort");
+    });
+
+    it("el diálogo muestra el aviso y los datos, y exige el motivo tecleado", async () => {
+      const user = userEvent.setup();
+      renderSection({ ...conPermiso, installments: [installment({ confirmation_status: "confirmada" })] });
+      fireEvent.change(screen.getByTestId("select"), { target: { value: "Invoiced" } });
+      expect(screen.getByText("workOrders.billingRequest.withoutRequestTitle")).toBeInTheDocument();
+      const block = screen.getByTestId("without-request-block");
+      expect(within(block).getByText("ACME SRL")).toBeInTheDocument();
+      expect(within(block).getByText("2027.111.001")).toBeInTheDocument();
+      const confirm = screen.getByTestId("confirm-status-change");
+      expect(confirm).toBeDisabled();
+      await user.type(screen.getByTestId("without-request-reason"), "   ");
+      expect(confirm).toBeDisabled();
+      await user.clear(screen.getByTestId("without-request-reason"));
+      await user.type(screen.getByTestId("without-request-reason"), " Gerente de viaje ");
+      expect(confirm).toBeEnabled();
+      await user.click(confirm);
+      expect(h.updateStatus).toHaveBeenCalledWith(
+        expect.objectContaining({ newStatus: "Invoiced", withoutRequestReason: "Gerente de viaje" }),
+      );
+    });
+
+    it("con la solicitud enviada, elegir 'Facturado' abre primero la solicitud y factura sin motivo", () => {
+      h.requests = [request("enviada")];
+      renderSection({ ...conPermiso, installments: [installment({ confirmation_status: "confirmada" })] });
+      expect(invoicedOption().textContent).not.toContain("workOrders.billingRequest.invoiceWithoutRequestShort");
+      fireEvent.change(screen.getByTestId("select"), { target: { value: "Invoiced" } });
+      // No salta directo al diálogo de facturar: primero la solicitud que mandó el gerente.
+      expect(screen.getByTestId("view-dialog")).toHaveAttribute("data-request", "req-enviada");
+      expect(screen.queryByText("workOrders.paymentPlan.confirmInvoicedTitle")).not.toBeInTheDocument();
+      fireEvent.click(screen.getByTestId("billing-request-invoice"));
+      expect(screen.queryByTestId("view-dialog")).not.toBeInTheDocument();
+      expect(screen.getByText("workOrders.paymentPlan.confirmInvoicedTitle")).toBeInTheDocument();
+      expect(screen.queryByTestId("without-request-block")).not.toBeInTheDocument();
+    });
+
+    it("con la solicitud devuelta también se puede facturar sin ella", () => {
+      h.requests = [request("devuelta")];
+      renderSection({ ...conPermiso, installments: [installment({ confirmation_status: "confirmada" })] });
+      fireEvent.change(screen.getByTestId("select"), { target: { value: "Invoiced" } });
+      expect(screen.getByTestId("without-request-block")).toBeInTheDocument();
+    });
+  });
+
+  it("el historial marca la facturación sin solicitud con su motivo", () => {
+    h.events = [{
+      event_id: "e1", seq: 1, installment_id: "inst-1", wo_id: "wo-1", action: "status_change",
+      from_status: "Pending", to_status: "Invoiced", old_date: null, new_date: null, amount: null, currency: null,
+      reason: "Gerente de viaje", actor_staff_id: null, created_at: "2026-12-21T14:00:00Z",
+    }];
+    renderSection({ ...cobranzas, installments: [installment({ status: "Invoiced", confirmation_status: "confirmada" })] });
+    fireEvent.click(screen.getByText(/workOrders.paymentPlan.historyCount/));
+    const timeline = screen.getByTestId("installment-history");
+    expect(within(timeline).getByText("workOrders.paymentPlan.historyInvoicedWithoutRequest")).toBeInTheDocument();
+    expect(within(timeline).getByText("Gerente de viaje")).toBeInTheDocument();
+  });
+
+  it("el diálogo muestra el monto de la cuota y, en USD, su equivalente en Bs con el TC del diálogo", () => {
+    h.requests = [request("enviada", { currency: "USD", exchange_rate: 6.96, rate_date: "2026-12-19" })];
+    renderSection({
+      ...cobranzas,
+      currency: "USD",
+      plan: { wo_id: "wo-1", exchange_rate: 6.97, payment_days: 60, exchange_rate_mode: "variable" },
+      installments: [installment({ confirmation_status: "confirmada" })],
+    });
+    fireEvent.click(screen.getByTestId("billing-request-chip-0"));
+    fireEvent.click(screen.getByTestId("billing-request-invoice"));
+    expect(screen.getByTestId("status-change-summary")).toHaveTextContent("workOrders.paymentPlan.dialogInstallmentOf");
+    expect(screen.getByTestId("status-change-amount")).toHaveTextContent("USD 1,000.00");
+    expect(screen.getByTestId("status-change-amount-bob")).toHaveTextContent("BOB 6.960,00");
+    expect(screen.getByText("workOrders.paymentPlan.dialogAmountBobInvoice")).toBeInTheDocument();
+    expect(screen.queryByTestId("status-change-amount-adjusted")).not.toBeInTheDocument();
+  });
+
+  it("en Bs el diálogo muestra el monto sin equivalente", () => {
+    renderSection({ ...cobranzas, isAdminViewer: true });
+    fireEvent.change(screen.getByTestId("select"), { target: { value: "Invoiced" } });
+    expect(screen.getByTestId("status-change-amount")).toHaveTextContent("BOB 1.000,00");
+    expect(screen.queryByTestId("status-change-amount-bob")).not.toBeInTheDocument();
   });
 
   it("el gerente no ve Devolver ni Registrar facturada", () => {

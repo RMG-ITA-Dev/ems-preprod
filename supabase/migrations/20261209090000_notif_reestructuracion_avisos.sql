@@ -1355,6 +1355,11 @@ DECLARE
   c_contabilidad constant text[] := ARRAY['accounting_manager', 'collections_analyst'];
   v_actor uuid := public.get_my_staff_id();
   v_client text;
+  -- Facturar sin solicitud: el motivo (NULL en cualquier otra transicion) y quien facturo.
+  v_without text;
+  v_actor_name text;
+  v_partner uuid;
+  v_row_curr text;
 BEGIN
   IF NEW.status IS NOT DISTINCT FROM OLD.status THEN
     RETURN NULL;
@@ -1395,6 +1400,20 @@ BEGIN
   -- D-36: cuota facturada o realizada -> gerente general del encargo, con copia a Cobranzas y al Gerente de
   -- Contabilidad. wo.installment.status_changed se mantiene (invariante: bitacora y avisos de Contabilidad).
   IF NEW.status IN ('Invoiced', 'Completed') THEN
+    -- Facturar sin solicitud (docs/plan-facturar-sin-solicitud.md, D4/D5): mismo aviso, contexto propio,
+    -- con el motivo, quien facturo, la fecha y el TC, y el socio del encargo tambien en copia.
+    IF OLD.status = 'Pending' AND NEW.status = 'Invoiced' THEN
+      v_without := NULLIF(current_setting('app.billing_without_request', true), '');
+    END IF;
+    IF v_without IS NOT NULL THEN
+      SELECT NULLIF(btrim(concat_ws(' ', s.first_name, s.last_name)), '') INTO v_actor_name
+        FROM public.staff s WHERE s.staff_id = v_actor;
+      SELECT e.partner_id INTO v_partner
+        FROM public.work_orders w JOIN public.engagements e ON e.engagement_id = w.engagement_id
+       WHERE w.wo_id = NEW.wo_id;
+      v_row_curr := COALESCE(NEW.currency, v_curr);
+    END IF;
+
     PERFORM public.notif_notify_with_cc(
       'wo.installment.billed',
       ARRAY(SELECT m.staff_id FROM public.notif_engagement_managers(
@@ -1407,9 +1426,17 @@ BEGIN
                          'installment_number', NEW.installment_number,
                          'amount',             NEW.amount,
                          'status',             NEW.status,
-                         'context',            CASE WHEN NEW.status = 'Invoiced' THEN 'invoiced' ELSE 'completed' END),
+                         'context',            CASE WHEN v_without IS NOT NULL THEN 'invoiced_without_request'
+                                                    WHEN NEW.status = 'Invoiced' THEN 'invoiced'
+                                                    ELSE 'completed' END)
+        || CASE WHEN v_without IS NULL THEN '{}'::jsonb ELSE jsonb_strip_nulls(jsonb_build_object(
+             'reason',                v_without,
+             'invoiced_by_name',      v_actor_name,
+             'invoice_date',          NEW.collection_invoice_date,
+             'invoice_exchange_rate', CASE WHEN v_row_curr <> 'BOB' THEN NEW.invoice_exchange_rate END)) END,
       ARRAY(SELECT a.staff_id FROM public.notif_staff_by_roles_in_society(
-              ARRAY['collections_analyst', 'accounting_manager'], public.wo_society_id(NEW.wo_id)) a));
+              ARRAY['collections_analyst', 'accounting_manager'], public.wo_society_id(NEW.wo_id)) a)
+        || CASE WHEN v_without IS NOT NULL AND v_partner IS NOT NULL THEN ARRAY[v_partner] ELSE '{}'::uuid[] END);
   END IF;
 
   RETURN NULL;
@@ -1882,7 +1909,8 @@ CREATE OR REPLACE FUNCTION public.notif_emit_fund_deadline_reminders(p_today dat
     AS $$
 -- Recordatorios diarios de plazo:
 --   · días 1 a 3 (hasta la fecha fin): al solicitante, si tiene borradores sin enviar o gastos
---     observados/rechazados/devueltos por corregir; y a cada gerente de OT con gastos por aprobar.
+--     observados/rechazados/devueltos por corregir, o si todavía no registró NINGÚN gasto
+--     (context = 'no_expenses', 2026-12-29); y a cada gerente de OT con gastos por aprobar.
 --   · días 3 a 5 (hasta el fin de revisión): a los dos roles de Contabilidad, un solo aviso con
 --     el total de gastos por revisar. El día 5 dice que hoy vence (context = 'last_day').
 DECLARE
@@ -1892,6 +1920,7 @@ DECLARE
   v_mgr     record;
   v_payload jsonb;
   v_count   integer;
+  v_total   integer;
   v_reqs    integer;
   v_review  date;
 BEGIN
@@ -1911,14 +1940,16 @@ BEGIN
       'deadline_label',  to_char(v_rec.deadline, 'DD/MM/YYYY'))
       || CASE WHEN v_today = v_rec.deadline THEN jsonb_build_object('context', 'last_day') ELSE '{}'::jsonb END;
 
-    SELECT count(*) INTO v_count
+    SELECT count(*) FILTER (WHERE e.status IN ('borrador', 'observado', 'rechazado')), count(*)
+      INTO v_count, v_total
       FROM public.fund_request_expenses e
-     WHERE e.fund_request_id = v_rec.fund_request_id
-       AND e.status IN ('borrador', 'observado', 'rechazado');
-    IF v_count > 0 AND NOT public.notif_fund_sent_today(
+     WHERE e.fund_request_id = v_rec.fund_request_id;
+    IF (v_count > 0 OR v_total = 0) AND NOT public.notif_fund_sent_today(
          'fund.expense.deadline_reminder', v_rec.requester_staff_id, v_rec.fund_request_id::text) THEN
       PERFORM public.notify_staff('fund.expense.deadline_reminder', v_rec.requester_staff_id,
-                v_rec.fund_request_id::text, v_payload || jsonb_build_object('expense_count', v_count));
+                v_rec.fund_request_id::text,
+                v_payload || CASE WHEN v_total = 0 THEN jsonb_build_object('context', 'no_expenses')
+                                  ELSE jsonb_build_object('expense_count', v_count) END);
       v_sent := v_sent + 1;
     END IF;
 
@@ -2904,7 +2935,9 @@ BEGIN
       'fund.disbursement.done',
       ARRAY[NEW.requester_staff_id],
       NEW.fund_request_id::text,
-      v_payload || jsonb_build_object('disbursed', NEW.total_disbursed_amount),
+      -- expense_deadline: hasta cuándo registrar y enviar gastos (2026-12-29).
+      v_payload || jsonb_build_object('disbursed', NEW.total_disbursed_amount,
+                                      'expense_deadline', public.fund_request_deadline(NEW.expense_period_month)),
       ARRAY(
         SELECT m.staff_id FROM public.notif_fund_request_managers(NEW.fund_request_id) m
         UNION

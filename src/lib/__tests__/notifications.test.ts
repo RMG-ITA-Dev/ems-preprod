@@ -756,19 +756,26 @@ describe("notificationRoute", () => {
     expect(notificationRoute(e)).toBe("/work-orders/wo-7");
   });
 
-  it("un evento de CUOTA tambien lleva a la OT: la cuota no tiene pantalla propia", () => {
+  // Facturar sin solicitud (D9): la cuota no tiene pantalla propia; los avisos de cuota y de
+  // solicitud abren la OT directo en la pestaña del plan de pagos.
+  it("un evento de CUOTA lleva al plan de pagos de la OT", () => {
     const e = { ...event("n1", "work_order"), type_key: "wo.installment.status_changed",
                 entity_id: "wo-7", payload: { installment_id: "i-3" } };
-    expect(notificationRoute(e)).toBe("/work-orders/wo-7");
+    expect(notificationRoute(e)).toBe("/work-orders/wo-7?tab=payment");
+  });
+
+  it("un evento de SOLICITUD de facturación también lleva al plan de pagos", () => {
+    const e = { ...event("n1", "work_order"), type_key: "wo.billing_request.returned", entity_id: "wo-8" };
+    expect(notificationRoute(e)).toBe("/work-orders/wo-8?tab=payment");
   });
 
   // notif (D-34/D-35/D-36): los avisos nuevos de cuota llevan a la OT, igual que el resto.
   it.each(["wo.installment.confirmed", "wo.installment.not_confirmed", "wo.installment.billed"])(
-    "%s lleva a la OT",
+    "%s lleva al plan de pagos de la OT",
     (type_key) => {
       const e = { ...event("n1", "work_order"), type_key, entity_id: "wo-9",
                   payload: { installment_id: "i-1", new_date: "2026-12-20", context: "invoiced" } };
-      expect(notificationRoute(e)).toBe("/work-orders/wo-9");
+      expect(notificationRoute(e)).toBe("/work-orders/wo-9?tab=payment");
     },
   );
 
@@ -1199,11 +1206,36 @@ describe("notificationLabelKey (gastos enviados a aprobación, agrupados)", () =
   });
 });
 
+describe("notificationLabelKey (fondos sin gastos registrados)", () => {
+  it.each(["fund.expense.deadline_reminder", "fund.expense.expired"])("%s sin gastos usa su propio texto, que existe en ambos idiomas", (type_key) => {
+    const base = { type_key, label_key: `notifications.types.${type_key}` };
+    const key = notificationLabelKey({ ...base, payload: { context: "no_expenses", request_number: "FR-1" } });
+    expect(key).toBe(`${base.label_key}_no_expenses`);
+    for (const locale of [es, en]) {
+      const text = key.split(".").reduce<unknown>((o, k) => (o as Record<string, unknown>)?.[k], locale);
+      expect(text).toEqual(expect.any(String));
+      expect(text).not.toContain("expense_count");
+    }
+    expect(notificationLabelKey({ ...base, payload: { expense_count: 2 } })).toBe(base.label_key);
+  });
+});
+
 describe("notificationLabelKey (solicitud de facturación)", () => {
   const base = { type_key: "wo.billing_request.sent", label_key: "notifications.types.wo.billing_request.sent" };
   it("el reenvío usa su propio texto; el primer envío, el de siempre", () => {
     expect(notificationLabelKey({ ...base, payload: { context: "resent", installment_number: 2 } })).toBe(`${base.label_key}_resent`);
     expect(notificationLabelKey({ ...base, payload: { context: "sent", installment_number: 2 } })).toBe(base.label_key);
+    expect(notificationLabelKey({ ...base, payload: null })).toBe(base.label_key);
+  });
+});
+
+describe("notificationLabelKey (cuota facturada o cobrada)", () => {
+  const base = { type_key: "wo.installment.billed", label_key: "notifications.types.wo.installment.billed" };
+  it.each(["invoiced", "completed", "invoiced_without_request"])("el contexto %s usa su propio texto", (context) => {
+    expect(notificationLabelKey({ ...base, payload: { context, installment_number: 1 } })).toBe(`${base.label_key}_${context}`);
+  });
+  it("sin contexto conocido usa el texto genérico", () => {
+    expect(notificationLabelKey({ ...base, payload: { context: "otro" } })).toBe(base.label_key);
     expect(notificationLabelKey({ ...base, payload: null })).toBe(base.label_key);
   });
 });

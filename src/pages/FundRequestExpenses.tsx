@@ -25,6 +25,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { DataTable, Column } from "@/components/data-table/DataTable";
 import { FundRequestExpenseStatusBadge } from "@/components/fund-requests/FundRequestExpenseStatusBadge";
+import { FundRequestTimeline } from "@/components/fund-requests/FundRequestTimeline";
 import { FundRequestExpenseDialog } from "@/components/fund-requests/FundRequestExpenseDialog";
 import {
   ApprovalDecisionDialog,
@@ -90,6 +91,11 @@ const FundRequestExpenses = () => {
     refetch: refetchExpenses,
   } = useFundRequestExpenses(id);
   const { data: events } = useFundRequestEvents(id);
+  // Con una sola OT, su aprobación ya es la de la solicitud: se muestra una sola línea.
+  const singleWorkOrder = (fr?.fund_request_work_orders ?? []).length <= 1;
+  const historyEvents = (events ?? []).filter(
+    (e) => !(singleWorkOrder && e.action === "wo_approved"),
+  );
   const {
     staffRecord,
     isPending: staffPending,
@@ -586,6 +592,28 @@ const FundRequestExpenses = () => {
             ],
           }}
         />
+
+        {/* Historial de la solicitud y de todos sus gastos, incluidos los eliminados. Una solicitud
+            desembolsada abre directo en esta página, así que aquí también tiene que verse. */}
+        {historyEvents.length > 0 && (
+          <Card>
+            <CardContent className="pt-6 space-y-4">
+              <p className="text-sm font-medium">{t("fundRequestEvent.title")}</p>
+              <FundRequestTimeline
+                className="max-h-96 overflow-y-auto"
+                events={historyEvents}
+                workOrderLabel={(woId) =>
+                  (fr?.fund_request_work_orders ?? []).find((o) => o.wo_id === woId)?.work_order
+                    ?.engagement?.engagement_code
+                }
+                expenseLabel={(freId) => {
+                  const expense = (expenses ?? []).find((e) => e.fre_id === freId);
+                  return expense?.description || expense?.document_number || undefined;
+                }}
+              />
+            </CardContent>
+          </Card>
+        )}
       </div>
 
       {fr && dialogExpense !== undefined && (

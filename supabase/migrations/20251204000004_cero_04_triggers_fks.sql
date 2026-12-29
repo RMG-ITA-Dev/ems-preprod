@@ -137,7 +137,7 @@ CREATE TRIGGER tr_wo_expense_budget_type_active BEFORE INSERT OR UPDATE OF expen
 -- Name: fund_request_expenses tr_fre_log_event; Type: TRIGGER; Schema: public; Owner: -
 --
 
-CREATE TRIGGER tr_fre_log_event AFTER UPDATE OF status ON public.fund_request_expenses FOR EACH ROW EXECUTE FUNCTION public.fre_log_event();
+CREATE TRIGGER tr_fre_log_event AFTER DELETE OR UPDATE OF status ON public.fund_request_expenses FOR EACH ROW EXECUTE FUNCTION public.fre_log_event();
 
 
 --

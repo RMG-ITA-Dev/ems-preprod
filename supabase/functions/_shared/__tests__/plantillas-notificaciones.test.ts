@@ -386,6 +386,31 @@ describe("renderizarCorreoNotificacion — eventos", () => {
       );
     });
 
+    it("facturada sin solicitud: su asunto, el motivo, quién facturó y el enlace al plan de pagos", () => {
+      const correo = cuota("wo.installment.billed", {
+        context: "invoiced_without_request",
+        currency: "USD",
+        reason: "Gerente de viaje, el cliente pidió la factura hoy",
+        invoiced_by_name: "Ana Cobranza",
+        invoice_date: "2026-12-26",
+        invoice_exchange_rate: 6.97,
+      });
+      expect(correo.asunto).toBe("Cuota facturada sin solicitud del gerente");
+      expect(correo.cuerpoTexto).toContain("sin la solicitud de facturación del gerente");
+      expect(correo.cuerpoTexto).toContain("- Motivo: Gerente de viaje, el cliente pidió la factura hoy");
+      expect(correo.cuerpoTexto).toContain("- Facturada por: Ana Cobranza");
+      expect(correo.cuerpoTexto).toContain("- Fecha de facturación: 26/12/2026");
+      expect(correo.cuerpoTexto).toContain("- Tipo de cambio: 6.97");
+      expect(correo.cuerpoTexto).toContain("https://ems.ruizmier.com/work-orders/wo-3?tab=payment");
+    });
+
+    it("los avisos de cuota y de solicitud llevan a la pestaña del plan de pagos", () => {
+      for (const typeKey of ["wo.installment.billed", "wo.installment.confirmed", "wo.billing_request.sent"]) {
+        expect(rutaDeNotificacion({ typeKey, entityId: "wo-3" }), typeKey).toBe("/work-orders/wo-3?tab=payment");
+      }
+      expect(rutaDeNotificacion({ typeKey: "wo.approved_partner", entityId: "wo-3" })).toBe("/work-orders/wo-3");
+    });
+
     it("nota de cuota: correo inmediato con el extracto, la cuota y el enlace a la OT", () => {
       const correo = cuota("wo.installment.note_added", {
         amount: null,
@@ -511,6 +536,31 @@ describe("renderizarCorreoNotificacion — eventos", () => {
     expect(correo.asunto).toBe("Gastos vencidos en su solicitud de fondos");
     expect(correo.cuerpoTexto).toContain("- Gastos: 2");
     expect(correo.cuerpoTexto).toContain("https://ems.ruizmier.com/fund-requests/fr-9/expenses");
+  });
+
+  it("el plazo vencido sin ningún gasto tiene su propia redacción", () => {
+    const correo = renderizarCorreoNotificacion(
+      base({
+        typeKey: "fund.expense.expired",
+        entityId: "fr-9",
+        payload: { fund_request_id: "fr-9", request_number: "SF-1", deadline: "2027-01-03", context: "no_expenses" },
+      }),
+    );
+    expect(correo.asunto).toBe("Venció el plazo para registrar gastos de su solicitud de fondos");
+    expect(correo.cuerpoTexto).toContain("no tiene gastos registrados");
+    expect(correo.cuerpoTexto).toContain("- Plazo: 03/01/2027");
+    expect(correo.cuerpoTexto).not.toContain("- Gastos:");
+  });
+
+  it("el desembolso dice hasta cuándo registrar y enviar gastos", () => {
+    const correo = renderizarCorreoNotificacion(
+      base({
+        typeKey: "fund.disbursement.done",
+        entityId: "fr-9",
+        payload: { request_number: "SF-1", expense_deadline: "2027-01-03" },
+      }),
+    );
+    expect(correo.cuerpoTexto).toContain("- Registrar y enviar gastos hasta: 03/01/2027");
   });
 
   it("con el encargo sin código se identifica por su nombre", () => {

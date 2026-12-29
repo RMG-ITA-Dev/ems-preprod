@@ -72,7 +72,9 @@ const FundRequestEdit = () => {
   const requestEvents = useMemo(
     () =>
       (events ?? []).filter(
-        (e) => e.entity !== "expense" && !(singleWorkOrder && e.action === "wo_approved"),
+        (e) =>
+          (e.entity !== "expense" || e.action === "expense_deleted") &&
+          !(singleWorkOrder && e.action === "wo_approved"),
       ),
     [events, singleWorkOrder],
   );
@@ -660,7 +662,8 @@ const FundRequestEdit = () => {
         )}
 
         {/* Historial (P5): quién aprobó, desembolsó, liquidó, cerró o rechazó, y cuándo.
-            Los eventos de cada gasto se ven en su propio diálogo. */}
+            Los eventos de cada gasto se ven en su propio diálogo y en la página de gastos; aquí solo
+            aparece el gasto eliminado, que ya no tiene diálogo. */}
         {requestEvents.length > 0 && (
           <Card>
             <CardContent className="pt-6 space-y-4">

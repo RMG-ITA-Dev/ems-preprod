@@ -4034,6 +4034,21 @@ DECLARE
   v_notes TEXT;
   v_amount NUMERIC;
 BEGIN
+  -- Gasto eliminado (2026-12-29): el solicitante puede eliminar uno observado o rechazado por el
+  -- gerente. Queda el rastro con su monto y descripción, sin fre_id porque la fila ya no existe.
+  -- Un borrador nunca enviado no se registra, y si se borra la solicitud entera no hay dónde anotarlo.
+  IF TG_OP = 'DELETE' THEN
+    IF OLD.status <> 'borrador'
+       AND EXISTS (SELECT 1 FROM public.fund_requests fr WHERE fr.fund_request_id = OLD.fund_request_id) THEN
+      INSERT INTO public.fund_request_events
+        (fund_request_id, entity, wo_id, action, from_status, actor_staff_id, notes, amount)
+      VALUES
+        (OLD.fund_request_id, 'expense', OLD.wo_id, 'expense_deleted', OLD.status::text,
+         get_my_staff_id(), NULLIF(concat_ws(' · ', OLD.description, OLD.document_number), ''), OLD.amount);
+    END IF;
+    RETURN NULL;
+  END IF;
+
   IF NEW.status IS NOT DISTINCT FROM OLD.status THEN
     RETURN NULL;
   END IF;
@@ -4863,6 +4878,7 @@ CREATE FUNCTION public.fund_request_run_deadlines(p_today date DEFAULT NULL::dat
 -- ya terminó. Sobre solicitudes con fondos entregados:
 --   · fecha fin (día 3) pasada: lo que el gerente no aprobó se aprueba solo; borradores y
 --     gastos observados/devueltos sin reenviar quedan vencidos.
+--   · fecha fin pasada sin NINGÚN gasto registrado: se avisa al solicitante, una vez por fecha fin.
 --   · fin de revisión (día 5) pasado: lo que Contabilidad no revisó se aprueba solo, como
 --     factura correcta y sin penalidad (U4). La solicitud queda lista para liquidar.
 -- Es idempotente: cada UPDATE filtra por el estado de origen. La bitácora registra todo con
@@ -4872,8 +4888,10 @@ DECLARE
   v_mgr INT := 0;
   v_exp INT := 0;
   v_rev INT := 0;
+  v_none INT := 0;
   v_rows JSONB;
   v_item JSONB;
+  v_fr UUID;
 BEGIN
   -- p_today mueve el calendario: aprobaría y vencería todo con una fecha futura. Solo se acepta en
   -- una sesión de superusuario (el harness de pruebas), la misma regla que fund_today(). El job
@@ -4932,6 +4950,27 @@ BEGIN
     PERFORM public.notif_emit_fund_expired((v_item->>'fr')::uuid, (v_item->>'n')::int);
   END LOOP;
 
+  -- Sin ningún gasto no hay filas que vencer, pero el solicitante también se queda sin plazo. Se
+  -- busca hasta el fin de revisión por si el job no corrió el primer día; el aviso previo se
+  -- compara por fecha fin, para avisar de nuevo si la solicitud se pasó a otro mes.
+  FOR v_fr IN
+    SELECT fr.fund_request_id
+      FROM public.fund_requests fr
+     WHERE fr.status = 'fondos_entregados'
+       AND v_today > public.fund_request_deadline(fr.expense_period_month)
+       AND v_today <= public.fund_request_review_deadline(fr.expense_period_month)
+       AND NOT EXISTS (SELECT 1 FROM public.fund_request_expenses e
+                        WHERE e.fund_request_id = fr.fund_request_id)
+       AND NOT EXISTS (SELECT 1 FROM public.notifications n
+                        WHERE n.type_key = 'fund.expense.expired'
+                          AND n.recipient_staff_id = fr.requester_staff_id
+                          AND n.entity_id = fr.fund_request_id::text
+                          AND n.payload->>'deadline' = public.fund_request_deadline(fr.expense_period_month)::text)
+  LOOP
+    v_none := v_none + 1;
+    PERFORM public.notif_emit_fund_expired(v_fr, 0);
+  END LOOP;
+
   WITH upd AS (
     UPDATE public.fund_request_expenses fre
        SET status = 'revisado_asistente',
@@ -4961,7 +5000,7 @@ BEGIN
   PERFORM set_config('app.fund_deadlines', '', true);
 
   RETURN jsonb_build_object('manager_auto_approved', v_mgr, 'expired', v_exp,
-                            'review_auto_approved', v_rev);
+                            'review_auto_approved', v_rev, 'no_expenses', v_none);
 END;
 $$;
 
@@ -10479,7 +10518,7 @@ BEGIN
       FROM public.work_orders w WHERE w.wo_id = NEW.wo_id;
     INSERT INTO public.wo_installment_events (
       installment_id, wo_id, action, from_status, to_status, new_date, amount, actor_staff_id,
-      exchange_rate, exchange_rate_date
+      exchange_rate, exchange_rate_date, reason
     ) VALUES (
       NEW.installment_id, NEW.wo_id, 'status_change', OLD.status, NEW.status,
       -- La fecha que estampa esa transicion: facturacion real al facturar, pago real al cobrar.
@@ -10501,7 +10540,10 @@ BEGIN
           WHEN 'Invoiced'  THEN NEW.invoice_exchange_rate_date
           WHEN 'Completed' THEN NEW.payment_exchange_rate_date
         END
-      END
+      END,
+      -- Facturar sin solicitud: el motivo que dejo invoice_installment_without_request(). Solo esa
+      -- transicion lo lleva; un status_change con motivo es, por eso, una factura sin solicitud.
+      CASE WHEN OLD.status = 'Pending' AND NEW.status = 'Invoiced' THEN NULLIF(current_setting('app.billing_without_request', true), '') END
     );
   END IF;
 
@@ -10665,6 +10707,75 @@ BEGIN
   RETURN v_row;
 END;
 $$;
+
+--
+-- Name: invoice_installment_without_request; Type: FUNCTION; Schema: public; Owner: -
+-- Facturar sin solicitud del gerente (docs/plan-facturar-sin-solicitud.md).
+--
+
+CREATE FUNCTION public.invoice_installment_without_request(
+    p_installment_id uuid,
+    p_expected_status text,
+    p_payment_due_date date,
+    p_reason text,
+    p_invoice_date date DEFAULT NULL,
+    p_invoice_exchange_rate numeric DEFAULT NULL,
+    p_invoice_exchange_rate_date date DEFAULT NULL)
+    RETURNS public.wo_payment_installments
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_row    public.wo_payment_installments;
+  v_reason text := btrim(COALESCE(p_reason, ''));
+BEGIN
+  -- El admin no lo tiene: sigue facturando por invoice_installment(), sin motivo (D6).
+  IF NOT public.has_permission('work_order.installment.invoice_without_request') THEN
+    RAISE EXCEPTION 'BILLING_WITHOUT_REQUEST_FORBIDDEN: no tiene permiso para facturar sin la solicitud del gerente'
+      USING ERRCODE = '42501';
+  END IF;
+  IF v_reason = '' THEN
+    RAISE EXCEPTION 'BILLING_WITHOUT_REQUEST_REASON_REQUIRED: el motivo es obligatorio';
+  END IF;
+  IF char_length(v_reason) > 1000 THEN
+    RAISE EXCEPTION 'BILLING_WITHOUT_REQUEST_REASON_TOO_LONG: el motivo admite hasta 1000 caracteres';
+  END IF;
+
+  -- Con candado, igual que submit_billing_request(): si el gerente esta enviando la solicitud en este
+  -- momento, se espera a que termine y el control de abajo ya la ve.
+  SELECT i.* INTO v_row FROM public.wo_payment_installments i
+   WHERE i.installment_id = p_installment_id
+   FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'INSTALLMENT_NOT_FOUND: la cuota no existe';
+  END IF;
+  -- Antes de decir nada de la cuota: que sea de su sociedad.
+  PERFORM public.assert_wo_society_scope(v_row.wo_id);
+
+  -- Gastos ejecutados y cuotas exentas ya se facturan sin solicitud por el camino normal.
+  IF v_row.installment_type <> 'fee' OR v_row.billing_request_exempt THEN
+    RAISE EXCEPTION 'BILLING_WITHOUT_REQUEST_NOT_APPLICABLE: esta cuota no necesita la solicitud del gerente; facturela por el camino normal';
+  END IF;
+  -- Con la solicitud enviada, se factura con ella (D7: devuelta o retirada si pasan por aca).
+  IF EXISTS (SELECT 1 FROM public.wo_installment_billing_requests r
+              WHERE r.installment_id = p_installment_id AND r.status = 'enviada') THEN
+    RAISE EXCEPTION 'BILLING_REQUEST_OPEN: la cuota tiene una solicitud de facturacion enviada; facturela con la solicitud';
+  END IF;
+
+  -- La marca vive solo en esta transaccion (is_local = true). La leen el control de la cuota, la
+  -- bitacora y el aviso, que corren dentro del UPDATE de invoice_installment(). Esa funcion hace el
+  -- resto: rol, sociedad, OT aprobada, estado esperado, fecha, vencimiento y TC.
+  PERFORM set_config('app.billing_without_request', v_reason, true);
+  v_row := public.invoice_installment(p_installment_id, p_expected_status, p_payment_due_date,
+                                      p_invoice_date, p_invoice_exchange_rate, p_invoice_exchange_rate_date);
+  PERFORM set_config('app.billing_without_request', '', true);
+
+  RETURN v_row;
+END;
+$$;
+
+COMMENT ON FUNCTION public.invoice_installment_without_request(uuid, text, date, text, date, numeric, date) IS
+  'Facturar sin solicitud del gerente (docs/plan-facturar-sin-solicitud.md): Pending -> Invoiced de una cuota de honorarios sin solicitud enviada, con motivo obligatorio. Exige work_order.installment.invoice_without_request (Analista de Cobranzas y Gerente de Contabilidad). El motivo queda en la bitacora y va en el aviso al gerente, con copia al socio, Cobranzas y Gerente de Contabilidad.';
 
 
 --
@@ -13622,6 +13733,21 @@ BEGIN
         'billing_request_id',     p.billing_request_id,
         'billing_request_status', p.billing_request_status,
         'billing_request_exempt', p.billing_request_exempt,
+        -- Facturar sin solicitud (D9): motivo y quien facturo, para el chip de la fila. Sale de la bitacora:
+        -- el paso a Facturada con motivo solo lo escribe invoice_installment_without_request().
+        'invoiced_without_request', (
+          SELECT jsonb_build_object(
+            'reason', ev.reason,
+            'by_name', NULLIF(btrim(concat_ws(' ', s.first_name, s.last_name)), ''),
+            'at', ev.created_at)
+            FROM public.wo_installment_events ev
+            LEFT JOIN public.staff s ON s.staff_id = ev.actor_staff_id
+           WHERE ev.installment_id = p.installment_id
+             AND ev.action = 'status_change' AND ev.from_status = 'Pending' AND ev.to_status = 'Invoiced'
+             AND ev.reason IS NOT NULL
+           ORDER BY ev.seq DESC
+           LIMIT 1
+        ),
         -- Si la cuota tiene notas, para el icono de la fila. Las notas en si se leen al abrir
         -- la OT: traerlas todas aca hincharia la respuesta sin que la lista las muestre.
         'has_notes', EXISTS (

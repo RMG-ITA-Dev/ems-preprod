@@ -615,9 +615,23 @@ export function notificationLabelKey(
   if (event.type_key === "wo.installment.confirmation_pending" && event.payload?.context === "confirmed") {
     return `${event.label_key}_confirmed`;
   }
+  // Fondos: recordatorio de plazo o vencimiento de una solicitud sin ningún gasto registrado. No trae
+  // `expense_count`, así que el texto normal saldría con la llave sin resolver.
+  if ((event.type_key === "fund.expense.deadline_reminder" || event.type_key === "fund.expense.expired")
+      && event.payload?.context === "no_expenses") {
+    return `${event.label_key}_no_expenses`;
+  }
   // Solicitud de Facturación: el reenvío (versión 2 en adelante) tiene su propio texto.
   if (event.type_key === "wo.billing_request.sent" && event.payload?.context === "resent") {
     return `${event.label_key}_resent`;
+  }
+  // Cuota facturada, cobrada o facturada sin solicitud del gerente (docs/plan-facturar-sin-solicitud.md):
+  // cada contexto tiene su texto. Sin contexto (filas viejas) queda el genérico "cambió de estado".
+  if (event.type_key === "wo.installment.billed") {
+    const context = event.payload?.context;
+    if (context === "invoiced" || context === "completed" || context === "invoiced_without_request") {
+      return `${event.label_key}_${context}`;
+    }
   }
   return event.label_key;
 }
@@ -791,6 +805,11 @@ export function isSpecialistOnlyOwnersChange(payload: Record<string, unknown> | 
   );
 }
 
+/** Avisos de cuota y de la Solicitud de Facturación: viven en la pestaña Plan de pagos de la OT. */
+export function isPaymentPlanNotification(typeKey: string): boolean {
+  return typeKey.startsWith("wo.installment.") || typeKey.startsWith("wo.billing_request.");
+}
+
 /**
  * A donde lleva un evento al hacer click, o `null` si todavia no hay destino para su modulo
  * o si el usuario no puede abrir esa pantalla.
@@ -888,7 +907,13 @@ export function notificationRoute(
       // cuota no tiene pantalla propia, se edita en la pestania "Plan de pagos" de su OT.
       // Las pestanias no viajan por URL (WorkOrderForm las abre por estado), asi que el
       // destino es la OT y punto.
-      return event.entity_id ? `/work-orders/${event.entity_id}` : null;
+      // Facturar sin solicitud (D8): los avisos de cuota y de la solicitud abren directo la pestaña
+      // Plan de pagos (`?tab=payment`, el mismo deep-link del dashboard). Sin eso el gerente y el socio
+      // caían en Presupuesto. Espejo: supabase/functions/_shared/plantillas/rutas.ts.
+      if (!event.entity_id) return null;
+      return isPaymentPlanNotification(event.type_key)
+        ? `/work-orders/${event.entity_id}?tab=payment`
+        : `/work-orders/${event.entity_id}`;
     }
     case "engagement": {
       // El borrado de encargo es DURO: el trigger corre en TG_OP='DELETE' y emite el id de la

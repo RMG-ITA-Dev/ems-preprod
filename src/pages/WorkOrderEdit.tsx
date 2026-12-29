@@ -1308,6 +1308,13 @@ const WorkOrderEdit = () => {
           onNotesDirtyChange={setNotesDraftDirty}
           currentStaffId={staffRecord?.staff_id ?? null}
           isAdminViewer={isAdmin}
+          // Facturar sin solicitud del gerente (docs/plan-facturar-sin-solicitud.md): Analista de Cobranzas y
+          // Gerente de Contabilidad. El admin no lo necesita: factura directo (D6).
+          canInvoiceWithoutRequest={!isAdmin && can("work_order.installment.invoice_without_request")}
+          billingContext={{
+            clientName: workOrder.engagement?.client?.client_legal_name ?? null,
+            engagementCode: workOrder.engagement?.engagement_code ?? null,
+          }}
           canEditPaymentPlan={canEditPaymentPlan}
           // MUST FIX review iteracion 3 #4: invoice_exchange_rate/payment_exchange_rate se
           // guardan directo en su propio onBlur (no via el flujo de pagina) -- si se cuentan

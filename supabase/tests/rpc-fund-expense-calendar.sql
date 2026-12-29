@@ -514,6 +514,97 @@ BEGIN
   END IF;
   RAISE NOTICE 'PASS — fecha fin y fin de revisión en el cambio de año';
 
+  -- ── 7. Eliminar un gasto observado o rechazado por el gerente (2026-12-29) ──
+  -- Con SET LOCAL ROLE authenticated: el harness corre como dueño y sin eso la RLS no se evalúa.
+  PERFORM pg_temp.on_day('2026-12-10');
+  PERFORM set_config('request.jwt.claims', '', true);
+  INSERT INTO public.fund_request_expenses (fre_id, fund_request_id, wo_id, expense_date, amount, currency,
+                                            status, returned_by_assistant, description)
+  SELECT x.id::uuid, 'f7d00000-0000-4000-8000-000000000003', 'd7d00000-0000-4000-8000-000000000001',
+         '2026-12-01', 25, 'BOB', x.st::public.fund_request_expense_status, x.ret, x.d
+    FROM (VALUES
+      ('b7d00000-0000-4000-8000-0000000000a1', 'rechazado', false, 'DEL rechazado'),
+      ('b7d00000-0000-4000-8000-0000000000a2', 'observado', false, 'DEL observado'),
+      ('b7d00000-0000-4000-8000-0000000000a3', 'observado', true,  'DEL devuelto por Contabilidad'),
+      ('b7d00000-0000-4000-8000-0000000000a4', 'aprobado_gerente', false, 'DEL aprobado'),
+      ('b7d00000-0000-4000-8000-0000000000a5', 'pendiente_aprobacion', false, 'DEL pendiente'),
+      ('b7d00000-0000-4000-8000-0000000000a6', 'borrador', false, 'DEL borrador'),
+      ('b7d00000-0000-4000-8000-0000000000a7', 'rechazado', false, 'DEL rechazado tarde')) x(id, st, ret, d);
+
+  -- El gerente no elimina gastos ajenos.
+  PERFORM pg_temp.as_user(2);
+  SET LOCAL ROLE authenticated;
+  DELETE FROM public.fund_request_expenses WHERE description LIKE 'DEL %';
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RESET ROLE;
+  IF n <> 0 THEN RAISE EXCEPTION 'CALENDAR FAIL — el gerente eliminó % gastos', n; END IF;
+
+  -- El solicitante: solo el rechazado, el observado y el borrador.
+  PERFORM pg_temp.as_user(1);
+  SET LOCAL ROLE authenticated;
+  DELETE FROM public.fund_request_expenses WHERE description LIKE 'DEL %' AND description <> 'DEL rechazado tarde';
+  RESET ROLE;
+  SELECT count(*) INTO n FROM public.fund_request_expenses
+   WHERE description IN ('DEL devuelto por Contabilidad', 'DEL aprobado', 'DEL pendiente', 'DEL rechazado tarde');
+  IF n <> 4 OR EXISTS (SELECT 1 FROM public.fund_request_expenses
+                        WHERE description IN ('DEL rechazado', 'DEL observado', 'DEL borrador')) THEN
+    RAISE EXCEPTION 'CALENDAR FAIL — el solicitante no eliminó exactamente rechazado, observado y borrador';
+  END IF;
+
+  -- Pasada la fecha fin (03/01) el rechazo ya es final.
+  PERFORM pg_temp.on_day('2027-01-04');
+  SET LOCAL ROLE authenticated;
+  DELETE FROM public.fund_request_expenses WHERE description = 'DEL rechazado tarde';
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RESET ROLE;
+  IF n <> 0 THEN RAISE EXCEPTION 'CALENDAR FAIL — se eliminó un rechazado después de la fecha fin'; END IF;
+
+  -- Bitácora: rechazado y observado con actor y monto; el borrador no.
+  SELECT count(*) INTO n FROM public.fund_request_events
+   WHERE fund_request_id = 'f7d00000-0000-4000-8000-000000000003' AND action = 'expense_deleted'
+     AND actor_staff_id = '57d00000-0000-4000-8000-000000000001' AND amount = 25
+     AND notes IN ('DEL rechazado', 'DEL observado');
+  IF n <> 2 OR (SELECT count(*) FROM public.fund_request_events WHERE action = 'expense_deleted') <> 2 THEN
+    RAISE EXCEPTION 'CALENDAR FAIL — bitácora de gastos eliminados: %', n;
+  END IF;
+  RAISE NOTICE 'PASS — el solicitante elimina lo observado o rechazado por el gerente, dentro del plazo y con rastro';
+
+  -- ── 8. Avisos a quien no registró ningún gasto (2026-12-29) ──
+  PERFORM set_config('request.jwt.claims', '', true);
+  DELETE FROM public.fund_request_expenses WHERE fund_request_id = 'f7d00000-0000-4000-8000-000000000003';
+  DELETE FROM public.notifications;
+  PERFORM public.notif_emit_fund_deadline_reminders('2026-12-27');
+  IF NOT EXISTS (SELECT 1 FROM public.notifications
+                  WHERE type_key = 'fund.expense.deadline_reminder'
+                    AND recipient_staff_id = '57d00000-0000-4000-8000-000000000001'
+                    AND entity_id = 'f7d00000-0000-4000-8000-000000000003'
+                    AND payload->>'context' = 'no_expenses' AND NOT payload ? 'expense_count') THEN
+    RAISE EXCEPTION 'CALENDAR FAIL — sin gastos no llegó el recordatorio de plazo';
+  END IF;
+
+  -- El día 3 todavía no venció; el 4 avisa una vez; el 5 no repite.
+  PERFORM public.fund_request_run_deadlines('2027-01-03');
+  IF EXISTS (SELECT 1 FROM public.notifications WHERE type_key = 'fund.expense.expired') THEN
+    RAISE EXCEPTION 'CALENDAR FAIL — avisó el vencimiento antes de tiempo';
+  END IF;
+  PERFORM public.fund_request_run_deadlines('2027-01-04');
+  PERFORM public.fund_request_run_deadlines('2027-01-05');
+  SELECT count(*) INTO n FROM public.notifications
+   WHERE type_key = 'fund.expense.expired' AND payload->>'context' = 'no_expenses'
+     AND entity_id = 'f7d00000-0000-4000-8000-000000000003' AND payload->>'deadline' = '2027-01-03';
+  IF n <> 1 THEN RAISE EXCEPTION 'CALENDAR FAIL — aviso de plazo vencido sin gastos: % (esperado 1)', n; END IF;
+
+  -- Si la solicitud pasa a otro mes, el nuevo vencimiento se avisa de nuevo.
+  UPDATE public.fund_requests SET expense_period_month = '2027-01-01'
+   WHERE fund_request_id = 'f7d00000-0000-4000-8000-000000000003';
+  PERFORM public.fund_request_run_deadlines('2027-02-04');
+  IF NOT EXISTS (SELECT 1 FROM public.notifications
+                  WHERE type_key = 'fund.expense.expired' AND payload->>'deadline' = '2027-02-03'
+                    AND entity_id = 'f7d00000-0000-4000-8000-000000000003') THEN
+    RAISE EXCEPTION 'CALENDAR FAIL — tras pasar de mes no se avisó el nuevo vencimiento';
+  END IF;
+  RAISE NOTICE 'PASS — sin gastos: recordatorio de plazo y un aviso por vencimiento';
+
   RAISE NOTICE 'FUND EXPENSE CALENDAR: ALL CHECKS PASSED (rolled back)';
 END $$;
 

@@ -435,6 +435,7 @@ export function useUpdateInstallmentStatus() {
       invoiceExchangeRateDate,
       paymentExchangeRate,
       paymentExchangeRateDate,
+      withoutRequestReason,
     }: {
       installmentId: string;
       newStatus: PaymentInstallmentStatus;
@@ -451,12 +452,30 @@ export function useUpdateInstallmentStatus() {
       paymentExchangeRate?: number | null;
       /** 1028-214: lo mismo para el TC de pago. */
       paymentExchangeRateDate?: string | null;
+      /**
+       * Facturar sin solicitud del gerente (docs/plan-facturar-sin-solicitud.md): con motivo, Pending ->
+       * Invoiced va por invoice_installment_without_request(), que lo deja en el historial y en el aviso.
+       */
+      withoutRequestReason?: string;
     }) => {
       if (newStatus === "Invoiced" && prevStatus === "Pending") {
         // El vencimiento se calcula desde la fecha elegida, no desde hoy: la RPC rechaza un
         // vencimiento fuera de rango respecto de la fecha de factura.
         const invoicedOn = invoiceDate ?? todayInLaPaz();
         const dueDate = computePaymentDate(invoicedOn, paymentDays ?? 30);
+        if (withoutRequestReason) {
+          const { error } = await rpcUntyped("invoice_installment_without_request", {
+            p_installment_id: installmentId,
+            p_expected_status: prevStatus,
+            p_payment_due_date: dueDate,
+            p_reason: withoutRequestReason,
+            p_invoice_date: invoicedOn,
+            p_invoice_exchange_rate: invoiceExchangeRate ?? null,
+            p_invoice_exchange_rate_date: invoiceExchangeRateDate ?? null,
+          });
+          if (error) throw error;
+          return;
+        }
         const { error } = await rpcUntyped("invoice_installment", {
           p_installment_id: installmentId,
           p_expected_status: prevStatus,
