@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict QD4DB5CIuHKYDUfhOxaP6BvSetlnVk48ly0VRoMZm08FrV7DZzoJLHHI5dciXmL
+\restrict qxkk68yqpkBuSG6XW65p6gLHlEo5rawSpo1RDsoMgJTUfjP1tXKondY8jBO2VZ8
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 17.12 (Ubuntu 17.12-1.pgdg26.04+1)
@@ -8727,6 +8727,21 @@ DECLARE
   v_notes TEXT;
   v_amount NUMERIC;
 BEGIN
+  -- Gasto eliminado (2026-12-29): el solicitante puede eliminar uno observado o rechazado por el
+  -- gerente. Queda el rastro con su monto y descripción, sin fre_id porque la fila ya no existe.
+  -- Un borrador nunca enviado no se registra, y si se borra la solicitud entera no hay dónde anotarlo.
+  IF TG_OP = 'DELETE' THEN
+    IF OLD.status <> 'borrador'
+       AND EXISTS (SELECT 1 FROM public.fund_requests fr WHERE fr.fund_request_id = OLD.fund_request_id) THEN
+      INSERT INTO public.fund_request_events
+        (fund_request_id, entity, wo_id, action, from_status, actor_staff_id, notes, amount)
+      VALUES
+        (OLD.fund_request_id, 'expense', OLD.wo_id, 'expense_deleted', OLD.status::text,
+         get_my_staff_id(), NULLIF(concat_ws(' · ', OLD.description, OLD.document_number), ''), OLD.amount);
+    END IF;
+    RETURN NULL;
+  END IF;
+
   IF NEW.status IS NOT DISTINCT FROM OLD.status THEN
     RETURN NULL;
   END IF;
@@ -9374,6 +9389,7 @@ CREATE FUNCTION public.fund_request_run_deadlines(p_today date DEFAULT NULL::dat
 -- ya terminó. Sobre solicitudes con fondos entregados:
 --   · fecha fin (día 3) pasada: lo que el gerente no aprobó se aprueba solo; borradores y
 --     gastos observados/devueltos sin reenviar quedan vencidos.
+--   · fecha fin pasada sin NINGÚN gasto registrado: se avisa al solicitante, una vez por fecha fin.
 --   · fin de revisión (día 5) pasado: lo que Contabilidad no revisó se aprueba solo, como
 --     factura correcta y sin penalidad (U4). La solicitud queda lista para liquidar.
 -- Es idempotente: cada UPDATE filtra por el estado de origen. La bitácora registra todo con
@@ -9383,8 +9399,10 @@ DECLARE
   v_mgr INT := 0;
   v_exp INT := 0;
   v_rev INT := 0;
+  v_none INT := 0;
   v_rows JSONB;
   v_item JSONB;
+  v_fr UUID;
 BEGIN
   -- p_today mueve el calendario: aprobaría y vencería todo con una fecha futura. Solo se acepta en
   -- una sesión de superusuario (el harness de pruebas), la misma regla que fund_today(). El job
@@ -9443,6 +9461,27 @@ BEGIN
     PERFORM public.notif_emit_fund_expired((v_item->>'fr')::uuid, (v_item->>'n')::int);
   END LOOP;
 
+  -- Sin ningún gasto no hay filas que vencer, pero el solicitante también se queda sin plazo. Se
+  -- busca hasta el fin de revisión por si el job no corrió el primer día; el aviso previo se
+  -- compara por fecha fin, para avisar de nuevo si la solicitud se pasó a otro mes.
+  FOR v_fr IN
+    SELECT fr.fund_request_id
+      FROM public.fund_requests fr
+     WHERE fr.status = 'fondos_entregados'
+       AND v_today > public.fund_request_deadline(fr.expense_period_month)
+       AND v_today <= public.fund_request_review_deadline(fr.expense_period_month)
+       AND NOT EXISTS (SELECT 1 FROM public.fund_request_expenses e
+                        WHERE e.fund_request_id = fr.fund_request_id)
+       AND NOT EXISTS (SELECT 1 FROM public.notifications n
+                        WHERE n.type_key = 'fund.expense.expired'
+                          AND n.recipient_staff_id = fr.requester_staff_id
+                          AND n.entity_id = fr.fund_request_id::text
+                          AND n.payload->>'deadline' = public.fund_request_deadline(fr.expense_period_month)::text)
+  LOOP
+    v_none := v_none + 1;
+    PERFORM public.notif_emit_fund_expired(v_fr, 0);
+  END LOOP;
+
   WITH upd AS (
     UPDATE public.fund_request_expenses fre
        SET status = 'revisado_asistente',
@@ -9472,7 +9511,7 @@ BEGIN
   PERFORM set_config('app.fund_deadlines', '', true);
 
   RETURN jsonb_build_object('manager_auto_approved', v_mgr, 'expired', v_exp,
-                            'review_auto_approved', v_rev);
+                            'review_auto_approved', v_rev, 'no_expenses', v_none);
 END;
 $$;
 
@@ -11841,6 +11880,71 @@ $$;
 
 
 --
+-- Name: invoice_installment_without_request(uuid, text, date, text, date, numeric, date); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.invoice_installment_without_request(p_installment_id uuid, p_expected_status text, p_payment_due_date date, p_reason text, p_invoice_date date DEFAULT NULL::date, p_invoice_exchange_rate numeric DEFAULT NULL::numeric, p_invoice_exchange_rate_date date DEFAULT NULL::date) RETURNS public.wo_payment_installments
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_row    public.wo_payment_installments;
+  v_reason text := btrim(COALESCE(p_reason, ''));
+BEGIN
+  -- El admin no lo tiene: sigue facturando por invoice_installment(), sin motivo (D6).
+  IF NOT public.has_permission('work_order.installment.invoice_without_request') THEN
+    RAISE EXCEPTION 'BILLING_WITHOUT_REQUEST_FORBIDDEN: no tiene permiso para facturar sin la solicitud del gerente'
+      USING ERRCODE = '42501';
+  END IF;
+  IF v_reason = '' THEN
+    RAISE EXCEPTION 'BILLING_WITHOUT_REQUEST_REASON_REQUIRED: el motivo es obligatorio';
+  END IF;
+  IF char_length(v_reason) > 1000 THEN
+    RAISE EXCEPTION 'BILLING_WITHOUT_REQUEST_REASON_TOO_LONG: el motivo admite hasta 1000 caracteres';
+  END IF;
+
+  -- Con candado, igual que submit_billing_request(): si el gerente esta enviando la solicitud en este
+  -- momento, se espera a que termine y el control de abajo ya la ve.
+  SELECT i.* INTO v_row FROM public.wo_payment_installments i
+   WHERE i.installment_id = p_installment_id
+   FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'INSTALLMENT_NOT_FOUND: la cuota no existe';
+  END IF;
+  -- Antes de decir nada de la cuota: que sea de su sociedad.
+  PERFORM public.assert_wo_society_scope(v_row.wo_id);
+
+  -- Gastos ejecutados y cuotas exentas ya se facturan sin solicitud por el camino normal.
+  IF v_row.installment_type <> 'fee' OR v_row.billing_request_exempt THEN
+    RAISE EXCEPTION 'BILLING_WITHOUT_REQUEST_NOT_APPLICABLE: esta cuota no necesita la solicitud del gerente; facturela por el camino normal';
+  END IF;
+  -- Con la solicitud enviada, se factura con ella (D7: devuelta o retirada si pasan por aca).
+  IF EXISTS (SELECT 1 FROM public.wo_installment_billing_requests r
+              WHERE r.installment_id = p_installment_id AND r.status = 'enviada') THEN
+    RAISE EXCEPTION 'BILLING_REQUEST_OPEN: la cuota tiene una solicitud de facturacion enviada; facturela con la solicitud';
+  END IF;
+
+  -- La marca vive solo en esta transaccion (is_local = true). La leen el control de la cuota, la
+  -- bitacora y el aviso, que corren dentro del UPDATE de invoice_installment(). Esa funcion hace el
+  -- resto: rol, sociedad, OT aprobada, estado esperado, fecha, vencimiento y TC.
+  PERFORM set_config('app.billing_without_request', v_reason, true);
+  v_row := public.invoice_installment(p_installment_id, p_expected_status, p_payment_due_date,
+                                      p_invoice_date, p_invoice_exchange_rate, p_invoice_exchange_rate_date);
+  PERFORM set_config('app.billing_without_request', '', true);
+
+  RETURN v_row;
+END;
+$$;
+
+
+--
+-- Name: FUNCTION invoice_installment_without_request(p_installment_id uuid, p_expected_status text, p_payment_due_date date, p_reason text, p_invoice_date date, p_invoice_exchange_rate numeric, p_invoice_exchange_rate_date date); Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON FUNCTION public.invoice_installment_without_request(p_installment_id uuid, p_expected_status text, p_payment_due_date date, p_reason text, p_invoice_date date, p_invoice_exchange_rate numeric, p_invoice_exchange_rate_date date) IS 'Facturar sin solicitud del gerente (docs/plan-facturar-sin-solicitud.md): Pending -> Invoiced de una cuota de honorarios sin solicitud enviada, con motivo obligatorio. Exige work_order.installment.invoice_without_request (Analista de Cobranzas y Gerente de Contabilidad). El motivo queda en la bitacora y va en el aviso al gerente, con copia al socio, Cobranzas y Gerente de Contabilidad.';
+
+
+--
 -- Name: is_admin(); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -12584,6 +12688,21 @@ BEGIN
         'billing_request_id',     p.billing_request_id,
         'billing_request_status', p.billing_request_status,
         'billing_request_exempt', p.billing_request_exempt,
+        -- Facturar sin solicitud (D9): motivo y quien facturo, para el chip de la fila. Sale de la bitacora:
+        -- el paso a Facturada con motivo solo lo escribe invoice_installment_without_request().
+        'invoiced_without_request', (
+          SELECT jsonb_build_object(
+            'reason', ev.reason,
+            'by_name', NULLIF(btrim(concat_ws(' ', s.first_name, s.last_name)), ''),
+            'at', ev.created_at)
+            FROM public.wo_installment_events ev
+            LEFT JOIN public.staff s ON s.staff_id = ev.actor_staff_id
+           WHERE ev.installment_id = p.installment_id
+             AND ev.action = 'status_change' AND ev.from_status = 'Pending' AND ev.to_status = 'Invoiced'
+             AND ev.reason IS NOT NULL
+           ORDER BY ev.seq DESC
+           LIMIT 1
+        ),
         -- Si la cuota tiene notas, para el icono de la fila. Las notas en si se leen al abrir
         -- la OT: traerlas todas aca hincharia la respuesta sin que la lista las muestre.
         'has_notes', EXISTS (
@@ -14824,21 +14943,25 @@ BEGIN
              'request_number',  q.request_number,
              'deadline',        q.deadline,
              'last_day',        public.notif_hito_habil(q.deadline) = v_today,
-             'expense_count',   q.n) ORDER BY q.request_number), '[]'::jsonb)
+             'expense_count',   q.n,
+             -- Todavía no registró ningún gasto (2026-12-29).
+             'no_expenses',     q.total = 0) ORDER BY q.request_number), '[]'::jsonb)
       INTO v_exp
       FROM (
         SELECT fr.fund_request_id, COALESCE(fr.request_number, '') AS request_number,
                public.fund_request_deadline(fr.expense_period_month) AS deadline,
                (SELECT COUNT(*) FROM public.fund_request_expenses e
                  WHERE e.fund_request_id = fr.fund_request_id
-                   AND e.status IN ('borrador', 'observado', 'rechazado')) AS n
+                   AND e.status IN ('borrador', 'observado', 'rechazado')) AS n,
+               (SELECT COUNT(*) FROM public.fund_request_expenses e
+                 WHERE e.fund_request_id = fr.fund_request_id) AS total
           FROM public.fund_requests fr
          WHERE fr.requester_staff_id = v_r.sid
            AND fr.status = 'fondos_entregados'
            AND v_today IN (public.notif_hito_habil(public.fund_request_deadline(fr.expense_period_month) - 7),
                            public.notif_hito_habil(public.fund_request_deadline(fr.expense_period_month)))
       ) q
-     WHERE q.n > 0;
+     WHERE q.n > 0 OR q.total = 0;
     v_items := v_items || v_exp;
 
     -- Gerente: sus gastos por aprobar, los mismos días.
@@ -15237,7 +15360,8 @@ CREATE FUNCTION public.notif_emit_fund_deadline_reminders(p_today date DEFAULT N
     AS $$
 -- Recordatorios diarios de plazo:
 --   · días 1 a 3 (hasta la fecha fin): al solicitante, si tiene borradores sin enviar o gastos
---     observados/rechazados/devueltos por corregir; y a cada gerente de OT con gastos por aprobar.
+--     observados/rechazados/devueltos por corregir, o si todavía no registró NINGÚN gasto
+--     (context = 'no_expenses', 2026-12-29); y a cada gerente de OT con gastos por aprobar.
 --   · días 3 a 5 (hasta el fin de revisión): a los dos roles de Contabilidad, un solo aviso con
 --     el total de gastos por revisar. El día 5 dice que hoy vence (context = 'last_day').
 DECLARE
@@ -15247,6 +15371,7 @@ DECLARE
   v_mgr     record;
   v_payload jsonb;
   v_count   integer;
+  v_total   integer;
   v_reqs    integer;
   v_review  date;
 BEGIN
@@ -15266,14 +15391,16 @@ BEGIN
       'deadline_label',  to_char(v_rec.deadline, 'DD/MM/YYYY'))
       || CASE WHEN v_today = v_rec.deadline THEN jsonb_build_object('context', 'last_day') ELSE '{}'::jsonb END;
 
-    SELECT count(*) INTO v_count
+    SELECT count(*) FILTER (WHERE e.status IN ('borrador', 'observado', 'rechazado')), count(*)
+      INTO v_count, v_total
       FROM public.fund_request_expenses e
-     WHERE e.fund_request_id = v_rec.fund_request_id
-       AND e.status IN ('borrador', 'observado', 'rechazado');
-    IF v_count > 0 AND NOT public.notif_fund_sent_today(
+     WHERE e.fund_request_id = v_rec.fund_request_id;
+    IF (v_count > 0 OR v_total = 0) AND NOT public.notif_fund_sent_today(
          'fund.expense.deadline_reminder', v_rec.requester_staff_id, v_rec.fund_request_id::text) THEN
       PERFORM public.notify_staff('fund.expense.deadline_reminder', v_rec.requester_staff_id,
-                v_rec.fund_request_id::text, v_payload || jsonb_build_object('expense_count', v_count));
+                v_rec.fund_request_id::text,
+                v_payload || CASE WHEN v_total = 0 THEN jsonb_build_object('context', 'no_expenses')
+                                  ELSE jsonb_build_object('expense_count', v_count) END);
       v_sent := v_sent + 1;
     END IF;
 
@@ -15344,6 +15471,7 @@ CREATE FUNCTION public.notif_emit_fund_expired(p_fund_request_id uuid, p_count i
     SET search_path TO 'public'
     AS $$
 -- Al solicitante: cuántos gastos quedaron vencidos al pasar la fecha fin (no cuentan como gastado).
+-- Con p_count = 0 avisa que el plazo venció sin ningún gasto registrado (context = 'no_expenses').
 DECLARE
   v_requester uuid;
   v_payload   jsonb;
@@ -15351,9 +15479,10 @@ BEGIN
   SELECT fr.requester_staff_id,
          jsonb_build_object('fund_request_id', fr.fund_request_id,
                             'request_number',  COALESCE(fr.request_number, ''),
-                            'expense_count',   p_count,
                             'deadline',        public.fund_request_deadline(fr.expense_period_month),
                             'deadline_label',  to_char(public.fund_request_deadline(fr.expense_period_month), 'DD/MM/YYYY'))
+         || CASE WHEN p_count = 0 THEN jsonb_build_object('context', 'no_expenses')
+                 ELSE jsonb_build_object('expense_count', p_count) END
     INTO v_requester, v_payload
     FROM public.fund_requests fr
    WHERE fr.fund_request_id = p_fund_request_id;
@@ -17814,7 +17943,9 @@ BEGIN
       'fund.disbursement.done',
       ARRAY[NEW.requester_staff_id],
       NEW.fund_request_id::text,
-      v_payload || jsonb_build_object('disbursed', NEW.total_disbursed_amount),
+      -- expense_deadline: hasta cuándo registrar y enviar gastos (2026-12-29).
+      v_payload || jsonb_build_object('disbursed', NEW.total_disbursed_amount,
+                                      'expense_deadline', public.fund_request_deadline(NEW.expense_period_month)),
       ARRAY(
         SELECT m.staff_id FROM public.notif_fund_request_managers(NEW.fund_request_id) m
         UNION
@@ -18598,6 +18729,11 @@ DECLARE
   c_contabilidad constant text[] := ARRAY['accounting_manager', 'collections_analyst'];
   v_actor uuid := public.get_my_staff_id();
   v_client text;
+  -- Facturar sin solicitud: el motivo (NULL en cualquier otra transicion) y quien facturo.
+  v_without text;
+  v_actor_name text;
+  v_partner uuid;
+  v_row_curr text;
 BEGIN
   IF NEW.status IS NOT DISTINCT FROM OLD.status THEN
     RETURN NULL;
@@ -18638,6 +18774,20 @@ BEGIN
   -- D-36: cuota facturada o realizada -> gerente general del encargo, con copia a Cobranzas y al Gerente de
   -- Contabilidad. wo.installment.status_changed se mantiene (invariante: bitacora y avisos de Contabilidad).
   IF NEW.status IN ('Invoiced', 'Completed') THEN
+    -- Facturar sin solicitud (docs/plan-facturar-sin-solicitud.md, D4/D5): mismo aviso, contexto propio,
+    -- con el motivo, quien facturo, la fecha y el TC, y el socio del encargo tambien en copia.
+    IF OLD.status = 'Pending' AND NEW.status = 'Invoiced' THEN
+      v_without := NULLIF(current_setting('app.billing_without_request', true), '');
+    END IF;
+    IF v_without IS NOT NULL THEN
+      SELECT NULLIF(btrim(concat_ws(' ', s.first_name, s.last_name)), '') INTO v_actor_name
+        FROM public.staff s WHERE s.staff_id = v_actor;
+      SELECT e.partner_id INTO v_partner
+        FROM public.work_orders w JOIN public.engagements e ON e.engagement_id = w.engagement_id
+       WHERE w.wo_id = NEW.wo_id;
+      v_row_curr := COALESCE(NEW.currency, v_curr);
+    END IF;
+
     PERFORM public.notif_notify_with_cc(
       'wo.installment.billed',
       ARRAY(SELECT m.staff_id FROM public.notif_engagement_managers(
@@ -18650,9 +18800,17 @@ BEGIN
                          'installment_number', NEW.installment_number,
                          'amount',             NEW.amount,
                          'status',             NEW.status,
-                         'context',            CASE WHEN NEW.status = 'Invoiced' THEN 'invoiced' ELSE 'completed' END),
+                         'context',            CASE WHEN v_without IS NOT NULL THEN 'invoiced_without_request'
+                                                    WHEN NEW.status = 'Invoiced' THEN 'invoiced'
+                                                    ELSE 'completed' END)
+        || CASE WHEN v_without IS NULL THEN '{}'::jsonb ELSE jsonb_strip_nulls(jsonb_build_object(
+             'reason',                v_without,
+             'invoiced_by_name',      v_actor_name,
+             'invoice_date',          NEW.collection_invoice_date,
+             'invoice_exchange_rate', CASE WHEN v_row_curr <> 'BOB' THEN NEW.invoice_exchange_rate END)) END,
       ARRAY(SELECT a.staff_id FROM public.notif_staff_by_roles_in_society(
-              ARRAY['collections_analyst', 'accounting_manager'], public.wo_society_id(NEW.wo_id)) a));
+              ARRAY['collections_analyst', 'accounting_manager'], public.wo_society_id(NEW.wo_id)) a)
+        || CASE WHEN v_without IS NOT NULL AND v_partner IS NOT NULL THEN ARRAY[v_partner] ELSE '{}'::uuid[] END);
   END IF;
 
   RETURN NULL;
@@ -26947,7 +27105,7 @@ BEGIN
       FROM public.work_orders w WHERE w.wo_id = NEW.wo_id;
     INSERT INTO public.wo_installment_events (
       installment_id, wo_id, action, from_status, to_status, new_date, amount, actor_staff_id,
-      exchange_rate, exchange_rate_date
+      exchange_rate, exchange_rate_date, reason
     ) VALUES (
       NEW.installment_id, NEW.wo_id, 'status_change', OLD.status, NEW.status,
       -- La fecha que estampa esa transicion: facturacion real al facturar, pago real al cobrar.
@@ -26969,7 +27127,10 @@ BEGIN
           WHEN 'Invoiced'  THEN NEW.invoice_exchange_rate_date
           WHEN 'Completed' THEN NEW.payment_exchange_rate_date
         END
-      END
+      END,
+      -- Facturar sin solicitud: el motivo que dejo invoice_installment_without_request(). Solo esa
+      -- transicion lo lleva; un status_change con motivo es, por eso, una factura sin solicitud.
+      CASE WHEN OLD.status = 'Pending' AND NEW.status = 'Invoiced' THEN NULLIF(current_setting('app.billing_without_request', true), '') END
     );
   END IF;
 
@@ -27318,6 +27479,11 @@ BEGIN
        AND NOT OLD.billing_request_exempt
        AND auth.uid() IS NOT NULL
        AND public.current_role_key() IS DISTINCT FROM 'admin'
+       -- Facturar sin solicitud (docs/plan-facturar-sin-solicitud.md): pasa solo si la operacion viene de
+       -- invoice_installment_without_request(), que deja el motivo en app.billing_without_request, y
+       -- quien factura tiene el permiso. Un UPDATE directo por PostgREST no puede poner esa marca.
+       AND NOT (NULLIF(current_setting('app.billing_without_request', true), '') IS NOT NULL
+                AND public.has_permission('work_order.installment.invoice_without_request'))
        AND NOT EXISTS (SELECT 1 FROM public.wo_installment_billing_requests r
                         WHERE r.installment_id = OLD.installment_id AND r.status = 'enviada') THEN
       RAISE EXCEPTION 'BILLING_REQUEST_REQUIRED: la cuota no tiene una solicitud de facturacion enviada por el gerente';
@@ -32113,22 +32279,6 @@ PARTITION BY RANGE (inserted_at);
 
 
 --
--- Name: messages_2026_12_27; Type: TABLE; Schema: realtime; Owner: -
---
-
-CREATE TABLE realtime.messages_2026_12_27 (
-    topic text NOT NULL,
-    extension text NOT NULL,
-    payload jsonb,
-    event text,
-    private boolean DEFAULT false,
-    updated_at timestamp without time zone DEFAULT now() NOT NULL,
-    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
-    id uuid DEFAULT gen_random_uuid() NOT NULL
-);
-
-
---
 -- Name: messages_2026_12_28; Type: TABLE; Schema: realtime; Owner: -
 --
 
@@ -32181,6 +32331,22 @@ CREATE TABLE realtime.messages_2026_12_30 (
 --
 
 CREATE TABLE realtime.messages_2026_12_31 (
+    topic text NOT NULL,
+    extension text NOT NULL,
+    payload jsonb,
+    event text,
+    private boolean DEFAULT false,
+    updated_at timestamp without time zone DEFAULT now() NOT NULL,
+    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL
+);
+
+
+--
+-- Name: messages_2027_01_01; Type: TABLE; Schema: realtime; Owner: -
+--
+
+CREATE TABLE realtime.messages_2027_01_01 (
     topic text NOT NULL,
     extension text NOT NULL,
     payload jsonb,
@@ -32473,13 +32639,6 @@ CREATE TABLE supabase_migrations.schema_migrations (
 
 
 --
--- Name: messages_2026_12_27; Type: TABLE ATTACH; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_27 FOR VALUES FROM ('2026-12-27 00:00:00') TO ('2026-12-28 00:00:00');
-
-
---
 -- Name: messages_2026_12_28; Type: TABLE ATTACH; Schema: realtime; Owner: -
 --
 
@@ -32505,6 +32664,13 @@ ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_30
 --
 
 ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2026_12_31 FOR VALUES FROM ('2026-12-31 00:00:00') TO ('2027-01-01 00:00:00');
+
+
+--
+-- Name: messages_2027_01_01; Type: TABLE ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages ATTACH PARTITION realtime.messages_2027_01_01 FOR VALUES FROM ('2027-01-01 00:00:00') TO ('2027-01-02 00:00:00');
 
 
 --
@@ -33514,14 +33680,6 @@ ALTER TABLE ONLY realtime.messages
 
 
 --
--- Name: messages_2026_12_27 messages_2026_12_27_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
---
-
-ALTER TABLE ONLY realtime.messages_2026_12_27
-    ADD CONSTRAINT messages_2026_12_27_pkey PRIMARY KEY (id, inserted_at);
-
-
---
 -- Name: messages_2026_12_28 messages_2026_12_28_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
 --
 
@@ -33551,6 +33709,14 @@ ALTER TABLE ONLY realtime.messages_2026_12_30
 
 ALTER TABLE ONLY realtime.messages_2026_12_31
     ADD CONSTRAINT messages_2026_12_31_pkey PRIMARY KEY (id, inserted_at);
+
+
+--
+-- Name: messages_2027_01_01 messages_2027_01_01_pkey; Type: CONSTRAINT; Schema: realtime; Owner: -
+--
+
+ALTER TABLE ONLY realtime.messages_2027_01_01
+    ADD CONSTRAINT messages_2027_01_01_pkey PRIMARY KEY (id, inserted_at);
 
 
 --
@@ -34704,13 +34870,6 @@ CREATE INDEX messages_inserted_at_topic_index ON ONLY realtime.messages USING bt
 
 
 --
--- Name: messages_2026_12_27_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
---
-
-CREATE INDEX messages_2026_12_27_inserted_at_topic_idx ON realtime.messages_2026_12_27 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
-
-
---
 -- Name: messages_2026_12_28_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
 --
 
@@ -34736,6 +34895,13 @@ CREATE INDEX messages_2026_12_30_inserted_at_topic_idx ON realtime.messages_2026
 --
 
 CREATE INDEX messages_2026_12_31_inserted_at_topic_idx ON realtime.messages_2026_12_31 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
+
+
+--
+-- Name: messages_2027_01_01_inserted_at_topic_idx; Type: INDEX; Schema: realtime; Owner: -
+--
+
+CREATE INDEX messages_2027_01_01_inserted_at_topic_idx ON realtime.messages_2027_01_01 USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
 
 
 --
@@ -34837,20 +35003,6 @@ CREATE INDEX supabase_functions_hooks_request_id_idx ON supabase_functions.hooks
 
 
 --
--- Name: messages_2026_12_27_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2026_12_27_inserted_at_topic_idx;
-
-
---
--- Name: messages_2026_12_27_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
---
-
-ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_27_pkey;
-
-
---
 -- Name: messages_2026_12_28_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
 --
 
@@ -34904,6 +35056,20 @@ ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.
 --
 
 ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2026_12_31_pkey;
+
+
+--
+-- Name: messages_2027_01_01_inserted_at_topic_idx; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_inserted_at_topic_index ATTACH PARTITION realtime.messages_2027_01_01_inserted_at_topic_idx;
+
+
+--
+-- Name: messages_2027_01_01_pkey; Type: INDEX ATTACH; Schema: realtime; Owner: -
+--
+
+ALTER INDEX realtime.messages_pkey ATTACH PARTITION realtime.messages_2027_01_01_pkey;
 
 
 --
@@ -35080,7 +35246,7 @@ CREATE TRIGGER tr_fre_expense_type_active BEFORE INSERT OR UPDATE OF expense_typ
 -- Name: fund_request_expenses tr_fre_log_event; Type: TRIGGER; Schema: public; Owner: -
 --
 
-CREATE TRIGGER tr_fre_log_event AFTER UPDATE OF status ON public.fund_request_expenses FOR EACH ROW EXECUTE FUNCTION public.fre_log_event();
+CREATE TRIGGER tr_fre_log_event AFTER DELETE OR UPDATE OF status ON public.fund_request_expenses FOR EACH ROW EXECUTE FUNCTION public.fre_log_event();
 
 
 --
@@ -38395,7 +38561,9 @@ CREATE POLICY fre_delete_admin ON public.fund_request_expenses FOR DELETE TO aut
 -- Name: fund_request_expenses fre_delete_requester; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY fre_delete_requester ON public.fund_request_expenses FOR DELETE TO authenticated USING (((status = 'borrador'::public.fund_request_expense_status) AND (EXISTS ( SELECT 1
+CREATE POLICY fre_delete_requester ON public.fund_request_expenses FOR DELETE TO authenticated USING ((((status = 'borrador'::public.fund_request_expense_status) OR ((status = ANY (ARRAY['observado'::public.fund_request_expense_status, 'rechazado'::public.fund_request_expense_status])) AND (returned_by_assistant = false) AND (EXISTS ( SELECT 1
+   FROM public.fund_requests fw
+  WHERE ((fw.fund_request_id = fund_request_expenses.fund_request_id) AND (fw.status = 'fondos_entregados'::public.fund_request_status) AND (public.fund_today() <= public.fund_request_deadline(fw.expense_period_month))))))) AND (EXISTS ( SELECT 1
    FROM public.fund_requests fr
   WHERE ((fr.fund_request_id = fund_request_expenses.fund_request_id) AND (fr.requester_staff_id = public.get_my_staff_id()))))));
 
@@ -39491,5 +39659,5 @@ CREATE EVENT TRIGGER pgrst_drop_watch ON sql_drop
 -- PostgreSQL database dump complete
 --
 
-\unrestrict QD4DB5CIuHKYDUfhOxaP6BvSetlnVk48ly0VRoMZm08FrV7DZzoJLHHI5dciXmL
+\unrestrict qxkk68yqpkBuSG6XW65p6gLHlEo5rawSpo1RDsoMgJTUfjP1tXKondY8jBO2VZ8
 
