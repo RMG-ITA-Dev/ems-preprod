@@ -19,6 +19,7 @@ vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
 let frQuery: Record<string, unknown>;
 let expQuery: Record<string, unknown>;
+let mockEvents: Record<string, unknown>[] = [];
 /** Sustituye la consulta simulada por una real, para probar la caché. */
 let expHook: (() => unknown) | null = null;
 vi.mock("@/hooks/useCurrentStaff", () => ({
@@ -29,7 +30,7 @@ vi.mock("@/hooks/useAuthorization", () => ({
 }));
 vi.mock("@/hooks/useFundRequests", () => ({ useFundRequestById: () => frQuery }));
 vi.mock("@/hooks/useFundRequestExpenses", () => ({ useFundRequestExpenses: () => (expHook ? expHook() : expQuery) }));
-vi.mock("@/hooks/useFundRequestEvents", () => ({ useFundRequestEvents: () => ({ data: [] }) }));
+vi.mock("@/hooks/useFundRequestEvents", () => ({ useFundRequestEvents: () => ({ data: mockEvents }) }));
 vi.mock("@/hooks/mutations/useFundRequestExpenseMutations", () => ({
   useSubmitAllFundRequestExpenses: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useDecideAllFundRequestExpenses: () => ({ mutateAsync: vi.fn(), isPending: false }),
@@ -165,5 +166,48 @@ describe("FundRequestExpenses ?new=1", () => {
     view.rerender(tree());
     expect(dialog()).toBeNull();
     expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("FundRequestExpenses: historial", () => {
+  const event = (over: Record<string, unknown>) => ({
+    event_id: String(over.action),
+    entity: "expense",
+    wo_id: "wo-1",
+    fre_id: null,
+    notes: null,
+    amount: null,
+    actor: null,
+    created_at: "2026-12-29T12:00:00Z",
+    ...over,
+  });
+
+  beforeEach(() => {
+    frQuery = ready(makeFr({ fund_request_work_orders: [{ wo_id: "wo-1" }] }));
+    expQuery = ready([{ fre_id: "e1", status: "observado", amount: 1, description: "Taxi" }]);
+    expHook = null;
+    mockEvents = [];
+  });
+
+  it("muestra los eventos de la solicitud y de sus gastos, incluido el eliminado", () => {
+    mockEvents = [
+      event({ action: "disbursed", entity: "request", amount: 200 }),
+      event({ action: "wo_approved", entity: "work_order" }),
+      event({ action: "expense_manager_observed", fre_id: "e1" }),
+      event({ action: "expense_deleted", notes: "Almuerzo · 123", amount: 70 }),
+    ];
+    render(tree());
+    expect(screen.getByText("fundRequestEvent.title")).toBeInTheDocument();
+    const rows = screen.getAllByTestId("fund-request-event");
+    // La aprobación de la única OT no se repite.
+    expect(rows).toHaveLength(3);
+    expect(rows[1]).toHaveTextContent("Taxi");
+    expect(rows[2]).toHaveTextContent("fundRequestEvent.actions.expense_deleted");
+    expect(rows[2]).toHaveTextContent("Almuerzo · 123");
+  });
+
+  it("sin eventos no muestra la tarjeta", () => {
+    render(tree());
+    expect(screen.queryByText("fundRequestEvent.title")).toBeNull();
   });
 });

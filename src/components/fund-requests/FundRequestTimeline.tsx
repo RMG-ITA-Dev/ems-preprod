@@ -9,6 +9,7 @@ import {
   AlertTriangle,
   FileCheck2,
   Lock,
+  Trash2,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -37,6 +38,7 @@ const ACTION_STYLE: Record<string, { icon: LucideIcon; tone: Tone }> = {
   expense_returned_by_accounting: { icon: RotateCcw, tone: "warning" },
   expense_resubmitted_to_accounting: { icon: Send, tone: "info" },
   expense_reviewed: { icon: FileCheck2, tone: "success" },
+  expense_deleted: { icon: Trash2, tone: "muted" },
 };
 
 const toneStyles: Record<Tone, string> = {
@@ -61,6 +63,8 @@ interface Props {
   events: FundRequestEvent[];
   /** Código visible de una OT (p. ej. el código del encargo) a partir de su wo_id. */
   workOrderLabel?: (woId: string) => string | undefined;
+  /** Nombre visible de un gasto a partir de su fre_id, para distinguirlo cuando el historial mezcla varios. */
+  expenseLabel?: (freId: string) => string | undefined;
   className?: string;
 }
 
@@ -68,7 +72,7 @@ interface Props {
  * Historial de una solicitud de fondos o de un gasto: qué pasó, quién lo hizo y cuándo.
  * El actor sale de la bitácora; si es NULL, lo hizo el sistema.
  */
-export function FundRequestTimeline({ events, workOrderLabel, className }: Props) {
+export function FundRequestTimeline({ events, workOrderLabel, expenseLabel, className }: Props) {
   const { t } = useTranslation();
 
   if (events.length === 0) {
@@ -88,6 +92,7 @@ export function FundRequestTimeline({ events, workOrderLabel, className }: Props
           ? ev.actor.short_name || `${ev.actor.first_name ?? ""} ${ev.actor.last_name ?? ""}`.trim()
           : t("fundRequestEvent.system");
         const woCode = ev.wo_id && ev.entity === "work_order" ? workOrderLabel?.(ev.wo_id) : undefined;
+        const expenseName = ev.fre_id ? expenseLabel?.(ev.fre_id) : undefined;
         return (
           <li key={ev.event_id} className="flex gap-3" data-testid="fund-request-event">
             <span
@@ -104,6 +109,11 @@ export function FundRequestTimeline({ events, workOrderLabel, className }: Props
                 {woCode && (
                   <span className="ml-2 font-mono text-xs text-muted-foreground">
                     {t("fundRequestEvent.workOrder", { code: woCode })}
+                  </span>
+                )}
+                {expenseName && (
+                  <span className="ml-2 text-xs font-normal text-muted-foreground break-words">
+                    {expenseName}
                   </span>
                 )}
                 {ev.amount != null && (

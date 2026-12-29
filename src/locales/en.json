@@ -3282,6 +3282,7 @@
           "batch_approved": "In engagement {{engagement_code}}, {{n}} of {{m}} expenses were approved",
           "batch_sent_to_review": "In engagement {{engagement_code}}, {{n}} manager-approved expenses are ready for review",
           "deadline_reminder": "{{expense_count}} expenses not sent or to fix · due {{deadline_label}}",
+          "deadline_reminder_no_expenses": "You have not added expenses to request {{request_number}} yet · due {{deadline_label}}",
           "approval_reminder": "{{expense_count}} expenses to approve · due {{deadline_label}}",
           "review_reminder": "{{expense_count}} expenses to review · due {{deadline_label}}",
           "review_reminder_last_day": "Today is the last day to review {{expense_count}} expenses",
@@ -3294,6 +3295,7 @@
           "review_auto_approved_manager": "The system reviewed {{expense_count}} expenses of the request",
           "review_auto_approved_accounting": "You did not review in time: the system approved {{expense_count}} expenses with no penalty",
           "expired": "{{expense_count}} expenses expired: not sent by {{deadline_label}}",
+          "expired_no_expenses": "Request {{request_number}} reached its end date ({{deadline_label}}) with no expenses",
           "rejected_by_accounting": "Accounting rejected your {{currency}} {{amount}} expense"
         },
         "disbursement": {
@@ -3855,6 +3857,7 @@
       "expense_reviewed": "Reviewed by Accounting",
       "expense_status_changed": "Expense status changed",
       "expense_expired": "Expired: not sent by the end date",
+      "expense_deleted": "Expense deleted",
       "expense_manager_auto_approved": "Approved automatically (the manager did not decide)",
       "expense_review_auto_approved": "Reviewed automatically (Accounting did not review)",
       "expense_rejected_by_accounting": "Rejected by Accounting",

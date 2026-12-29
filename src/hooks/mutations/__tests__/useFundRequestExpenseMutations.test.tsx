@@ -10,6 +10,7 @@ import {
   useAccountingRejectFundRequestExpense,
   useSubmitAllFundRequestExpenses,
   useDecideAllFundRequestExpenses,
+  useDeleteFundRequestExpense,
 } from "../useFundRequestExpenseMutations";
 
 function createWrapper() {
@@ -46,6 +47,26 @@ function mockUpdateIn(rows: { fre_id: string }[] = [{ fre_id: "e1" }, { fre_id: 
 
 describe("useFundRequestExpenseMutations", () => {
   beforeEach(() => vi.clearAllMocks());
+
+  it("al eliminar un gasto refresca también el historial y el Dashboard Personal", async () => {
+    const select = vi.fn().mockResolvedValue({ data: [{ fre_id: "e1" }], error: null });
+    const eq = vi.fn().mockReturnValue({ select });
+    vi.mocked(supabase.from).mockReturnValue({ delete: vi.fn().mockReturnValue({ eq }) } as never);
+    const client = new QueryClient();
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    const { result } = renderHook(() => useDeleteFundRequestExpense(), {
+      wrapper: ({ children }: { children: React.ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
+
+    result.current.mutate("e1");
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    expect(eq).toHaveBeenCalledWith("fre_id", "e1");
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["fund_request_events"] });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["dashboard", "personal"] });
+  });
 
   // La revisión contable va por la RPC fund_request_expense_review: el 13% de IVA, el
   // revisor y la validación de estado viven en el servidor (cubiertos por

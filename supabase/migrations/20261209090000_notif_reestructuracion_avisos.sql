@@ -1909,7 +1909,8 @@ CREATE OR REPLACE FUNCTION public.notif_emit_fund_deadline_reminders(p_today dat
     AS $$
 -- Recordatorios diarios de plazo:
 --   · días 1 a 3 (hasta la fecha fin): al solicitante, si tiene borradores sin enviar o gastos
---     observados/rechazados/devueltos por corregir; y a cada gerente de OT con gastos por aprobar.
+--     observados/rechazados/devueltos por corregir, o si todavía no registró NINGÚN gasto
+--     (context = 'no_expenses', 2026-12-29); y a cada gerente de OT con gastos por aprobar.
 --   · días 3 a 5 (hasta el fin de revisión): a los dos roles de Contabilidad, un solo aviso con
 --     el total de gastos por revisar. El día 5 dice que hoy vence (context = 'last_day').
 DECLARE
@@ -1919,6 +1920,7 @@ DECLARE
   v_mgr     record;
   v_payload jsonb;
   v_count   integer;
+  v_total   integer;
   v_reqs    integer;
   v_review  date;
 BEGIN
@@ -1938,14 +1940,16 @@ BEGIN
       'deadline_label',  to_char(v_rec.deadline, 'DD/MM/YYYY'))
       || CASE WHEN v_today = v_rec.deadline THEN jsonb_build_object('context', 'last_day') ELSE '{}'::jsonb END;
 
-    SELECT count(*) INTO v_count
+    SELECT count(*) FILTER (WHERE e.status IN ('borrador', 'observado', 'rechazado')), count(*)
+      INTO v_count, v_total
       FROM public.fund_request_expenses e
-     WHERE e.fund_request_id = v_rec.fund_request_id
-       AND e.status IN ('borrador', 'observado', 'rechazado');
-    IF v_count > 0 AND NOT public.notif_fund_sent_today(
+     WHERE e.fund_request_id = v_rec.fund_request_id;
+    IF (v_count > 0 OR v_total = 0) AND NOT public.notif_fund_sent_today(
          'fund.expense.deadline_reminder', v_rec.requester_staff_id, v_rec.fund_request_id::text) THEN
       PERFORM public.notify_staff('fund.expense.deadline_reminder', v_rec.requester_staff_id,
-                v_rec.fund_request_id::text, v_payload || jsonb_build_object('expense_count', v_count));
+                v_rec.fund_request_id::text,
+                v_payload || CASE WHEN v_total = 0 THEN jsonb_build_object('context', 'no_expenses')
+                                  ELSE jsonb_build_object('expense_count', v_count) END);
       v_sent := v_sent + 1;
     END IF;
 
@@ -2931,7 +2935,9 @@ BEGIN
       'fund.disbursement.done',
       ARRAY[NEW.requester_staff_id],
       NEW.fund_request_id::text,
-      v_payload || jsonb_build_object('disbursed', NEW.total_disbursed_amount),
+      -- expense_deadline: hasta cuándo registrar y enviar gastos (2026-12-29).
+      v_payload || jsonb_build_object('disbursed', NEW.total_disbursed_amount,
+                                      'expense_deadline', public.fund_request_deadline(NEW.expense_period_month)),
       ARRAY(
         SELECT m.staff_id FROM public.notif_fund_request_managers(NEW.fund_request_id) m
         UNION

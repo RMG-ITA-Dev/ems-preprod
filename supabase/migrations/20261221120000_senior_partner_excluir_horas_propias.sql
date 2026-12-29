@@ -982,21 +982,25 @@ BEGIN
              'request_number',  q.request_number,
              'deadline',        q.deadline,
              'last_day',        public.notif_hito_habil(q.deadline) = v_today,
-             'expense_count',   q.n) ORDER BY q.request_number), '[]'::jsonb)
+             'expense_count',   q.n,
+             -- Todavía no registró ningún gasto (2026-12-29).
+             'no_expenses',     q.total = 0) ORDER BY q.request_number), '[]'::jsonb)
       INTO v_exp
       FROM (
         SELECT fr.fund_request_id, COALESCE(fr.request_number, '') AS request_number,
                public.fund_request_deadline(fr.expense_period_month) AS deadline,
                (SELECT COUNT(*) FROM public.fund_request_expenses e
                  WHERE e.fund_request_id = fr.fund_request_id
-                   AND e.status IN ('borrador', 'observado', 'rechazado')) AS n
+                   AND e.status IN ('borrador', 'observado', 'rechazado')) AS n,
+               (SELECT COUNT(*) FROM public.fund_request_expenses e
+                 WHERE e.fund_request_id = fr.fund_request_id) AS total
           FROM public.fund_requests fr
          WHERE fr.requester_staff_id = v_r.sid
            AND fr.status = 'fondos_entregados'
            AND v_today IN (public.notif_hito_habil(public.fund_request_deadline(fr.expense_period_month) - 7),
                            public.notif_hito_habil(public.fund_request_deadline(fr.expense_period_month)))
       ) q
-     WHERE q.n > 0;
+     WHERE q.n > 0 OR q.total = 0;
     v_items := v_items || v_exp;
 
     -- Gerente: sus gastos por aprobar, los mismos días.

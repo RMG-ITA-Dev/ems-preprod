@@ -3731,6 +3731,7 @@ CREATE FUNCTION public.notif_emit_fund_expired(p_fund_request_id uuid, p_count i
     SET search_path TO 'public'
     AS $$
 -- Al solicitante: cuántos gastos quedaron vencidos al pasar la fecha fin (no cuentan como gastado).
+-- Con p_count = 0 avisa que el plazo venció sin ningún gasto registrado (context = 'no_expenses').
 DECLARE
   v_requester uuid;
   v_payload   jsonb;
@@ -3738,9 +3739,10 @@ BEGIN
   SELECT fr.requester_staff_id,
          jsonb_build_object('fund_request_id', fr.fund_request_id,
                             'request_number',  COALESCE(fr.request_number, ''),
-                            'expense_count',   p_count,
                             'deadline',        public.fund_request_deadline(fr.expense_period_month),
                             'deadline_label',  to_char(public.fund_request_deadline(fr.expense_period_month), 'DD/MM/YYYY'))
+         || CASE WHEN p_count = 0 THEN jsonb_build_object('context', 'no_expenses')
+                 ELSE jsonb_build_object('expense_count', p_count) END
     INTO v_requester, v_payload
     FROM public.fund_requests fr
    WHERE fr.fund_request_id = p_fund_request_id;

@@ -1095,6 +1095,18 @@ BEGIN
   UPDATE public.fund_requests SET expense_period_month = date '2026-12-01', status = 'fondos_entregados'
    WHERE fund_request_id = v_fr;
   SET LOCAL session_replication_role = origin;
+  -- Sin ningún gasto (2026-12-29): el resumen también avisa. Se compara antes de cargar los del caso.
+  CREATE TEMP TABLE tmp_gastos_218 AS SELECT * FROM public.fund_request_expenses WHERE fund_request_id = v_fr;
+  SET LOCAL session_replication_role = replica;
+  DELETE FROM public.fund_request_expenses WHERE fund_request_id = v_fr;
+  v_b := pg_temp.blocks(12, date '2026-12-25') -> 'fund_deadlines' -> 'items';
+  PERFORM pg_temp.expect('caso 21.8: solicitud sin ningún gasto entra al resumen del solicitante',
+    (SELECT COUNT(*)::text FROM jsonb_array_elements(COALESCE(v_b, '[]'::jsonb)) i
+      WHERE i ->> 'kind' = 'requester' AND i ->> 'no_expenses' = 'true' AND i ->> 'expense_count' = '0'), '1');
+  INSERT INTO public.fund_request_expenses SELECT * FROM tmp_gastos_218;
+  SET LOCAL session_replication_role = origin;
+  DROP TABLE tmp_gastos_218;
+
   INSERT INTO public.fund_request_expenses (fund_request_id, wo_id, expense_date, amount, currency, status)
   VALUES (v_fr, v_wofr, CURRENT_DATE, 10, 'BOB', 'borrador'),
          (v_fr, v_wofr, CURRENT_DATE, 10, 'BOB', 'pendiente_aprobacion'),

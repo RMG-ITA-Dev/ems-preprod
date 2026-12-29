@@ -9,6 +9,16 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -105,6 +115,7 @@ export function FundRequestExpenseDialog({
   const [notes, setNotes] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [reviewAction, setReviewAction] = useState<ReviewAction | null>(null);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
 
   const isCreate = !expense;
   const currency = fundRequest.currency;
@@ -162,6 +173,7 @@ export function FundRequestExpenseDialog({
     setNotes("");
     setReviewAction(null);
     setError(null);
+    setConfirmingDelete(false);
     if (expense) {
       setValues({
         wo_id: expense.wo_id,
@@ -576,14 +588,17 @@ export function FundRequestExpenseDialog({
                 </Button>
               )}
 
-              {/* Solicitante: editar normal (solo guardar) */}
+              {/* Solicitante: editar o eliminar un borrador o un gasto observado/rechazado por el
+                  gerente. Misma regla que la policy fre_delete_requester. */}
               {!isCreate && isEditable && !isReturnedByAssistant && (
                 <>
-                  {expense!.status === "borrador" && (
-                    <Button variant="destructive" onClick={handleDelete} disabled={anyPending}>
-                      {t("common.delete")}
-                    </Button>
-                  )}
+                  <Button
+                    variant="destructive"
+                    onClick={() => setConfirmingDelete(true)}
+                    disabled={anyPending}
+                  >
+                    {t("common.delete")}
+                  </Button>
                   <Button onClick={handleSave} disabled={anyPending}>
                     {t("common.saveChanges")}
                   </Button>
@@ -599,6 +614,23 @@ export function FundRequestExpenseDialog({
             </>
           )}
         </DialogFooter>
+
+        <AlertDialog open={confirmingDelete} onOpenChange={(o) => !anyPending && setConfirmingDelete(o)}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>{t("fundRequestExpense.confirmDelete.title")}</AlertDialogTitle>
+              <AlertDialogDescription>
+                {t("fundRequestExpense.confirmDelete.body")}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={anyPending}>{t("common.cancel")}</AlertDialogCancel>
+              <AlertDialogAction onClick={handleDelete} disabled={anyPending}>
+                {t("common.delete")}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       </DialogContent>
     </Dialog>
   );

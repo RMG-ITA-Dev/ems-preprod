@@ -4034,6 +4034,21 @@ DECLARE
   v_notes TEXT;
   v_amount NUMERIC;
 BEGIN
+  -- Gasto eliminado (2026-12-29): el solicitante puede eliminar uno observado o rechazado por el
+  -- gerente. Queda el rastro con su monto y descripción, sin fre_id porque la fila ya no existe.
+  -- Un borrador nunca enviado no se registra, y si se borra la solicitud entera no hay dónde anotarlo.
+  IF TG_OP = 'DELETE' THEN
+    IF OLD.status <> 'borrador'
+       AND EXISTS (SELECT 1 FROM public.fund_requests fr WHERE fr.fund_request_id = OLD.fund_request_id) THEN
+      INSERT INTO public.fund_request_events
+        (fund_request_id, entity, wo_id, action, from_status, actor_staff_id, notes, amount)
+      VALUES
+        (OLD.fund_request_id, 'expense', OLD.wo_id, 'expense_deleted', OLD.status::text,
+         get_my_staff_id(), NULLIF(concat_ws(' · ', OLD.description, OLD.document_number), ''), OLD.amount);
+    END IF;
+    RETURN NULL;
+  END IF;
+
   IF NEW.status IS NOT DISTINCT FROM OLD.status THEN
     RETURN NULL;
   END IF;
@@ -4863,6 +4878,7 @@ CREATE FUNCTION public.fund_request_run_deadlines(p_today date DEFAULT NULL::dat
 -- ya terminó. Sobre solicitudes con fondos entregados:
 --   · fecha fin (día 3) pasada: lo que el gerente no aprobó se aprueba solo; borradores y
 --     gastos observados/devueltos sin reenviar quedan vencidos.
+--   · fecha fin pasada sin NINGÚN gasto registrado: se avisa al solicitante, una vez por fecha fin.
 --   · fin de revisión (día 5) pasado: lo que Contabilidad no revisó se aprueba solo, como
 --     factura correcta y sin penalidad (U4). La solicitud queda lista para liquidar.
 -- Es idempotente: cada UPDATE filtra por el estado de origen. La bitácora registra todo con
@@ -4872,8 +4888,10 @@ DECLARE
   v_mgr INT := 0;
   v_exp INT := 0;
   v_rev INT := 0;
+  v_none INT := 0;
   v_rows JSONB;
   v_item JSONB;
+  v_fr UUID;
 BEGIN
   -- p_today mueve el calendario: aprobaría y vencería todo con una fecha futura. Solo se acepta en
   -- una sesión de superusuario (el harness de pruebas), la misma regla que fund_today(). El job
@@ -4932,6 +4950,27 @@ BEGIN
     PERFORM public.notif_emit_fund_expired((v_item->>'fr')::uuid, (v_item->>'n')::int);
   END LOOP;
 
+  -- Sin ningún gasto no hay filas que vencer, pero el solicitante también se queda sin plazo. Se
+  -- busca hasta el fin de revisión por si el job no corrió el primer día; el aviso previo se
+  -- compara por fecha fin, para avisar de nuevo si la solicitud se pasó a otro mes.
+  FOR v_fr IN
+    SELECT fr.fund_request_id
+      FROM public.fund_requests fr
+     WHERE fr.status = 'fondos_entregados'
+       AND v_today > public.fund_request_deadline(fr.expense_period_month)
+       AND v_today <= public.fund_request_review_deadline(fr.expense_period_month)
+       AND NOT EXISTS (SELECT 1 FROM public.fund_request_expenses e
+                        WHERE e.fund_request_id = fr.fund_request_id)
+       AND NOT EXISTS (SELECT 1 FROM public.notifications n
+                        WHERE n.type_key = 'fund.expense.expired'
+                          AND n.recipient_staff_id = fr.requester_staff_id
+                          AND n.entity_id = fr.fund_request_id::text
+                          AND n.payload->>'deadline' = public.fund_request_deadline(fr.expense_period_month)::text)
+  LOOP
+    v_none := v_none + 1;
+    PERFORM public.notif_emit_fund_expired(v_fr, 0);
+  END LOOP;
+
   WITH upd AS (
     UPDATE public.fund_request_expenses fre
        SET status = 'revisado_asistente',
@@ -4961,7 +5000,7 @@ BEGIN
   PERFORM set_config('app.fund_deadlines', '', true);
 
   RETURN jsonb_build_object('manager_auto_approved', v_mgr, 'expired', v_exp,
-                            'review_auto_approved', v_rev);
+                            'review_auto_approved', v_rev, 'no_expenses', v_none);
 END;
 $$;
 

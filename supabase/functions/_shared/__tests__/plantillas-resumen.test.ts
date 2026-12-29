@@ -584,6 +584,19 @@ describe("renderizarResumenDiario — contenido de los bloques", () => {
     expect(cuerpoTexto).not.toContain("Vence hoy");
   });
 
+  it("el plazo de una solicitud sin ningún gasto lo dice", () => {
+    const { cuerpoTexto } = resumen({
+      blocks: {
+        fund_deadlines: {
+          urgent: false,
+          items: [{ kind: "requester", request_number: "SF-9", deadline: "2027-01-03", expense_count: 0, no_expenses: true }],
+        },
+      },
+    });
+    expect(cuerpoTexto).toContain("Solicitud SF-9: todavía no registró gastos. Vence el 03/01/2027");
+    expect(cuerpoTexto).not.toContain("0 gastos");
+  });
+
   it("plazo de revisión de Contabilidad", () => {
     const { cuerpoTexto, cuerpoHtml } = resumen({
       blocks: {

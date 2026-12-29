@@ -1096,7 +1096,11 @@ CREATE POLICY fre_delete_admin ON public.fund_request_expenses FOR DELETE TO aut
 -- Name: fund_request_expenses fre_delete_requester; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY fre_delete_requester ON public.fund_request_expenses FOR DELETE TO authenticated USING (((status = 'borrador'::public.fund_request_expense_status) AND (EXISTS ( SELECT 1
+-- Borrador: siempre. Observado o rechazado por el GERENTE: también, mientras dure el plazo (2026-12-29).
+-- No aplica a lo devuelto por Contabilidad, ni después de la fecha fin, cuando el rechazo ya es final.
+CREATE POLICY fre_delete_requester ON public.fund_request_expenses FOR DELETE TO authenticated USING ((((status = 'borrador'::public.fund_request_expense_status) OR ((status = ANY (ARRAY['observado'::public.fund_request_expense_status, 'rechazado'::public.fund_request_expense_status])) AND (returned_by_assistant = false) AND (EXISTS ( SELECT 1
+   FROM public.fund_requests fw
+  WHERE ((fw.fund_request_id = fund_request_expenses.fund_request_id) AND (fw.status = 'fondos_entregados'::public.fund_request_status) AND (public.fund_today() <= public.fund_request_deadline(fw.expense_period_month))))))) AND (EXISTS ( SELECT 1
    FROM public.fund_requests fr
   WHERE ((fr.fund_request_id = fund_request_expenses.fund_request_id) AND (fr.requester_staff_id = public.get_my_staff_id()))))));
 

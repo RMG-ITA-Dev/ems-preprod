@@ -449,6 +449,8 @@ export function useDeleteFundRequestExpense() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["fund_request_expenses"] });
       queryClient.invalidateQueries({ queryKey: ["fund_request_expense_counts"] });
+      queryClient.invalidateQueries({ queryKey: ["fund_request_events"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard", "personal"] });
       toast.success(i18n.t("messages.deleteSuccess", { entity: i18n.t("entities.expense") }));
     },
     onError: createMutationErrorHandler("deleting fund request expense"),

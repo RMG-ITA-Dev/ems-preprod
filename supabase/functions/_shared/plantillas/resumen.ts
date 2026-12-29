@@ -373,6 +373,8 @@ function seccionPlazosFondos(bloque: Obj, hoy = ""): ItemSeccion[] {
 
     const queFalta = item.kind === "manager"
       ? cantidad(n, "gasto por aprobar", "gastos por aprobar")
+      : item.kind === "requester" && item.no_expenses === true
+      ? "todavía no registró gastos"
       : item.kind === "requester"
       ? cantidad(n, "gasto sin enviar o por corregir", "gastos sin enviar o por corregir")
       : cantidad(n, "gasto", "gastos");

@@ -3282,6 +3282,7 @@
           "batch_approved": "Del encargo {{engagement_code}} se aprobaron {{n}}/{{m}} gastos",
           "batch_sent_to_review": "Del encargo {{engagement_code}} hay {{n}} gastos aprobados por el gerente para revisar",
           "deadline_reminder": "{{expense_count}} gastos sin enviar o por corregir · plazo {{deadline_label}}",
+          "deadline_reminder_no_expenses": "Aún no registraste gastos de la solicitud {{request_number}} · plazo {{deadline_label}}",
           "approval_reminder": "{{expense_count}} gastos por aprobar · plazo {{deadline_label}}",
           "review_reminder": "{{expense_count}} gastos por revisar · plazo {{deadline_label}}",
           "review_reminder_last_day": "Hoy vence la revisión de {{expense_count}} gastos",
@@ -3294,6 +3295,7 @@
           "review_auto_approved_manager": "El sistema revisó {{expense_count}} gastos de la solicitud",
           "review_auto_approved_accounting": "No revisaste a tiempo: el sistema aprobó {{expense_count}} gastos sin penalidad",
           "expired": "{{expense_count}} gastos vencidos: no se enviaron hasta el {{deadline_label}}",
+          "expired_no_expenses": "El plazo de la solicitud {{request_number}} venció el {{deadline_label}} sin gastos registrados",
           "rejected_by_accounting": "Contabilidad rechazó tu gasto de {{currency}} {{amount}}"
         },
         "disbursement": {
@@ -3855,6 +3857,7 @@
       "expense_reviewed": "Revisado por Contabilidad",
       "expense_status_changed": "Cambio de estado del gasto",
       "expense_expired": "Vencido: no se envió hasta la fecha fin",
+      "expense_deleted": "Gasto eliminado",
       "expense_manager_auto_approved": "Aprobado automáticamente (el gerente no decidió)",
       "expense_review_auto_approved": "Revisado automáticamente (Contabilidad no revisó)",
       "expense_rejected_by_accounting": "Rechazado por Contabilidad",

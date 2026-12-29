@@ -538,6 +538,31 @@ describe("renderizarCorreoNotificacion — eventos", () => {
     expect(correo.cuerpoTexto).toContain("https://ems.ruizmier.com/fund-requests/fr-9/expenses");
   });
 
+  it("el plazo vencido sin ningún gasto tiene su propia redacción", () => {
+    const correo = renderizarCorreoNotificacion(
+      base({
+        typeKey: "fund.expense.expired",
+        entityId: "fr-9",
+        payload: { fund_request_id: "fr-9", request_number: "SF-1", deadline: "2027-01-03", context: "no_expenses" },
+      }),
+    );
+    expect(correo.asunto).toBe("Venció el plazo para registrar gastos de su solicitud de fondos");
+    expect(correo.cuerpoTexto).toContain("no tiene gastos registrados");
+    expect(correo.cuerpoTexto).toContain("- Plazo: 03/01/2027");
+    expect(correo.cuerpoTexto).not.toContain("- Gastos:");
+  });
+
+  it("el desembolso dice hasta cuándo registrar y enviar gastos", () => {
+    const correo = renderizarCorreoNotificacion(
+      base({
+        typeKey: "fund.disbursement.done",
+        entityId: "fr-9",
+        payload: { request_number: "SF-1", expense_deadline: "2027-01-03" },
+      }),
+    );
+    expect(correo.cuerpoTexto).toContain("- Registrar y enviar gastos hasta: 03/01/2027");
+  });
+
   it("con el encargo sin código se identifica por su nombre", () => {
     // `engagement_code` es nullable en la tabla y el disparador lo manda como cadena vacía.
     const correo = renderizarCorreoNotificacion(
