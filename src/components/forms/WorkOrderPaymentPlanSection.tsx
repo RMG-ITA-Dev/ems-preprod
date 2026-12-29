@@ -3097,10 +3097,61 @@ export function WorkOrderPaymentPlanSection({
             )}
           </DialogDescription>
         </DialogHeader>
+        {/* Pedido de Cobranzas (2026-12-29): qué cuota y cuánto se factura o se cobra, sin tener que
+            volver a la tabla. Con ajustes vigentes, también lo que queda; en otra moneda, su
+            equivalente en Bs con el TC del diálogo (se actualiza al cambiarlo). */}
+        {pendingChange && (() => {
+          const row = pendingChange.row;
+          const cur = installmentCurrency(row);
+          const position = installments.findIndex((r) => r.installment_id === row.installment_id) + 1;
+          const amount = displayedAmount(row);
+          const adj = adjustmentsTotal(adjustments, row.installment_id, cur);
+          const net = amount + adj;
+          const showBob =
+            cur !== "BOB" &&
+            (pendingChange.newStatus === "Invoiced" || pendingChange.newStatus === "Completed") &&
+            invoiceRate != null &&
+            invoiceRate > 0;
+          return (
+            <dl
+              className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 rounded-md border border-border/60 bg-muted/10 p-3 text-sm"
+              data-testid="status-change-summary"
+            >
+              <dt className="text-muted-foreground">{t("workOrders.paymentPlan.dialogInstallment")}</dt>
+              <dd>
+                {position > 0
+                  ? t("workOrders.paymentPlan.dialogInstallmentOf", { n: position, m: installments.length })
+                  : "-"}
+              </dd>
+              <dt className="text-muted-foreground">{t("workOrders.paymentPlan.dialogAmount")}</dt>
+              <dd className="tabular-nums font-medium" data-testid="status-change-amount">
+                {cur} {formatAmount(amount, cur)}
+              </dd>
+              {adj !== 0 && (
+                <>
+                  <dt className="text-muted-foreground">{t("workOrders.paymentPlan.dialogAmountAdjusted")}</dt>
+                  <dd className="tabular-nums font-medium" data-testid="status-change-amount-adjusted">
+                    {cur} {formatAmount(net, cur)}
+                  </dd>
+                </>
+              )}
+              {showBob && (
+                <>
+                  <dt className="font-medium">
+                    {pendingChange.newStatus === "Invoiced"
+                      ? t("workOrders.paymentPlan.dialogAmountBobInvoice")
+                      : t("workOrders.paymentPlan.dialogAmountBobPayment")}
+                  </dt>
+                  <dd className="tabular-nums text-base font-semibold" data-testid="status-change-amount-bob">
+                    BOB {formatAmount(Math.round(net * (invoiceRate as number) * 100) / 100, "BOB")}
+                  </dd>
+                </>
+              )}
+            </dl>
+          );
+        })()}
         {/* Facturar sin solicitud del gerente: aviso, datos de la cuota y motivo obligatorio. */}
         {pendingChange?.withoutRequest && (() => {
-          const row = pendingChange.row;
-          const position = installments.findIndex((r) => r.installment_id === row.installment_id) + 1;
           return (
             <div className="space-y-3 rounded-md border border-warning/50 bg-warning/10 p-3" data-testid="without-request-block">
               <div className="flex items-start gap-1.5 text-sm text-warning">
@@ -3112,16 +3163,6 @@ export function WorkOrderPaymentPlanSection({
                 <dd>{billingContext?.clientName || "-"}</dd>
                 <dt className="text-muted-foreground">{t("workOrders.billingRequest.withoutRequestEngagement")}</dt>
                 <dd>{billingContext?.engagementCode || "-"}</dd>
-                <dt className="text-muted-foreground">{t("workOrders.billingRequest.withoutRequestInstallment")}</dt>
-                <dd>
-                  {position > 0
-                    ? t("workOrders.billingRequest.withoutRequestInstallmentOf", { n: position, m: installments.length })
-                    : "-"}
-                </dd>
-                <dt className="text-muted-foreground">{t("workOrders.billingRequest.withoutRequestAmount")}</dt>
-                <dd className="tabular-nums">
-                  {installmentCurrency(row)} {formatAmount(row.amount ?? 0, installmentCurrency(row))}
-                </dd>
               </dl>
               <div className="space-y-1">
                 <Label htmlFor="without-request-reason" className="text-xs">

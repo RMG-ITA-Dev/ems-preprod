@@ -2668,9 +2668,6 @@
       "withoutRequestWarning": "The manager did not send the billing request. They will be notified by email, with a copy to the partner, Collections and the Accounting Manager.",
       "withoutRequestClient": "Client",
       "withoutRequestEngagement": "Engagement",
-      "withoutRequestInstallment": "Installment",
-      "withoutRequestInstallmentOf": "{{n}} of {{m}}",
-      "withoutRequestAmount": "Amount",
       "withoutRequestReason": "Reason",
       "withoutRequestReasonPlaceholder": "Why it is invoiced without the manager's request",
       "errorWithoutRequestForbidden": "You are not allowed to invoice without the manager's request.",
@@ -2900,7 +2897,13 @@
       "expenseRowsVat": "includes {{rate}}% VAT: {{amount}}",
       "currencyLockedByAdjustments": "This installment has active adjustments. Remove them before changing the currency.",
       "errorCurrencyNoRate": "Cannot convert: the plan exchange rate is missing.",
-      "historyInvoicedWithoutRequest": "Invoiced without the manager's request"
+      "historyInvoicedWithoutRequest": "Invoiced without the manager's request",
+      "dialogInstallment": "Installment",
+      "dialogInstallmentOf": "{{n}} of {{m}}",
+      "dialogAmount": "Amount",
+      "dialogAmountAdjusted": "With adjustments",
+      "dialogAmountBobInvoice": "Amount to invoice in Bs",
+      "dialogAmountBobPayment": "Amount to collect in Bs"
     },
     "staffingRequirements": {
       "reviewAutoCount": "Suggested from the budget. Review and adjust if needed.",

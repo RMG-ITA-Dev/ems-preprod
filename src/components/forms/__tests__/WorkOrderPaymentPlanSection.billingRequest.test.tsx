@@ -490,6 +490,30 @@ describe("Solicitud de Facturacion: Cobranzas en la OT (Fase 3)", () => {
     expect(within(timeline).getByText("Gerente de viaje")).toBeInTheDocument();
   });
 
+  it("el diálogo muestra el monto de la cuota y, en USD, su equivalente en Bs con el TC del diálogo", () => {
+    h.requests = [request("enviada", { currency: "USD", exchange_rate: 6.96, rate_date: "2026-12-19" })];
+    renderSection({
+      ...cobranzas,
+      currency: "USD",
+      plan: { wo_id: "wo-1", exchange_rate: 6.97, payment_days: 60, exchange_rate_mode: "variable" },
+      installments: [installment({ confirmation_status: "confirmada" })],
+    });
+    fireEvent.click(screen.getByTestId("billing-request-chip-0"));
+    fireEvent.click(screen.getByTestId("billing-request-invoice"));
+    expect(screen.getByTestId("status-change-summary")).toHaveTextContent("workOrders.paymentPlan.dialogInstallmentOf");
+    expect(screen.getByTestId("status-change-amount")).toHaveTextContent("USD 1,000.00");
+    expect(screen.getByTestId("status-change-amount-bob")).toHaveTextContent("BOB 6.960,00");
+    expect(screen.getByText("workOrders.paymentPlan.dialogAmountBobInvoice")).toBeInTheDocument();
+    expect(screen.queryByTestId("status-change-amount-adjusted")).not.toBeInTheDocument();
+  });
+
+  it("en Bs el diálogo muestra el monto sin equivalente", () => {
+    renderSection({ ...cobranzas, isAdminViewer: true });
+    fireEvent.change(screen.getByTestId("select"), { target: { value: "Invoiced" } });
+    expect(screen.getByTestId("status-change-amount")).toHaveTextContent("BOB 1.000,00");
+    expect(screen.queryByTestId("status-change-amount-bob")).not.toBeInTheDocument();
+  });
+
   it("el gerente no ve Devolver ni Registrar facturada", () => {
     h.requests = [request("enviada")];
     renderSection({ installments: [installment({ confirmation_status: "confirmada" })] });

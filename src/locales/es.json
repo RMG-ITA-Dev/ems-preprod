@@ -2668,9 +2668,6 @@
       "withoutRequestWarning": "El gerente no envió la solicitud de facturación. Se le avisará por correo, con copia al socio, a Cobranzas y al Gerente de Contabilidad.",
       "withoutRequestClient": "Cliente",
       "withoutRequestEngagement": "Encargo",
-      "withoutRequestInstallment": "Cuota",
-      "withoutRequestInstallmentOf": "{{n}} de {{m}}",
-      "withoutRequestAmount": "Importe",
       "withoutRequestReason": "Motivo",
       "withoutRequestReasonPlaceholder": "Por qué se factura sin la solicitud del gerente",
       "errorWithoutRequestForbidden": "No tiene permiso para facturar sin la solicitud del gerente.",
@@ -2900,7 +2897,13 @@
       "expenseRowsVat": "incluye IVA {{rate}}%: {{amount}}",
       "currencyLockedByAdjustments": "La cuota tiene ajustes vigentes. Retírelos antes de cambiar la moneda.",
       "errorCurrencyNoRate": "No se puede convertir: falta el tipo de cambio del plan.",
-      "historyInvoicedWithoutRequest": "Facturada sin solicitud del gerente"
+      "historyInvoicedWithoutRequest": "Facturada sin solicitud del gerente",
+      "dialogInstallment": "Cuota",
+      "dialogInstallmentOf": "{{n}} de {{m}}",
+      "dialogAmount": "Monto",
+      "dialogAmountAdjusted": "Con ajustes",
+      "dialogAmountBobInvoice": "Monto a facturar en Bs",
+      "dialogAmountBobPayment": "Monto a cobrar en Bs"
     },
     "staffingRequirements": {
       "reviewAutoCount": "Cantidad sugerida desde el presupuesto. Revísala y ajústala si corresponde.",
