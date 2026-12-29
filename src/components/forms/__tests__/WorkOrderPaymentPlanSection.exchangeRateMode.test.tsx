@@ -402,24 +402,91 @@ describe("WorkOrderPaymentPlanSection — per-installment TC cells (0722-156b Fa
     const installments = [makeInstallment({ status: "Invoiced", invoice_exchange_rate: 6.95, payment_exchange_rate: null })];
     renderSection({ plan: makePlan({ exchange_rate_mode: "variable" }), installments });
 
-    expect(screen.getByText("workOrders.paymentPlan.invoiceAmountBob:6.950")).toBeInTheDocument();
+    expect(screen.getByText("workOrders.paymentPlan.invoiceAmountBob:6.950,00")).toBeInTheDocument();
   });
 
-  // MUST FIX 0722-156b review iteracion 4 #1/#6: las celdas de moneda del repo se
-  // muestran sin decimales (docs/operations.md:36) -- formatBob redondeaba a 2.
-  it("PEM12b: derived Bs amount with fractional bolivianos renders with zero decimals", () => {
+  // conta/decimal D01: excepcion a la convencion sin decimales (docs/operations.md) -- las
+  // conversiones a Bs se facturan al centavo.
+  it("PEM12b: derived Bs amount with fractional bolivianos renders with two decimals", () => {
     // amount = 33.33% of 1000 = 333.3 (fijado explicitamente: MUST FIX review iteracion 6
     // #5 -- una cuota Invoiced/locked usa su `amount` ya congelado, no un recalculo en
     // vivo desde percentage x feeWithTax); invoice TC frozen at 6.955 -> 333.3*6.955 =
-    // 2318.1015 -> computeConvertedAmount redondea a 2318.10 -> formatBob debe redondear
-    // mas a 2318 (sin decimales).
+    // 2318.1015 -> computeConvertedAmount redondea a 2318.10.
     const installments = [
       makeInstallment({ status: "Invoiced", percentage: 33.33, amount: 333.3, invoice_exchange_rate: 6.955, payment_exchange_rate: null }),
     ];
     renderSection({ plan: makePlan({ exchange_rate_mode: "variable" }), installments });
 
-    expect(screen.getByText("workOrders.paymentPlan.invoiceAmountBob:2.318")).toBeInTheDocument();
-    expect(screen.queryByText(/2[.,]318[.,]07/)).not.toBeInTheDocument();
+    expect(screen.getByText("workOrders.paymentPlan.invoiceAmountBob:2.318,10")).toBeInTheDocument();
+  });
+
+  const invoiceBob = () => screen.getByTestId("installment-invoice-amount-bob").textContent;
+  const paymentBob = () => screen.getByTestId("installment-payment-amount-bob").textContent;
+
+  it("DEC-T1: cuota cobrada muestra ambos equivalentes con centavos y no escribe nada", () => {
+    const onInstallmentsChange = vi.fn();
+    renderSection({
+      plan: makePlan({ exchange_rate_mode: "variable" }),
+      installments: [
+        makeInstallment({ status: "Completed", amount: 531, invoice_exchange_rate: 11.74, payment_exchange_rate: 11.8 }),
+      ],
+      onInstallmentsChange,
+    });
+
+    expect(invoiceBob()).toBe("workOrders.paymentPlan.invoiceAmountBob:6.233,94");
+    expect(paymentBob()).toBe("workOrders.paymentPlan.paymentAmountBob:6.265,80");
+    expect(onInstallmentsChange).not.toHaveBeenCalled();
+  });
+
+  it("DEC-T2: el empate de tercer decimal redondea como PostgreSQL en las dos columnas", () => {
+    renderSection({
+      plan: makePlan({ exchange_rate: 11.74 }),
+      installments: [
+        makeInstallment({ status: "Invoiced", amount: 531.75, invoice_exchange_rate: 11.74, payment_exchange_rate: 11.74 }),
+      ],
+    });
+
+    expect(invoiceBob()).toBe("workOrders.paymentPlan.invoiceAmountBob:6.242,75");
+    expect(paymentBob()).toBe("workOrders.paymentPlan.paymentAmountBob:6.242,75");
+  });
+
+  it.each([
+    [1000, 6.234, "6.234,00"],
+    [1000, 6.2345, "6.234,50"],
+    [0.01, 1, "0,01"],
+    [0, 11.74, "0,00"],
+  ])("DEC-T3: %s a %s se muestra %s", (amount, rate, shown) => {
+    renderSection({
+      plan: makePlan({ exchange_rate_mode: "variable" }),
+      installments: [makeInstallment({ status: "Invoiced", amount, invoice_exchange_rate: rate })],
+    });
+
+    expect(invoiceBob()).toBe(`workOrders.paymentPlan.invoiceAmountBob:${shown}`);
+  });
+
+  it("DEC-T4: una cuota en Bs dentro de una OT en USD no se convierte otra vez", () => {
+    renderSection({
+      plan: makePlan({ exchange_rate_mode: "variable" }),
+      installments: [
+        makeInstallment({ status: "Invoiced", currency: "BOB", invoice_exchange_rate: 11.74, payment_exchange_rate: 11.74 }),
+      ],
+    });
+
+    expect(screen.queryByTestId("installment-invoice-amount-bob")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("installment-payment-amount-bob")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["TC 0", { invoice_exchange_rate: 0, payment_exchange_rate: 0 }],
+    ["cuota congelada sin importe", { amount: null, invoice_exchange_rate: 11.74, payment_exchange_rate: 11.74 }],
+  ])("DEC-T5: %s no inventa un equivalente", (_label, over) => {
+    renderSection({
+      plan: makePlan({ exchange_rate_mode: "variable" }),
+      installments: [makeInstallment({ status: "Invoiced", ...over })],
+    });
+
+    expect(screen.queryByTestId("installment-invoice-amount-bob")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("installment-payment-amount-bob")).not.toBeInTheDocument();
   });
 
   it("PEM13: TC cells absent entirely for BOB currency", () => {

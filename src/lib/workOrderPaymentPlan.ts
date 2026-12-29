@@ -296,11 +296,49 @@ export function isPaymentRateCaptureEditable(status: PaymentInstallmentStatus): 
   return status === 'Invoiced' || status === 'Overdue';
 }
 
+// Decimal exacto de un number: su representacion mas corta, que es la que llego de la base.
+// Multiplicar en binario pierde los empates (531.75 * 11.74 daba 6242.74 en vez de 6242.75).
+function toExactDecimal(value: number): { digits: bigint; scale: number } {
+  const [mantissa, exponent = "0"] = String(value).toLowerCase().split("e");
+  const negative = mantissa.startsWith("-");
+  const [int, frac = ""] = mantissa.replace("-", "").split(".");
+  let digits = BigInt(int + frac);
+  let scale = frac.length - Number(exponent);
+  if (scale < 0) {
+    digits *= 10n ** BigInt(-scale);
+    scale = 0;
+  }
+  return { digits: negative ? -digits : digits, scale };
+}
+
+/** Suma sin ruido binario (0.35 - 0.1 = 0.25). Un valor no finito da NaN, como la suma normal. */
+export function sumDecimals(values: readonly number[]): number {
+  if (values.some((v) => !Number.isFinite(v))) return NaN;
+  const parts = values.map(toExactDecimal);
+  const scale = Math.max(0, ...parts.map((p) => p.scale));
+  const total = parts.reduce((acc, p) => acc + p.digits * 10n ** BigInt(scale - p.scale), 0n);
+  return Number(`${total}e-${scale}`);
+}
+
 // Derived amount shown in Bs next to a cuota's invoice/payment cell — never persisted
 // (plan_v2.md Proposed Fix §3): `amount` (original currency) × the applicable TC.
+// Redondeo identico a round(amount * rate, 2) de PostgreSQL: mitad, alejandose de cero.
 export function computeConvertedAmount(amount: number | null, rate: number | null): number | null {
   if (amount == null || rate == null) return null;
-  return parseFloat((amount * rate).toFixed(2));
+  if (!Number.isFinite(amount) || !Number.isFinite(rate) || rate <= 0) return null;
+  const a = toExactDecimal(amount);
+  const r = toExactDecimal(rate);
+  const product = a.digits * r.digits;
+  const scale = a.scale + r.scale;
+  const magnitude = product < 0n ? -product : product;
+  let cents: bigint;
+  if (scale <= 2) {
+    cents = magnitude * 10n ** BigInt(2 - scale);
+  } else {
+    const divisor = 10n ** BigInt(scale - 2);
+    cents = (magnitude * 2n + divisor) / (2n * divisor);
+  }
+  return Number(product < 0n ? -cents : cents) / 100;
 }
 
 // MUST FIX 0722-156b review iteracion 3 #4: invoice_exchange_rate/payment_exchange_rate

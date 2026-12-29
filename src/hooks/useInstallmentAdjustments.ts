@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { sumDecimals } from "@/lib/workOrderPaymentPlan";
 
 /**
  * Cobranzas Fase 9 (issue #352) — ajustes sobre las cuotas de una orden de trabajo.
@@ -73,7 +74,9 @@ export function adjustmentsTotal(
   installmentId: string | null | undefined,
   currency: string,
 ): number {
-  return adjustmentsForInstallment(adjustments, installmentId)
-    .filter((a) => a.deleted_at === null && a.currency === currency)
-    .reduce((sum, a) => sum + a.amount, 0);
+  return sumDecimals(
+    adjustmentsForInstallment(adjustments, installmentId)
+      .filter((a) => a.deleted_at === null && a.currency === currency)
+      .map((a) => a.amount),
+  );
 }

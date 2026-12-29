@@ -51,6 +51,12 @@ describe("adjustmentsTotal", () => {
     expect(adjustmentsTotal(list, "i1", "BOB")).toBe(45);
   });
 
+  it("suma sin ruido binario: 0,1 + 0,2 − 0,3 es exactamente 0", () => {
+    // Con la suma binaria daba 5,5e-17 y la cuota aparecía «Con ajustes» sin motivo.
+    const list = [adj({ amount: 0.1 }), adj({ amount: 0.2 }), adj({ amount: -0.3 })];
+    expect(adjustmentsTotal(list, "i1", "BOB")).toBe(0);
+  });
+
   it("no toma los ajustes de otra cuota", () => {
     const list = [adj({ amount: -100 }), adj({ installment_id: "i2", amount: -999 })];
     expect(adjustmentsTotal(list, "i1", "BOB")).toBe(-100);

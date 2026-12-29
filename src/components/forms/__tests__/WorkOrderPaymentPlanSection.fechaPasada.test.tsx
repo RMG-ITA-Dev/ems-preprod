@@ -65,9 +65,10 @@ vi.mock("@/hooks/useInstallmentEvents", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/hooks/useInstallmentEvents")>();
   return { ...real, useInstallmentEvents: () => ({ data: events.list }) };
 });
+const adjustments = vi.hoisted(() => ({ list: [] as unknown[] }));
 vi.mock("@/hooks/useInstallmentAdjustments", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/hooks/useInstallmentAdjustments")>();
-  return { ...real, useInstallmentAdjustments: () => ({ data: [] }) };
+  return { ...real, useInstallmentAdjustments: () => ({ data: adjustments.list }) };
 });
 const mobile = vi.hoisted(() => ({ on: false }));
 vi.mock("@/hooks/useMobile", () => ({ useIsMobile: () => mobile.on }));
@@ -307,6 +308,7 @@ beforeEach(() => {
   mockUpdateExchangeRate.mockReset();
   pick.date = "2026-10-11";
   events.list = [];
+  adjustments.list = [];
   saveGate.next = undefined;
   mobile.on = false;
   // Solo se falsea Date (waitFor necesita temporizadores reales). 11:00 en La Paz del 09/12/2026.
@@ -712,5 +714,129 @@ describe.each([
     });
     expect(screen.getByTestId("payment-date-actual")).toHaveTextContent("02/12/2026");
     expect(screen.getByTestId("payment-date-expected")).toHaveTextContent("13/12/2026");
+  });
+});
+
+// conta/decimal: el resumen del diálogo da el importe al centavo que se va a facturar o cobrar.
+describe("conta/decimal — equivalente en Bs del diálogo", () => {
+  const rate = 11.74;
+  const fijo = makePlan({ exchange_rate: rate });
+  const cuota = (over: Partial<PaymentInstallmentInput> = {}) =>
+    makeInstallment({ amount: 531.75, invoice_exchange_rate: rate, payment_exchange_rate: rate, ...over });
+  const cuotaFacturada = () =>
+    facturada({ amount: 531.75, invoice_exchange_rate: rate, payment_exchange_rate: rate });
+  const bob = () => screen.getByTestId("status-change-amount-bob");
+  const noBob = () => expect(screen.queryByTestId("status-change-amount-bob")).not.toBeInTheDocument();
+  const typeRate = (value: string) =>
+    fireEvent.change(screen.getByTestId("invoice-rate-input"), { target: { value } });
+
+  it("DEC-D1: facturar 11,25 a 11,74 muestra BOB 132,08 en un único resumen", () => {
+    renderSection({ plan: fijo, installments: [cuota({ amount: 11.25 })] });
+    openStatusDialog("Invoiced");
+    expect(screen.getAllByTestId("status-change-summary")).toHaveLength(1);
+    expect(screen.getByTestId("status-change-amount")).toHaveTextContent("USD 11.25");
+    expect(bob()).toHaveTextContent("BOB 132,08");
+  });
+
+  it("DEC-D2: coincide con la celda de la tabla y se recalcula al escribir otro TC", () => {
+    renderSection({ plan: variable, installments: [cuota({ invoice_exchange_rate_date: "2026-12-09" })] });
+    openStatusDialog("Invoiced");
+    expect(bob()).toHaveTextContent("BOB 6.242,75");
+    expect(screen.getByTestId("installment-invoice-amount-bob")).toHaveTextContent('{"value":"6.242,75"}');
+    typeRate("11.8");
+    expect(bob()).toHaveTextContent("BOB 6.274,65");
+  });
+
+  it("DEC-D3: al cobrar muestra el monto a cobrar al centavo", () => {
+    renderSection({ plan: fijo, installments: [cuotaFacturada()] });
+    openStatusDialog("Completed");
+    expect(screen.getByText("workOrders.paymentPlan.dialogAmountBobPayment")).toBeInTheDocument();
+    expect(bob()).toHaveTextContent("BOB 6.242,75");
+  });
+
+  it("DEC-D4: convierte el importe con ajustes sin ruido binario (0,35 − 0,10 a 11,74 = 2,94)", () => {
+    const ajuste = (over: Record<string, unknown>) => ({
+      adjustment_id: Math.random().toString(36).slice(2),
+      installment_id: "adj-1",
+      wo_id: "wo-1",
+      adjustment_type: "descuento",
+      amount: -0.1,
+      currency: "USD",
+      reason: "acuerdo",
+      created_by_staff_id: "s1",
+      created_at: "2026-12-01T00:00:00Z",
+      deleted_at: null,
+      ...over,
+    });
+    adjustments.list = [
+      ajuste({}),
+      ajuste({ adjustment_type: "diferencia_cambio", amount: 45, currency: "BOB" }),
+      ajuste({ amount: -0.05, deleted_at: "2026-12-02T00:00:00Z" }),
+    ];
+    renderSection({ plan: fijo, installments: [cuota({ installment_id: "adj-1", amount: 0.35 })] });
+    openStatusDialog("Invoiced");
+    expect(screen.getByTestId("status-change-amount")).toHaveTextContent("USD 0.35");
+    expect(screen.getByTestId("status-change-amount-adjusted")).toHaveTextContent("USD 0.25");
+    expect(bob()).toHaveTextContent("BOB 2,94");
+  });
+
+  const gasto = (over: Record<string, unknown> = {}) =>
+    filaGastos({ currency: "USD", amount: 531.75, ...over });
+
+  it.each([
+    ["Invoiced", {}],
+    ["Completed", { status: "Invoiced", collection_invoice_date: "2026-11-13", collection_payment_date: "2026-12-13" }],
+  ] as const)("DEC-D5: gasto en USD hacia %s muestra centavos", (target, over) => {
+    renderSection({ plan: fijo, installments: [], expenseRows: [gasto(over)] });
+    openStatusDialog(target);
+    // La fila de gastos propone el TC del día (11,57 aquí); se escribe el acordado.
+    expect(bob()).toHaveTextContent("BOB 6.152,35");
+    typeRate("11.74");
+    expect(bob()).toHaveTextContent("BOB 6.242,75");
+  });
+
+  it("DEC-D5: gasto en Bs, sin equivalente", () => {
+    renderSection({ plan: fijo, installments: [], expenseRows: [gasto({ currency: "BOB" })] });
+    openStatusDialog("Invoiced");
+    noBob();
+  });
+
+  it.each([
+    ["Invoiced", cuota],
+    ["Completed", cuotaFacturada],
+  ] as const)("DEC-D6: cancelar el paso a %s no registra nada", (target, make) => {
+    const { props } = renderSection({ plan: fijo, installments: [make()] });
+    openStatusDialog(target);
+    (props.onInstallmentsChange as ReturnType<typeof vi.fn>).mockClear();
+    fireEvent.click(screen.getByText("common.cancel"));
+    expect(mockUpdateStatus).not.toHaveBeenCalled();
+    expect(props.onInstallmentsChange).not.toHaveBeenCalled();
+  });
+
+  it("DEC-D7: con TC 0 en el diálogo no hay equivalente", () => {
+    renderSection({ plan: fijo, installments: [cuota()] });
+    openStatusDialog("Invoiced");
+    typeRate("0");
+    noBob();
+  });
+
+  it("DEC-D8: con la cotización de un día anterior convierte, informa ambas fechas y guarda el origen", async () => {
+    vi.setSystemTime(new Date("2026-12-22T15:00:00Z"));
+    mockRpc.mockResolvedValueOnce(rateRow(11.74, "2026-12-19"));
+    renderSection({ plan: variable, installments: [cuota({ invoice_exchange_rate: null, payment_exchange_rate: null })] });
+    openStatusDialog("Invoiced");
+    pickTransition("2026-12-21");
+
+    const note = await screen.findByTestId("rate-note-dialog");
+    expect(note).toHaveTextContent(
+      `workOrders.paymentPlan.rateFromEarlierDate|${JSON.stringify({ requested: "21/12/2026", used: "19/12/2026" })}`,
+    );
+    expect(note).toHaveClass("text-info", "whitespace-pre-line");
+    expect(bob()).toHaveTextContent("BOB 6.242,75");
+
+    confirm();
+    expect(mockUpdateStatus).toHaveBeenCalledWith(
+      expect.objectContaining({ invoiceExchangeRate: 11.74, invoiceExchangeRateDate: "2026-12-19" }),
+    );
   });
 });

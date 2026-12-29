@@ -86,6 +86,7 @@ import {
   isPaymentRateEditable,
   isPaymentRateCaptureEditable,
   computeConvertedAmount,
+  sumDecimals,
   applyExchangeRateMode,
   autoReasonKey,
 } from "@/lib/workOrderPaymentPlan";
@@ -415,7 +416,7 @@ export function WorkOrderPaymentPlanSection({
     const note = rateNotes[key];
     if (!note || note.used === note.requested) return null;
     return (
-      <p className={cn("text-warning", className)} data-testid={`rate-note-${key}`}>
+      <p className={cn("text-info whitespace-pre-line", className)} data-testid={`rate-note-${key}`}>
         {t("workOrders.paymentPlan.rateFromEarlierDate", {
           requested: fmtDate(note.requested),
           used: fmtDate(note.used),
@@ -696,6 +697,12 @@ export function WorkOrderPaymentPlanSection({
     onInstallmentsChange(calculated);
   };
   const displayedAmount = (inst: PaymentInstallmentInput) => inst.amount ?? (isLocked(inst) ? 0 : amountFor(inst));
+  // Equivalente en Bs de una cuota. Una cuota en Bs no se convierte, y una congelada sin importe
+  // no tiene equivalente (displayedAmount la muestra como 0).
+  const bobEquivalent = (inst: PaymentInstallmentInput, base: number, rate: number | null) =>
+    installmentCurrency(inst) === "BOB" || (isLocked(inst) && inst.amount == null)
+      ? null
+      : computeConvertedAmount(base, rate);
 
   const formatRate = (rate: number) =>
     Number(rate).toLocaleString(numericLocale === "es" ? "es-BO" : "en-US", {
@@ -1584,11 +1591,6 @@ export function WorkOrderPaymentPlanSection({
     return acc;
   }, {});
 
-  // Los importes derivados de facturacion/pago SIEMPRE estan en Bs (el TC convierte a
-  // Bs sin importar la moneda de la OT) — formato es-BO fijo, no el locale de `currency`.
-  const formatBob = (amount: number) =>
-    Number(amount).toLocaleString("es-BO", { minimumFractionDigits: 0, maximumFractionDigits: 0 });
-
   // conta/fecha_pasada: la celda de la columna Fecha Pago. Una cuota completada con fecha real de
   // pago la muestra ENCIMA de la prevista (verde la real, plomo la prevista) y siempre las dos,
   // aunque coincidan. Sin fecha real (no completada, o dato importado antiguo), solo la prevista,
@@ -2190,6 +2192,8 @@ export function WorkOrderPaymentPlanSection({
                   // facturada podia divergir del monto realmente congelado tras un
                   // cambio de fee tardio.
                   const instAmount = displayedAmount(inst);
+                  const invoiceAmountBob = bobEquivalent(inst, instAmount, inst.invoice_exchange_rate);
+                  const paymentAmountBob = bobEquivalent(inst, instAmount, inst.payment_exchange_rate);
                   // isAdminDateEditable es un bypass aparte (admin corrigiendo fuera de
                   // Draft) -- no lo toca la decision 2026-09-10, que solo restringe
                   // QUIEN puede editar el tramo normal (isEditable) del plan.
@@ -2302,7 +2306,7 @@ export function WorkOrderPaymentPlanSection({
                         {rowAdjustments !== 0 && (
                           <div className="text-xs font-normal text-muted-foreground">
                             {t("workOrders.paymentPlan.adjustedToCollect", {
-                              amount: formatAmount(instAmount + rowAdjustments, installmentCurrency(inst)),
+                              amount: formatAmount(sumDecimals([instAmount, rowAdjustments]), installmentCurrency(inst)),
                             })}
                           </div>
                         )}
@@ -2434,10 +2438,13 @@ export function WorkOrderPaymentPlanSection({
                                 {t("workOrders.paymentPlan.currentBuyRateShort", { value: formatRate(latestBuyRate) })}
                               </p>
                             )}
-                            {inst.invoice_exchange_rate != null && (
-                              <p className="text-[10px] text-muted-foreground">
+                            {invoiceAmountBob !== null && (
+                              <p
+                                className="text-[10px] text-muted-foreground whitespace-nowrap"
+                                data-testid="installment-invoice-amount-bob"
+                              >
                                 {t("workOrders.paymentPlan.invoiceAmountBob", {
-                                  value: formatBob(computeConvertedAmount(instAmount, inst.invoice_exchange_rate) ?? 0),
+                                  value: formatAmount(invoiceAmountBob, "BOB"),
                                 })}
                               </p>
                             )}
@@ -2504,10 +2511,13 @@ export function WorkOrderPaymentPlanSection({
                                 {t("workOrders.paymentPlan.currentBuyRateShort", { value: formatRate(latestBuyRate) })}
                               </p>
                             )}
-                            {inst.payment_exchange_rate != null && (
-                              <p className="text-[10px] text-muted-foreground">
+                            {paymentAmountBob !== null && (
+                              <p
+                                className="text-[10px] text-muted-foreground whitespace-nowrap"
+                                data-testid="installment-payment-amount-bob"
+                              >
                                 {t("workOrders.paymentPlan.paymentAmountBob", {
-                                  value: formatBob(computeConvertedAmount(instAmount, inst.payment_exchange_rate) ?? 0),
+                                  value: formatAmount(paymentAmountBob, "BOB"),
                                 })}
                               </p>
                             )}
@@ -3106,12 +3116,11 @@ export function WorkOrderPaymentPlanSection({
           const position = installments.findIndex((r) => r.installment_id === row.installment_id) + 1;
           const amount = displayedAmount(row);
           const adj = adjustmentsTotal(adjustments, row.installment_id, cur);
-          const net = amount + adj;
-          const showBob =
-            cur !== "BOB" &&
-            (pendingChange.newStatus === "Invoiced" || pendingChange.newStatus === "Completed") &&
-            invoiceRate != null &&
-            invoiceRate > 0;
+          const net = sumDecimals([amount, adj]);
+          const amountBob =
+            pendingChange.newStatus === "Invoiced" || pendingChange.newStatus === "Completed"
+              ? bobEquivalent(row, net, invoiceRate)
+              : null;
           return (
             <dl
               className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 rounded-md border border-border/60 bg-muted/10 p-3 text-sm"
@@ -3135,7 +3144,7 @@ export function WorkOrderPaymentPlanSection({
                   </dd>
                 </>
               )}
-              {showBob && (
+              {amountBob !== null && (
                 <>
                   <dt className="font-medium">
                     {pendingChange.newStatus === "Invoiced"
@@ -3143,7 +3152,7 @@ export function WorkOrderPaymentPlanSection({
                       : t("workOrders.paymentPlan.dialogAmountBobPayment")}
                   </dt>
                   <dd className="tabular-nums text-base font-semibold" data-testid="status-change-amount-bob">
-                    BOB {formatAmount(Math.round(net * (invoiceRate as number) * 100) / 100, "BOB")}
+                    BOB {formatAmount(amountBob, "BOB")}
                   </dd>
                 </>
               )}

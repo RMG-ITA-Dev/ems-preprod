@@ -197,9 +197,10 @@ describe("BillingRequestSubmitDialog", () => {
   it("avisa cuando la cotización usada es de otro día que el elegido", () => {
     h.previews = { default: preview({ rate_date: "2026-11-19" }) };
     renderSubmit();
-    expect(screen.getByTestId("billing-request-rate-note")).toHaveTextContent(
-      "workOrders.paymentPlan.rateFromEarlierDate",
-    );
+    const note = screen.getByTestId("billing-request-rate-note");
+    expect(note).toHaveTextContent("workOrders.paymentPlan.rateFromEarlierDate");
+    expect(note).toHaveClass("text-info", "whitespace-pre-line");
+    expect(note).not.toHaveClass("text-warning");
   });
 
   it("no avisa cuando la cotización es del día elegido", () => {

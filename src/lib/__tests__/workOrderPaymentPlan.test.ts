@@ -15,6 +15,7 @@ import {
   isPaymentRateEditable,
   isPaymentRateCaptureEditable,
   computeConvertedAmount,
+  sumDecimals,
   applyExchangeRateMode,
   isPaymentPlanRestDirty,
 } from "../workOrderPaymentPlan";
@@ -625,6 +626,58 @@ describe("computeConvertedAmount (derived Bs amount, never persisted)", () => {
 
   it("returns null when rate is null (exchange_rate_history empty -> no conversion shown)", () => {
     expect(computeConvertedAmount(500, null)).toBeNull();
+  });
+
+  // Criterio de referencia: round(amount * rate, 2) de PostgreSQL (mitad, alejándose de cero).
+  it.each([
+    [531, 11.74, 6233.94],
+    [531.75, 11.74, 6242.75],
+    [11.25, 11.74, 132.08],
+    [1000, 6.242741, 6242.74],
+    [1000, 6.242744, 6242.74],
+    [1000, 6.242745, 6242.75],
+    [1000, 6.242746, 6242.75],
+    [1000, 6.242749, 6242.75],
+    [1000, 6.24275, 6242.75],
+    [1000, 6.955555, 6955.56],
+    [333.33, 6.97, 2323.31], // mismo caso que rpc-solicitud-facturacion.sql
+    [0.005, 1, 0.01],
+    [0.01, 1, 0.01],
+    [0, 11.74, 0],
+    [-11.25, 11.74, -132.08],
+    [10000000, 1e-7, 1],
+    [999999999999.99, 1, 999999999999.99],
+  ])("%s × %s = %s", (amount, rate, expected) => {
+    expect(computeConvertedAmount(amount, rate)).toBe(expected);
+  });
+
+  it("never returns -0", () => {
+    expect(Object.is(computeConvertedAmount(-0.001, 1), 0)).toBe(true);
+  });
+
+  it.each([
+    [531.75, 0],
+    [531.75, -1],
+    [531.75, NaN],
+    [531.75, Infinity],
+    [NaN, 11.74],
+  ])("%s × %s has no equivalent", (amount, rate) => {
+    expect(computeConvertedAmount(amount, rate)).toBeNull();
+  });
+});
+
+describe("sumDecimals", () => {
+  it.each([
+    [[], 0],
+    [[0.35, -0.1], 0.25],
+    [[100.1, 200.2], 300.3],
+    [[0.1, 0.2, -0.3], 0],
+  ])("sums %j exactly", (values, expected) => {
+    expect(sumDecimals(values)).toBe(expected);
+  });
+
+  it("keeps NaN, like a plain sum", () => {
+    expect(sumDecimals([1, NaN])).toBeNaN();
   });
 });
 
