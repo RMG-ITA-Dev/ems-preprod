@@ -10741,7 +10741,11 @@ BEGIN
     RAISE EXCEPTION 'BILLING_WITHOUT_REQUEST_REASON_TOO_LONG: el motivo admite hasta 1000 caracteres';
   END IF;
 
-  SELECT i.* INTO v_row FROM public.wo_payment_installments i WHERE i.installment_id = p_installment_id;
+  -- Con candado, igual que submit_billing_request(): si el gerente esta enviando la solicitud en este
+  -- momento, se espera a que termine y el control de abajo ya la ve.
+  SELECT i.* INTO v_row FROM public.wo_payment_installments i
+   WHERE i.installment_id = p_installment_id
+   FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'INSTALLMENT_NOT_FOUND: la cuota no existe';
   END IF;

@@ -73,7 +73,10 @@ describe("FundRequestExpenseDialog - eliminar gasto", () => {
     fireEvent.click(screen.getByRole("button", { name: "common.delete" }));
     expect(deleteMock).not.toHaveBeenCalled();
     expect(await screen.findByText("fundRequestExpense.confirmDelete.title")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "common.delete" }));
+    const confirm = screen.getByRole("button", { name: "common.delete" });
+    // Regla de colores: la acción que elimina va en rojo, también en la confirmación.
+    expect(confirm).toHaveClass("bg-destructive/70");
+    fireEvent.click(confirm);
     await waitFor(() => expect(deleteMock).toHaveBeenCalledWith("fre-1"));
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
   });

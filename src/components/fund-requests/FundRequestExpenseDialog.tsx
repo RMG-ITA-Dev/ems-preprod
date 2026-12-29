@@ -625,7 +625,11 @@ export function FundRequestExpenseDialog({
             </AlertDialogHeader>
             <AlertDialogFooter>
               <AlertDialogCancel disabled={anyPending}>{t("common.cancel")}</AlertDialogCancel>
-              <AlertDialogAction onClick={handleDelete} disabled={anyPending}>
+              <AlertDialogAction
+                onClick={handleDelete}
+                disabled={anyPending}
+                className="bg-destructive/70 text-destructive-foreground hover:bg-destructive"
+              >
                 {t("common.delete")}
               </AlertDialogAction>
             </AlertDialogFooter>

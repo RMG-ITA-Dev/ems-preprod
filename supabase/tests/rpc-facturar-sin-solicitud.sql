@@ -312,6 +312,16 @@ BEGIN
   END IF;
   RAISE NOTICE 'PASS - privilegios: anon nada, authenticated ejecuta';
 
+  -- Dos sesiones a la vez no caben en esta suite: se exige que la cuota se lea con candado ANTES de
+  -- buscar la solicitud enviada (si no, una enviada en ese instante se factura como "sin solicitud").
+  SELECT p.prosrc INTO v_txt FROM pg_proc p
+   WHERE p.oid = 'public.invoice_installment_without_request(uuid, text, date, text, date, numeric, date)'::regprocedure;
+  IF position('FOR UPDATE;' IN v_txt) = 0
+     OR position('FOR UPDATE;' IN v_txt) > position('wo_installment_billing_requests' IN v_txt) THEN
+    RAISE EXCEPTION 'TEST FAIL - la cuota se lee con FOR UPDATE antes de buscar la solicitud enviada';
+  END IF;
+  RAISE NOTICE 'PASS - la cuota se bloquea antes de buscar la solicitud enviada';
+
   PERFORM set_config('request.jwt.claims', NULL, true);
   RAISE NOTICE 'FACTURAR SIN SOLICITUD: ALL CHECKS PASSED';
 END $$;
