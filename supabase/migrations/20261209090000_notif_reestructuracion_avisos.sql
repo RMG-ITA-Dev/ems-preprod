@@ -1355,6 +1355,11 @@ DECLARE
   c_contabilidad constant text[] := ARRAY['accounting_manager', 'collections_analyst'];
   v_actor uuid := public.get_my_staff_id();
   v_client text;
+  -- Facturar sin solicitud: el motivo (NULL en cualquier otra transicion) y quien facturo.
+  v_without text;
+  v_actor_name text;
+  v_partner uuid;
+  v_row_curr text;
 BEGIN
   IF NEW.status IS NOT DISTINCT FROM OLD.status THEN
     RETURN NULL;
@@ -1395,6 +1400,20 @@ BEGIN
   -- D-36: cuota facturada o realizada -> gerente general del encargo, con copia a Cobranzas y al Gerente de
   -- Contabilidad. wo.installment.status_changed se mantiene (invariante: bitacora y avisos de Contabilidad).
   IF NEW.status IN ('Invoiced', 'Completed') THEN
+    -- Facturar sin solicitud (docs/plan-facturar-sin-solicitud.md, D4/D5): mismo aviso, contexto propio,
+    -- con el motivo, quien facturo, la fecha y el TC, y el socio del encargo tambien en copia.
+    IF OLD.status = 'Pending' AND NEW.status = 'Invoiced' THEN
+      v_without := NULLIF(current_setting('app.billing_without_request', true), '');
+    END IF;
+    IF v_without IS NOT NULL THEN
+      SELECT NULLIF(btrim(concat_ws(' ', s.first_name, s.last_name)), '') INTO v_actor_name
+        FROM public.staff s WHERE s.staff_id = v_actor;
+      SELECT e.partner_id INTO v_partner
+        FROM public.work_orders w JOIN public.engagements e ON e.engagement_id = w.engagement_id
+       WHERE w.wo_id = NEW.wo_id;
+      v_row_curr := COALESCE(NEW.currency, v_curr);
+    END IF;
+
     PERFORM public.notif_notify_with_cc(
       'wo.installment.billed',
       ARRAY(SELECT m.staff_id FROM public.notif_engagement_managers(
@@ -1407,9 +1426,17 @@ BEGIN
                          'installment_number', NEW.installment_number,
                          'amount',             NEW.amount,
                          'status',             NEW.status,
-                         'context',            CASE WHEN NEW.status = 'Invoiced' THEN 'invoiced' ELSE 'completed' END),
+                         'context',            CASE WHEN v_without IS NOT NULL THEN 'invoiced_without_request'
+                                                    WHEN NEW.status = 'Invoiced' THEN 'invoiced'
+                                                    ELSE 'completed' END)
+        || CASE WHEN v_without IS NULL THEN '{}'::jsonb ELSE jsonb_strip_nulls(jsonb_build_object(
+             'reason',                v_without,
+             'invoiced_by_name',      v_actor_name,
+             'invoice_date',          NEW.collection_invoice_date,
+             'invoice_exchange_rate', CASE WHEN v_row_curr <> 'BOB' THEN NEW.invoice_exchange_rate END)) END,
       ARRAY(SELECT a.staff_id FROM public.notif_staff_by_roles_in_society(
-              ARRAY['collections_analyst', 'accounting_manager'], public.wo_society_id(NEW.wo_id)) a));
+              ARRAY['collections_analyst', 'accounting_manager'], public.wo_society_id(NEW.wo_id)) a)
+        || CASE WHEN v_without IS NOT NULL AND v_partner IS NOT NULL THEN ARRAY[v_partner] ELSE '{}'::uuid[] END);
   END IF;
 
   RETURN NULL;

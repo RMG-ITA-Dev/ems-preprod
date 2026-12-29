@@ -98,6 +98,12 @@ export function rutaDeNotificacion(datos: DatosRuta): string | null {
     return entidad ? `/risks/${entidad}` : null;
   }
 
+  // Facturar sin solicitud (D8): los avisos de cuota y de la Solicitud de Facturación abren la pestaña
+  // Plan de pagos (`?tab=payment`). Espejo de `isPaymentPlanNotification` (src/lib/notifications.ts).
+  if (typeKey.startsWith("wo.installment.") || typeKey.startsWith("wo.billing_request.")) {
+    return entidad ? `/work-orders/${entidad}?tab=payment` : null;
+  }
+
   if (typeKey.startsWith("wo.")) {
     return entidad ? `/work-orders/${entidad}` : null;
   }

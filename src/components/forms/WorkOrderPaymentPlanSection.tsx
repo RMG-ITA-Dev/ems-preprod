@@ -159,6 +159,14 @@ interface WorkOrderPaymentPlanSectionProps {
   /** staff_id de quien mira: decide qué notas puede editar o borrar (sólo las propias, Q51). */
   currentStaffId?: string | null;
   isAdminViewer?: boolean;
+  /**
+   * Facturar sin solicitud del gerente (docs/plan-facturar-sin-solicitud.md): permiso
+   * `work_order.installment.invoice_without_request` (Analista de Cobranzas y Gerente de Contabilidad).
+   * Habilita "Facturado" sin solicitud enviada, con motivo obligatorio. El servidor lo verifica igual.
+   */
+  canInvoiceWithoutRequest?: boolean;
+  /** Datos de solo lectura del diálogo de facturar sin solicitud. */
+  billingContext?: { clientName?: string | null; engagementCode?: string | null };
   isPaymentPlanDirty?: boolean;
   onPlanChange: (plan: PaymentPlanInput) => void;
   onInstallmentsChange: (rows: PaymentInstallmentInput[]) => void;
@@ -271,6 +279,8 @@ export function WorkOrderPaymentPlanSection({
   taxRate = 0.16,
   currentStaffId = null,
   isAdminViewer = false,
+  canInvoiceWithoutRequest = false,
+  billingContext,
   isPaymentPlanDirty = false,
   onPlanChange,
   onInstallmentsChange,
@@ -416,7 +426,11 @@ export function WorkOrderPaymentPlanSection({
   const [pendingChange, setPendingChange] = useState<{
     row: PaymentInstallmentInput;
     newStatus: "Invoiced" | "Completed" | "Overdue";
+    /** Facturar sin solicitud del gerente: el diálogo pide el motivo y usa otra RPC. */
+    withoutRequest?: boolean;
   } | null>(null);
+  // Facturar sin solicitud: el motivo (obligatorio) que escribe Cobranzas en el diálogo.
+  const [withoutRequestReason, setWithoutRequestReason] = useState("");
   // conta/fecha_pasada: la fecha real de facturación (Pending → Invoiced) o de pago (→ Completed)
   // que la persona elige en el diálogo. Arranca en hoy de La Paz y se reinicia en cada apertura.
   const [transitionDate, setTransitionDate] = useState("");
@@ -556,10 +570,15 @@ export function WorkOrderPaymentPlanSection({
   const describeEvent = (ev: InstallmentEvent): string => {
     switch (ev.action) {
       case "status_change": {
-        const change = t("workOrders.paymentPlan.historyStatusChange", {
-          from: ev.from_status ? t(`workOrders.paymentPlan.status${ev.from_status}`) : "—",
-          to: ev.to_status ? t(`workOrders.paymentPlan.status${ev.to_status}`) : "—",
-        });
+        // Facturar sin solicitud: el paso a Facturada con motivo solo lo escribe
+        // invoice_installment_without_request(). El motivo se muestra debajo, como en los demás.
+        const withoutRequest = ev.from_status === "Pending" && ev.to_status === "Invoiced" && !!ev.reason;
+        const change = withoutRequest
+          ? t("workOrders.paymentPlan.historyInvoicedWithoutRequest")
+          : t("workOrders.paymentPlan.historyStatusChange", {
+              from: ev.from_status ? t(`workOrders.paymentPlan.status${ev.from_status}`) : "—",
+              to: ev.to_status ? t(`workOrders.paymentPlan.status${ev.to_status}`) : "—",
+            });
         // 1028-214 (Q49): el TC con que se facturó o se cobró, y de qué cotización salió.
         if (ev.exchange_rate == null) return change;
         return (
@@ -1202,7 +1221,13 @@ export function WorkOrderPaymentPlanSection({
     // cotización salió (1028-214; null = lo escribió a mano o es el TC del plan).
     // conta/fecha_pasada: `transitionDate` es la fecha real de facturación o de pago elegida en el
     // diálogo; sin ella (llamadores que no pasan por el diálogo) rige hoy de La Paz.
-    rateOverride?: { invoiceRate: number | null; rateOriginDate: string | null; transitionDate?: string },
+    // Facturar sin solicitud: el motivo del diálogo; con él la mutación usa la RPC de la excepción.
+    rateOverride?: {
+      invoiceRate: number | null;
+      rateOriginDate: string | null;
+      transitionDate?: string;
+      withoutRequestReason?: string;
+    },
   ) => {
     const updates: Partial<PaymentInstallmentInput> = { status: newStatus };
     const chosenDate = rateOverride?.transitionDate || today;
@@ -1265,6 +1290,8 @@ export function WorkOrderPaymentPlanSection({
             : undefined,
         paymentExchangeRateDate:
           newStatus === "Completed" && rate != null ? rateOverride?.rateOriginDate ?? null : undefined,
+        withoutRequestReason:
+          newStatus === "Invoiced" && inst.status === "Pending" ? rateOverride?.withoutRequestReason : undefined,
       });
     }
   };
@@ -1319,6 +1346,30 @@ export function WorkOrderPaymentPlanSection({
    * Abre el cambio de estado de una cuota (el selector de la fila y, desde la Fase 3 de la Solicitud de
    * Facturacion, el boton "Registrar facturada" de la solicitud enviada).
    */
+  /** D17: esta cuota solo se factura con la solicitud enviada (salvo el admin). */
+  const invoiceRequiresRequest = (inst: PaymentInstallmentInput): boolean =>
+    woApproved &&
+    !isAdminViewer &&
+    !inst.billing_request_exempt &&
+    inst.installment_type !== "expense_reimbursement" &&
+    latestRequestForInstallment(billingRequests, inst.installment_id)?.status !== "enviada";
+
+  /**
+   * El selector de Estado de la fila. Con la solicitud del gerente enviada, elegir "Facturado" abre
+   * primero la solicitud (glosa, contactos, TC) en vez del diálogo de facturar: así Cobranzas la ve
+   * antes de facturar, y desde ahí sigue con "Registrar facturada" o la devuelve.
+   */
+  const pickStatusFromSelect = (inst: PaymentInstallmentInput, idx: number, s: PaymentInstallmentStatus) => {
+    if (s === "Invoiced" && inst.status === "Pending" && woApproved) {
+      const req = latestRequestForInstallment(billingRequests, inst.installment_id);
+      if (req?.status === "enviada") {
+        setBillingView(req);
+        return;
+      }
+    }
+    startStatusChange(inst, idx, s);
+  };
+
   const startStatusChange = (inst: PaymentInstallmentInput, idx: number, s: PaymentInstallmentStatus) => {
     if (rowRateLookupBusy(inst, idx)) return;
     if (isPaymentPlanDirty && inst.installment_id) {
@@ -1378,7 +1429,12 @@ export function WorkOrderPaymentPlanSection({
       }
       // El aviso de "otra fecha" era de la cuota anterior.
       clearRateNote("dialog");
-      setPendingChange({ row: inst, newStatus: s });
+      // Facturar sin solicitud: una cuota de honorarios de una OT aprobada, sin solicitud enviada y
+      // no exenta. El admin factura directo (D6); sin el permiso la opción ni se ofrece.
+      const withoutRequest = s === "Invoiced" && inst.status === "Pending" && invoiceRequiresRequest(inst);
+      if (withoutRequest && !canInvoiceWithoutRequest) return;
+      setWithoutRequestReason("");
+      setPendingChange({ row: inst, newStatus: s, withoutRequest });
       // El TC prellenado es el de hoy; con otra fecha de arranque, el de ese día.
       const startDate = initialTransitionDate(inst, s);
       if (startDate !== today) void suggestRateForDate(inst, startDate, pinnedNow);
@@ -2512,7 +2568,7 @@ export function WorkOrderPaymentPlanSection({
                             // lo congelaría, perdiendo el de la fecha recién elegida. Se espera a que
                             // la consulta vuelva.
                             disabled={rowRateLookupBusy(inst, idx)}
-                            onValueChange={(val) => startStatusChange(inst, idx, val as PaymentInstallmentStatus)}
+                            onValueChange={(val) => pickStatusFromSelect(inst, idx, val as PaymentInstallmentStatus)}
                           >
                             <SelectTrigger className={cn("h-8 text-sm", STATUS_COLORS[stage])}>
                               <SelectValue />
@@ -2523,7 +2579,9 @@ export function WorkOrderPaymentPlanSection({
                                 {t(`workOrders.paymentPlan.status${stage}`)}
                               </SelectItem>
                               {availableOptions.map((val) => {
-                                const blocked = val === "Invoiced" && stage === "Pending" && invoiceNeedsRequest;
+                                const needsRequest = val === "Invoiced" && stage === "Pending" && invoiceNeedsRequest;
+                                // Facturar sin solicitud: con el permiso se ofrece igual, y el diálogo pide el motivo.
+                                const blocked = needsRequest && !canInvoiceWithoutRequest;
                                 return (
                                   <SelectItem
                                     key={val}
@@ -2533,6 +2591,7 @@ export function WorkOrderPaymentPlanSection({
                                   >
                                     {t(`workOrders.paymentPlan.status${val}`)}
                                     {blocked && ` (${t("workOrders.billingRequest.invoiceNeedsRequestShort")})`}
+                                    {needsRequest && !blocked && ` (${t("workOrders.billingRequest.invoiceWithoutRequestShort")})`}
                                   </SelectItem>
                                 );
                               })}
@@ -3015,7 +3074,10 @@ export function WorkOrderPaymentPlanSection({
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>
-            {pendingChange?.newStatus === "Invoiced" && t("workOrders.paymentPlan.confirmInvoicedTitle")}
+            {pendingChange?.newStatus === "Invoiced" &&
+              (pendingChange.withoutRequest
+                ? t("workOrders.billingRequest.withoutRequestTitle")
+                : t("workOrders.paymentPlan.confirmInvoicedTitle"))}
             {pendingChange?.newStatus === "Completed" && t("workOrders.paymentPlan.confirmCompletedTitle")}
             {pendingChange?.newStatus === "Overdue" && t("workOrders.paymentPlan.confirmOverdueTitle")}
           </DialogTitle>
@@ -3035,6 +3097,49 @@ export function WorkOrderPaymentPlanSection({
             )}
           </DialogDescription>
         </DialogHeader>
+        {/* Facturar sin solicitud del gerente: aviso, datos de la cuota y motivo obligatorio. */}
+        {pendingChange?.withoutRequest && (() => {
+          const row = pendingChange.row;
+          const position = installments.findIndex((r) => r.installment_id === row.installment_id) + 1;
+          return (
+            <div className="space-y-3 rounded-md border border-warning/50 bg-warning/10 p-3" data-testid="without-request-block">
+              <div className="flex items-start gap-1.5 text-sm text-warning">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{t("workOrders.billingRequest.withoutRequestWarning")}</span>
+              </div>
+              <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
+                <dt className="text-muted-foreground">{t("workOrders.billingRequest.withoutRequestClient")}</dt>
+                <dd>{billingContext?.clientName || "-"}</dd>
+                <dt className="text-muted-foreground">{t("workOrders.billingRequest.withoutRequestEngagement")}</dt>
+                <dd>{billingContext?.engagementCode || "-"}</dd>
+                <dt className="text-muted-foreground">{t("workOrders.billingRequest.withoutRequestInstallment")}</dt>
+                <dd>
+                  {position > 0
+                    ? t("workOrders.billingRequest.withoutRequestInstallmentOf", { n: position, m: installments.length })
+                    : "-"}
+                </dd>
+                <dt className="text-muted-foreground">{t("workOrders.billingRequest.withoutRequestAmount")}</dt>
+                <dd className="tabular-nums">
+                  {installmentCurrency(row)} {formatAmount(row.amount ?? 0, installmentCurrency(row))}
+                </dd>
+              </dl>
+              <div className="space-y-1">
+                <Label htmlFor="without-request-reason" className="text-xs">
+                  {t("workOrders.billingRequest.withoutRequestReason")} *
+                </Label>
+                <Textarea
+                  id="without-request-reason"
+                  data-testid="without-request-reason"
+                  value={withoutRequestReason}
+                  maxLength={1000}
+                  rows={3}
+                  placeholder={t("workOrders.billingRequest.withoutRequestReasonPlaceholder")}
+                  onChange={(e) => setWithoutRequestReason(e.target.value)}
+                />
+              </div>
+            </div>
+          );
+        })()}
         {/* Las notas de la cuota, acá y no en un enlace: es el momento en que pesan. */}
         {pendingChange && notesForInstallment(notes, pendingChange.row.installment_id).length > 0 && (
           <div className="rounded-md border border-warning/50 bg-warning/10 p-3">
@@ -3166,7 +3271,11 @@ export function WorkOrderPaymentPlanSection({
             variant={pendingChange?.newStatus === "Overdue" ? "destructive" : "default"}
             // Review de Codex: no confirmar con el TC anterior mientras se trae el de la fecha.
             // conta/fecha_pasada: tampoco con una fecha vacía, futura o anterior a la factura.
-            disabled={!!rateLookupPending.dialog || transitionDateInvalid}
+            disabled={
+              !!rateLookupPending.dialog ||
+              transitionDateInvalid ||
+              (!!pendingChange?.withoutRequest && !withoutRequestReason.trim())
+            }
             data-testid="confirm-status-change"
             onClick={() => {
               if (pendingChange) {
@@ -3174,6 +3283,7 @@ export function WorkOrderPaymentPlanSection({
                   invoiceRate,
                   rateOriginDate: invoiceRateOriginDate,
                   transitionDate: transitionDateVisible ? transitionDate : undefined,
+                  withoutRequestReason: pendingChange.withoutRequest ? withoutRequestReason.trim() : undefined,
                 });
                 setPendingChange(null);
               }

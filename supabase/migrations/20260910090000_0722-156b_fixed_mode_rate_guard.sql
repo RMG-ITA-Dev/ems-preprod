@@ -293,6 +293,11 @@ BEGIN
        AND NOT OLD.billing_request_exempt
        AND auth.uid() IS NOT NULL
        AND public.current_role_key() IS DISTINCT FROM 'admin'
+       -- Facturar sin solicitud (docs/plan-facturar-sin-solicitud.md): pasa solo si la operacion viene de
+       -- invoice_installment_without_request(), que deja el motivo en app.billing_without_request, y
+       -- quien factura tiene el permiso. Un UPDATE directo por PostgREST no puede poner esa marca.
+       AND NOT (NULLIF(current_setting('app.billing_without_request', true), '') IS NOT NULL
+                AND public.has_permission('work_order.installment.invoice_without_request'))
        AND NOT EXISTS (SELECT 1 FROM public.wo_installment_billing_requests r
                         WHERE r.installment_id = OLD.installment_id AND r.status = 'enviada') THEN
       RAISE EXCEPTION 'BILLING_REQUEST_REQUIRED: la cuota no tiene una solicitud de facturacion enviada por el gerente';

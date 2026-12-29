@@ -234,6 +234,14 @@ export const TEXTOS_NOTIFICACION: Record<string, Copia> = {
     intro: "Se facturó una cuota del plan de pagos de una orden de trabajo de su encargo.",
     boton: "Ver plan de pagos",
   },
+  // Facturar sin solicitud del gerente (docs/plan-facturar-sin-solicitud.md): el motivo, quién facturó, la fecha y el TC
+  // van en las líneas de detalle. Va al gerente, con copia al socio, Cobranzas y Gerente de Contabilidad.
+  "wo.installment.billed:invoiced_without_request": {
+    asunto: "Cuota facturada sin solicitud del gerente",
+    intro:
+      "Contabilidad facturó una cuota del plan de pagos de una orden de trabajo de su encargo sin la solicitud de facturación del gerente. Abajo está el motivo.",
+    boton: "Ver plan de pagos",
+  },
   "wo.installment.billed:completed": {
     asunto: "Cuota cobrada",
     intro: "Se registró el cobro de una cuota del plan de pagos de una orden de trabajo de su encargo.",
@@ -357,6 +365,9 @@ export const DETALLES_PAYLOAD: { clave: string; etiqueta: string; formato?: "fec
   { clave: "notes", etiqueta: "Observaciones" },
   { clave: "deadline", etiqueta: "Plazo", formato: "fecha" },
   { clave: "invoice_date", etiqueta: "Fecha de facturación", formato: "fecha" },
+  // Facturar sin solicitud: quién facturó y con qué TC (solo si la cuota no es en Bs).
+  { clave: "invoiced_by_name", etiqueta: "Facturada por" },
+  { clave: "invoice_exchange_rate", etiqueta: "Tipo de cambio" },
   { clave: "old_date", etiqueta: "Fecha anterior", formato: "fecha" },
   { clave: "new_date", etiqueta: "Nueva fecha de facturación", formato: "fecha" },
   { clave: "previous_role_key", etiqueta: "Rol anterior" },

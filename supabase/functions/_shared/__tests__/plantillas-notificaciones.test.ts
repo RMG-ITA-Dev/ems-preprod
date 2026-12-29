@@ -386,6 +386,31 @@ describe("renderizarCorreoNotificacion — eventos", () => {
       );
     });
 
+    it("facturada sin solicitud: su asunto, el motivo, quién facturó y el enlace al plan de pagos", () => {
+      const correo = cuota("wo.installment.billed", {
+        context: "invoiced_without_request",
+        currency: "USD",
+        reason: "Gerente de viaje, el cliente pidió la factura hoy",
+        invoiced_by_name: "Ana Cobranza",
+        invoice_date: "2026-12-26",
+        invoice_exchange_rate: 6.97,
+      });
+      expect(correo.asunto).toBe("Cuota facturada sin solicitud del gerente");
+      expect(correo.cuerpoTexto).toContain("sin la solicitud de facturación del gerente");
+      expect(correo.cuerpoTexto).toContain("- Motivo: Gerente de viaje, el cliente pidió la factura hoy");
+      expect(correo.cuerpoTexto).toContain("- Facturada por: Ana Cobranza");
+      expect(correo.cuerpoTexto).toContain("- Fecha de facturación: 26/12/2026");
+      expect(correo.cuerpoTexto).toContain("- Tipo de cambio: 6.97");
+      expect(correo.cuerpoTexto).toContain("https://ems.ruizmier.com/work-orders/wo-3?tab=payment");
+    });
+
+    it("los avisos de cuota y de solicitud llevan a la pestaña del plan de pagos", () => {
+      for (const typeKey of ["wo.installment.billed", "wo.installment.confirmed", "wo.billing_request.sent"]) {
+        expect(rutaDeNotificacion({ typeKey, entityId: "wo-3" }), typeKey).toBe("/work-orders/wo-3?tab=payment");
+      }
+      expect(rutaDeNotificacion({ typeKey: "wo.approved_partner", entityId: "wo-3" })).toBe("/work-orders/wo-3");
+    });
+
     it("nota de cuota: correo inmediato con el extracto, la cuota y el enlace a la OT", () => {
       const correo = cuota("wo.installment.note_added", {
         amount: null,

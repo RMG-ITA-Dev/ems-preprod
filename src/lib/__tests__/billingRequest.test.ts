@@ -90,6 +90,21 @@ describe("billingRequestErrorKey", () => {
     expect(billingRequestErrorKey("BILLING_REQUEST_OPEN: ya tiene")).toBe("workOrders.billingRequest.errorOpen");
   });
 
+  it("los errores de facturar sin solicitud tienen su texto", () => {
+    expect(billingRequestErrorKey("BILLING_WITHOUT_REQUEST_FORBIDDEN: sin permiso")).toBe(
+      "workOrders.billingRequest.errorWithoutRequestForbidden",
+    );
+    expect(billingRequestErrorKey("BILLING_WITHOUT_REQUEST_REASON_REQUIRED: motivo")).toBe(
+      "workOrders.billingRequest.errorWithoutRequestReasonRequired",
+    );
+    expect(billingRequestErrorKey("BILLING_WITHOUT_REQUEST_REASON_TOO_LONG: largo")).toBe(
+      "workOrders.billingRequest.errorWithoutRequestReasonTooLong",
+    );
+    expect(billingRequestErrorKey("BILLING_WITHOUT_REQUEST_NOT_APPLICABLE: no aplica")).toBe(
+      "workOrders.billingRequest.errorWithoutRequestNotApplicable",
+    );
+  });
+
   it("los errores ajenos a la solicitud no se mapean", () => {
     expect(billingRequestErrorKey("INSTALLMENT_STALE: recargue")).toBeNull();
   });

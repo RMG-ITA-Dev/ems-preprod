@@ -517,6 +517,7 @@ run supabase/migrations/20261223120000_14_encargo_no_edicion.sql
 run supabase/migrations/20261227120000_dash_personal_horas_fondos_historico.sql
 run supabase/migrations/20261227120000_dash_personal_horas_fondos_historico.sql
 
+
 # B5 dejo el privilegio POR DEFECTO de funciones del dueño sin EXECUTE para PUBLIC (lo que cree `postgres` nace cerrado). Se verifica AQUI, con el
 # estado de produccion, y despues se restaura SOLO para lo que creen las suites: ellas definen auxiliares en pg_temp (impersonate, try_as...) como
 # `postgres` y los llaman estando en el rol authenticated o anon; sin EXECUTE para PUBLIC darian "permission denied for function impersonate" (fallo
@@ -604,6 +605,7 @@ assert_suite supabase/tests/rpc-cobranzas-fase1.sql 'COBRANZAS FASES 1 A 7: ALL 
 assert_suite supabase/tests/rpc-cobranzas-fase8.sql 'COBRANZAS FASES 8 Y 9: ALL CHECKS PASSED'
 assert_suite supabase/tests/rpc-collections-report.sql 'COLLECTIONS REPORT: ALL CHECKS PASSED'
 assert_suite supabase/tests/rpc-solicitud-facturacion.sql 'SOLICITUD FACTURACION: ALL CHECKS PASSED'
+assert_suite supabase/tests/rpc-facturar-sin-solicitud.sql 'FACTURAR SIN SOLICITUD: ALL CHECKS PASSED'
 assert_suite supabase/tests/rls-fund-request-events.sql 'FUND REQUEST EVENTS: ALL CHECKS PASSED'
 assert_suite supabase/tests/rpc-fund-expense-calendar.sql 'FUND EXPENSE CALENDAR: ALL CHECKS PASSED'
 assert_suite supabase/tests/rpc-fund-expenses-by-work-order.sql 'FUND EXPENSES BY WORK ORDER: ALL CHECKS PASSED'

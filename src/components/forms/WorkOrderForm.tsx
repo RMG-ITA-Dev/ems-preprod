@@ -161,6 +161,10 @@ interface WorkOrderFormProps {
   canWriteNotes?: boolean;
   currentStaffId?: string | null;
   isAdminViewer?: boolean;
+  /** Facturar sin solicitud del gerente (permiso work_order.installment.invoice_without_request). */
+  canInvoiceWithoutRequest?: boolean;
+  /** Datos de solo lectura del diálogo de facturar sin solicitud. */
+  billingContext?: { clientName?: string | null; engagementCode?: string | null };
   canEditPaymentPlan?: boolean;
   isPaymentPlanDirty?: boolean;
   /** Hay un borrador de nota del plan de pagos sin enviar (lo suma la pagina a su proteccion de salida). */
@@ -486,6 +490,8 @@ export function WorkOrderForm({
   canWriteNotes = false,
   currentStaffId = null,
   isAdminViewer = false,
+  canInvoiceWithoutRequest = false,
+  billingContext,
   canEditPaymentPlan = false,
   isPaymentPlanDirty = false,
   onNotesDirtyChange,
@@ -1483,6 +1489,8 @@ export function WorkOrderForm({
           canWriteNotes={canWriteNotes}
           currentStaffId={currentStaffId}
           isAdminViewer={isAdminViewer}
+          canInvoiceWithoutRequest={canInvoiceWithoutRequest}
+          billingContext={billingContext}
           isAdminDateEditable={isAdminDateEditable}
           canEditPaymentPlan={canEditPaymentPlan}
           isPaymentPlanDirty={isPaymentPlanDirty}

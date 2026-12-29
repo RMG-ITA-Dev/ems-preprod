@@ -485,4 +485,24 @@ describe("Collections — solicitud de facturación (Fase 3)", () => {
     renderPage("/collections?agrupar=ninguno");
     expect(screen.getAllByText("workOrders.billingRequest.chip_none")).toHaveLength(1);
   });
+
+  // Facturar sin solicitud (D8): la cuota facturada así lleva su marca en la bandeja, con quién y por qué.
+  it("la cuota facturada sin solicitud lleva la marca; la facturada con solicitud no", () => {
+    result = {
+      ...emptyResult,
+      total_count: 2,
+      rows: [
+        pendingRow({
+          status: "Invoiced", billing_request_id: null, billing_request_status: null,
+          invoiced_without_request: { reason: "Gerente de viaje", by_name: "Ana Cobranza", at: "2026-12-26T14:00:00Z" },
+        }),
+        pendingRow({ installment_id: "i2", status: "Invoiced", billing_request_status: "facturada", invoiced_without_request: null }),
+      ],
+    };
+    renderPage("/collections?tab=por_cobrar&agrupar=ninguno");
+    const chip = screen.getByTestId("collections-without-request-i1");
+    expect(chip).toHaveTextContent("workOrders.billingRequest.chipWithoutRequest");
+    expect(chip).toHaveAttribute("title", "workOrders.billingRequest.chipWithoutRequestTooltip");
+    expect(screen.queryByTestId("collections-without-request-i2")).not.toBeInTheDocument();
+  });
 });

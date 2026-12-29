@@ -97,6 +97,11 @@ export interface CollectionsRow {
   billing_request_status?: "enviada" | "devuelta" | "retirada" | "facturada" | null;
   /** P9: cuota ya pedida por Excel; se factura sin solicitud. */
   billing_request_exempt?: boolean;
+  /**
+   * Facturar sin solicitud del gerente (docs/plan-facturar-sin-solicitud.md, D9): motivo y quién la
+   * facturó. null = se facturó con solicitud, o todavía no se facturó.
+   */
+  invoiced_without_request?: { reason: string; by_name: string | null; at: string } | null;
 }
 
 /** Totales por moneda: `{ BOB: 1234, USD: 56 }`. Nunca se suman entre sí. */

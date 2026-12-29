@@ -10479,7 +10479,7 @@ BEGIN
       FROM public.work_orders w WHERE w.wo_id = NEW.wo_id;
     INSERT INTO public.wo_installment_events (
       installment_id, wo_id, action, from_status, to_status, new_date, amount, actor_staff_id,
-      exchange_rate, exchange_rate_date
+      exchange_rate, exchange_rate_date, reason
     ) VALUES (
       NEW.installment_id, NEW.wo_id, 'status_change', OLD.status, NEW.status,
       -- La fecha que estampa esa transicion: facturacion real al facturar, pago real al cobrar.
@@ -10501,7 +10501,10 @@ BEGIN
           WHEN 'Invoiced'  THEN NEW.invoice_exchange_rate_date
           WHEN 'Completed' THEN NEW.payment_exchange_rate_date
         END
-      END
+      END,
+      -- Facturar sin solicitud: el motivo que dejo invoice_installment_without_request(). Solo esa
+      -- transicion lo lleva; un status_change con motivo es, por eso, una factura sin solicitud.
+      CASE WHEN OLD.status = 'Pending' AND NEW.status = 'Invoiced' THEN NULLIF(current_setting('app.billing_without_request', true), '') END
     );
   END IF;
 
@@ -10665,6 +10668,71 @@ BEGIN
   RETURN v_row;
 END;
 $$;
+
+--
+-- Name: invoice_installment_without_request; Type: FUNCTION; Schema: public; Owner: -
+-- Facturar sin solicitud del gerente (docs/plan-facturar-sin-solicitud.md).
+--
+
+CREATE FUNCTION public.invoice_installment_without_request(
+    p_installment_id uuid,
+    p_expected_status text,
+    p_payment_due_date date,
+    p_reason text,
+    p_invoice_date date DEFAULT NULL,
+    p_invoice_exchange_rate numeric DEFAULT NULL,
+    p_invoice_exchange_rate_date date DEFAULT NULL)
+    RETURNS public.wo_payment_installments
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+  v_row    public.wo_payment_installments;
+  v_reason text := btrim(COALESCE(p_reason, ''));
+BEGIN
+  -- El admin no lo tiene: sigue facturando por invoice_installment(), sin motivo (D6).
+  IF NOT public.has_permission('work_order.installment.invoice_without_request') THEN
+    RAISE EXCEPTION 'BILLING_WITHOUT_REQUEST_FORBIDDEN: no tiene permiso para facturar sin la solicitud del gerente'
+      USING ERRCODE = '42501';
+  END IF;
+  IF v_reason = '' THEN
+    RAISE EXCEPTION 'BILLING_WITHOUT_REQUEST_REASON_REQUIRED: el motivo es obligatorio';
+  END IF;
+  IF char_length(v_reason) > 1000 THEN
+    RAISE EXCEPTION 'BILLING_WITHOUT_REQUEST_REASON_TOO_LONG: el motivo admite hasta 1000 caracteres';
+  END IF;
+
+  SELECT i.* INTO v_row FROM public.wo_payment_installments i WHERE i.installment_id = p_installment_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'INSTALLMENT_NOT_FOUND: la cuota no existe';
+  END IF;
+  -- Antes de decir nada de la cuota: que sea de su sociedad.
+  PERFORM public.assert_wo_society_scope(v_row.wo_id);
+
+  -- Gastos ejecutados y cuotas exentas ya se facturan sin solicitud por el camino normal.
+  IF v_row.installment_type <> 'fee' OR v_row.billing_request_exempt THEN
+    RAISE EXCEPTION 'BILLING_WITHOUT_REQUEST_NOT_APPLICABLE: esta cuota no necesita la solicitud del gerente; facturela por el camino normal';
+  END IF;
+  -- Con la solicitud enviada, se factura con ella (D7: devuelta o retirada si pasan por aca).
+  IF EXISTS (SELECT 1 FROM public.wo_installment_billing_requests r
+              WHERE r.installment_id = p_installment_id AND r.status = 'enviada') THEN
+    RAISE EXCEPTION 'BILLING_REQUEST_OPEN: la cuota tiene una solicitud de facturacion enviada; facturela con la solicitud';
+  END IF;
+
+  -- La marca vive solo en esta transaccion (is_local = true). La leen el control de la cuota, la
+  -- bitacora y el aviso, que corren dentro del UPDATE de invoice_installment(). Esa funcion hace el
+  -- resto: rol, sociedad, OT aprobada, estado esperado, fecha, vencimiento y TC.
+  PERFORM set_config('app.billing_without_request', v_reason, true);
+  v_row := public.invoice_installment(p_installment_id, p_expected_status, p_payment_due_date,
+                                      p_invoice_date, p_invoice_exchange_rate, p_invoice_exchange_rate_date);
+  PERFORM set_config('app.billing_without_request', '', true);
+
+  RETURN v_row;
+END;
+$$;
+
+COMMENT ON FUNCTION public.invoice_installment_without_request(uuid, text, date, text, date, numeric, date) IS
+  'Facturar sin solicitud del gerente (docs/plan-facturar-sin-solicitud.md): Pending -> Invoiced de una cuota de honorarios sin solicitud enviada, con motivo obligatorio. Exige work_order.installment.invoice_without_request (Analista de Cobranzas y Gerente de Contabilidad). El motivo queda en la bitacora y va en el aviso al gerente, con copia al socio, Cobranzas y Gerente de Contabilidad.';
 
 
 --
@@ -13622,6 +13690,21 @@ BEGIN
         'billing_request_id',     p.billing_request_id,
         'billing_request_status', p.billing_request_status,
         'billing_request_exempt', p.billing_request_exempt,
+        -- Facturar sin solicitud (D9): motivo y quien facturo, para el chip de la fila. Sale de la bitacora:
+        -- el paso a Facturada con motivo solo lo escribe invoice_installment_without_request().
+        'invoiced_without_request', (
+          SELECT jsonb_build_object(
+            'reason', ev.reason,
+            'by_name', NULLIF(btrim(concat_ws(' ', s.first_name, s.last_name)), ''),
+            'at', ev.created_at)
+            FROM public.wo_installment_events ev
+            LEFT JOIN public.staff s ON s.staff_id = ev.actor_staff_id
+           WHERE ev.installment_id = p.installment_id
+             AND ev.action = 'status_change' AND ev.from_status = 'Pending' AND ev.to_status = 'Invoiced'
+             AND ev.reason IS NOT NULL
+           ORDER BY ev.seq DESC
+           LIMIT 1
+        ),
         -- Si la cuota tiene notas, para el icono de la fila. Las notas en si se leen al abrir
         -- la OT: traerlas todas aca hincharia la respuesta sin que la lista las muestre.
         'has_notes', EXISTS (

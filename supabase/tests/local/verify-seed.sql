@@ -213,7 +213,8 @@ BEGIN
   -- work_order.risk.read y work_order.risk.emergency_sign, módulo /risks).
   -- + 1 de 20261012140000_rls_carril_b3p_permisos_cobranza_contabilidad.sql (1028-211: client.activate).
   -- + 1 de 20261125121050_1125-242_dash_hours_tracking_overview.sql (dashboard.hours_tracking.read).
-  IF n <> 90 THEN RAISE EXCEPTION 'FAIL — authorization_permissions: esperado 90, encontrado %', n; END IF;
+  -- + 1 de facturar sin solicitud en 20261012140000 b3p (work_order.installment.invoice_without_request).
+  IF n <> 91 THEN RAISE EXCEPTION 'FAIL — authorization_permissions: esperado 91, encontrado %', n; END IF;
   SELECT count(*) INTO n FROM public.authorization_role_permissions;
   -- 737 del seed histórico (20260724010000_authz_fase2_seed.sql) + 16 de
   -- 20260826221706_0817-180_grant_hr_engagement_work_order.sql (13 hr_manager + 3 hr_analyst:
@@ -258,7 +259,9 @@ BEGIN
   -- - 2 de cero_13 (seguimiento de horas, 2026-12-01): admin e it_security_manager sin timesheet.create (no cargan horas).
   -- - 1 de 20261221120000_senior_partner_excluir_horas_propias.sql (senior_partner sin timesheet.create: no es obligado a registrar horas; entra a la
   --   hoja y al cronómetro como el admin, Enmienda 1). 823 - 1 = 822.
-  IF n <> 822 THEN RAISE EXCEPTION 'FAIL — authorization_role_permissions: esperado 822, encontrado %', n; END IF;
+  -- + 2 de facturar sin solicitud en 20261012140000 b3p (work_order.installment.invoice_without_request para collections_analyst
+  --   y accounting_manager, alcance department). 822 + 2 = 824.
+  IF n <> 824 THEN RAISE EXCEPTION 'FAIL — authorization_role_permissions: esperado 824, encontrado %', n; END IF;
 
   -- 1110-220: Jefe de Secretaría hereda Talento Humano SIN competencias, feriados ni aprobación de capacitación.
   SELECT count(*) INTO n FROM public.authorization_role_permissions
@@ -266,7 +269,7 @@ BEGIN
      AND (permission_key LIKE 'competency.%' OR permission_key LIKE 'holiday.%'
           OR permission_key = 'timesheet_admin_training_approval.manage');
   IF n <> 0 THEN RAISE EXCEPTION 'FAIL — secretariat_head no debe tener competencias, feriados ni capacitación (% filas)', n; END IF;
-  RAISE NOTICE 'PASS — catálogo RBAC: 24 roles / 90 permisos / 822 concesiones';
+  RAISE NOTICE 'PASS — catálogo RBAC: 24 roles / 91 permisos / 824 concesiones';
 
   -- 2. ADM como actividad de sistema (informe §5, plan §2.2.1).
   SELECT activity_id INTO v_adm_id FROM public.activity_codes

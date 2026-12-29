@@ -160,6 +160,11 @@ const ERROR_KEYS: Array<[string, string]> = [
   ["BILLING_REQUEST_NOT_APPLICABLE", "workOrders.billingRequest.errorNotApplicable"],
   ["BILLING_REQUEST_REQUIRED", "workOrders.billingRequest.errorRequired"],
   ["BILLING_REQUEST_REASON_REQUIRED", "workOrders.billingRequest.errorReasonRequired"],
+  // Facturar sin solicitud del gerente (docs/plan-facturar-sin-solicitud.md).
+  ["BILLING_WITHOUT_REQUEST_FORBIDDEN", "workOrders.billingRequest.errorWithoutRequestForbidden"],
+  ["BILLING_WITHOUT_REQUEST_REASON_REQUIRED", "workOrders.billingRequest.errorWithoutRequestReasonRequired"],
+  ["BILLING_WITHOUT_REQUEST_REASON_TOO_LONG", "workOrders.billingRequest.errorWithoutRequestReasonTooLong"],
+  ["BILLING_WITHOUT_REQUEST_NOT_APPLICABLE", "workOrders.billingRequest.errorWithoutRequestNotApplicable"],
 ];
 
 export function billingRequestErrorKey(message: string): string | null {

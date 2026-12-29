@@ -52,3 +52,18 @@ INSERT INTO public.authorization_role_permissions (role_key, permission_key, sco
   ('collections_analyst', 'client.activate', 'department'),
   ('accounting_manager',  'client.read',     'department')
 ON CONFLICT (role_key, permission_key) DO UPDATE SET scope_key = EXCLUDED.scope_key;
+
+-- Facturar sin solicitud del gerente (docs/plan-facturar-sin-solicitud.md, decisión del operador 2026-12-28):
+-- excepción a D17 de la Solicitud de Facturación. Cobranzas y el Gerente de Contabilidad pasan una cuota de
+-- honorarios a Facturado sin la solicitud del gerente, con motivo obligatorio (RPC
+-- invoice_installment_without_request). El admin no lo recibe: factura directo, sin motivo (D6).
+-- display_order 94 sigue al 93 (20261125121050_1125-242_dash_hours_tracking_overview.sql).
+INSERT INTO public.authorization_permissions (permission_key, module_key, action_key, label_key, display_order)
+VALUES ('work_order.installment.invoice_without_request', 'work_order', 'installment.invoice_without_request',
+        'authz.perm.work_order.installment.invoice_without_request', 94)
+ON CONFLICT (permission_key) DO NOTHING;
+
+INSERT INTO public.authorization_role_permissions (role_key, permission_key, scope_key) VALUES
+  ('collections_analyst', 'work_order.installment.invoice_without_request', 'department'),
+  ('accounting_manager',  'work_order.installment.invoice_without_request', 'department')
+ON CONFLICT (role_key, permission_key) DO UPDATE SET scope_key = EXCLUDED.scope_key;

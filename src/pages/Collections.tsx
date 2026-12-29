@@ -394,6 +394,27 @@ export default function Collections() {
     );
   };
 
+  /**
+   * Facturar sin solicitud del gerente (D9): la cuota se facturó sin la solicitud. Chip ámbar con el
+   * motivo y quién la facturó al pasar el mouse. Se ve en Por cobrar, En mora y Cobradas.
+   */
+  const withoutRequestChip = (row: CollectionsRow) => {
+    const info = row.invoiced_without_request;
+    if (!info) return null;
+    return (
+      <span
+        className="ml-1 inline-flex items-center rounded-full bg-warning/15 px-2 py-0.5 text-xs font-medium text-warning"
+        title={t("workOrders.billingRequest.chipWithoutRequestTooltip", {
+          by: info.by_name ?? t("workOrders.paymentPlan.historyUnknownActor"),
+          reason: info.reason,
+        })}
+        data-testid={`collections-without-request-${row.installment_id}`}
+      >
+        {t("workOrders.billingRequest.chipWithoutRequest")}
+      </span>
+    );
+  };
+
   const contactBlock = (row: CollectionsRow) =>
     row.contact ? (
       <>
@@ -443,6 +464,7 @@ export default function Collections() {
       <TableCell>
         {statusChip(row)}
         {billingChip(row, true)}
+        {withoutRequestChip(row)}
       </TableCell>
       <TableCell className="text-xs">
         {contactBlock(row)}
@@ -490,7 +512,7 @@ export default function Collections() {
             {t("collections.colDaysOverdue")}: {row.days_overdue}
           </span>
         )}
-        <span>{statusChip(row)}{billingChip(row, false)}</span>
+        <span>{statusChip(row)}{billingChip(row, false)}{withoutRequestChip(row)}</span>
       </div>
       <div className="text-xs">{contactBlock(row)}</div>
     </button>
