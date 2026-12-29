@@ -615,6 +615,12 @@ export function notificationLabelKey(
   if (event.type_key === "wo.installment.confirmation_pending" && event.payload?.context === "confirmed") {
     return `${event.label_key}_confirmed`;
   }
+  // Fondos: recordatorio de plazo o vencimiento de una solicitud sin ningún gasto registrado. No trae
+  // `expense_count`, así que el texto normal saldría con la llave sin resolver.
+  if ((event.type_key === "fund.expense.deadline_reminder" || event.type_key === "fund.expense.expired")
+      && event.payload?.context === "no_expenses") {
+    return `${event.label_key}_no_expenses`;
+  }
   // Solicitud de Facturación: el reenvío (versión 2 en adelante) tiene su propio texto.
   if (event.type_key === "wo.billing_request.sent" && event.payload?.context === "resent") {
     return `${event.label_key}_resent`;

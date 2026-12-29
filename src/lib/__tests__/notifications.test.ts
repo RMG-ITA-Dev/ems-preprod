@@ -1206,6 +1206,20 @@ describe("notificationLabelKey (gastos enviados a aprobación, agrupados)", () =
   });
 });
 
+describe("notificationLabelKey (fondos sin gastos registrados)", () => {
+  it.each(["fund.expense.deadline_reminder", "fund.expense.expired"])("%s sin gastos usa su propio texto, que existe en ambos idiomas", (type_key) => {
+    const base = { type_key, label_key: `notifications.types.${type_key}` };
+    const key = notificationLabelKey({ ...base, payload: { context: "no_expenses", request_number: "FR-1" } });
+    expect(key).toBe(`${base.label_key}_no_expenses`);
+    for (const locale of [es, en]) {
+      const text = key.split(".").reduce<unknown>((o, k) => (o as Record<string, unknown>)?.[k], locale);
+      expect(text).toEqual(expect.any(String));
+      expect(text).not.toContain("expense_count");
+    }
+    expect(notificationLabelKey({ ...base, payload: { expense_count: 2 } })).toBe(base.label_key);
+  });
+});
+
 describe("notificationLabelKey (solicitud de facturación)", () => {
   const base = { type_key: "wo.billing_request.sent", label_key: "notifications.types.wo.billing_request.sent" };
   it("el reenvío usa su propio texto; el primer envío, el de siempre", () => {
