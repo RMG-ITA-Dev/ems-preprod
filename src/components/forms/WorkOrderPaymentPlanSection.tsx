@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { Trash2, ArrowRight, Info, AlertTriangle, Plus, Minus, CalendarClock, Check, CheckCircle2, X, MessageSquare, Percent, History, Send, Undo2, FileText, type LucideIcon } from "lucide-react";
+import { Trash2, ArrowRight, Info, AlertTriangle, Plus, Minus, CalendarClock, Check, CheckCircle2, X, MessageSquare, BookUser, Percent, History, Send, Undo2, FileText, type LucideIcon } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import {
@@ -318,6 +318,9 @@ export function WorkOrderPaymentPlanSection({
   const { data: clientContacts } = useWorkOrderClientContacts(woId || undefined);
   const planNotes = planLevelNotes(notes);
   const [notesDialog, setNotesDialog] = useState<{ idx: number } | null>(null);
+  // Los dos iconos de la cabecera del plan: contactos del cliente y todas las notas de la OT.
+  const [contactsOpen, setContactsOpen] = useState(false);
+  const [allNotesOpen, setAllNotesOpen] = useState(false);
   const rescheduleInstallment = useRescheduleInstallment();
   const recordConfirmation = useRecordInstallmentConfirmation();
   // Solicitud de Facturacion: todas las versiones de todas las cuotas de la OT, en UNA consulta.
@@ -703,6 +706,13 @@ export function WorkOrderPaymentPlanSection({
     installmentCurrency(inst) === "BOB" || (isLocked(inst) && inst.amount == null)
       ? null
       : computeConvertedAmount(base, rate);
+  // TC del equivalente que muestra la tabla. Una cuota sin facturar y sin TC propio se estima al
+  // TC actual (solo USD: USDT no se convierte); facturada, solo vale el TC registrado.
+  const tableRate = (inst: PaymentInstallmentInput, stored: number | null) =>
+    !isLocked(inst) && !(Number(stored) > 0) && installmentCurrency(inst) === "USD" ? latestBuyRate : stored;
+  // Gris y chico mientras es un estimado; destacado cuando ya se facturó.
+  const tableBobClass = (inst: PaymentInstallmentInput) =>
+    cn("whitespace-nowrap mt-1", isLocked(inst) ? "text-sm font-semibold text-foreground" : "text-[10px] text-muted-foreground");
 
   const formatRate = (rate: number) =>
     Number(rate).toLocaleString(numericLocale === "es" ? "es-BO" : "en-US", {
@@ -1885,6 +1895,12 @@ export function WorkOrderPaymentPlanSection({
         flowViewer,
       )
     : null;
+  // Solo las cuotas que tienen notas, con el número que muestra la tabla.
+  const installmentNoteGroups = installments
+    .map((inst, idx) => ({ inst, number: idx + 1, notes: notesForInstallment(notes, inst.installment_id) }))
+    .filter((group) => group.inst.installment_id && group.notes.length > 0);
+  const allNotesCount = planNotes.length + installmentNoteGroups.reduce((sum, group) => sum + group.notes.length, 0);
+  const showAllNotes = allNotesCount > 0 || canWriteNotes;
   // # + 2 fechas + % + monto [+ moneda] [+ 2 TC] + 3 de cobranza + borrar
   const tableColumnCount =
     5 + (currency !== "BOB" && currency !== "USDT" ? 1 : 0) + (currency !== "BOB" ? 2 : 0) + 3 + 1;
@@ -2059,61 +2075,44 @@ export function WorkOrderPaymentPlanSection({
               </Button>
             </div>
           </div>
-        </div>
 
-        {/* Cobranzas Fase 5: a quién se le cobra. Es lo primero que Cobranzas necesita y
-            antes había que salir del plan a buscarlo en la ficha del cliente. */}
-        {clientContacts && clientContacts.length > 0 && (
-          <div className="rounded-md border border-border/60 bg-muted/10 p-3">
-            <div className="mb-2 text-sm font-medium">{t("workOrders.paymentPlan.contactsTitle")}</div>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {clientContacts.map((c) => (
-                <div key={c.contact_id} className="text-sm">
-                  <div className="text-xs text-muted-foreground">
-                    {c.contact_type === "cobranza"
-                      ? t("workOrders.paymentPlan.contactCobranza")
-                      : t("workOrders.paymentPlan.contactGeneral")}
-                  </div>
-                  <div className="font-medium">{c.full_name}</div>
-                  {c.email && <div className="font-mono text-xs">{c.email}</div>}
-                  {c.phone && <div className="font-mono text-xs">{c.phone}</div>}
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* Cobranzas Fase 4 (issue #352): notas del PLAN entero. Van arriba y siempre
-            visibles — son las que hablan del encargo, no de una cuota ("este cliente paga
-            siempre a 60 días"), y el operador pidió que fueran notorias (Q34). */}
-        {(planNotes.length > 0 || canWriteNotes) && (
-          <div data-testid="plan-notes" className="rounded-md border border-border/60 bg-muted/10 p-3">
-            <div className="mb-2 flex items-center gap-1.5 text-sm font-medium">
-              <MessageSquare className="h-4 w-4 text-muted-foreground" />
-              {t("workOrders.paymentPlan.notesPlanTitle")}
-              {/* El conteo acá y el de cada fila hacen visible que son DOS lugares distintos.
-                  Sin esto, este bloque decía "Sin notas" mientras una cuota mostraba "2 notas",
-                  y quien escribía acá creía estar escribiendo en la cuota. */}
-              {planNotes.length > 0 && (
-                <span className="rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-xs font-medium text-warning">
-                  {planNotes.length}
-                </span>
+          <div className="ml-auto flex items-end gap-2 self-start pt-6">
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                className="h-10 w-10 [&_svg]:size-6"
+                onClick={() => setContactsOpen(true)}
+                aria-label={t("workOrders.paymentPlan.contactsTitle")}
+                title={t("workOrders.paymentPlan.contactsTitle")}
+                data-testid="plan-contacts-button"
+              >
+                <BookUser className="h-6 w-6" />
+              </Button>
+              {showAllNotes && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  className={cn("relative h-10 w-10 [&_svg]:size-6", allNotesCount > 0 && "border-warning/60 text-warning")}
+                  onClick={() => setAllNotesOpen(true)}
+                  aria-label={t("workOrders.paymentPlan.notesTitle")}
+                  title={t("workOrders.paymentPlan.notesTitle")}
+                  data-testid="plan-notes-button"
+                >
+                  <MessageSquare className="h-6 w-6" />
+                  {allNotesCount > 0 && (
+                    <span
+                      className="absolute -right-1.5 -top-1.5 min-w-[1.25rem] rounded-full bg-warning px-1 text-center text-xs font-semibold leading-5 text-warning-foreground"
+                      data-testid="plan-notes-count"
+                    >
+                      {allNotesCount}
+                    </span>
+                  )}
+                </Button>
               )}
-            </div>
-            <p className="mb-2 text-xs text-muted-foreground">
-              {t("workOrders.paymentPlan.notesPlanHelp")}
-            </p>
-            <InstallmentNotesThread
-              woId={woId}
-              installmentId={null}
-              notes={planNotes}
-              currentStaffId={currentStaffId}
-              canWrite={canWriteNotes}
-              isAdmin={isAdminViewer}
-              onDirtyChange={notesSlotCallback("plan")}
-            />
           </div>
-        )}
+        </div>
 
         {flowSummary && installments.some((i) => i.installment_id) && (
           <InstallmentFlowSummary summary={flowSummary} viewer={flowViewer} />
@@ -2192,8 +2191,8 @@ export function WorkOrderPaymentPlanSection({
                   // facturada podia divergir del monto realmente congelado tras un
                   // cambio de fee tardio.
                   const instAmount = displayedAmount(inst);
-                  const invoiceAmountBob = bobEquivalent(inst, instAmount, inst.invoice_exchange_rate);
-                  const paymentAmountBob = bobEquivalent(inst, instAmount, inst.payment_exchange_rate);
+                  const invoiceAmountBob = bobEquivalent(inst, instAmount, tableRate(inst, inst.invoice_exchange_rate));
+                  const paymentAmountBob = bobEquivalent(inst, instAmount, tableRate(inst, inst.payment_exchange_rate));
                   // isAdminDateEditable es un bypass aparte (admin corrigiendo fuera de
                   // Draft) -- no lo toca la decision 2026-09-10, que solo restringe
                   // QUIEN puede editar el tramo normal (isEditable) del plan.
@@ -2433,14 +2432,14 @@ export function WorkOrderPaymentPlanSection({
                             )}
                             {renderRateNote(rowRateKey(inst, idx, "invoice"), "text-[10px] mt-0.5")}
                             {renderRateOrigin(inst.invoice_exchange_rate_date, rowRateKey(inst, idx, "invoice"))}
-                            {latestBuyRate != null && (
+                            {latestBuyRate != null && isInvoiceRateEditable(inst.status) && (
                               <p className="text-[10px] text-muted-foreground mt-0.5">
                                 {t("workOrders.paymentPlan.currentBuyRateShort", { value: formatRate(latestBuyRate) })}
                               </p>
                             )}
                             {invoiceAmountBob !== null && (
                               <p
-                                className="text-[10px] text-muted-foreground whitespace-nowrap"
+                                className={tableBobClass(inst)}
                                 data-testid="installment-invoice-amount-bob"
                               >
                                 {t("workOrders.paymentPlan.invoiceAmountBob", {
@@ -2506,14 +2505,14 @@ export function WorkOrderPaymentPlanSection({
                             )}
                             {renderRateNote(rowRateKey(inst, idx, "payment"), "text-[10px] mt-0.5")}
                             {renderRateOrigin(inst.payment_exchange_rate_date, rowRateKey(inst, idx, "payment"))}
-                            {latestBuyRate != null && (
+                            {latestBuyRate != null && inst.status !== "Completed" && (
                               <p className="text-[10px] text-muted-foreground mt-0.5">
                                 {t("workOrders.paymentPlan.currentBuyRateShort", { value: formatRate(latestBuyRate) })}
                               </p>
                             )}
                             {paymentAmountBob !== null && (
                               <p
-                                className="text-[10px] text-muted-foreground whitespace-nowrap"
+                                className={tableBobClass(inst)}
                                 data-testid="installment-payment-amount-bob"
                               >
                                 {t("workOrders.paymentPlan.paymentAmountBob", {
@@ -2653,7 +2652,7 @@ export function WorkOrderPaymentPlanSection({
                             <MessageSquare className="h-3.5 w-3.5" />
                             {rowNotes.length > 0
                               ? t("workOrders.paymentPlan.notesCount", { count: rowNotes.length })
-                              : t("workOrders.paymentPlan.notesAdd")}
+                              : t("workOrders.paymentPlan.notesShort")}
                           </button>
                         )}
                         {/* La bitácora. Se escribe sola desde la Fase 1 y nadie la puede
@@ -3542,6 +3541,85 @@ export function WorkOrderPaymentPlanSection({
           >
             {t("workOrders.paymentPlan.pastDateContinue")}
             <ArrowRight className="h-4 w-4" aria-hidden />
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
+    {/* Cobranzas Fase 5 (Q57): a quién se le cobra, sin salir del plan a la ficha del cliente. */}
+    <Dialog open={contactsOpen} onOpenChange={setContactsOpen}>
+      <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>{t("workOrders.paymentPlan.contactsTitle")}</DialogTitle>
+        </DialogHeader>
+        {!clientContacts?.length && (
+          <p className="text-sm text-muted-foreground">{t("workOrders.paymentPlan.contactsEmpty")}</p>
+        )}
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" data-testid="plan-contacts">
+          {(clientContacts ?? []).map((c) => (
+            <div key={c.contact_id} className="rounded-md border border-border/60 bg-muted/10 p-2.5 text-sm break-words">
+              <div className="text-xs text-muted-foreground">
+                {c.contact_type === "cobranza"
+                  ? t("workOrders.paymentPlan.contactCobranza")
+                  : t("workOrders.paymentPlan.contactGeneral")}
+              </div>
+              <div className="font-medium">{c.full_name}</div>
+              {c.email && <div className="font-mono text-xs">{c.email}</div>}
+              {c.phone && <div className="font-mono text-xs">{c.phone}</div>}
+            </div>
+          ))}
+        </div>
+        <DialogFooter>
+          <Button variant="cancel" onClick={() => setContactsOpen(false)}>
+            {t("common.close")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
+    {/* Todas las notas de la OT: primero las del plan (las únicas que se escriben desde acá,
+        Q33) y debajo las de cada cuota que tenga alguna. */}
+    <Dialog open={allNotesOpen} onOpenChange={setAllNotesOpen}>
+      <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>{t("workOrders.paymentPlan.notesTitle")}</DialogTitle>
+          <DialogDescription>{t("workOrders.paymentPlan.notesPlanHelp")}</DialogDescription>
+        </DialogHeader>
+        <div data-testid="plan-notes" className="space-y-2">
+          <h3 className="text-sm font-medium">{t("workOrders.paymentPlan.notesPlanTitle")}</h3>
+          <InstallmentNotesThread
+            woId={woId}
+            installmentId={null}
+            notes={planNotes}
+            currentStaffId={currentStaffId}
+            canWrite={canWriteNotes}
+            isAdmin={isAdminViewer}
+            onDirtyChange={notesSlotCallback("plan")}
+          />
+        </div>
+        {installmentNoteGroups.map((group) => (
+          <div
+            key={group.inst.installment_id}
+            data-testid="installment-notes-group"
+            className="space-y-2 border-t border-border/60 pt-3"
+          >
+            <h3 className="text-sm font-medium">
+              {t("workOrders.paymentPlan.notesDialogTitle", { number: group.number })}
+            </h3>
+            <InstallmentNotesThread
+              woId={woId}
+              installmentId={group.inst.installment_id ?? null}
+              notes={group.notes}
+              currentStaffId={currentStaffId}
+              canWrite={false}
+              isAdmin={isAdminViewer}
+              onDirtyChange={notesSlotCallback(`all:${group.inst.installment_id}`)}
+            />
+          </div>
+        ))}
+        <DialogFooter>
+          <Button variant="cancel" onClick={() => setAllNotesOpen(false)}>
+            {t("common.close")}
           </Button>
         </DialogFooter>
       </DialogContent>

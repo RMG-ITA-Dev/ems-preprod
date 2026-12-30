@@ -1,6 +1,6 @@
 import React from "react";
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor, within, act } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within, act, cleanup } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 // conta/fecha_pasada: elegir la fecha real de facturación y de pago en el diálogo de cambio de
@@ -745,6 +745,25 @@ describe("conta/decimal — equivalente en Bs del diálogo", () => {
     expect(screen.getByTestId("installment-invoice-amount-bob")).toHaveTextContent('{"value":"6.242,75"}');
     typeRate("11.8");
     expect(bob()).toHaveTextContent("BOB 6.274,65");
+  });
+
+  it.each([
+    ["Pending", 2],
+    ["Invoiced", 1],
+    ["Overdue", 1],
+    ["Completed", 0],
+  ] as const)("DEC-R1: cuota %s muestra la referencia del TC actual %i vez/veces", (status, veces) => {
+    renderSection({ plan: fijo, installments: [cuota({ status })] });
+    expect(screen.queryAllByText(/workOrders\.paymentPlan\.currentBuyRateShort/)).toHaveLength(veces);
+  });
+
+  it("DEC-R2: sin TC propio, la cuota Pendiente se estima al TC actual y la facturada no", () => {
+    const sinTc = { invoice_exchange_rate: null, payment_exchange_rate: null };
+    renderSection({ plan: variable, installments: [cuota(sinTc)] });
+    expect(screen.getByTestId("installment-invoice-amount-bob")).toHaveTextContent('{"value":"6.152,35"}');
+    cleanup();
+    renderSection({ plan: variable, installments: [cuota({ ...sinTc, status: "Invoiced" })] });
+    expect(screen.queryByTestId("installment-invoice-amount-bob")).not.toBeInTheDocument();
   });
 
   it("DEC-D3: al cobrar muestra el monto a cobrar al centavo", () => {

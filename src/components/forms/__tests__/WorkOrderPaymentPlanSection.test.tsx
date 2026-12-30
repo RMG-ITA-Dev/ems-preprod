@@ -27,7 +27,7 @@ vi.mock("@/components/forms/DateField", () => ({
     />
   ),
 }));
-import { render, screen, fireEvent, within } from "@testing-library/react";
+import { render, screen, fireEvent, within, cleanup } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 // ── Mocks ─────────────────────────────────────────────────────────────────────
@@ -76,10 +76,11 @@ vi.mock("@/hooks/mutations", () => ({
 // Cobranzas Fase 4: el hilo de notas se trae con su propia consulta. Se controla desde los
 // tests para poder montar la sección con y sin notas.
 let mockNotes: unknown[] = [];
+let mockContacts: unknown[] = [];
 // Cobranzas Fase 5: los contactos del cliente se traen con su propia RPC.
 vi.mock("@/hooks/useClientContacts", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/hooks/useClientContacts")>();
-  return { ...real, useWorkOrderClientContacts: () => ({ data: [] }) };
+  return { ...real, useWorkOrderClientContacts: () => ({ data: mockContacts }) };
 });
 
 vi.mock("@/hooks/useInstallmentNotes", async (importOriginal) => {
@@ -902,12 +903,17 @@ function makeNote(over: Record<string, unknown> = {}) {
 describe("WorkOrderPaymentPlanSection — notas (Fase 4)", () => {
   beforeEach(() => {
     mockNotes = [];
+    mockContacts = [];
     mockAddNote.mockClear();
   });
+  const openPlanNotes = () => fireEvent.click(screen.getByTestId("plan-notes-button"));
 
-  it("PPF4-1: las notas del plan se muestran arriba, siempre visibles", () => {
+  it("PPF4-1: las notas del plan se abren desde el icono de la cabecera", () => {
     mockNotes = [makeNote({ body: "este cliente paga siempre a 60 días" })];
     renderSection({ canWriteNotes: true, installments: [makeInstallment()] });
+    expect(screen.getByTestId("plan-notes-count")).toHaveTextContent("1");
+    expect(screen.queryByText("este cliente paga siempre a 60 días")).not.toBeInTheDocument();
+    openPlanNotes();
     expect(screen.getByText("workOrders.paymentPlan.notesPlanTitle")).toBeInTheDocument();
     expect(screen.getByText("este cliente paga siempre a 60 días")).toBeInTheDocument();
   });
@@ -915,7 +921,7 @@ describe("WorkOrderPaymentPlanSection — notas (Fase 4)", () => {
   it("PPF4-2: quien no participa del hilo no ve el bloque de notas ni puede escribir", () => {
     mockNotes = [];
     renderSection({ canWriteNotes: false, installments: [makeInstallment()] });
-    expect(screen.queryByText("workOrders.paymentPlan.notesPlanTitle")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("plan-notes-button")).not.toBeInTheDocument();
   });
 
   it("PPF4-3: el contador de la fila cuenta sólo las notas de esa cuota", () => {
@@ -934,6 +940,7 @@ describe("WorkOrderPaymentPlanSection — notas (Fase 4)", () => {
     mockNotes = [];
     renderSection({ canWriteNotes: true, installments: [inst] });
 
+    openPlanNotes();
     // Se acota al bloque del PLAN: el contador de la fila también ofrece agregar, y sin
     // acotar la consulta encuentra los dos.
     const planBlock = within(screen.getByTestId("plan-notes"));
@@ -946,19 +953,52 @@ describe("WorkOrderPaymentPlanSection — notas (Fase 4)", () => {
     );
   });
 
+  it("PPF4-7: el modal lista las notas del plan y luego solo las cuotas con notas, sin escribir en ellas", () => {
+    const sinNotas = makeInstallment({ installment_id: "i-1", installment_number: 1 });
+    const conNotas = makeInstallment({ installment_id: "i-2", installment_number: 2 });
+    mockNotes = [
+      makeNote({ note_id: "p", installment_id: null, body: "del plan" }),
+      makeNote({ note_id: "c", installment_id: "i-2", body: "de la cuota dos" }),
+    ];
+    renderSection({ canWriteNotes: true, installments: [sinNotas, conNotas] });
+    expect(screen.getByTestId("plan-notes-count")).toHaveTextContent("2");
+    openPlanNotes();
+    const groups = screen.getAllByTestId("installment-notes-group");
+    expect(groups).toHaveLength(1);
+    expect(within(groups[0]).getByText("de la cuota dos")).toBeInTheDocument();
+    expect(within(groups[0]).queryByRole("textbox")).not.toBeInTheDocument();
+    expect(within(screen.getByTestId("plan-notes")).getByText("del plan")).toBeInTheDocument();
+  });
+
+  it("PPF4-8: los contactos se abren desde el icono, visible aunque no haya ninguno", () => {
+    renderSection({ installments: [makeInstallment()] });
+    fireEvent.click(screen.getByTestId("plan-contacts-button"));
+    expect(screen.getByText("workOrders.paymentPlan.contactsEmpty")).toBeInTheDocument();
+    cleanup();
+    mockContacts = [{ contact_id: "k1", contact_type: "cobranza", full_name: "Luz Rojas", email: "luz@x.com", phone: null }];
+    renderSection({ installments: [makeInstallment()] });
+    expect(screen.queryByText("Luz Rojas")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("plan-contacts-button"));
+    expect(screen.getByText("Luz Rojas")).toBeInTheDocument();
+  });
+
   it("PPF4-5: sólo el autor ve editar y borrar; la otra parte del hilo no", () => {
     mockNotes = [makeNote({ author_staff_id: "staff-OTRO" })];
     renderSection({ canWriteNotes: true, currentStaffId: "staff-1", installments: [makeInstallment()] });
+    openPlanNotes();
     expect(screen.queryByLabelText("workOrders.paymentPlan.notesEdit")).not.toBeInTheDocument();
 
+    cleanup();
     mockNotes = [makeNote({ author_staff_id: "staff-1" })];
     renderSection({ canWriteNotes: true, currentStaffId: "staff-1", installments: [makeInstallment()] });
+    openPlanNotes();
     expect(screen.getAllByLabelText("workOrders.paymentPlan.notesEdit").length).toBeGreaterThan(0);
   });
 
   it("PPF4-6: una nota editada se marca como tal", () => {
     mockNotes = [makeNote({ updated_at: "2026-10-05T12:00:00Z" })];
     renderSection({ canWriteNotes: true, installments: [makeInstallment()] });
+    openPlanNotes();
     // El componente la muestra entre paréntesis, así que el texto no queda exacto.
     expect(screen.getByText(/notesEdited/)).toBeInTheDocument();
   });
