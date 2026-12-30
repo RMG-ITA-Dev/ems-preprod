@@ -5,6 +5,16 @@ import { Trash2, ArrowRight, Info, AlertTriangle, Plus, Minus, CalendarClock, Ch
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -321,6 +331,15 @@ export function WorkOrderPaymentPlanSection({
   // Los dos iconos de la cabecera del plan: contactos del cliente y todas las notas de la OT.
   const [contactsOpen, setContactsOpen] = useState(false);
   const [allNotesOpen, setAllNotesOpen] = useState(false);
+  const [confirmDiscardNotes, setConfirmDiscardNotes] = useState(false);
+  // Cerrar el modal desmonta sus hilos y con ellos el texto sin enviar: se pregunta antes.
+  const onAllNotesOpenChange = (open: boolean) => {
+    const hasDraft = Object.entries(notesDirtyBySlot).some(
+      ([slot, dirty]) => dirty && (slot === "plan" || slot.startsWith("all:")),
+    );
+    if (!open && hasDraft) setConfirmDiscardNotes(true);
+    else setAllNotesOpen(open);
+  };
   const rescheduleInstallment = useRescheduleInstallment();
   const recordConfirmation = useRecordInstallmentConfirmation();
   // Solicitud de Facturacion: todas las versiones de todas las cuotas de la OT, en UNA consulta.
@@ -3579,7 +3598,7 @@ export function WorkOrderPaymentPlanSection({
 
     {/* Todas las notas de la OT: primero las del plan (las únicas que se escriben desde acá,
         Q33) y debajo las de cada cuota que tenga alguna. */}
-    <Dialog open={allNotesOpen} onOpenChange={setAllNotesOpen}>
+    <Dialog open={allNotesOpen} onOpenChange={onAllNotesOpenChange}>
       <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{t("workOrders.paymentPlan.notesTitle")}</DialogTitle>
@@ -3618,12 +3637,30 @@ export function WorkOrderPaymentPlanSection({
           </div>
         ))}
         <DialogFooter>
-          <Button variant="cancel" onClick={() => setAllNotesOpen(false)}>
+          <Button variant="cancel" onClick={() => onAllNotesOpenChange(false)}>
             {t("common.close")}
           </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
+
+    <AlertDialog open={confirmDiscardNotes} onOpenChange={setConfirmDiscardNotes}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{t("workOrders.paymentPlan.notesDiscardTitle")}</AlertDialogTitle>
+          <AlertDialogDescription>{t("workOrders.paymentPlan.notesDiscardBody")}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{t("workOrders.paymentPlan.notesKeepWriting")}</AlertDialogCancel>
+          <AlertDialogAction
+            className="bg-destructive/70 text-destructive-foreground hover:bg-destructive"
+            onClick={() => setAllNotesOpen(false)}
+          >
+            {t("workOrders.paymentPlan.notesDiscard")}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
 
     {/* Cobranzas Fase 4: el hilo de UNA cuota. Se abre desde el contador de la fila. */}
     <Dialog open={!!notesDialog} onOpenChange={(open) => { if (!open) setNotesDialog(null); }}>

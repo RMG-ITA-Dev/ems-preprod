@@ -150,8 +150,9 @@ vi.mock("@/components/ui/select", () => ({
 
 // Radix Dialog uses focus traps not available in jsdom
 vi.mock("@/components/ui/dialog", () => ({
-  Dialog: ({ children, open }: { children?: React.ReactNode; open?: boolean }) =>
-    open ? <div role="dialog">{children}</div> : null,
+  // Escape pasa por onOpenChange, como en Radix.
+  Dialog: ({ children, open, onOpenChange }: { children?: React.ReactNode; open?: boolean; onOpenChange?: (o: boolean) => void }) =>
+    open ? <div role="dialog" onKeyDown={(e) => e.key === "Escape" && onOpenChange?.(false)}>{children}</div> : null,
   DialogContent:     ({ children }: { children?: React.ReactNode }) => <>{children}</>,
   DialogHeader:      ({ children }: { children?: React.ReactNode }) => <>{children}</>,
   DialogTitle:       ({ children }: { children?: React.ReactNode }) => <h2>{children}</h2>,
@@ -968,6 +969,42 @@ describe("WorkOrderPaymentPlanSection — notas (Fase 4)", () => {
     expect(within(groups[0]).getByText("de la cuota dos")).toBeInTheDocument();
     expect(within(groups[0]).queryByRole("textbox")).not.toBeInTheDocument();
     expect(within(screen.getByTestId("plan-notes")).getByText("del plan")).toBeInTheDocument();
+  });
+
+  it.each(["botón Cerrar", "Escape"])("PPF4-9: con texto sin enviar, cerrar con %s pide confirmación", (via) => {
+    renderSection({ canWriteNotes: true, installments: [makeInstallment()] });
+    openPlanNotes();
+    const box = () => within(screen.getByTestId("plan-notes")).getByRole("textbox");
+    fireEvent.change(box(), { target: { value: "borrador" } });
+    const close = () =>
+      via === "Escape" ? fireEvent.keyDown(box(), { key: "Escape" }) : fireEvent.click(screen.getByText("common.close"));
+
+    close();
+    fireEvent.click(screen.getByText("workOrders.paymentPlan.notesKeepWriting"));
+    expect(box()).toHaveValue("borrador");
+
+    close();
+    fireEvent.click(screen.getByText("workOrders.paymentPlan.notesDiscard"));
+    expect(screen.queryByTestId("plan-notes")).not.toBeInTheDocument();
+  });
+
+  it("PPF4-10: la edición sin guardar de una nota de cuota también pide confirmación", () => {
+    mockNotes = [makeNote({ installment_id: "i-1", author_staff_id: "staff-1" })];
+    renderSection({ currentStaffId: "staff-1", canWriteNotes: true, installments: [makeInstallment({ installment_id: "i-1" })] });
+    openPlanNotes();
+    const group = within(screen.getByTestId("installment-notes-group"));
+    fireEvent.click(group.getByLabelText("workOrders.paymentPlan.notesEdit"));
+    fireEvent.change(group.getByRole("textbox"), { target: { value: "cambiada" } });
+    fireEvent.click(screen.getByText("common.close"));
+    expect(screen.getByText("workOrders.paymentPlan.notesDiscardTitle")).toBeInTheDocument();
+  });
+
+  it("PPF4-11: sin texto pendiente, el modal cierra sin preguntar", () => {
+    renderSection({ canWriteNotes: true, installments: [makeInstallment()] });
+    openPlanNotes();
+    fireEvent.click(screen.getByText("common.close"));
+    expect(screen.queryByTestId("plan-notes")).not.toBeInTheDocument();
+    expect(screen.queryByText("workOrders.paymentPlan.notesDiscardTitle")).not.toBeInTheDocument();
   });
 
   it("PPF4-8: los contactos se abren desde el icono, visible aunque no haya ninguno", () => {
