@@ -455,6 +455,19 @@ describe("Solicitud de Facturacion: Cobranzas en la OT (Fase 3)", () => {
       );
     });
 
+    it("DEC-B1: en USD muestra el equivalente al centavo y conserva el aviso y el motivo", () => {
+      renderSection({
+        ...conPermiso,
+        currency: "USD",
+        plan: { wo_id: "wo-1", exchange_rate: 11.74, payment_days: 60, exchange_rate_mode: "fijo" },
+        installments: [installment({ amount: 11.25, confirmation_status: "confirmada", invoice_exchange_rate: 11.74 })],
+      });
+      fireEvent.change(screen.getByTestId("select"), { target: { value: "Invoiced" } });
+      expect(screen.getByTestId("status-change-amount-bob")).toHaveTextContent("BOB 132,08");
+      expect(screen.getByTestId("without-request-block")).toHaveClass("border-warning/50");
+      expect(screen.getByTestId("confirm-status-change")).toBeDisabled();
+    });
+
     it("con la solicitud enviada, elegir 'Facturado' abre primero la solicitud y factura sin motivo", () => {
       h.requests = [request("enviada")];
       renderSection({ ...conPermiso, installments: [installment({ confirmation_status: "confirmada" })] });

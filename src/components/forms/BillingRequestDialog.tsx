@@ -163,7 +163,7 @@ export function BillingRequestDetails({
               {rateControl}
             </div>
             {requestedRateDate && s.rate_date && s.rate_date !== requestedRateDate && (
-              <p className="text-xs text-warning" data-testid="billing-request-rate-note">
+              <p className="text-xs text-info whitespace-pre-line" data-testid="billing-request-rate-note">
                 {t("workOrders.paymentPlan.rateFromEarlierDate", {
                   requested: fmtDate(requestedRateDate),
                   used: fmtDate(s.rate_date),

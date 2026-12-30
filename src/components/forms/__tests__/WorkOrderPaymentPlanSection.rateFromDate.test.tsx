@@ -37,7 +37,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (k: string) => k,
+    t: (k: string, o?: Record<string, unknown>) => (o?.requested ? `${k}|${o.requested}|${o.used}` : k),
     i18n: { language: "es" },
   }),
 }));
@@ -304,6 +304,14 @@ function renderStateful(overrides: Record<string, unknown> = {}) {
   return { onInstallmentsChange };
 }
 
+// El aviso informa las dos fechas y no se ve como advertencia.
+const expectInfoNote = (testId: string) => {
+  const note = screen.getByTestId(testId);
+  expect(note).toHaveTextContent("workOrders.paymentPlan.rateFromEarlierDate|11/10/2026|09/10/2026");
+  expect(note).toHaveClass("text-info");
+  expect(note).not.toHaveClass("text-warning");
+};
+
 const rateRow = (compra: number, fecha_vigencia: string) => ({ data: [{ compra, fecha_vigencia }], error: null });
 const noRate = { data: [], error: null };
 
@@ -384,7 +392,8 @@ describe("1028-214 — TC del encabezado del plan desde una fecha", () => {
     pick.date = "2026-10-11";
     renderSection();
     fireEvent.click(screen.getByTestId("payment-plan-exchange-rate-date"));
-    expect(await screen.findByTestId("rate-note-plan")).toHaveTextContent("workOrders.paymentPlan.rateFromEarlierDate");
+    await screen.findByTestId("rate-note-plan");
+    expectInfoNote("rate-note-plan");
   });
 
   it("PEH4: sin cotización avisa y no toca el TC", async () => {
@@ -478,7 +487,7 @@ describe("1028-214 — TC por fila desde una fecha (modo Variable)", () => {
     expect(onInstallmentsChange).toHaveBeenLastCalledWith([
       expect.objectContaining({ installment_id: "inst-a", invoice_exchange_rate: 6.9 }),
     ]);
-    expect(screen.getByTestId("rate-note-inst-a:invoice")).toBeInTheDocument();
+    expectInfoNote("rate-note-inst-a:invoice");
   });
 
   it("PER3b: lo mismo con el TC de pago de una cuota facturada", async () => {
@@ -495,6 +504,7 @@ describe("1028-214 — TC por fila desde una fecha (modo Variable)", () => {
         expect.objectContaining({ installmentId: "inst-b", field: "payment_exchange_rate", value: 6.9 }),
       ),
     );
+    expectInfoNote("rate-note-inst-b:payment");
   });
 
   it("PER4: con cambios del plan sin guardar avisa y no consulta ni guarda", () => {
@@ -625,7 +635,8 @@ describe("1028-214 — TC desde una fecha en el diálogo de facturar/cobrar (Cob
     const { unmount } = renderSection();
     openStatusDialog("Invoiced");
     fireEvent.click(screen.getByTestId("invoice-rate-date"));
-    expect(await screen.findByTestId("rate-note-dialog")).toBeInTheDocument();
+    await screen.findByTestId("rate-note-dialog");
+    expectInfoNote("rate-note-dialog");
     unmount();
 
     mockRpc.mockResolvedValueOnce(rateRow(6.9, "2026-10-09"));
